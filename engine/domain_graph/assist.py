@@ -483,7 +483,7 @@ def draft_nodes(
 
     for hs in inv["stateHotspots"]:
         cap = _infer_capability(hs["file"])
-        clusters[cap]["hotspots"].add(hs["symbol"])
+        clusters[cap]["hotspots"].add((hs["file"], hs["symbol"]))
 
     # Map XML -> tables and FE -> API -> Controller
     api_to_cap: dict[str, str] = {}
@@ -545,7 +545,7 @@ def draft_nodes(
             "xmls": len(info["xmls"]),
             "tables": len(info["tables"]),
             "feFiles": len(info["feFiles"]),
-            "stateHotspots": sorted(info["hotspots"])[:10],
+            "stateHotspots": sorted({sym for _, sym in info["hotspots"]})[:10],
         })
         if target_base is not None:
             out_p = target_base / rel_md
@@ -596,7 +596,25 @@ def draft_nodes(
 
 
 def _fmt_cls(nid: str) -> str:
-    return f"`@be-java:{nid[9:].rsplit('.', 1)[-1]}`"
+    if nid.startswith("be:py:"):
+        return f"`@be-py:{nid[6:]}`"
+    if nid.startswith("be:ts:"):
+        return f"`@be-ts:{nid[6:]}`"
+    if nid.startswith("be:go:"):
+        return f"`@be-go:{nid[6:]}`"
+    if nid.startswith("be:class:"):
+        return f"`@be-java:{nid[9:].rsplit('.', 1)[-1]}`"
+    return f"`{nid}`"
+
+
+def _fmt_hotspot(file_rel: str, sym: str) -> str:
+    if file_rel.endswith(".py"):
+        return f"`@be-py:{file_rel}`"
+    if file_rel.endswith((".ts", ".tsx")):
+        return f"`@be-ts:{file_rel}`"
+    if file_rel.endswith(".go"):
+        return f"`@be-go:{file_rel}`"
+    return f"`@be-java:{sym}`"
 
 
 def _fmt_fe(fnid: str, sib_family: dict[str, str]) -> str:
@@ -636,7 +654,7 @@ def _render_cap_draft(slug: str, cap: str, info: dict[str, Any], truth_default: 
     for s in sorted(info["controllers"] | info["services"])[:40]:
         lines.append(f"- {_fmt_cls(s)}")
     if info["hotspots"]:
-        lines.append(f"- State-machine hotspots (`[TLA_CANDIDATE]`): {', '.join(f'`@be-java:{h}`' for h in sorted(info['hotspots'])[:15])}")
+        lines.append(f"- State-machine hotspots (`[TLA_CANDIDATE]`): {', '.join(_fmt_hotspot(f, h) for f, h in sorted(info['hotspots'])[:15])}")
     lines += ["", "## 3. Persistence Tables & Mapper XMLs", ""]
     for t in sorted(info["tables"])[:40]:
         lines.append(f"- `@be-db:{t}`")
@@ -655,7 +673,7 @@ def _render_lineage_draft(slug: str, table: str, caps: set[str], writers: set[st
     def fmt_src(ent: str) -> str:
         if ent.startswith("be:xml:"):
             return f"`@be-xml:{ent[7:]}`"
-        if ent.startswith("be:class:"):
+        if ent.startswith(("be:class:", "be:py:", "be:ts:", "be:go:")):
             return _fmt_cls(ent)
         return f"`{ent}`"
 

@@ -63,9 +63,12 @@ domain-graph eval --root /path/to/your-project --split-at auto
 ## Repository Layout
 
 - `engine/domain_graph/` — Pure-stdlib Python package (also vendorable into target projects via `domain-graph vendor --dest <dir>`).
+- `gates/` — Portable zero-dependency native watermark gates (`junit/DomainGraphGateTest.java`, `pytest/test_domain_graph_gate.py`, `vitest/domainGraphGate.mjs`), all verified against shared `fingerprint_vectors.json`.
+- `hooks/pre-commit` — Optional 0-token Git pre-commit check (`triage` + `sync --status --require-aligned`).
+- `plugins/` — Multi-agent plugin descriptors for Claude Code, Codex, Antigravity, and Gemini CLI.
 - `SKILL.md` & `references/` — Agent Skill specification, profile reference, error-code troubleshooting, node templates, and subagent delegation protocol.
 - `schemas/` — JSON Schemas for `project-profile.json` and `graph-state.json`.
-- `tests/` — Stdlib `unittest` regression suite (`python tests/test_engine.py -v`).
+- `tests/` — Stdlib `unittest` regression & multi-stack E2E suite (`python tests/test_engine.py -v`).
 
 ## License
 

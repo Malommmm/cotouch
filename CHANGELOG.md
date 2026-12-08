@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.4.0 — 2026-12-08
+
+成熟化阶段 4 & 5：跨技术栈预设与多语言扫描补强、三语言通用原生门禁、结构化真相规则行、`ack` 质量把关与开源 CI 矩阵。
+
+- **跨技术栈预设与扫描增强（`presets.py` + `scan.py` + `contracts.py`）**：
+  - `init --preset <auto|spring-mybatis-vue|spring-mybatis|fastapi|nestjs|go|generic> [--dry-run]`：支持自动探测技术栈生成预设 profile，并提供不落盘预览模式。
+  - 补强非 Java 栈抽取：FastAPI `APIRouter(prefix=...)` 路由拼接与 SQLAlchemy 写识别、NestJS 无参/带参 `@Controller` + Prisma `schema.prisma` 模型/列解析与写调用识别、Go `Gin/Chi/net-http 1.22` 路由与 SQL 读写边。
+- **真相层规则结构化与 `ack` 质量把关（`verify.py` + `query.py` + `watermark.py`）**：
+  - 支持结构化规则表行 `| RULE-XXX-01 | 规则描述 | 应然来源编号 | @anchor | 状态 |`：自动校验全局 ID 唯一性、应然来源非空、实然代码锚点存在与状态合法性（可选 `requireStructuredRules` 设为必填）；新增 `query --rule <ID|关键词>` 精确检索并接入 `query --drifts`。
+  - `sync --advance-watermark` 新增 `WEAK_ACK_REASON`（过短或 `ok`/`无影响` 等敷衍理由）与 `DUPLICATE_BULK_ACK`（3 个以上节点复制粘贴同一理由）告警，支持 `rejectWeakAcks: true` 升级为硬阻断。
+- **跨语言通用原生门禁、钩子与多工具开源封装**：
+  - 新增 `gates/junit/DomainGraphGateTest.java`、`gates/pytest/test_domain_graph_gate.py`、`gates/vitest/domainGraphGate.mjs` 三套零外部进程门禁模板，三语言共享跑通 `fingerprint_vectors.json`。
+  - 新增可选 `hooks/pre-commit`、多智能体清单 `plugins/{claude-code,codex,antigravity,gemini-cli}/`、`SECURITY.md` 与 GitHub Actions 三平台（Ubuntu / Windows / macOS × Python 3.10–3.13 + Node 20）CI 工作流。
+
 ## 2.3.0 — 2026-12-08
 
 成熟化阶段 3：增量缓存提速、Git 重命名自动修锚与近似候选、`doctor` 建图顾问与 `draft` 节点自动起草。

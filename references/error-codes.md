@@ -15,6 +15,8 @@
 | `AMBIGUOUS_WITHOUT_ID` | `[AMBIGUOUS]` 没写 ID | 改为 `[AMBIGUOUS:AMB-001 问题]` |
 | `UNTRACKED_AMBIGUOUS_RULE` | ID 未登记到账本 | 在账本表格加一行（ID/节点/问题/负责人/日期）；只链接账本不算登记 |
 | `RADAR_INCOMPLETE` / `RADAR_NA_WITHOUT_REASON` | 雷达缺项 / N/A 无理由 | 每个雷达项写成列表或表格行；不适用写 `N/A（理由）` |
+| `MISSING_STRUCTURED_RULES` / `DUPLICATE_RULE_ID` | 启用了强制结构化规则但缺 `RULE-*` 行 / 规则编号重复 | 按 `| RULE-XXX-01 | 规则描述 | 应然来源编号 | @anchor | 状态 |` 填写并保持全局唯一 |
+| `RULE_MISSING_OUGHT_SOURCE` / `RULE_MISSING_IS_ANCHOR` / `RULE_INVALID_STATUS` | 结构化规则行缺应然来源 / 缺实然代码锚点 / 状态非法 | 补齐决策或契约编号、代码锚点，状态使用 8 种合法枚举 |
 | `DEAD_WIKILINK` / `ORPHAN_NODE` | 断链 / README 不可达 | 修链接；从 README 或父节点链入 |
 | `DEAD_JAVA_ANCHOR` / `DEAD_JAVA_MEMBER` / `INVALID_PORT_ANCHOR` | 类/成员不存在（注释里的同名词不算）/ Port 不在 api 包 | 改锚点；成员改名后同步 |
 | `DEAD_CODE_FILE` / `DEAD_CODE_SYMBOL` | `@be-py/go/ts` 失效 | 改路径或符号 |
@@ -43,6 +45,7 @@
 | `DEGRADED_RUN` | 兄弟仓缺失，不能推进 |
 | `STALE_IMPACTED_NODES` | 列出的节点受改动影响但内容没变：更新节点，或逐个 `--ack 节点=理由` |
 | `GATE_CHANGED_REQUIRES_REPIN` / `BOOTSTRAP_REQUIRES_REPIN` | 引擎/薄封装/原生门禁变了（或首次 v2 推进）：**先取得用户批准**，再 `--repin-gate "谁批准+原因"` |
+| `WEAK_ACK_REJECTED` / `WEAK_ACK_REASON` / `DUPLICATE_BULK_ACK` | `--ack` 理由过短/敷衍（如 `ok`/`无影响`）或批量复制粘贴同一句理由 | 逐节点写清为什么本次代码变更不改变该节点的业务规则 |
 
 ## sync --status 备注
 

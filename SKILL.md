@@ -42,7 +42,7 @@ python <skill>/scripts/domain_graph_cli.py <doctor|init|scan|draft|verify|fix-an
 
 ## 1. Mode A：新建
 
-1. `doctor` → `init`：生成目录、**默认 profile**、账本、`.gitignore`（`.obsidian/`、`graph.html`、`code-graph.json`）。
+1. `doctor` → `init [--preset auto|spring-mybatis-vue|fastapi|nestjs|go] [--dry-run]`：生成目录、技术栈预设 profile、账本、`.gitignore`（`.obsidian/`、`graph.html`、`code-graph.json`）。
 2. `scan --out <scratch>/seed.json --write-code-graph` + `draft --out-dir <scratch>/drafts`：自动按代码图聚类起草能力域与跨模块共享表血缘骨架（预填真实端点、服务、表、XML 与前端调用），大幅减少手敲锚点开销。
    扫描说明要如实：Spring 路由是结构化注解解析；其他框架与前端调用是启发式（INFERRED）。
 3. 编辑 profile：`monitoredDirs`、`siblingRepos`（只读/可选/`monitoredPrefixes`）、`coverage` 规则、`radar`（6–10 项，**写项目真实漏改陷阱**）、
@@ -62,6 +62,7 @@ python <skill>/scripts/domain_graph_cli.py <doctor|init|scan|draft|verify|fix-an
    - `query --impact <类|VO|DO|表|端点|文件>`：同时看 `docNodes`（未直接锚定的 VO/DO/规则类会自动经 1 跳代码图桥接到所属业务节点，聚焦节点优先于目录节点）和 `codeGraph`（含 1:1 接口/实现与 Mapper/XML 零跳配对及上帝节点阻尼）。
    - `query --writers <表|实体>`：从代码图机械导出改写该表的全部 XML 写语句、常规服务及旁路/定时任务写入方（直接喂给 `tla-state-audit` 的 `Next` 动作集）。
    - `query --field <[表或类.]字段名>`：跨数据库列、`DO/Entity`、`ReqVO/RespVO/DTO`、`Convert`、Mapper XML 与文档节点追踪字段血缘。
+   - `query --rule <RULE-ID|关键词>`：检索结构化业务规则行（`RULE-* | 规则 | 应然来源 | 实然锚点 | 状态`）。
 3. **编码后**：如有类/文件/列重命名，先跑 `fix-anchors [--apply]` 自动修复重构断链 → 更新受影响节点 → `verify --strict-100` → `sync --advance-watermark`。
    受影响但确实不需要改的节点，必须逐个 `--ack <节点>=<理由>`（写入 `graph-state.json.lastAdvance`）；禁止批量盖章。
 4. **门禁/引擎变更**：`advance` 会报 `GATE_CHANGED_REQUIRES_REPIN`。只有在用户明确批准后才能 `--repin-gate`，理由写清谁批准、为什么。

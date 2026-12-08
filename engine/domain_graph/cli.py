@@ -57,17 +57,45 @@ def cmd_scan(a: argparse.Namespace) -> int:
 
 
 def cmd_init(a: argparse.Namespace) -> int:
+    from .presets import available_presets, build_preset_profile
     root = Path(a.root).resolve()
     gdir = (root / a.graph_dir).resolve()
+    mon = [d for d in ("src", "app", "pkg", "internal", "cmd", "db", "alembic", "prisma", "docs/contracts") if (root / d).is_dir()]
+    mon += [f"{c.name}/src" for c in sorted(root.iterdir()) if c.is_dir() and (c / "src").is_dir() and not c.name.startswith(".")]
+    mon_sorted = sorted(set(mon))
+    tmp = load_profile(root, gdir, a.repo, required=False)
+    preset_choice = (getattr(a, "preset", "") or "").strip()
+    if preset_choice == "auto":
+        from .assist import run_doctor
+        preset_choice = run_doctor(root, gdir, a.repo).get("recommendedPreset", "generic")
+    gi = root / ".gitignore"
+    txt = gi.read_text(encoding="utf-8") if gi.is_file() else ""
+    g = gdir.relative_to(root).as_posix()
+    add = [ln.format(g=g) for ln in GITIGNORE_LINES if ln.format(g=g) not in txt]
+    if getattr(a, "dry_run", False):
+        _dump({
+            "ok": True,
+            "dryRun": True,
+            "preset": preset_choice or "default",
+            "availablePresets": available_presets(),
+            "wouldCreateDirs": [f"{g}/{sub}" for sub in ("_meta", "capabilities", "flows", "lineage", "infra", "ledgers")],
+            "monitoredDirsDetected": mon_sorted,
+            "gitignorePreviewAdd": add,
+        })
+        return 0
     for sub in ("_meta", "capabilities", "flows", "lineage", "infra", "ledgers"):
         (gdir / sub).mkdir(parents=True, exist_ok=True)
     created = []
     prof_path = gdir / "_meta/project-profile.json"
     if not prof_path.exists():
-        mon = [d for d in ("src", "app", "pkg", "internal", "cmd", "db", "docs/contracts") if (root / d).is_dir()]
-        mon += [f"{c.name}/src" for c in sorted(root.iterdir()) if c.is_dir() and (c / "src").is_dir() and not c.name.startswith(".")]
-        tmp = load_profile(root, gdir, a.repo, required=False)
-        write_default_profile(root, gdir, siblings(root, tmp), sorted(set(mon)))
+        if preset_choice:
+            if not tmp.get("siblingRepos"):
+                from .assist import _discover_candidate_siblings
+                tmp["siblingRepos"] = _discover_candidate_siblings(root)
+            pdata = build_preset_profile(preset_choice, root, gdir, siblings(root, tmp), mon_sorted)
+            prof_path.write_text(json.dumps(pdata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        else:
+            write_default_profile(root, gdir, siblings(root, tmp), mon_sorted)
         created.append(str(prof_path))
     ledger = gdir / "ledgers/pending-and-drift-ledger.md"
     if not ledger.exists():
@@ -81,13 +109,10 @@ def cmd_init(a: argparse.Namespace) -> int:
     if not readme.exists():
         readme.write_text("# Domain Knowledge Graph\n\n## Entry Index\n- [[ledgers/pending-and-drift-ledger]]\n", encoding="utf-8", newline="\n")
         created.append(str(readme))
-    gi = root / ".gitignore"
-    txt = gi.read_text(encoding="utf-8") if gi.is_file() else ""
-    g = gdir.relative_to(root).as_posix()
-    add = [ln.format(g=g) for ln in GITIGNORE_LINES if ln.format(g=g) not in txt]
     if add:
         gi.write_text(txt + ("" if txt.endswith("\n") or not txt else "\n") + "\n".join(add) + "\n", encoding="utf-8", newline="\n")
-    _dump({"ok": True, "created": created, "gitignoreAdded": add, "next": "edit _meta/project-profile.json (coverage, radar, siblings) before authoring"})
+    _dump({"ok": True, "preset": preset_choice or "default", "created": created, "gitignoreAdded": add,
+           "next": "review _meta/project-profile.json, then run `scan --write-code-graph` and `draft`"})
     return 0
 
 
@@ -140,7 +165,7 @@ def cmd_query(a: argparse.Namespace) -> int:
             write_code_graph(gdir, scan(root, prof, sib))
             cg = load_code_graph(gdir)
     _dump(run_query(gdir, prof, impact=a.impact or None, path_pair=a.path, god_nodes=a.god_nodes, drifts=a.drifts,
-                    tla_only=a.tla, writers=a.writers or None, field=a.field or None,
+                    tla_only=a.tla, writers=a.writers or None, field=a.field or None, rule=a.rule or None,
                     code_graph=None if a.no_code_graph else cg, depth=a.depth))
     return 0
 
@@ -253,8 +278,10 @@ def build_parser() -> argparse.ArgumentParser:
     common(s)
     s.set_defaults(fn=cmd_doctor)
 
-    s = sub.add_parser("init", help="scaffold graph dir, default profile, ledger, .gitignore")
+    s = sub.add_parser("init", help="scaffold graph dir, default/preset profile, ledger, .gitignore")
     common(s)
+    s.add_argument("--preset", default="", help="stack preset: auto | spring-mybatis-vue | spring-mybatis | fastapi | nestjs | go | generic")
+    s.add_argument("--dry-run", action="store_true", help="preview files and .gitignore lines without writing")
     s.set_defaults(fn=cmd_init)
 
     s = sub.add_parser("draft", help="auto-draft capability and shared-table lineage Markdown skeletons from code graph")
@@ -297,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--impact", "--symbol", dest="impact", default="")
     s.add_argument("--writers", default="", help="export all write/bypass/job channels mutating a table or entity (for TLA+)")
     s.add_argument("--field", default="", help="trace field lineage across DB column, DO/Entity, VO/DTO, Convert, XML, and docs")
+    s.add_argument("--rule", default="", help="search structured truth rule rows (RULE-* ID, decision ref, statement, or anchor)")
     s.add_argument("--path", nargs=2, metavar=("START", "END"))
     s.add_argument("--god-nodes", action="store_true")
     s.add_argument("--drifts", action="store_true")

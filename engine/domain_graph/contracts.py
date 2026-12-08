@@ -59,9 +59,12 @@ _PY_CLASS_RE = re.compile(r"^\s*class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:", 
 _PY_TABLENAME_RE = re.compile(r'^\s*__tablename__\s*=\s*["\']([A-Za-z0-9_]+)["\']', re.M)
 _PY_FIELD_RE = re.compile(r"^\s+([a-zA-Z_]\w*)\s*(?::\s*([A-Za-z_][\w.\[\], |]*))?\s*(?:=\s*(?:Column|mapped_column|Field)\b.*)?$", re.M)
 _PY_FROM_IMPORT_RE = re.compile(r"^\s*from\s+([\w.]+)\s+import\s+([^\n#]+)", re.M)
+_PY_WRITE_RE = re.compile(r"\b(?:session|db)\s*\.\s*(?:add|add_all|delete|execute)\s*\(|\b(?:insert|update|delete)\s*\(\s*([A-Z]\w*)")
 
 _TS_IMPORT_RE = re.compile(r"""(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]""")
 _TS_ENTITY_RE = re.compile(r"""@Entity\s*\(\s*['"]([A-Za-z0-9_]+)['"]""")
+_TS_PRISMA_WRITE_RE = re.compile(r"\bprisma\.([a-zA-Z_]\w*)\.(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(")
+_TS_REPO_WRITE_RE = re.compile(r"\b(\w*(?:Repo|Repository))\.(?:save|insert|update|upsert|delete|softDelete|remove)\s*\(")
 _TS_TYPE_BLOCK_RE = re.compile(
     r"\b(?:export\s+)?(?:interface|type|class)\s+([A-Z]\w*(?:Dto|DTO|VO|Req|Resp|Request|Response|Form|Row|Item|Entity|Model))\b[^{=]*(?:=\s*)?\{([^}]{1,4000})\}"
 )
@@ -315,12 +318,12 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
     }
 
 
-def analyze_python_file(txt: str, rel: str) -> dict[str, Any]:
+def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[str, Any]:
     tables = [m.lower() for m in _PY_TABLENAME_RE.findall(txt)]
     classes = [(m.group(1), m.group(2) or "") for m in _PY_CLASS_RE.finditer(txt)]
-    role = "entity" if tables else "service"
+    role = "controller" if has_routes else ("entity" if tables else "service")
     for cname, bases in classes:
-        if any(x in bases for x in ("BaseModel", "TypedDict", "Schema")) or cname.endswith(("Schema", "Request", "Response", "DTO", "VO")):
+        if not has_routes and (any(x in bases for x in ("BaseModel", "TypedDict", "Schema")) or cname.endswith(("Schema", "Request", "Response", "DTO", "VO"))):
             role = "vo"
             break
     fields: list[dict[str, Any]] = []
@@ -332,7 +335,9 @@ def analyze_python_file(txt: str, rel: str) -> dict[str, Any]:
                 seen.add(fn)
                 fields.append({"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": (fm.group(2) or "")[:50]})
     imports = [m.group(1) for m in _PY_FROM_IMPORT_RE.finditer(txt)]
-    return {"file": rel, "role": role, "tables": tables, "fields": fields[:60], "imports": imports}
+    has_writes = bool(_PY_WRITE_RE.search(txt))
+    return {"file": rel, "role": role, "tables": tables, "fields": fields[:60], "imports": imports,
+            "classes": [c[0] for c in classes], "hasWrites": has_writes}
 
 
 def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> str | None:
@@ -361,13 +366,15 @@ def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> st
     return None
 
 
-def analyze_ts_file(txt: str, rel: str, known_files: set[str]) -> dict[str, Any]:
+def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool = False) -> dict[str, Any]:
     imports: list[str] = []
     for m in _TS_IMPORT_RE.finditer(txt):
         target = resolve_ts_import(rel, m.group(1), known_files)
         if target and target != rel:
             imports.append(target)
     tables = [m.lower() for m in _TS_ENTITY_RE.findall(txt)]
+    prisma_writes = [camel_to_snake(m) for m in _TS_PRISMA_WRITE_RE.findall(txt)]
+    has_repo_writes = bool(_TS_REPO_WRITE_RE.search(txt))
     fields: list[dict[str, Any]] = []
     seen: set[str] = set()
     for bm in _TS_TYPE_BLOCK_RE.finditer(txt):
@@ -376,7 +383,17 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str]) -> dict[str, Any]
             if fn not in seen:
                 seen.add(fn)
                 fields.append({"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": ""})
-    return {"file": rel, "imports": sorted(set(imports)), "tables": tables, "fields": fields[:80]}
+    role = (
+        "controller" if has_routes else
+        "fe_view" if rel.endswith((".vue", ".tsx", ".jsx")) else
+        "entity" if tables or rel.endswith(".entity.ts") else
+        "vo" if any(x in rel.lower() for x in (".dto.ts", "/dto/", "/vo/")) else
+        "service" if rel.endswith(".service.ts") else "ts_module"
+    )
+    return {
+        "file": rel, "role": role, "imports": sorted(set(imports)), "tables": tables,
+        "prismaWriteModels": prisma_writes, "hasRepoWrites": has_repo_writes, "fields": fields[:80],
+    }
 
 
 def wire_jvm_and_xml_edges(

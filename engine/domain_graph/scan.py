@@ -207,10 +207,17 @@ def parse_spring_controller(source: str, rel: str) -> list[dict[str, Any]]:
 
 # ----------------------------------------------------------------------------- heuristics
 
-_FASTAPI_RE = re.compile(r'@(?:app|router)\.(get|post|put|delete|patch)\(\s*["\']([^"\']+)["\']', re.I)
-_NEST_CTRL_RE = re.compile(r'@Controller\(\s*["\']([^"\']*)["\']\s*\)')
+_FASTAPI_PREFIX_RE = re.compile(r'APIRouter\s*\([^)]*\bprefix\s*=\s*["\']([^"\']+)["\']')
+_FASTAPI_RE = re.compile(r'@(?:app|router|\w+_router)\.(get|post|put|delete|patch)\(\s*["\']([^"\']*)["\']', re.I)
+_NEST_CTRL_RE = re.compile(r'@Controller\(\s*(?:["\']([^"\']*)["\'])?\s*\)')
 _NEST_METHOD_RE = re.compile(r'@(Get|Post|Put|Delete|Patch)\(\s*(?:["\']([^"\']*)["\'])?\s*\)')
-_GO_ROUTE_RE = re.compile(r'\.\s*(GET|POST|PUT|DELETE|PATCH)\(\s*"([^"]+)"')
+_GO_ROUTE_RE = re.compile(
+    r'(?:\.\s*(GET|POST|PUT|DELETE|PATCH|Get|Post|Put|Delete|Patch)\(\s*"([^"]+)"'
+    r'|HandleFunc\(\s*"(GET|POST|PUT|DELETE|PATCH)\s+([^"]+)")'
+)
+_PRISMA_MODEL_RE = re.compile(r"\bmodel\s+([A-Za-z_]\w*)\s*\{([^}]*)\}", re.S)
+_PRISMA_MAP_RE = re.compile(r'@@map\(\s*"([A-Za-z0-9_]+)"\s*\)')
+_PRISMA_FIELD_RE = re.compile(r'^\s*([a-zA-Z_]\w*)\s+[A-Za-z_]\w*(?:\?|\[\])?(?:[^\n]*?@map\("([A-Za-z0-9_]+)"\))?', re.M)
 _FE_API_CALL_RE = re.compile(
     r"""(?:request|http|axios|api|client|fetch)\s*(?:\.\s*(?:get|post|put|delete|patch|download|upload))?\s*\(\s*(?:<[^>]+>\s*\(\s*)?(?:\{[^}]*?url\s*:\s*)?[`"'](/[A-Za-z0-9_${}\-./]+)[`"']""",
     re.S,
@@ -383,6 +390,26 @@ def parse_db_doc(path: Path) -> dict[str, set[str]]:
     return tables
 
 
+def parse_prisma_schemas(root: Path, rels: list[str]) -> dict[str, set[str]]:
+    from .contracts import camel_to_snake
+    tables: dict[str, set[str]] = {}
+    for r in rels:
+        if not r.endswith(".prisma"):
+            continue
+        txt = read_text(root / r)
+        for mm in _PRISMA_MODEL_RE.finditer(txt):
+            mname, body = mm.group(1), mm.group(2)
+            mp = _PRISMA_MAP_RE.search(body)
+            tname = (mp.group(1) if mp else camel_to_snake(mname)).lower()
+            cols: set[str] = set()
+            for fm in _PRISMA_FIELD_RE.finditer(body):
+                fn, col_map = fm.group(1), fm.group(2)
+                if not fn.startswith("@@"):
+                    cols.add((col_map or camel_to_snake(fn)).lower())
+            tables.setdefault(tname, set()).update(cols)
+    return tables
+
+
 # ----------------------------------------------------------------------------- inventory
 
 def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_cache: bool = True) -> dict[str, Any]:
@@ -410,7 +437,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     mappers: dict[str, str] = {}
     jvm_items: list[dict[str, Any]] = []
     py_items: list[tuple[str, dict[str, Any]]] = []
-    ts_raw: list[tuple[str, str]] = []
+    ts_raw: list[tuple[str, str, bool]] = []
+    go_items: list[tuple[str, str, bool]] = []
     mapper_xmls: dict[str, dict[str, Any]] = {}
     bpmns: dict[str, str] = {}
     docx_files: list[str] = []
@@ -456,21 +484,40 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             elif jinfo["role"] == "mapper":
                 mappers[fp.stem] = rel
         elif ext == ".py" and is_production_source(rel):
-            if in_ep_scope:
+            py_eps = 0
+            if in_ep_scope and not fp.stem.startswith("test_"):
+                pm = _FASTAPI_PREFIX_RE.search(txt)
+                prefix = pm.group(1) if pm else ""
                 for m in _FASTAPI_RE.finditer(txt):
-                    endpoints.append({"method": m.group(1).upper(), "path": m.group(2), "controller": fp.stem, "file": rel, "parser": "heuristic"})
-            py_items.append((rel, analyze_python_file(txt, rel)))
-        elif ext == ".go" and in_ep_scope and not fp.stem.endswith("_test"):
-            for m in _GO_ROUTE_RE.finditer(txt):
-                endpoints.append({"method": m.group(1), "path": m.group(2), "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                    path = "/" + "/".join(p.strip("/") for p in (prefix, m.group(2) or "") if p.strip("/"))
+                    endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                    py_eps += 1
+                if py_eps:
+                    controllers[fp.stem] = rel
+            py_items.append((rel, analyze_python_file(txt, rel, has_routes=py_eps > 0)))
+        elif ext == ".go" and is_production_source(rel) and not fp.stem.endswith("_test"):
+            go_eps = 0
+            if in_ep_scope:
+                for m in _GO_ROUTE_RE.finditer(txt):
+                    verb = (m.group(1) or m.group(3) or "GET").upper()
+                    rpath = m.group(2) or m.group(4) or "/"
+                    endpoints.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                    go_eps += 1
+                if go_eps:
+                    controllers[fp.stem] = rel
+            go_items.append((rel, txt, go_eps > 0))
         elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel):
+            ts_eps = 0
             if ext == ".ts" and in_ep_scope and "@Controller" in txt:
                 cm = _NEST_CTRL_RE.search(txt)
-                base = cm.group(1) if cm else ""
+                base = (cm.group(1) or "") if cm else ""
                 for m in _NEST_METHOD_RE.finditer(txt):
                     path = "/" + "/".join(p.strip("/") for p in (base, m.group(2) or "") if p.strip("/"))
                     endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
-            ts_raw.append((rel, txt))
+                    ts_eps += 1
+                if ts_eps:
+                    controllers[fp.stem] = rel
+            ts_raw.append((rel, txt, ts_eps > 0))
         elif ext == ".xml" and "<mapper" in txt:
             parsed_xml = parse_mapper_xml_v2(txt, rel)
             mapper_xmls[parsed_xml["key"]] = parsed_xml
@@ -487,8 +534,9 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     sql_files = [root / r for r in rels if r.endswith(".sql") and (not mig_dirs or any(r.startswith(d.rstrip("/") + "/") for d in mig_dirs))]
     for sp in sorted(sql_files, key=_version_key):
         apply_sql(read_text(sp), mig_tables, views)
+    prisma_tables = parse_prisma_schemas(root, rels)
     tables: dict[str, set[str]] = {}
-    for src in (doc_tables, mig_tables, views, {k: set(v) for k, v in db.get("extraTables", {}).items()}):
+    for src in (doc_tables, mig_tables, prisma_tables, views, {k: set(v) for k, v in db.get("extraTables", {}).items()}):
         for t, cols in src.items():
             tables.setdefault(t.lower(), set()).update(c.lower() for c in cols)
 
@@ -576,32 +624,64 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     entity_nodes.update(fe_node_meta)
 
     py_mod_map = {r[:-3].replace("/", "."): f"be:py:{r}" for r, _ in py_items if r.endswith(".py")}
+    py_entity_tables: dict[str, list[str]] = {}
     for rel, pinfo in py_items:
         pnid = f"be:py:{rel}"
         pmeta: dict[str, Any] = {"file": rel, "role": pinfo["role"]}
         if pinfo["fields"]:
             pmeta["fields"] = pinfo["fields"]
+        if pinfo["tables"]:
+            pmeta["table"] = pinfo["tables"][0]
+            py_entity_tables[pnid] = pinfo["tables"]
         entity_nodes[pnid] = pmeta
         for t in pinfo["tables"]:
             if not known_tables or t in known_tables:
                 add(pnid, f"db:table:{t}", "MAPS_TABLE", "EXTRACTED", rel)
+    for rel, pinfo in py_items:
+        pnid = f"be:py:{rel}"
         for imp in pinfo["imports"]:
             for mod_key, dst_nid in py_mod_map.items():
                 if dst_nid != pnid and (mod_key == imp or mod_key.endswith("." + imp)):
                     add(pnid, dst_nid, "DEPENDS_ON", "INFERRED", f"import {imp}")
+                    if pinfo.get("hasWrites") and dst_nid in py_entity_tables:
+                        for t in py_entity_tables[dst_nid]:
+                            if not known_tables or t in known_tables:
+                                add(pnid, f"db:table:{t}", "WRITES_TABLE", "INFERRED", f"ORM write in {rel}")
     if ts_raw:
-        ts_known = {r for r, _ in ts_raw}
-        for rel, ttxt in ts_raw:
+        ts_known = {r for r, _, _ in ts_raw}
+        ts_entity_tables: dict[str, list[str]] = {}
+        ts_parsed: list[tuple[str, dict[str, Any]]] = []
+        for rel, ttxt, has_r in ts_raw:
             tnid = f"be:ts:{rel}"
-            tinfo = analyze_ts_file(ttxt, rel, ts_known)
-            tmeta: dict[str, Any] = {"file": rel, "role": "fe_view" if rel.endswith((".vue", ".tsx", ".jsx")) else "ts_module"}
+            tinfo = analyze_ts_file(ttxt, rel, ts_known, has_routes=has_r)
+            ts_parsed.append((tnid, tinfo))
+            tmeta: dict[str, Any] = {"file": rel, "role": tinfo["role"]}
             if tinfo["fields"]:
                 tmeta["fields"] = tinfo["fields"]
+            if tinfo["tables"]:
+                tmeta["table"] = tinfo["tables"][0]
+                ts_entity_tables[tnid] = tinfo["tables"]
             entity_nodes[tnid] = tmeta
             for t in tinfo["tables"]:
                 add(tnid, f"db:table:{t}", "MAPS_TABLE", "EXTRACTED", rel)
+            for pm_name in tinfo["prismaWriteModels"]:
+                for cand_t in (pm_name, pm_name + "s"):
+                    if cand_t in known_tables:
+                        add(tnid, f"db:table:{cand_t}", "WRITES_TABLE", "INFERRED", f"prisma write in {rel}")
+                        break
+        for tnid, tinfo in ts_parsed:
             for imp_target in tinfo["imports"]:
-                add(tnid, f"be:ts:{imp_target}", "DEPENDS_ON", "EXTRACTED", "import")
+                dst_nid = f"be:ts:{imp_target}"
+                add(tnid, dst_nid, "DEPENDS_ON", "EXTRACTED", "import")
+                if tinfo["hasRepoWrites"] and dst_nid in ts_entity_tables:
+                    for t in ts_entity_tables[dst_nid]:
+                        add(tnid, f"db:table:{t}", "WRITES_TABLE", "INFERRED", f"repo write in {tinfo['file']}")
+    for rel, gtxt, has_r in go_items:
+        gnid = f"be:go:{rel}"
+        entity_nodes[gnid] = {"file": rel, "role": "controller" if has_r else "service"}
+        for t in {t.lower() for t in _SQL_TABLE_REF_RE.findall(gtxt)} & known_tables:
+            rel_t = "WRITES_TABLE" if re.search(rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{re.escape(t)}\b", gtxt, re.I) else "READS_TABLE"
+            add(gnid, f"db:table:{t}", rel_t, "INFERRED", rel)
 
     ctrl_node_by_file = {meta["file"]: nid for nid, meta in entity_nodes.items() if meta.get("role") == "controller"}
     by_norm: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)

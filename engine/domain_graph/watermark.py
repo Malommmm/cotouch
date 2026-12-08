@@ -17,6 +17,21 @@ STATE_REL = "_meta/graph-state.json"
 GRAPH_GENERATED = {"_meta/graph-state.json", "_meta/code-graph.json", "_meta/scan-cache.json"}
 GRAPH_EXTS = {".md", ".json"}
 GATE_EXTS = {".py", ".html", ".json"}
+WEAK_ACK_REASONS = {"ok", "none", "n/a", "na", "no change", "unchanged", "pass", "skip", "无影响", "无需修改", "无需更新", "不涉及"}
+
+
+def check_ack_quality(used_acks: dict[str, str]) -> list[str]:
+    warns: list[str] = []
+    by_reason: dict[str, list[str]] = collections.defaultdict(list)
+    for node, reason in sorted(used_acks.items()):
+        rc = reason.strip()
+        by_reason[rc.lower()].append(node)
+        if len(rc) < 8 or rc.lower() in WEAK_ACK_REASONS:
+            warns.append(f"WEAK_ACK_REASON [{node}]: '{rc}' is too brief/generic; state specifically why the node's rules remain accurate")
+    for rlow, nodes in by_reason.items():
+        if len(nodes) >= 3:
+            warns.append(f"DUPLICATE_BULK_ACK [{', '.join(nodes)}]: identical ack reason repeated across {len(nodes)} nodes")
+    return warns
 
 
 def _ext(rel: str) -> str:
@@ -286,6 +301,10 @@ def advance(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, di
                     "staleNodes": {n: st["impactEvidence"].get(n, []) for n in missing},
                     "hint": "Update these nodes to reflect the change, or acknowledge each one explicitly: "
                             "--ack <node>=\"<why the node stays correct>\" (recorded in graph-state.json lastAdvance)."}
+    used_acks = {n: r for n, r in acks.items() if n in impacted}
+    ack_warnings = check_ack_quality(used_acks)
+    if ack_warnings and prof.get("rejectWeakAcks", False):
+        return {"ok": False, "action": "ADVANCE_WATERMARK_REJECTED", "reason": "WEAK_ACK_REJECTED", "ackWarnings": ack_warnings}
     head, branch = git_head(root)
     repos: dict[str, Any] = {"primary": {"path": ".", "branch": branch, "baseCommitSha": head,
                                          "monitoredTreeFingerprint": fps["monitoredTreeFingerprint"],
@@ -309,14 +328,18 @@ def advance(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, di
         "gateFingerprint": fps["gateFingerprint"],
         "gateFileDigests": fps["gateFileDigests"],
         "nodeHashes": now_hashes,
-        "lastAdvance": {"at": now, "impactedNodes": impacted, "updatedNodes": updated,
-                        "acks": {n: r for n, r in acks.items() if n in impacted}},
+        "lastAdvance": {"at": now, "impactedNodes": impacted, "updatedNodes": updated, "acks": used_acks},
         "gateHistory": history[-20:],
     }
     out = graph_dir / STATE_REL
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     ignored = sorted(n for n in acks if n not in impacted)
-    return {"ok": True, "action": "ADVANCE_WATERMARK", "impactedNodes": impacted, "updatedNodes": updated,
-            "ackedNodes": sorted(payload["lastAdvance"]["acks"]), "ignoredAcks": ignored,
-            "gateRepinned": gate_changed, "state": {k: payload[k] for k in ("engine", "graphContentFingerprint", "gateFingerprint")}}
+    res_out: dict[str, Any] = {
+        "ok": True, "action": "ADVANCE_WATERMARK", "impactedNodes": impacted, "updatedNodes": updated,
+        "ackedNodes": sorted(used_acks), "ignoredAcks": ignored,
+        "gateRepinned": gate_changed, "state": {k: payload[k] for k in ("engine", "graphContentFingerprint", "gateFingerprint")},
+    }
+    if ack_warnings:
+        res_out["ackWarnings"] = ack_warnings
+    return res_out

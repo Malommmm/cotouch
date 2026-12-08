@@ -14,7 +14,7 @@ CACHE_FORMAT_VERSION = 1
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
-    ".xml", ".sql", ".bpmn", ".docx", ".tla", ".md",
+    ".xml", ".sql", ".prisma", ".bpmn", ".docx", ".tla", ".md",
 }
 
 

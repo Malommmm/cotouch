@@ -1,0 +1,24 @@
+#!/usr/bin/env sh
+# Optional opt-in domain-graph pre-commit hook (0 LLM tokens).
+# Enable manually: cp hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+set -eu
+
+ROOT="$(git rev-parse --show-toplevel)"
+GRAPH_DIR="${DOMAIN_GRAPH_DIR:-docs/domain-graph}"
+
+if [ ! -f "$ROOT/$GRAPH_DIR/_meta/project-profile.json" ]; then
+  exit 0
+fi
+
+if command -v domain-graph >/dev/null 2>&1; then
+  CLI="domain-graph"
+elif [ -f "$ROOT/scripts/domain_graph_engine/domain_graph/cli.py" ]; then
+  CLI="python3 -m domain_graph"
+  export PYTHONPATH="$ROOT/scripts/domain_graph_engine:${PYTHONPATH:-}"
+else
+  exit 0
+fi
+
+echo "[domain-graph] Checking T0/T1/T2 triage & watermark alignment..."
+$CLI triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
+$CLI sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned

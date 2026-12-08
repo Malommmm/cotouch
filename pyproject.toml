@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "domain-graph"
-version = "2.3.0"
+version = "2.4.0"
 description = "Profile-driven full-stack domain & code lineage graph, blast-radius radar, three-fingerprint watermark gate, and TLA+ invariant bridge for AI coding agents."
 readme = "README.md"
 license = { text = "Apache-2.0" }

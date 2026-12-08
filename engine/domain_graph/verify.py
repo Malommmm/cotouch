@@ -79,6 +79,34 @@ def _did_you_mean(query: str, pool: Iterable[str], n: int = 3, cutoff: float = 0
 
 
 _IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b")
+_EMPTY_OUGHT_VALUES = {"", "-", "—", "todo", "tbd", "none", "n/a", "na"}
+
+
+def parse_rule_rows(body: str, rule_id_re: re.Pattern[str], a_re: re.Pattern[str]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for line in body.splitlines():
+        st = line.strip()
+        if not st.startswith("|"):
+            continue
+        cells = [c.strip() for c in st.strip("|").split("|")]
+        if len(cells) < 4:
+            continue
+        rid = cells[0].strip("`* ")
+        if not rule_id_re.fullmatch(rid):
+            continue
+        stmt = cells[1]
+        ought = cells[2]
+        is_cell = cells[3]
+        status_raw = cells[4].strip("`* ").split()[0] if len(cells) >= 5 and cells[4].strip() else "ACTIVE"
+        anchors = [f"@{m.group(1)}:{m.group(2).strip()}" for m in a_re.finditer(is_cell)]
+        rows.append({
+            "ruleId": rid,
+            "statement": stmt,
+            "oughtSource": ought,
+            "isAnchors": anchors,
+            "status": status_raw,
+        })
+    return rows
 
 
 def verify(
@@ -123,6 +151,8 @@ def verify(
     ledger_rel = prof.get("ledger", "ledgers/pending-and-drift-ledger.md")
     ledger_txt = read_text(graph_dir / ledger_rel) if (graph_dir / ledger_rel).is_file() else ""
     amb_id_re = re.compile(prof.get("ambiguousIdPattern", "AMB-[0-9]{3,}"))
+    rule_id_re = re.compile(prof.get("ruleIdPattern", "RULE-[A-Z0-9][A-Z0-9_-]{2,}"))
+    require_rules = bool(prof.get("requireStructuredRules", False))
     radar = prof.get("radar", [])
     radar_prefixes = tuple(prof.get("radarNodePrefixes", ["lineage/"]))
     density_warn = float(prof.get("anchorDensityWarn", 0) or 0)
@@ -145,6 +175,8 @@ def verify(
 
     adj: dict[str, set[str]] = {r: set() for r in node_rels}
     seen_ids: set[str] = set()
+    seen_rule_ids: dict[str, str] = {}
+    rule_count = 0
     covered: dict[str, set[str]] = collections.defaultdict(set)
     api_patterns = 0
     empty_reported: set[str] = set()
@@ -191,6 +223,24 @@ def verify(
                     errors.append(err("RADAR_INCOMPLETE", rel, f"missing checkpoint {item['id']} {item.get('name', '')}".rstrip()))
                 elif re.search(r"\bN/?A\b", line, re.I) and not re.search(r"N/?A\s*[（(:：]\s*\S", line, re.I):
                     errors.append(err("RADAR_NA_WITHOUT_REASON", rel, f"{item['id']} marked N/A without '(reason)'"))
+
+        if rel != "README.md" and not rel.startswith("ledgers/"):
+            parsed_rules = parse_rule_rows(body, rule_id_re, a_re)
+            rule_count += len(parsed_rules)
+            if require_rules and rel.startswith(radar_prefixes) and not parsed_rules:
+                errors.append(err("MISSING_STRUCTURED_RULES", rel, f"expected >=1 rule table row matching {rule_id_re.pattern}"))
+            for rrow in parsed_rules:
+                rid = rrow["ruleId"]
+                if rid in seen_rule_ids:
+                    errors.append(err("DUPLICATE_RULE_ID", rel, f"{rid} already defined in {seen_rule_ids[rid]}"))
+                else:
+                    seen_rule_ids[rid] = rel
+                if rrow["oughtSource"].strip().lower() in _EMPTY_OUGHT_VALUES:
+                    errors.append(err("RULE_MISSING_OUGHT_SOURCE", rel, f"{rid} requires a decision/contract/doc ID in column 3"))
+                if rrow["status"] not in VALID_STATUSES:
+                    errors.append(err("RULE_INVALID_STATUS", rel, f"{rid} has invalid status '{rrow['status']}'"))
+                elif not rrow["isAnchors"] and rrow["status"] not in ("DEFERRED", "CANCELLED_SKIP", "BLOCKED_EXTERNAL"):
+                    errors.append(err("RULE_MISSING_IS_ANCHOR", rel, f"{rid} requires >=1 @anchor in column 4 (code reality)"))
 
         for m in WIKILINK_RE.finditer(raw):
             t = m.group(1).strip()
@@ -383,6 +433,7 @@ def verify(
         "coveredTlaInvariants": len(covered["tla-inv"]),
         "coveredWebFiles": sum(len(covered[k]) for k in covered if k.startswith("web-") and k != "web-route"),
         "coveredAdminFiles": sum(len(covered[k]) for k in ("adm-vue", "adm-api")),
+        "structuredRules": rule_count,
         "confidenceMarkers": {k: v for k, v in confidence.items() if v},
         "denominators": {"endpoints": len(inv["endpoints"]), "tables": len(inv["tables"]), "mapperXmls": len(inv["mapperXmls"]),
                          "tlaSpecs": len(inv["tla"])},

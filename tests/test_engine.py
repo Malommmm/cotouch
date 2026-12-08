@@ -330,7 +330,7 @@ class EngineTest(unittest.TestCase):
         for fp in repo_root.rglob("*"):
             if not fp.is_file() or any(seg.startswith(".") or seg == "__pycache__" for seg in fp.relative_to(repo_root).parts):
                 continue
-            if fp.suffix.lower() in (".py", ".md", ".json", ".toml", ".html"):
+            if fp.suffix.lower() in (".py", ".md", ".json", ".toml", ".html", ".java", ".mjs", ".yml"):
                 low = fp.read_text(encoding="utf-8").lower()
                 for word in banned:
                     self.assertNotIn(word, low, f"forbidden internal token '{word}' found in {fp.relative_to(repo_root)}")
@@ -557,6 +557,187 @@ class EngineTest(unittest.TestCase):
         cap_txt = (draft_dir / dres["writtenFiles"][0]).read_text(encoding="utf-8")
         self.assertIn("@be-api:GET /orders/list", cap_txt)
         self.assertIn("@be-db:orders", cap_txt)
+
+    # ---------------------------------------------------------------- stage 4 & 5: multi-stack E2E, rules, ack quality
+    def test_fastapi_preset_end_to_end(self):
+        py_root = Path(self._tmp.name) / "py_app"
+        _w(py_root / "app/models/invoice.py", (
+            "class Invoice:\n"
+            '    __tablename__ = "invoices"\n'
+            "    id: int\n"
+            "    total_cents: int\n"
+            "    status: str\n"
+        ))
+        _w(py_root / "app/schemas/invoice.py", (
+            "class InvoiceCreateSchema(BaseModel):\n"
+            "    total_cents: int\n"
+        ))
+        _w(py_root / "app/services/invoice_service.py", (
+            "from app.models.invoice import Invoice\n"
+            "def create_invoice(db, payload):\n"
+            "    inv = Invoice()\n"
+            "    db.add(inv)\n"
+        ))
+        _w(py_root / "app/routers/invoices.py", (
+            "from app.services.invoice_service import create_invoice\n"
+            'router = APIRouter(prefix="/invoices")\n'
+            '@router.post("/pay")\n'
+            "def pay(): pass\n"
+            '@router.get("/{invoice_id}")\n'
+            "def get_one(): pass\n"
+        ))
+        _w(py_root / "alembic/versions/V1__invoices.sql", (
+            "CREATE TABLE invoices (id BIGINT, total_cents INT, status VARCHAR(16));\n"
+        ))
+
+        doc = run_doctor(py_root, py_root / "docs/domain-graph", [])
+        self.assertEqual(doc["recommendedPreset"], "fastapi")
+        self.assertEqual(cli.main(["init", "--root", str(py_root), "--preset", "auto", "--dry-run"]), 0)
+        self.assertFalse((py_root / "docs/domain-graph").exists())
+        self.assertEqual(cli.main(["init", "--root", str(py_root), "--preset", "auto"]), 0)
+
+        g, prof, sib = ctx(py_root)
+        dres = draft_nodes(py_root, prof, g, sib, write_to_graph=True)
+        readme = g / "README.md"
+        links = "\n".join(f"- [[{f[:-3]}]]" for f in dres["writtenFiles"])
+        _w(readme, readme.read_text(encoding="utf-8") + links + "\n")
+
+        inv = scan(py_root, prof, sib, use_cache=False)
+        write_code_graph(g, inv)
+        vres = verify(py_root, prof, g, sib, stage="strict", inv=inv)
+        self.assertTrue(vres["ok"], vres["errors"])
+
+        cg = load_code_graph(g)
+        w_res = run_query(g, prof, writers="invoices", code_graph=cg)
+        self.assertTrue(w_res["found"])
+        self.assertIn("be:py:app/services/invoice_service.py", [x["entity"] for x in w_res["normalWriters"]])
+        f_res = run_query(g, prof, field="invoices.total_cents", code_graph=cg)
+        self.assertEqual(f_res["dbColumns"][0], {"table": "invoices", "column": "total_cents"})
+
+    def test_nestjs_prisma_preset_end_to_end(self):
+        ts_root = Path(self._tmp.name) / "nest_app"
+        _w(ts_root / "prisma/schema.prisma", (
+            "model Subscription {\n"
+            "  id Int @id\n"
+            "  planCode String @map(\"plan_code\")\n"
+            "  status String\n"
+            "  @@map(\"subscriptions\")\n"
+            "}\n"
+        ))
+        _w(ts_root / "src/billing/dto/create-sub.dto.ts", (
+            "export interface CreateSubDto {\n"
+            "  planCode: string;\n"
+            "}\n"
+        ))
+        _w(ts_root / "src/billing/billing.service.ts", (
+            "import { CreateSubDto } from './dto/create-sub.dto';\n"
+            "export class BillingService {\n"
+            "  create(prisma: any, dto: CreateSubDto) { return prisma.subscription.create({ data: dto }); }\n"
+            "}\n"
+        ))
+        _w(ts_root / "src/billing/billing.controller.ts", (
+            "import { BillingService } from './billing.service';\n"
+            "@Controller('billing')\n"
+            "export class BillingController {\n"
+            "  @Post('subscribe')\n"
+            "  sub() {}\n"
+            "  @Get(':id')\n"
+            "  one() {}\n"
+            "}\n"
+        ))
+
+        doc = run_doctor(ts_root, ts_root / "docs/domain-graph", [])
+        self.assertEqual(doc["recommendedPreset"], "nestjs")
+        self.assertEqual(cli.main(["init", "--root", str(ts_root), "--preset", "auto"]), 0)
+        g, prof, sib = ctx(ts_root)
+        dres = draft_nodes(ts_root, prof, g, sib, write_to_graph=True)
+        readme = g / "README.md"
+        _w(readme, readme.read_text(encoding="utf-8") + "\n".join(f"- [[{f[:-3]}]]" for f in dres["writtenFiles"]) + "\n")
+
+        inv = scan(ts_root, prof, sib, use_cache=False)
+        write_code_graph(g, inv)
+        vres = verify(ts_root, prof, g, sib, stage="strict", inv=inv)
+        self.assertTrue(vres["ok"], vres["errors"])
+        adv = wm.advance(ts_root, prof, g, sib, {}, "initial nestjs bootstrap", vres)
+        self.assertTrue(adv["ok"])
+
+        cg = load_code_graph(g)
+        w_res = run_query(g, prof, writers="subscriptions", code_graph=cg)
+        self.assertTrue(w_res["found"])
+        self.assertIn("be:ts:src/billing/billing.service.ts", [x["entity"] for x in w_res["normalWriters"]])
+
+    def test_go_preset_and_structured_rules_and_ack_quality(self):
+        go_root = Path(self._tmp.name) / "go_app"
+        _w(go_root / "cmd/api/shipments.go", (
+            "package main\n"
+            "func register(mux *Mux) {\n"
+            '  mux.HandleFunc("POST /shipments/{id}/dispatch", dispatch)\n'
+            "}\n"
+            'func dispatch() { db.Exec("UPDATE shipments SET status = 2 WHERE id = 1") }\n'
+        ))
+        _w(go_root / "db/migration/V1__shipments.sql", "CREATE TABLE shipments (id BIGINT, status INT);\n")
+        self.assertEqual(cli.main(["init", "--root", str(go_root), "--preset", "go"]), 0)
+        gg, gprof, gsib = ctx(go_root)
+        ginv = scan(go_root, gprof, gsib, use_cache=False)
+        self.assertIn(("POST", "/shipments/{id}/dispatch"), {(e["method"], e["path"]) for e in ginv["endpoints"]})
+        self.assertIn(("be:go:cmd/api/shipments.go", "WRITES_TABLE", "db:table:shipments"),
+                      {(e["source"], e["relation"], e["target"]) for e in ginv["edges"]})
+
+        # Structured rule rows + query --rule + ack quality enforcement
+        p = self.root / "docs/domain-graph/lineage/order.md"
+        base_md = p.read_text(encoding="utf-8")
+        valid_rules = (
+            "\n## Rules\n"
+            "| Rule ID | Business Rule | Ought Source | Code Reality | Status |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| RULE-ORD-01 | Paid orders lock amount | DEC-2026-04 | `@be-java:OrderService#submit` | CONTRACT_DRIFT |\n"
+        )
+        _w(p, base_md + valid_rules)
+        res_ok = self.verify()
+        self.assertTrue(res_ok["ok"], res_ok["errors"])
+        self.assertEqual(res_ok["stats"]["structuredRules"], 1)
+
+        g, prof, sib = ctx(self.root)
+        rq = run_query(g, prof, rule="RULE-ORD-01")
+        self.assertEqual(rq["count"], 1)
+        self.assertEqual(rq["rules"][0]["oughtSource"], "DEC-2026-04")
+        dq = run_query(g, prof, drifts=True)
+        self.assertEqual(len(dq["ruleDrifts"]), 1)
+
+        # Broken rule rows trigger exact error codes
+        bad_rules = (
+            "\n## Rules\n"
+            "| Rule ID | Business Rule | Ought Source | Code Reality | Status |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| RULE-ORD-01 | Paid orders lock amount | - | none | ACTIVE |\n"
+            "| RULE-ORD-01 | Duplicate ID | DEC-2 | `@be-java:OrderService#submit` | BOGUS |\n"
+        )
+        _w(p, base_md + bad_rules)
+        joined_err = "\n".join(self.verify()["errors"])
+        for code in ("RULE_MISSING_OUGHT_SOURCE", "RULE_MISSING_IS_ANCHOR", "DUPLICATE_RULE_ID", "RULE_INVALID_STATUS"):
+            self.assertIn(code, joined_err)
+
+        # Restore valid node and test weak-ack warning / rejectWeakAcks
+        _w(p, base_md + valid_rules)
+        git(self.root, "init")
+        git(self.root, "config", "user.email", "t@e.st")
+        git(self.root, "config", "user.name", "t")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-m", "init")
+        g, prof, sib = ctx(self.root)
+        wm.advance(self.root, prof, g, sib, {}, "bootstrap", self.verify())
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-m", "state")
+
+        _w(self.root / "svc/src/main/java/demo/OrderService.java", SERVICE + "// touch\n")
+        prof["rejectWeakAcks"] = True
+        rej = wm.advance(self.root, prof, g, sib, {"lineage/order.md": "ok"}, None, self.verify())
+        self.assertFalse(rej["ok"])
+        self.assertEqual(rej["reason"], "WEAK_ACK_REJECTED")
+        prof["rejectWeakAcks"] = False
+        warn_adv = wm.advance(self.root, prof, g, sib, {"lineage/order.md": "ok"}, None, self.verify())
+        self.assertTrue(warn_adv["ok"])
+        self.assertTrue(any("WEAK_ACK_REASON" in w for w in warn_adv["ackWarnings"]))
 
 
 if __name__ == "__main__":

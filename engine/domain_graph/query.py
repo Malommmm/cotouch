@@ -8,6 +8,7 @@ from typing import Any
 
 from .common import WIKILINK_RE, anchor_regex, parse_frontmatter, read_text
 from .contracts import camel_to_snake, snake_to_camel
+from .verify import parse_rule_rows
 from .watermark import reverse_index
 
 _BYPASS_OR_ASYNC_RE = re.compile(
@@ -18,6 +19,7 @@ _BYPASS_OR_ASYNC_RE = re.compile(
 
 def load_graph(graph_dir: Path, prof: dict[str, Any]) -> dict[str, Any]:
     a_re = anchor_regex(prof.get("customAnchors", {}).keys())
+    rule_id_re = re.compile(prof.get("ruleIdPattern", "RULE-[A-Z0-9][A-Z0-9_-]{2,}"))
     r_ids = [it["id"] for it in prof.get("radar", [])]
     nodes: dict[str, dict[str, Any]] = {}
     for p in sorted(graph_dir.rglob("*.md")):
@@ -30,12 +32,13 @@ def load_graph(graph_dir: Path, prof: dict[str, Any]) -> dict[str, Any]:
         anchors = [f"@{m.group(1)}:{m.group(2).strip()}" for m in a_re.finditer(raw)]
         radar = [ln.strip() for ln in body.splitlines()
                  if any(i in ln for i in r_ids) and re.match(r"^\s*(?:[-*+]|\d+\.|\|)", ln)]
+        rules = parse_rule_rows(body, rule_id_re, a_re)
         nodes[rel] = {
             "rel": rel, "id": fm.get("id", rel[:-3]), "kind": fm.get("kind", "index"),
             "status": fm.get("status", "ACTIVE"), "title": fm.get("title") or (h1.group(1).strip() if h1 else rel),
             "anchors": anchors, "tlaSpecs": [a for a in anchors if a.startswith("@tla-spec:")],
             "driftTags": sorted(set(re.findall(r"\[(?:CONTRACT_DRIFT|AMBIGUOUS)[^\]]*\]", raw))),
-            "radarLines": radar, "raw": raw,
+            "radarLines": radar, "rules": rules, "raw": raw,
         }
     out_e: dict[str, set[str]] = {r: set() for r in nodes}
     in_e: dict[str, set[str]] = {r: set() for r in nodes}
@@ -270,9 +273,13 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
     direct_table_mappers = {e["source"] for e in edges if e["relation"] == "WRITES_TABLE" and e["target"] in t_nodes and e["source"].startswith("be:class:")}
     all_write_mappers = xml_bound_mappers | entity_mappers | direct_table_mappers
 
-    # Services/components calling write methods on those mappers
+    # Services/components calling write methods on those mappers, or writing directly to tables (Py/TS/Go)
     direct_writers: dict[str, str] = {}
     for e in edges:
+        if e["target"] in t_nodes and e["relation"] in ("WRITES_TABLE", "LOCKS_TABLE") and not e["source"].startswith("be:xml:"):
+            srole = (nodes_meta.get(e["source"]) or {}).get("role", "")
+            if srole != "mapper":
+                direct_writers[e["source"]] = f"{e['relation']} -> {e['target']}"
         if e["target"] in all_write_mappers and e["relation"] == "CALLS_REPO_WRITE":
             direct_writers[e["source"]] = f"CALLS_REPO_WRITE -> {e['target']}"
         elif e["target"] in xml_bound_mappers and e["relation"] == "CALLS_REPO" and e["source"] not in direct_writers:
@@ -452,7 +459,7 @@ def run_field_query(graph_dir: Path, prof: dict[str, Any], field_spec: str, cg: 
 
 def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, path_pair: list[str] | None = None,
               god_nodes: bool = False, drifts: bool = False, tla_only: bool = False,
-              writers: str | None = None, field: str | None = None,
+              writers: str | None = None, field: str | None = None, rule: str | None = None,
               code_graph: dict[str, Any] | None = None, depth: int = 2) -> dict[str, Any]:
     if writers:
         if not code_graph:
@@ -465,6 +472,16 @@ def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, 
 
     g = load_graph(graph_dir, prof)
     nodes, out_e, in_e = g["nodes"], g["out"], g["in"]
+    if rule:
+        rq = rule.strip().lower()
+        matched_rules = [
+            {"node": r, **rrow}
+            for r, i in sorted(nodes.items())
+            for rrow in i.get("rules", [])
+            if rq in rrow["ruleId"].lower() or rq in rrow["statement"].lower()
+            or rq in rrow["oughtSource"].lower() or any(rq in a.lower() for a in rrow["isAnchors"])
+        ]
+        return {"mode": "rule", "query": rule, "count": len(matched_rules), "rules": matched_rules}
     if god_nodes:
         ranked = sorted(({"node": r, "title": i["title"], "status": i["status"], "inLinks": len(in_e[r]), "outLinks": len(out_e[r]),
                           "anchorCount": len(i["anchors"]), "hubScore": len(in_e[r]) * 3 + len(out_e[r])}
@@ -477,7 +494,8 @@ def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, 
     if drifts:
         items = [{"node": r, "title": i["title"], "status": i["status"], "driftTags": i["driftTags"]} for r, i in nodes.items()
                  if r != "README.md" and (i["status"] != "ACTIVE" or i["driftTags"] or "[CONTRACT_DRIFT" in i["raw"] or "[AMBIGUOUS" in i["raw"])]
-        return {"mode": "drifts", "count": len(items), "items": items}
+        rule_drifts = [{"node": r, **rrow} for r, i in sorted(nodes.items()) for rrow in i.get("rules", []) if rrow["status"] != "ACTIVE"]
+        return {"mode": "drifts", "count": len(items), "items": items, "ruleDrifts": rule_drifts}
     if tla_only:
         items = [{"node": r, "title": i["title"], "tlaSpecs": i["tlaSpecs"]} for r, i in nodes.items() if i["tlaSpecs"] or "[TLA_CANDIDATE]" in i["raw"]]
         return {"mode": "tla", "count": len(items), "totalInvariantAnchors": sum(len(i["tlaSpecs"]) for i in items), "items": items}
