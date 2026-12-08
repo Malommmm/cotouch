@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/malom/domain-graph/schemas/graph-state.schema.json",
+  "title": "domain-graph graph-state.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "engine",
+    "updatedAt",
+    "repos",
+    "graphContentFingerprint",
+    "gateFingerprint",
+    "nodeHashes"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 2 },
+    "engine": {
+      "type": "object",
+      "required": ["name", "version", "fingerprintAlgo"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "fingerprintAlgo": { "type": "string" }
+      }
+    },
+    "updatedAt": { "type": "string" },
+    "antiCircularPolicy": { "type": "string" },
+    "repos": { "type": "object" },
+    "graphContentFingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "graphFileCount": { "type": "integer" },
+    "gateFingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "gateFileDigests": { "type": "object", "additionalProperties": { "type": "string" } },
+    "nodeHashes": { "type": "object", "additionalProperties": { "type": "string" } },
+    "lastAdvance": { "type": "object" },
+    "gateHistory": { "type": "array", "items": { "type": "object" } }
+  }
+}

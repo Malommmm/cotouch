@@ -1,0 +1,491 @@
+"""`verify`: structural + coverage gate over graph Markdown nodes, driven 100% by the profile."""
+from __future__ import annotations
+
+import collections
+import datetime
+import fnmatch
+import re
+from pathlib import Path
+from typing import Any
+
+from .common import (ERR_RE, VALID_STATUSES, WIKILINK_RE, anchor_regex, err, glob_match,
+                     parse_frontmatter, read_text, strip_java_comments)
+from .scan import normalize_url, scan
+
+STAGES = ("scaffold", "authoring", "strict")
+REQUIRED_FM = ("id", "kind", "title", "status", "owners", "truth_sources")
+
+
+def stage_from_batch(batch: int | None) -> str:
+    if batch is None or batch >= 6:
+        return "strict"
+    return "scaffold" if batch <= 1 else "authoring"
+
+
+def expand_slugs(pattern: str, slugs: dict[str, list[str]]) -> list[str]:
+    out = [pattern]
+    for key, vals in slugs.items():
+        tok = "{" + key + "}"
+        if vals and any(tok in r for r in out):
+            out = [x for r in out for x in ([r.replace(tok, v) for v in vals] if tok in r else [r])]
+    return out
+
+
+class _ApiIndex:
+    def __init__(self, endpoints: list[dict[str, Any]]):
+        self.endpoints = endpoints
+        self.by_norm: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+        for ep in endpoints:
+            self.by_norm[ep.get("normPath") or normalize_url(ep["path"], [])].append(ep)
+        self.cache: dict[tuple[str, str], set[str]] = {}
+
+    def match(self, verb: str, pattern: str, slugs: dict[str, list[str]]) -> set[str]:
+        key = (verb, pattern)
+        if key in self.cache:
+            return self.cache[key]
+        hits: set[str] = set()
+        for exp in expand_slugs(pattern, slugs):
+            if "*" in exp:
+                rx = re.compile("^" + re.escape(exp).replace(r"\*", "[^/]+(?:/[^/]+)*") + "$")
+                cands = [ep for ep in self.endpoints if rx.match(ep["path"])]
+            else:
+                cands = self.by_norm.get(normalize_url(exp, []), [])
+            for ep in cands:
+                if verb in ("ANY", "*") or ep["method"] in ("ANY", verb):
+                    hits.add(f"{ep['method']} {ep['path']}")
+        self.cache[key] = hits
+        return hits
+
+
+def _ambiguous_markers(text: str) -> list[str | None]:
+    return [m.group(1) for m in re.finditer(r"\[AMBIGUOUS(?::\s*([^\]\s,;]+))?[^\]]*\]", text)]
+
+
+def _radar_line(body: str, rid: str) -> str | None:
+    m = re.search(rf"^\s*(?:[-*+]\s+|\|\s*|\d+\.\s+)?(?:\*\*)?\s*{re.escape(rid)}(.*)$", body, flags=re.M)
+    return m.group(0) if m else None
+
+
+def verify(
+    root: Path,
+    prof: dict[str, Any],
+    graph_dir: Path,
+    sib: dict[str, dict[str, Any]],
+    stage: str = "strict",
+    allow_missing_siblings: bool = False,
+    inv: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    unverified: collections.Counter[str] = collections.Counter()
+    degraded = False
+
+    for req in ("README.md", "_meta/project-profile.json"):
+        if not (graph_dir / req).is_file():
+            errors.append(err("MISSING_FILE", req))
+    if stage == "scaffold" or not graph_dir.is_dir():
+        return _finish(errors, warnings, {}, unverified, degraded, prof, stage)
+
+    for alias, s in sib.items():
+        if s["available"]:
+            continue
+        if s["optional"] or not prof.get("requireSiblings", True):
+            warnings.append(err("SIBLING_UNAVAILABLE", alias, "optional; its anchors and coverage are UNVERIFIED"))
+            degraded = True
+        elif allow_missing_siblings:
+            warnings.append(err("SIBLING_UNAVAILABLE", alias, "degraded run (--allow-missing-siblings); cannot advance watermark"))
+            degraded = True
+        else:
+            errors.append(err("SIBLING_UNAVAILABLE", alias, f"{s['abs']} not found (fail-closed). Check out the repo or pass --allow-missing-siblings for a degraded, non-advanceable run"))
+
+    inv = inv if inv is not None else scan(root, prof, sib)
+    a_re = anchor_regex(prof.get("customAnchors", {}).keys())
+    slugs: dict[str, list[str]] = prof.get("slugExpansions", {})
+    ports = prof.get("portPathMarkers", ["/api/"])
+    forbidden = set(prof.get("forbiddenApiPatterns", []))
+    api = _ApiIndex(inv["endpoints"])
+    pkg_infos = [r for r in inv["primaryRels"] if r.endswith("/package-info.java")]
+    ledger_rel = prof.get("ledger", "ledgers/pending-and-drift-ledger.md")
+    ledger_txt = read_text(graph_dir / ledger_rel) if (graph_dir / ledger_rel).is_file() else ""
+    amb_id_re = re.compile(prof.get("ambiguousIdPattern", "AMB-[0-9]{3,}"))
+    radar = prof.get("radar", [])
+    radar_prefixes = tuple(prof.get("radarNodePrefixes", ["lineage/"]))
+    density_warn = float(prof.get("anchorDensityWarn", 0) or 0)
+    text_cache: dict[str, str] = {}
+
+    def src_text(path: Path, java: bool = False) -> str:
+        k = f"{java}:{path}"
+        if k not in text_cache:
+            t = read_text(path)
+            text_cache[k] = strip_java_comments(t) if java else t
+        return text_cache[k]
+
+    md_files = sorted(p for p in graph_dir.rglob("*.md") if not any(seg.startswith(".") for seg in p.relative_to(graph_dir).parts))
+    node_rels = {p.relative_to(graph_dir).as_posix() for p in md_files}
+    planned: set[str] = set()
+    if stage == "authoring" and (graph_dir / "README.md").is_file():
+        for m in WIKILINK_RE.finditer(read_text(graph_dir / "README.md")):
+            t = m.group(1).strip()
+            planned.add(t if t.endswith(".md") else f"{t}.md")
+
+    adj: dict[str, set[str]] = {r: set() for r in node_rels}
+    seen_ids: set[str] = set()
+    covered: dict[str, set[str]] = collections.defaultdict(set)
+    api_patterns = 0
+    empty_reported: set[str] = set()
+    density: list[tuple[float, str, int, int]] = []
+    confidence: collections.Counter[str] = collections.Counter()
+    all_text: list[str] = []
+
+    for md in md_files:
+        rel = md.relative_to(graph_dir).as_posix()
+        raw = read_text(md)
+        all_text.append(raw)
+        fm, body = parse_frontmatter(raw)
+        for tag in ("EXTRACTED", "INFERRED", "AMBIGUOUS", "CONTRACT_DRIFT"):
+            confidence[tag] += len(re.findall(rf"\[{tag}(?:[:\s][^\]]*)?\]", raw))
+
+        if rel != "README.md":
+            for req in REQUIRED_FM:
+                if not fm.get(req):
+                    errors.append(err("FRONTMATTER_MISSING", rel, f"missing '{req}'"))
+            nid = fm.get("id", "")
+            if nid:
+                if nid in seen_ids:
+                    errors.append(err("DUPLICATE_NODE_ID", rel, nid))
+                seen_ids.add(nid)
+            st = fm.get("status", "")
+            if st and st not in VALID_STATUSES:
+                errors.append(err("INVALID_STATUS", rel, st))
+            for m in re.finditer(r"-\s+([^\s#]+)", fm.get("truth_sources", "")):
+                doc = m.group(1).strip("\"'")
+                if doc and not (root / doc).exists():
+                    errors.append(err("DEAD_TRUTH_SOURCE", rel, doc))
+
+        if rel != "README.md" and not rel.startswith("ledgers/"):
+            for amb_id in _ambiguous_markers(body):
+                if not amb_id or not amb_id_re.fullmatch(amb_id):
+                    errors.append(err("AMBIGUOUS_WITHOUT_ID", rel, f"use [AMBIGUOUS:<{amb_id_re.pattern}> ...] and register the ID in {ledger_rel}"))
+                elif not re.search(rf"(?<![\w-]){re.escape(amb_id)}(?![\w-])", ledger_txt):
+                    errors.append(err("UNTRACKED_AMBIGUOUS_RULE", rel, f"{amb_id} not registered in {ledger_rel}"))
+
+        if rel.startswith(radar_prefixes):
+            for item in radar:
+                line = _radar_line(body, item["id"])
+                if line is None:
+                    errors.append(err("RADAR_INCOMPLETE", rel, f"missing checkpoint {item['id']} {item.get('name', '')}".rstrip()))
+                elif re.search(r"\bN/?A\b", line, re.I) and not re.search(r"N/?A\s*[（(:：]\s*\S", line, re.I):
+                    errors.append(err("RADAR_NA_WITHOUT_REASON", rel, f"{item['id']} marked N/A without '(reason)'"))
+
+        for m in WIKILINK_RE.finditer(raw):
+            t = m.group(1).strip()
+            tmd = t if t.endswith(".md") else f"{t}.md"
+            if tmd in node_rels:
+                adj[rel].add(tmd)
+                adj[tmd].add(rel)
+            elif tmd not in planned:
+                errors.append(err("DEAD_WIKILINK", rel, f"[[{t}]]"))
+
+        n_anchor = 0
+        for m in a_re.finditer(raw):
+            n_anchor += 1
+            kind, spec = m.group(1), m.group(2).strip()
+            if kind in ("be-java", "be-port", "be-gate"):
+                cls_part, _, member = spec.partition("#")
+                cls_part = cls_part.strip()
+                simple = re.split(r"[./]", cls_part)[-1]
+                cands = inv["javaByName"].get(simple, [])
+                if not cands:
+                    suffix = cls_part.replace(".", "/") + "/package-info.java"
+                    if any(p.endswith(suffix) for p in pkg_infos):
+                        covered["be-package"].add(cls_part)
+                    else:
+                        errors.append(err("DEAD_JAVA_ANCHOR", rel, f"@{kind}:{spec}"))
+                    continue
+                if kind == "be-port":
+                    cands = [c for c in cands if any(pm in c or pm.replace(".", "/") in c for pm in ports)]
+                    if not cands:
+                        errors.append(err("INVALID_PORT_ANCHOR", rel, f"@be-port:{spec} not under {ports}"))
+                        continue
+                covered[kind].add(simple)
+                if member.strip() and not any(re.search(rf"\b{re.escape(member.strip())}\b", src_text(root / c, java=True)) for c in cands):
+                    errors.append(err("DEAD_JAVA_MEMBER", rel, f"@{kind}:{spec}"))
+            elif kind in ("be-py", "be-go", "be-ts"):
+                fpart, _, sym = spec.partition("#")
+                fp = root / fpart.strip()
+                if not fp.is_file():
+                    errors.append(err("DEAD_CODE_FILE", rel, f"@{kind}:{spec}"))
+                    continue
+                covered[kind].add(fpart.strip())
+                if sym.strip() and not re.search(rf"\b{re.escape(sym.strip())}\b", src_text(fp)):
+                    errors.append(err("DEAD_CODE_SYMBOL", rel, f"@{kind}:{spec}"))
+            elif kind == "be-api":
+                parts = spec.split(None, 1)
+                if len(parts) != 2:
+                    errors.append(err("MALFORMED_API_ANCHOR", rel, spec))
+                    continue
+                verb, pat = parts[0].upper(), parts[1].strip()
+                if pat in forbidden:
+                    errors.append(err("FORBIDDEN_BROAD_WILDCARD", rel, spec))
+                    continue
+                if not inv["endpoints"]:
+                    if "endpoints" not in empty_reported:
+                        errors.append(err("EMPTY_DENOMINATOR", "endpoints", "graph has @be-api anchors but the scanner found 0 endpoints"))
+                        empty_reported.add("endpoints")
+                    continue
+                hits = api.match(verb, pat, slugs)
+                if not hits:
+                    errors.append(err("DEAD_API_ANCHOR", rel, f"@be-api:{spec}"))
+                else:
+                    api_patterns += 1
+                    covered["be-api"].update(hits)
+            elif kind == "be-xml":
+                xpart, _, sql_id = spec.partition("#")
+                for x in expand_slugs(xpart.strip(), slugs):
+                    xi = inv["mapperXmls"].get(x)
+                    if xi is None:
+                        errors.append(err("DEAD_XML_ANCHOR", rel, f"@be-xml:{spec} ({x})"))
+                        continue
+                    covered["be-xml"].add(x)
+                    if sql_id.strip() and sql_id.strip() not in xi["sqlIds"]:
+                        errors.append(err("DEAD_XML_SQL_ID", rel, f"@be-xml:{spec}"))
+            elif kind == "be-db":
+                low = spec.lower()
+                tname, _, cname = low.partition(".")
+                tname, cname = tname.strip(), cname.strip()
+                if not inv["tables"]:
+                    if "tables" not in empty_reported:
+                        errors.append(err("EMPTY_DENOMINATOR", "tables", "graph has @be-db anchors but 0 tables were parsed (check profile.database)"))
+                        empty_reported.add("tables")
+                    continue
+                if tname not in inv["tables"]:
+                    errors.append(err("DEAD_DB_TABLE", rel, f"@be-db:{spec}"))
+                    continue
+                covered["be-db"].add(tname)
+                cols = inv["tables"][tname]
+                if cname and cname != "*" and cols and cname not in cols:
+                    errors.append(err("DEAD_DB_COLUMN", rel, f"@be-db:{spec}"))
+            elif kind == "be-bpmn":
+                if spec in inv["bpmns"]:
+                    covered["be-bpmn"].add(spec)
+                else:
+                    errors.append(err("DEAD_BPMN_ANCHOR", rel, spec))
+            elif kind == "be-docx":
+                for d in expand_slugs(spec, slugs):
+                    full = inv["docx"].get(d)
+                    if full is None:
+                        errors.append(err("DEAD_DOCX_ANCHOR", rel, f"@be-docx:{spec} ({d})"))
+                    else:
+                        covered["be-docx"].update({d, full})
+            elif kind == "tla-spec":
+                tfile, _, sym = spec.partition("#")
+                tname = Path(tfile.strip()).name
+                ti = inv["tla"].get(tname)
+                if ti is None:
+                    errors.append(err("DEAD_TLA_SPEC", rel, spec))
+                    continue
+                covered["tla-spec"].add(tname)
+                sym = sym.strip()
+                if sym:
+                    if sym in ti["symbols"] or re.search(rf"\b{re.escape(sym)}\b", src_text(root / ti["rel"])):
+                        if sym in ti["invariants"]:
+                            covered["tla-inv"].add(f"{tname}#{sym}")
+                    else:
+                        errors.append(err("DEAD_TLA_SYMBOL", rel, spec))
+            elif kind in prof.get("customAnchors", {}):
+                pat = prof["customAnchors"][kind].get("pattern", ".*")
+                covered[kind].add(spec)
+                if not re.fullmatch(pat, spec):
+                    errors.append(err("INVALID_" + kind.upper().replace("-", "_"), rel, spec))
+            else:  # web-* / adm-* families resolved inside sibling repos
+                family = kind.split("-", 1)[0]
+                alias = prof.get("anchorRepos", {}).get(family)
+                s = sib.get(alias or "")
+                si = inv["siblings"].get(alias or "", {})
+                label = "ADMIN" if family == "adm" else family.upper()
+                if kind.endswith("-route"):
+                    ek = re.search(r"entryKey=([\w-]+)", spec)
+                    path = spec.split("(", 1)[0].strip()
+                    covered[kind].update({path} | ({ek.group(1)} if ek else set()))
+                    if not s or not s["available"]:
+                        unverified[kind] += 1
+                    elif ek and si.get("routeKeys"):
+                        if ek.group(1) not in si["routeKeys"]:
+                            errors.append(err("DEAD_ROUTE_KEY", rel, f"@{kind}:{spec}"))
+                    elif si.get("routePaths") and path:
+                        if not any(path == p or path.endswith("/" + p.lstrip("/")) for p in si["routePaths"]):
+                            errors.append(err("DEAD_ROUTE_PATH", rel, f"@{kind}:{spec}"))
+                    else:
+                        unverified[kind] += 1
+                    continue
+                fpart, _, sym = spec.partition("#")
+                fpart, sym = fpart.strip(), sym.strip()
+                covered[kind].add(fpart)
+                if not s or not s["available"]:
+                    unverified[kind] += 1
+                    continue
+                fp = si["srcRoot"] / fpart
+                if not fp.is_file():
+                    errors.append(err(f"DEAD_{label}_FILE", rel, f"@{kind}:{spec}"))
+                elif sym and not sym.startswith("[") and not re.search(rf"\b{re.escape(sym)}\b", src_text(fp)):
+                    errors.append(err(f"DEAD_{label}_SYMBOL", rel, f"@{kind}:{spec}"))
+        lines = max(1, raw.count("\n"))
+        if density_warn and n_anchor / lines > density_warn:
+            density.append((n_anchor / lines, rel, n_anchor, lines))
+
+    for ratio, rel, n, lines in sorted(density, reverse=True):
+        warnings.append(err("ANCHOR_DENSITY", rel, f"{n} anchors / {lines} lines ({ratio:.2f}/line): catalog-style listing, consider semantic tables"))
+
+    if stage == "strict":
+        visited: set[str] = set()
+        queue = collections.deque(["README.md"])
+        while queue:
+            cur = queue.popleft()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            queue.extend(adj.get(cur, set()) - visited)
+        for orphan in sorted(node_rels - visited):
+            errors.append(err("ORPHAN_NODE", orphan, "unreachable from README.md"))
+        joined = "\n".join(all_text)
+        for rule in prof.get("coverage", []):
+            errors.extend(_coverage(rule, inv, root, covered, joined, unverified))
+
+    errors, sup_warn = _apply_suppressions(errors, prof.get("suppressions", []))
+    warnings.extend(sup_warn)
+    stats = {
+        "markdownNodes": len(md_files),
+        "coveredJavaClasses": len(covered["be-java"]),
+        "coveredGates": len(covered["be-gate"]),
+        "coveredTables": len(covered["be-db"]),
+        "coveredXmls": len(covered["be-xml"]),
+        "coveredEndpoints": len(covered["be-api"]),
+        "apiPatternCount": api_patterns,
+        "coveredBpmns": len(covered["be-bpmn"]),
+        "coveredTlaSpecs": len(covered["tla-spec"]),
+        "coveredTlaInvariants": len(covered["tla-inv"]),
+        "coveredWebFiles": sum(len(covered[k]) for k in covered if k.startswith("web-") and k != "web-route"),
+        "coveredAdminFiles": sum(len(covered[k]) for k in ("adm-vue", "adm-api")),
+        "confidenceMarkers": {k: v for k, v in confidence.items() if v},
+        "denominators": {"endpoints": len(inv["endpoints"]), "tables": len(inv["tables"]), "mapperXmls": len(inv["mapperXmls"]),
+                         "tlaSpecs": len(inv["tla"])},
+        "scanWarnings": len(inv["warnings"]),
+    }
+    return _finish(errors, warnings, stats, unverified, degraded, prof, stage)
+
+
+def _coverage(rule: dict[str, Any], inv: dict[str, Any], root: Path,
+              covered: dict[str, set[str]], all_text: str, unverified: collections.Counter[str]) -> list[str]:
+    rid = rule.get("id", "rule")
+    code = rule.get("code") or "UNCOVERED_" + rid.upper().replace("-", "_")
+    typ = rule.get("type", "files")
+    repo = rule.get("repo", "primary")
+    inc, exc = rule.get("include", ["**"]), rule.get("exclude", [])
+    out: list[str] = []
+    if repo != "primary":
+        si = inv["siblings"].get(repo)
+        if not si or not si["available"]:
+            unverified[f"coverage:{rid}"] += 1
+            return out
+    if typ == "tla":
+        for name, ti in sorted(inv["tla"].items()):
+            if name not in covered["tla-spec"]:
+                out.append(err("UNCOVERED_TLA_SPEC", name))
+            if rule.get("requireAllInvariants", True):
+                for i in sorted(ti["invariants"]):
+                    if f"{name}#{i}" not in covered["tla-inv"]:
+                        out.append(err("UNCOVERED_TLA_INVARIANT", f"{name}#{i}"))
+        return out
+
+    keys: set[str]
+    if typ == "files":
+        base_rels = inv["primaryRels"] if repo == "primary" else sorted(inv["siblings"][repo]["files"])
+        mode, kb = rule.get("key", "stem"), rule.get("keyBase", "")
+        keys = set()
+        for r in base_rels:
+            if glob_match(r, inc) and not glob_match(r, exc):
+                name = r.rsplit("/", 1)[-1]
+                keys.add({"stem": name.rsplit(".", 1)[0], "name": name, "bpmn": name.split(".bpmn")[0],
+                          "relpath": r[len(kb):] if kb and r.startswith(kb) else r}[mode])
+    elif typ == "list":
+        keys = set(rule.get("values", []))
+    elif typ == "regex":
+        fp = (root if repo == "primary" else inv["siblings"][repo]["srcRoot"]) / rule["file"]
+        if not fp.is_file():
+            return [err("COVERAGE_SOURCE_MISSING", rid, str(rule["file"]))]
+        text = read_text(fp)
+        if rule.get("blockPattern"):
+            m = re.search(rule["blockPattern"], text)
+            text = m.group(1) if m else ""
+        keys = set(re.findall(rule["pattern"], text))
+    elif typ == "dirs":
+        d = (root if repo == "primary" else inv["siblings"][repo]["srcRoot"]) / rule["path"]
+        keys = {p.name for p in d.iterdir() if p.is_dir()} if d.is_dir() else set()
+    elif typ == "endpoints":
+        keys = {f"{ep['method']} {ep['path']}" for ep in inv["endpoints"] if glob_match(ep["file"], inc) and not glob_match(ep["file"], exc)}
+    elif typ == "endpointControllers":
+        keys = {n for n, f in inv["controllers"].items() if glob_match(f, inc) and not glob_match(f, exc)}
+    elif typ == "mapperXmls":
+        keys = {k for k, x in inv["mapperXmls"].items() if glob_match(x["file"], inc) and not glob_match(x["file"], exc)}
+    elif typ == "dbDocTables":
+        keys = set(inv["docTables"])
+    elif typ == "dbViews":
+        keys = set(inv["views"])
+    else:
+        return [err("UNKNOWN_COVERAGE_TYPE", rid, typ)]
+    keys -= set(rule.get("ignore", []))
+
+    if rule.get("coverage") == "text":
+        pats = rule.get("patterns", ["`{key}`"])
+        is_cov = lambda k: any(p.replace("{key}", k) in all_text for p in pats)  # noqa: E731
+    else:
+        anchors = rule.get("anchors") or {"endpoints": ["be-api"], "dbDocTables": ["be-db"], "dbViews": ["be-db"],
+                                          "mapperXmls": ["be-xml"], "endpointControllers": ["be-java"]}.get(typ, ["be-java"])
+        pool: set[str] = set().union(*(covered[a] for a in anchors)) if anchors else set()
+        is_cov = lambda k: k in pool  # noqa: E731
+    groups = rule.get("groups")
+    if groups:
+        for gname, prefix in groups.items():
+            gkeys = {k for k in keys if k.startswith(prefix)}
+            if gkeys and not any(is_cov(k) for k in gkeys):
+                out.append(err(code, gname))
+        return out
+    return [err(code, k) for k in sorted(keys) if not is_cov(k)]
+
+
+def _apply_suppressions(errors: list[str], sups: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    today = datetime.date.today().isoformat()
+    active: list[dict[str, Any]] = []
+    extra: list[str] = []
+    warns: list[str] = []
+    for s in sups:
+        tgt = f"{s.get('code', '?')}:{s.get('target', '?')}"
+        if not all(s.get(k) for k in ("code", "target", "reason", "owner", "expires")):
+            extra.append(err("INVALID_SUPPRESSION", tgt, "code/target/reason/owner/expires are all required"))
+        elif str(s["expires"]) < today:
+            extra.append(err("SUPPRESSION_EXPIRED", tgt, f"expired {s['expires']} ({s['reason']})"))
+        else:
+            active.append({**s, "_used": 0})
+    kept: list[str] = []
+    for e in errors:
+        m = ERR_RE.match(e)
+        hit = None
+        if m:
+            hit = next((s for s in active if s["code"] == m.group(1) and fnmatch.fnmatchcase(m.group(2), s["target"])), None)
+        if hit:
+            hit["_used"] += 1
+        else:
+            kept.append(e)
+    for s in active:
+        if not s["_used"]:
+            warns.append(err("UNUSED_SUPPRESSION", f"{s['code']}:{s['target']}", "remove it"))
+    return kept + extra, warns
+
+
+def _finish(errors: list[str], warnings: list[str], stats: dict[str, Any], unverified: collections.Counter[str],
+            degraded: bool, prof: dict[str, Any], stage: str) -> dict[str, Any]:
+    stats = dict(stats)
+    stats["errorCount"] = len(errors)
+    stats["warningCount"] = len(warnings)
+    stats["unverified"] = dict(unverified)
+    return {"ok": not errors, "stage": stage, "degraded": degraded, "errors": errors, "warnings": warnings, "stats": stats}

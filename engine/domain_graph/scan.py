@@ -1,0 +1,702 @@
+"""Inventory scanner: denominators, structural Spring route parsing, code graph, hotspots.
+
+Accuracy notes (be honest in docs): Spring MVC routes use a balanced-delimiter annotation
+parser (arrays, no-arg mappings, `method=` attributes, comments; non-literal routes are
+reported, never guessed). FastAPI / NestJS / Go routes and FE->API calls are regex
+heuristics and are tagged INFERRED unless matched exactly.
+"""
+from __future__ import annotations
+
+import collections
+import datetime
+import itertools
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from .common import glob_match, read_text, walk_source
+from .contracts import (
+    analyze_jvm_file,
+    analyze_python_file,
+    analyze_ts_file,
+    parse_mapper_xml_v2,
+    wire_jvm_and_xml_edges,
+)
+
+# ----------------------------------------------------------------------------- Spring parser
+# Ported from a production-proven, stdlib-only exporter: no regex guessing of routes.
+
+_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
+_STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+_MAPPINGS = {"GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT",
+             "DeleteMapping": "DELETE", "PatchMapping": "PATCH", "RequestMapping": None}
+
+
+def _without_comments(source: str) -> str:
+    return _TOKEN.sub(lambda m: re.sub(r"[^\n]", " ", m.group()) if m.group().startswith(("//", "/*")) else m.group(), source)
+
+
+def _balanced_end(source: str, start: int) -> int:
+    pairs = {"(": ")", "{": "}", "[": "]"}
+    stack = [pairs[source[start]]]
+    i = start + 1
+    while i < len(source):
+        ch = source[i]
+        if ch in ('"', "'"):
+            q = ch
+            i += 1
+            while i < len(source):
+                if source[i] == "\\":
+                    i += 2
+                elif source[i] == q:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif ch in ")}]":
+            if not stack or stack.pop() != ch:
+                raise ValueError("Unbalanced Java delimiters")
+            if not stack:
+                return i + 1
+        i += 1
+    raise ValueError("Unterminated Java delimiters")
+
+
+def _annotation(source: str, index: int) -> tuple[tuple[str, str], int]:
+    m = re.match(r"@([\w.]+)", source[index:])
+    if not m:
+        raise ValueError("Invalid annotation")
+    name = m.group(1).split(".")[-1]
+    end = index + m.end()
+    while end < len(source) and source[end].isspace():
+        end += 1
+    if end < len(source) and source[end] == "(":
+        close = _balanced_end(source, end)
+        return (name, source[end + 1:close - 1]), close
+    return (name, ""), end
+
+
+def _split_args(text: str) -> list[str]:
+    parts, start, i = [], 0, 0
+    while i < len(text):
+        if text[i] == '"':
+            m = _STRING.match(text, i)
+            if not m:
+                raise ValueError("Unterminated string literal")
+            i = m.end()
+        elif text[i] in "({[":
+            i = _balanced_end(text, i)
+        elif text[i] == ",":
+            parts.append(text[start:i].strip())
+            i += 1
+            start = i
+        else:
+            i += 1
+    if text[start:].strip():
+        parts.append(text[start:].strip())
+    return parts
+
+
+def _attributes(text: str) -> dict[str, str]:
+    res: dict[str, str] = {}
+    for part in _split_args(text):
+        m = re.match(r"^(\w+)\s*=([\s\S]*)$", part)
+        if m:
+            res[m.group(1)] = m.group(2).strip()
+        else:
+            res["value"] = part
+    return res
+
+
+def _literal(text: str) -> str:
+    parts = _STRING.findall(text)
+    if not parts or _STRING.sub("", text).strip().strip("+ \t\r\n"):
+        raise ValueError("non-literal route expression: " + text.strip()[:80])
+    return "".join(json.loads(p) for p in parts)
+
+
+def _literal_array(text: str) -> list[str]:
+    text = text.strip()
+    if text.startswith("{") and text.endswith("}"):
+        return [_literal(p) for p in _split_args(text[1:-1])]
+    return [_literal(text)]
+
+
+def _mapping(annotations: list[tuple[str, str]]) -> tuple[list[str], list[str]] | None:
+    found = [(n, t) for n, t in annotations if n in _MAPPINGS]
+    if not found:
+        return None
+    if len(found) > 1:
+        raise ValueError("multiple MVC mapping annotations on one declaration")
+    name, text = found[0]
+    attrs = _attributes(text)
+    paths = _literal_array(attrs.get("path", attrs.get("value", '""')))
+    if _MAPPINGS[name]:
+        methods = [_MAPPINGS[name]]
+    elif "method" in attrs:
+        methods = []
+        for v in _split_args(attrs["method"].strip("{} ")):
+            m = re.fullmatch(r"(?:RequestMethod\.)?(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE)", v)
+            if not m:
+                raise ValueError("non-literal HTTP method: " + v)
+            methods.append(m.group(1))
+    else:
+        methods = []
+    return paths, methods
+
+
+def parse_spring_controller(source: str, rel: str) -> list[dict[str, Any]]:
+    """Endpoints of a @RestController/@Controller class ([] for @ControllerAdvice etc.)."""
+    source = _without_comments(source)
+    masked = _STRING.sub(lambda m: " " * len(m.group()), source)
+    decl = re.search(r"\b(?:class|interface)\s+(\w+)\s*[^{}]*\{", masked)
+    if decl is None:
+        return []
+    class_ann: list[tuple[str, str]] = []
+    i = 0
+    while i < decl.start():
+        if source[i] == "@" and re.match(r"@[\w.]+", source[i:]):
+            ann, i = _annotation(source, i)
+            class_ann.append(ann)
+        else:
+            i += 1
+    if not any(n in ("RestController", "Controller") for n, _ in class_ann):
+        return []
+    class_paths, class_methods = _mapping(class_ann) or ([""], [])
+    i = decl.end()
+    out: list[dict[str, Any]] = []
+    while i < len(source):
+        while i < len(source) and source[i].isspace():
+            i += 1
+        if i >= len(source) or source[i] == "}":
+            break
+        anns: list[tuple[str, str]] = []
+        while i < len(source) and source[i] == "@":
+            ann, i = _annotation(source, i)
+            anns.append(ann)
+            while i < len(source) and source[i].isspace():
+                i += 1
+        start = i
+        while i < len(source) and source[i] not in "{;}":
+            if source[i] in "([":
+                i = _balanced_end(source, i)
+            elif source[i] == '"':
+                i = _STRING.match(source, i).end()
+            else:
+                i += 1
+        mm = _mapping(anns)
+        if mm is not None:
+            name = re.search(r"\b(\w+)\s*\(", source[start:i])
+            if name is None:
+                raise ValueError("mapped member is not a method")
+            paths, methods = mm
+            for prefix, suffix, verb in itertools.product(class_paths, paths, methods or class_methods or ["ANY"]):
+                route = "/" + "/".join(p.strip("/") for p in (prefix, suffix) if p.strip("/"))
+                out.append({"method": verb, "path": route, "controller": decl.group(1),
+                            "handler": name.group(1), "file": rel, "parser": "spring"})
+        if i >= len(source) or source[i] == "}":
+            break
+        i = _balanced_end(source, i) if source[i] == "{" else i + 1
+    return out
+
+
+# ----------------------------------------------------------------------------- heuristics
+
+_FASTAPI_RE = re.compile(r'@(?:app|router)\.(get|post|put|delete|patch)\(\s*["\']([^"\']+)["\']', re.I)
+_NEST_CTRL_RE = re.compile(r'@Controller\(\s*["\']([^"\']*)["\']\s*\)')
+_NEST_METHOD_RE = re.compile(r'@(Get|Post|Put|Delete|Patch)\(\s*(?:["\']([^"\']*)["\'])?\s*\)')
+_GO_ROUTE_RE = re.compile(r'\.\s*(GET|POST|PUT|DELETE|PATCH)\(\s*"([^"]+)"')
+_FE_API_CALL_RE = re.compile(
+    r"""(?:request|http|axios|api|client|fetch)\s*(?:\.\s*(?:get|post|put|delete|patch|download|upload))?\s*\(\s*(?:<[^>]+>\s*\(\s*)?(?:\{[^}]*?url\s*:\s*)?[`"'](/[A-Za-z0-9_${}\-./]+)[`"']""",
+    re.S,
+)
+_TS_IMPORT_RE = re.compile(r"""from\s+["']([^"']+)["']""")
+_XML_NS_RE = re.compile(r'<mapper\s+namespace=["\']([^"\']+)["\']')
+_XML_ID_RE = re.compile(r'<(?:select|insert|update|delete)\s+[^>]*?\bid=["\']([^"\']+)["\']')
+_SQL_TABLE_REF_RE = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
+
+DEFAULT_STATE_ARCHETYPES = {
+    "status_transition": r"\b(?:\w*StatusEnum|\w*StageEnum|\w*StateEnum|canTransit\w*|transitTo\w*|moveToNextStage)\b|\bstatus\s*(?:==|!=)|\.setStatus\(",
+    "lock_lease_version": r"@Version\b|\bFOR\s+UPDATE\b|\b(?:EditLease\w*|WriteContext\w*|WriteGuard\w*|data_version|dataVersion|tryLock|optimisticLock)\b",
+    "workflow_bpm": r"\b(?:processInstanceId|process_instance_id|parentTaskId|RuntimeService|addSign|cancelSign)\b",
+    "multi_round_revision": r"\b(?:attempt_no|attemptNo|round_no|roundNo|submit_round|route_version|routeVersion|resubmi\w+)\b",
+    "ledger_period_lock": r"\b(?:\w*Ledger\w*|lockedYear|locked_year|period_lock|assess_lock|PeriodLock\w*)\b",
+    "bypass_recovery_custody": r"\b(?:revokeComplete|\w+Correction\w*|\w*Custody\w*|forceRelease|\w+Recovery\w*)\b",
+    "cron_dedup_retry": r"@Scheduled\b|\b(?:\w+JobHandler|\w+Job|remain_days|dedupKey|dedup_key)\b",
+}
+
+
+def compile_archetypes(prof: dict[str, Any]) -> dict[str, re.Pattern[str]]:
+    src = dict(DEFAULT_STATE_ARCHETYPES)
+    src.update(prof.get("stateArchetypes") or {})
+    return {k: re.compile(v) for k, v in src.items() if v}
+
+
+def state_archetypes_of(text: str, arch: dict[str, re.Pattern[str]]) -> list[str]:
+    return [k for k, p in arch.items() if p.search(text)]
+
+
+def is_production_source(rel: str) -> bool:
+    return "/test/" not in f"/{rel}" and "/tests/" not in f"/{rel}" and not rel.startswith(("scripts/", "script/", "docs/", "sql/"))
+
+
+def normalize_url(raw: str, strip_prefixes: list[str]) -> str:
+    u = raw.strip().strip("\"'`").split("?", 1)[0]
+    for p in strip_prefixes:
+        if u.startswith(p.rstrip("/") + "/"):
+            u = u[len(p.rstrip("/")):]
+            break
+    u = re.sub(r"\$\{[^}]+\}", "{param}", u)
+    u = re.sub(r":([A-Za-z_]\w*)", "{param}", u)
+    u = re.sub(r"\{[^}]+\}", "{param}", u)
+    u = re.sub(r"/+", "/", u)
+    if not u.startswith("/"):
+        u = "/" + u
+    return u.rstrip("/") or "/"
+
+
+def url_shapes_match(a: str, b: str) -> bool:
+    sa = [s for s in a.strip("/").split("/") if s]
+    sb = [s for s in b.strip("/").split("/") if s]
+    return len(sa) == len(sb) and all(x == y or x == "{param}" or y == "{param}" for x, y in zip(sa, sb))
+
+
+# ----------------------------------------------------------------------------- SQL / DB
+
+def _version_key(p: Path) -> tuple[int, str]:
+    m = re.match(r"^[VvRr](\d+)", p.name)
+    return (int(m.group(1)) if m else 10**9, p.name)
+
+
+def _split_top_level(text: str) -> list[str]:
+    parts, depth, cur = [], 0, []
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur))
+    return parts
+
+
+_CONSTRAINT_HEAD = re.compile(r"^(?:PRIMARY|UNIQUE|KEY|INDEX|CONSTRAINT|FOREIGN|CHECK)\b", re.I)
+_IDENT = r'[`"\[]?([A-Za-z_][A-Za-z0-9_]*)[`"\]]?'
+_QUAL = r'(?:[`"\[]?\w+[`"\]]?\.)?'
+
+
+def apply_sql(text: str, tables: dict[str, set[str]], views: dict[str, set[str]]) -> None:
+    """Apply DDL statements in order (CREATE/ALTER ADD|DROP|RENAME COLUMN/DROP TABLE|VIEW)."""
+    for stmt in text.split(";"):
+        s = re.sub(r"--[^\n]*", "", stmt).strip()
+        if not s:
+            continue
+        m = re.match(rf"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+{_QUAL}{_IDENT}(?:\s*\(([^)]*)\))?\s+AS\s+([\s\S]*)", s, re.I)
+        if m:
+            cols: set[str] = set()
+            if m.group(2):
+                cols = {c.strip().strip('"').lower() for c in m.group(2).split(",") if c.strip()}
+            else:
+                body = re.split(r"\bFROM\b", m.group(3), maxsplit=1, flags=re.I)[0]
+                body = re.sub(r"^\s*SELECT\s+(?:DISTINCT\s+)?", "", body, flags=re.I)
+                for item in _split_top_level(body):
+                    item = item.strip()
+                    am = re.search(r'\bAS\s+"?([A-Za-z0-9_]+)"?\s*$', item, re.I)
+                    bm = re.search(r'(?:^|\.)"?([A-Za-z0-9_]+)"?\s*$', item)
+                    if am:
+                        cols.add(am.group(1).lower())
+                    elif bm:
+                        cols.add(bm.group(1).lower())
+            views[m.group(1).lower()] = cols
+            continue
+        m = re.match(rf"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_QUAL}{_IDENT}\s*\(([\s\S]*)\)", s, re.I)
+        if m:
+            cols = set()
+            for item in _split_top_level(m.group(2)):
+                it = item.strip()
+                if not it or _CONSTRAINT_HEAD.match(it):
+                    continue
+                cm = re.match(rf"{_IDENT}\s+[A-Za-z]", it)
+                if cm:
+                    cols.add(cm.group(1).lower())
+            tables[m.group(1).lower()] = cols
+            continue
+        m = re.match(rf"DROP\s+(TABLE|VIEW)\s+(?:IF\s+EXISTS\s+)?{_QUAL}{_IDENT}", s, re.I)
+        if m:
+            (tables if m.group(1).upper() == "TABLE" else views).pop(m.group(2).lower(), None)
+            continue
+        m = re.match(rf"ALTER\s+TABLE\s+{_QUAL}{_IDENT}\s+([\s\S]*)", s, re.I)
+        if m:
+            t = m.group(1).lower()
+            rest = m.group(2).strip()
+            cols = tables.setdefault(t, set())
+            for clause in _split_top_level(rest):
+                c = clause.strip()
+                rm = re.match(rf"RENAME\s+COLUMN\s+{_IDENT}\s+TO\s+{_IDENT}", c, re.I)
+                if rm:
+                    cols.discard(rm.group(1).lower())
+                    cols.add(rm.group(2).lower())
+                    continue
+                dm = re.match(rf"DROP\s+(?:COLUMN\s+)?{_IDENT}", c, re.I)
+                if dm and dm.group(1).upper() not in ("CONSTRAINT", "INDEX", "PRIMARY", "KEY"):
+                    cols.discard(dm.group(1).lower())
+                    continue
+                am = re.match(r"ADD\s+(?:COLUMN\s+)?\(([\s\S]*)\)\s*$", c, re.I)
+                if am:
+                    for sub in _split_top_level(am.group(1)):
+                        sm = re.match(rf"\s*{_IDENT}\s+[A-Za-z]", sub)
+                        if sm:
+                            cols.add(sm.group(1).lower())
+                    continue
+                am = re.match(rf"ADD\s+(?:COLUMN\s+)?{_IDENT}\s+[A-Za-z]", c, re.I)
+                if am and am.group(1).upper() not in ("CONSTRAINT", "INDEX", "PRIMARY", "UNIQUE", "KEY", "FOREIGN", "CHECK"):
+                    cols.add(am.group(1).lower())
+
+
+def parse_db_doc(path: Path) -> dict[str, set[str]]:
+    tables: dict[str, set[str]] = {}
+    if not path.is_file():
+        return tables
+    cur: str | None = None
+    for line in read_text(path).splitlines():
+        hm = re.match(r"^#{2,4}\s+(`?)([A-Za-z_][A-Za-z0-9_]*)\1(?:\s|$|（|\()", line.strip())
+        if hm:
+            name = hm.group(2).lower()
+            cur = name if (hm.group(1) or "_" in name) else None
+            if cur:
+                tables.setdefault(cur, set())
+            continue
+        if cur and line.lstrip().startswith("|"):
+            cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
+            if cells and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", cells[0]) and cells[0].lower() not in ("column", "name", "field"):
+                tables[cur].add(cells[0].lower())
+    return tables
+
+
+# ----------------------------------------------------------------------------- inventory
+
+def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    warnings: list[str] = []
+    files = walk_source(root)
+    rels = [f.relative_to(root).as_posix() for f in files]
+    arch = compile_archetypes(prof)
+    ep_inc = prof["endpointScan"].get("include", ["**"])
+    ep_exc = prof["endpointScan"].get("exclude", [])
+    hotspot_exc = prof.get("hotspotExclude", [])
+
+    java_by_name: dict[str, list[str]] = collections.defaultdict(list)
+    endpoints: list[dict[str, Any]] = []
+    controllers: dict[str, str] = {}
+    services: dict[str, str] = {}
+    mappers: dict[str, str] = {}
+    jvm_items: list[dict[str, Any]] = []
+    py_items: list[tuple[str, dict[str, Any]]] = []
+    ts_raw: list[tuple[str, str]] = []
+    mapper_xmls: dict[str, dict[str, Any]] = {}
+    bpmns: dict[str, str] = {}
+    docx_files: list[str] = []
+    hotspots: list[dict[str, Any]] = []
+
+    for fp, rel in zip(files, rels):
+        name = fp.name
+        ext = fp.suffix.lower()
+        if name.endswith(".bpmn20.xml") or ext == ".bpmn":
+            bpmns[name.split(".bpmn")[0]] = rel
+            continue
+        if ext == ".docx":
+            docx_files.append(rel)
+            continue
+        if ext not in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml"):
+            continue
+        if ext in (".java", ".kt") and "/src/test/resources/" not in rel:
+            java_by_name[fp.stem].append(rel)
+        txt = read_text(fp)
+        if ext in (".java", ".kt", ".py", ".go", ".ts", ".tsx") and is_production_source(rel) and not glob_match(rel, hotspot_exc):
+            hit = state_archetypes_of(txt, arch)
+            if len(hit) >= 2:
+                hotspots.append({"file": rel, "symbol": fp.stem, "archetypeCount": len(hit), "archetypes": hit})
+        in_ep_scope = glob_match(rel, ep_inc) and not glob_match(rel, ep_exc)
+        if ext in (".java", ".kt"):
+            if "/test/" in f"/{rel}" or fp.stem == "package-info":
+                continue
+            is_ctrl = False
+            if ext == ".java" and in_ep_scope and ("Controller" in txt):
+                try:
+                    eps = parse_spring_controller(txt, rel)
+                except (ValueError, AttributeError) as ex:
+                    warnings.append(f"ROUTE_PARSE_SKIPPED [{rel}]: {ex}")
+                    eps = []
+                if eps:
+                    endpoints.extend(eps)
+                    controllers[eps[0]["controller"]] = rel
+                    is_ctrl = True
+            jinfo = analyze_jvm_file(txt, rel, fp.stem, is_controller=is_ctrl)
+            jvm_items.append(jinfo)
+            if jinfo["role"] == "service":
+                services[fp.stem] = rel
+            elif jinfo["role"] == "mapper":
+                mappers[fp.stem] = rel
+        elif ext == ".py" and is_production_source(rel):
+            if in_ep_scope:
+                for m in _FASTAPI_RE.finditer(txt):
+                    endpoints.append({"method": m.group(1).upper(), "path": m.group(2), "controller": fp.stem, "file": rel, "parser": "heuristic"})
+            py_items.append((rel, analyze_python_file(txt, rel)))
+        elif ext == ".go" and in_ep_scope and not fp.stem.endswith("_test"):
+            for m in _GO_ROUTE_RE.finditer(txt):
+                endpoints.append({"method": m.group(1), "path": m.group(2), "controller": fp.stem, "file": rel, "parser": "heuristic"})
+        elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel):
+            if ext == ".ts" and in_ep_scope and "@Controller" in txt:
+                cm = _NEST_CTRL_RE.search(txt)
+                base = cm.group(1) if cm else ""
+                for m in _NEST_METHOD_RE.finditer(txt):
+                    path = "/" + "/".join(p.strip("/") for p in (base, m.group(2) or "") if p.strip("/"))
+                    endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+            ts_raw.append((rel, txt))
+        elif ext == ".xml" and "<mapper" in txt:
+            parsed_xml = parse_mapper_xml_v2(txt, rel)
+            mapper_xmls[parsed_xml["key"]] = parsed_xml
+
+    # ---- database
+    db = prof.get("database", {})
+    doc_tables: dict[str, set[str]] = {}
+    for d in db.get("docFiles", []):
+        for t, cols in parse_db_doc(root / d).items():
+            doc_tables.setdefault(t, set()).update(cols)
+    mig_tables: dict[str, set[str]] = {}
+    views: dict[str, set[str]] = {}
+    mig_dirs = db.get("migrationDirs", [])
+    sql_files = [root / r for r in rels if r.endswith(".sql") and (not mig_dirs or any(r.startswith(d.rstrip("/") + "/") for d in mig_dirs))]
+    for sp in sorted(sql_files, key=_version_key):
+        apply_sql(read_text(sp), mig_tables, views)
+    tables: dict[str, set[str]] = {}
+    for src in (doc_tables, mig_tables, views, {k: set(v) for k, v in db.get("extraTables", {}).items()}):
+        for t, cols in src.items():
+            tables.setdefault(t.lower(), set()).update(c.lower() for c in cols)
+
+    # ---- docx keys
+    docx: dict[str, str] = {r: r for r in docx_files}
+    for base in prof.get("docxBases", []):
+        b = base.rstrip("/") + "/"
+        for r in docx_files:
+            if r.startswith(b):
+                docx[r[len(b):]] = r
+
+    # ---- TLA+
+    tla_cfg = prof.get("tla", {})
+    inv_prefix = tla_cfg.get("invariantPrefix", "Inv_")
+    tla: dict[str, dict[str, Any]] = {}
+    for d in tla_cfg.get("dirs", []):
+        for fp in sorted((root / d).glob("*.tla")) if (root / d).is_dir() else []:
+            if any(x in fp.name for x in tla_cfg.get("excludeNameContains", [])):
+                continue
+            syms = set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*==", read_text(fp), flags=re.M))
+            tla[fp.name] = {"rel": fp.relative_to(root).as_posix(), "symbols": syms,
+                            "invariants": {s for s in syms if s.startswith(inv_prefix)}}
+
+    # ---- siblings (read-only)
+    strip = prof.get("frontendUrlStripPrefixes", [])
+    sib_inv: dict[str, dict[str, Any]] = {}
+    fe_calls: list[dict[str, str]] = []
+    fe_imports: list[tuple[str, str]] = []
+    fe_node_meta: dict[str, dict[str, Any]] = {}
+    for alias, s in sib.items():
+        if not s["available"]:
+            sib_inv[alias] = {"available": False, "files": set(), "routeKeys": set(), "routePaths": set()}
+            continue
+        src_root = s["abs"] / s["srcBase"] if s["srcBase"] else s["abs"]
+        sfiles = walk_source(src_root)
+        frels = {p.relative_to(src_root).as_posix() for p in sfiles}
+        keys: set[str] = set()
+        paths: set[str] = set()
+        rcfg = s.get("routes") or {}
+        if rcfg:
+            for p in walk_source(s["abs"]):
+                prel = p.relative_to(s["abs"]).as_posix()
+                if glob_match(prel, rcfg.get("files", [])):
+                    t = read_text(p)
+                    if rcfg.get("keyPattern"):
+                        keys.update(re.findall(rcfg["keyPattern"], t))
+                    if rcfg.get("pathPattern"):
+                        paths.update(re.findall(rcfg["pathPattern"], t))
+        for p in sfiles:
+            if p.suffix in (".ts", ".js", ".vue", ".tsx", ".jsx") and not p.name.endswith((".spec.ts", ".test.ts")):
+                frel = p.relative_to(src_root).as_posix()
+                ftxt = read_text(p)
+                for m in _FE_API_CALL_RE.finditer(ftxt):
+                    if len(m.group(1)) > 3:
+                        fe_calls.append({"repo": alias, "file": frel, "raw": m.group(1), "norm": normalize_url(m.group(1), strip)})
+                ts_info = analyze_ts_file(ftxt, frel, frels)
+                for imp_target in ts_info["imports"]:
+                    fe_imports.append((f"fe:{alias}:{frel}", f"fe:{alias}:{imp_target}"))
+                fnode = f"fe:{alias}:{frel}"
+                fmeta: dict[str, Any] = {"file": f"{alias}:{frel}", "role": "fe_view" if frel.endswith((".vue", ".tsx", ".jsx")) else "fe_module"}
+                if ts_info["fields"]:
+                    fmeta["fields"] = ts_info["fields"]
+                fe_node_meta[fnode] = fmeta
+        sib_inv[alias] = {"available": True, "files": frels, "routeKeys": keys, "routePaths": paths, "srcRoot": src_root}
+
+    # ---- code graph edges
+    edges: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add(src: str, dst: str, rel_type: str, conf: str, ev: str) -> None:
+        k = (src, dst, rel_type)
+        if k not in seen:
+            seen.add(k)
+            edges.append({"source": src, "target": dst, "relation": rel_type, "confidence": conf, "evidence": ev})
+
+    known_tables = set(tables)
+    entity_nodes, table_xmls = wire_jvm_and_xml_edges(jvm_items, mapper_xmls, known_tables, add)
+    for key, xi in mapper_xmls.items():
+        xinfo: dict[str, Any] = {"file": xi["file"], "role": "mapper_xml"}
+        if xi.get("columnProps"):
+            xinfo["columnProps"] = xi["columnProps"]
+        if xi.get("paramProps"):
+            xinfo["paramProps"] = xi["paramProps"]
+        entity_nodes[f"be:xml:{key}"] = xinfo
+    entity_nodes.update(fe_node_meta)
+
+    py_mod_map = {r[:-3].replace("/", "."): f"be:py:{r}" for r, _ in py_items if r.endswith(".py")}
+    for rel, pinfo in py_items:
+        pnid = f"be:py:{rel}"
+        pmeta: dict[str, Any] = {"file": rel, "role": pinfo["role"]}
+        if pinfo["fields"]:
+            pmeta["fields"] = pinfo["fields"]
+        entity_nodes[pnid] = pmeta
+        for t in pinfo["tables"]:
+            if not known_tables or t in known_tables:
+                add(pnid, f"db:table:{t}", "MAPS_TABLE", "EXTRACTED", rel)
+        for imp in pinfo["imports"]:
+            for mod_key, dst_nid in py_mod_map.items():
+                if dst_nid != pnid and (mod_key == imp or mod_key.endswith("." + imp)):
+                    add(pnid, dst_nid, "DEPENDS_ON", "INFERRED", f"import {imp}")
+    if ts_raw:
+        ts_known = {r for r, _ in ts_raw}
+        for rel, ttxt in ts_raw:
+            tnid = f"be:ts:{rel}"
+            tinfo = analyze_ts_file(ttxt, rel, ts_known)
+            tmeta: dict[str, Any] = {"file": rel, "role": "fe_view" if rel.endswith((".vue", ".tsx", ".jsx")) else "ts_module"}
+            if tinfo["fields"]:
+                tmeta["fields"] = tinfo["fields"]
+            entity_nodes[tnid] = tmeta
+            for t in tinfo["tables"]:
+                add(tnid, f"db:table:{t}", "MAPS_TABLE", "EXTRACTED", rel)
+            for imp_target in tinfo["imports"]:
+                add(tnid, f"be:ts:{imp_target}", "DEPENDS_ON", "EXTRACTED", "import")
+
+    ctrl_node_by_file = {meta["file"]: nid for nid, meta in entity_nodes.items() if meta.get("role") == "controller"}
+    by_norm: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for ep in endpoints:
+        ep["normPath"] = normalize_url(ep["path"], [])
+        by_norm[ep["normPath"]].append(ep)
+        cnid = ctrl_node_by_file.get(ep["file"], f"be:class:{ep['controller']}")
+        add(f"api:{ep['method']} {ep['path']}", cnid, "HANDLED_BY", "EXTRACTED" if ep["parser"] == "spring" else "INFERRED", ep["file"])
+    for call in fe_calls:
+        src = f"fe:{call['repo']}:{call['file']}"
+        exact = by_norm.get(call["norm"], [])
+        if exact:
+            for ep in exact:
+                add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "EXTRACTED" if len(exact) <= 2 else "INFERRED", call["raw"])
+        else:
+            shaped = [ep for ep in endpoints if url_shapes_match(call["norm"], ep["normPath"])]
+            for ep in shaped[:5]:
+                add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "INFERRED", f"template {call['raw']}")
+    for fsrc, fdst in fe_imports:
+        add(fsrc, fdst, "FE_IMPORTS", "EXTRACTED", "module import")
+
+    deg_in: collections.Counter[str] = collections.Counter(e["target"] for e in edges)
+    deg_out: collections.Counter[str] = collections.Counter(e["source"] for e in edges)
+    god = sorted(
+        ({"entity": n, "inDegree": deg_in[n], "outDegree": deg_out[n], "hubScore": deg_in[n] * 2 + deg_out[n]}
+         for n in set(deg_in) | set(deg_out) if not n.startswith("api:")),
+        key=lambda x: (-x["hubScore"], x["entity"]),
+    )
+    multi = sorted(({"table": t, "xmlCount": len(x), "xmlFiles": sorted(x)} for t, x in table_xmls.items() if len(x) >= 3),
+                   key=lambda x: (-x["xmlCount"], x["table"]))
+    hotspots.sort(key=lambda h: (-h["archetypeCount"], h["file"]))
+    dups = sorted(n for n, v in java_by_name.items() if len(v) > 1 and n != "package-info")
+    if dups:
+        warnings.append(f"DUPLICATE_SIMPLE_CLASS_NAMES [{len(dups)}]: {', '.join(dups[:10])}")
+
+    return {
+        "scannedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "primaryRels": rels,
+        "entityNodes": entity_nodes,
+        "javaByName": dict(java_by_name),
+        "endpoints": endpoints,
+        "controllers": controllers,
+        "services": services,
+        "mappers": mappers,
+        "mapperXmls": mapper_xmls,
+        "docTables": doc_tables,
+        "tables": tables,
+        "views": set(views),
+        "bpmns": bpmns,
+        "docx": docx,
+        "tla": tla,
+        "siblings": sib_inv,
+        "edges": edges,
+        "godNodes": god,
+        "multiQueryTables": multi,
+        "stateHotspots": hotspots,
+        "warnings": warnings,
+    }
+
+
+def summary(inv: dict[str, Any], top: int = 25) -> dict[str, Any]:
+    conf = collections.Counter(e["confidence"] for e in inv["edges"])
+    rel_counts = collections.Counter(e["relation"] for e in inv["edges"])
+    role_counts = collections.Counter(m.get("role", "unknown") for m in (inv.get("entityNodes") or {}).values())
+    return {
+        "scannedAt": inv["scannedAt"],
+        "denominators": {
+            "endpoints": len(inv["endpoints"]),
+            "controllers": len(inv["controllers"]),
+            "services": len(inv["services"]),
+            "mappers": len(inv["mappers"]),
+            "mapperXmls": len(inv["mapperXmls"]),
+            "entityNodesByRole": dict(role_counts),
+            "tables": len(inv["tables"]),
+            "docTables": len(inv["docTables"]),
+            "views": len(inv["views"]),
+            "bpmns": len(inv["bpmns"]),
+            "docxTemplates": len({v for v in inv["docx"].values()}),
+            "tlaSpecs": len(inv["tla"]),
+            "siblings": {a: {"available": s["available"], "files": len(s["files"])} for a, s in inv["siblings"].items()},
+        },
+        "edgeStats": {"total": len(inv["edges"]), "byConfidence": dict(conf), "byRelation": dict(rel_counts)},
+        "godNodes": inv["godNodes"][:top],
+        "multiQueryTables": inv["multiQueryTables"][:top],
+        "stateHotspots": {"total": len(inv["stateHotspots"]), f"top{top}": inv["stateHotspots"][:top]},
+        "warnings": inv["warnings"][:top],
+        "warningCount": len(inv["warnings"]),
+    }
+
+
+def write_code_graph(graph_dir: Path, inv: dict[str, Any]) -> Path:
+    out = graph_dir / "_meta/code-graph.json"
+    nodes: dict[str, dict[str, Any]] = dict(inv.get("entityNodes") or {})
+    if not nodes:
+        for name, rel in list(inv["controllers"].items()) + list(inv["services"].items()) + list(inv["mappers"].items()):
+            nodes[f"be:class:{name}"] = {"file": rel}
+        for key, xi in inv["mapperXmls"].items():
+            nodes[f"be:xml:{key}"] = {"file": xi["file"]}
+    tables_out = {t: sorted(cols) for t, cols in (inv.get("tables") or {}).items()}
+    payload = {"generatedAt": inv["scannedAt"], "nodes": nodes, "edges": inv["edges"], "tables": tables_out}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    return out
+
+
+def load_code_graph(graph_dir: Path) -> dict[str, Any] | None:
+    p = graph_dir / "_meta/code-graph.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "domain-graph"
+version = "2.2.0"
+description = "Profile-driven full-stack domain & code lineage graph, blast-radius radar, three-fingerprint watermark gate, and TLA+ invariant bridge for AI coding agents."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["knowledge-graph", "code-lineage", "blast-radius", "ai-agents", "tla-plus", "architecture-gate"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.scripts]
+domain-graph = "domain_graph.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "engine"}
+packages = ["domain_graph"]
+
+[tool.setuptools.package-data]
+domain_graph = ["*.html", "*.json"]

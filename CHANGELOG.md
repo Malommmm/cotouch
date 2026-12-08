@@ -1,0 +1,65 @@
+# Changelog
+
+## 2.2.0 — 2026-12-08
+
+成熟化阶段 2：数据契约层、全类型代码图、读写边分离、字段级血缘与聚焦降噪排序。
+
+- **全类型与数据契约层入图（`engine/domain_graph/contracts.py`）**：
+  - 突破以往仅限 `*Controller/*Service/*Mapper` 的后缀过滤，按 `package` + `import` 消歧纳入全部生产类型：`ReqVO/RespVO/VO/DTO`（`USES_CONTRACT`）、`DO/Entity`（`@TableName`/`@Table`/命名约定 → `MAPS_TABLE`）、`Mapper<DO>`（`MANAGES_ENTITY`）、`Convert`（`USES_CONVERT`/`CONVERTS_TYPE` + `@Mapping`）、`Enum`（`USES_ENUM`）、定时任务/监听器（`job`）及全部领域规则与组件类（`component`）。
+  - 同名类按包后缀自动消歧，消除简单类名覆盖冲突；补齐前端兄弟仓 `.vue/.tsx/.ts` 模块导入边（`FE_IMPORTS`）及 Python/TypeScript 模型抽取。
+- **读写分离与 TLA+ 写入通道机械导出（`query --writers`）**：
+  - MyBatis XML 解析 `<sql>` 片段引用并按语句拆分为 `READS_TABLE`、`WRITES_TABLE` 与 `LOCKS_TABLE`（`FOR UPDATE`）；同步识别业务层对 ORM 写方法的直接调用（`CALLS_REPO_WRITE`）。
+  - 新增 `query --writers <表|实体>`，一键导出常规写入服务、旁路/定时任务写入通道（`bypassAndAsyncWriters`）、入口控制器与未覆盖写入方，直接供 TLA+ `Next` 建模消费。
+- **跨层字段血缘（`query --field`）**：提取数据库列、`DO/Entity` 字段（含 `@TableField`）、`VO/DTO` 字段、MapStruct `@Mapping` 与 XML `resultMap`/`#{param}`，支持 `query --field <表.列|类.字段|字段名>`（及 `query --impact <table>.<col>` 自动联动）。
+- **1:1 零跳配对、上帝节点阻尼与聚焦桥接**：
+  - `Interface <-> Impl`（单/双实现）与 `Mapper <-> Mapper.xml` 作为零跳结构配对，解决分层调用链跨 4 跳断连问题；2 跳遍历自动阻断高入度枢纽与枚举的反向扩散。
+  - 未直接锚定的 `VO/DO/组件类` 在 `query`、`triage` 与 `eval` 中自动经 1 跳代码邻居桥接至所属 `flows/lineage/infra` 节点，并对宽泛目录节点降噪。
+- **独立开源仓库化**：补齐 `pyproject.toml`（零依赖 `domain-graph` CLI）、Apache-2.0 `LICENSE`、`README.md` 与 `schemas/*.schema.json`，全仓文档与代码 100% 去除特定项目内部术语。
+
+## 2.1.0 — 2026-12-08
+
+成熟化阶段 1：内置历史回放评测与治理健康度度量（`eval`）。
+
+- 新增 `eval` 子命令（`engine/domain_graph/eval.py`）：完全按 `project-profile.json` 监控范围回放真实 Git 共同修改提交，零项目硬编码。
+- **防答案泄露时间切分（`--split-at auto|<ref>|<ISO>|none`）**：自动识别图谱首次入库提交时间，分桶输出 `overall`、`postGraph`（建图后严格样本外）与 `preGraph`（建图前历史参照）。
+- **多维预测对比**：同时评测 `docGraph`、`docFocused`（剔除目录/账本型宽泛节点）、`codeGraph`、`union` 与 `focusedUnion` 的召回率、精确率、推荐集合大小（中位数 / P90）、零命中率，以及按文件角色（`ReqVO`、`RespVO`、`VO/DTO`、`DO/Entity`、`Convert`、`Enum`、`Controller`、`Service`、`Mapper`、`MapperXML` 等）的漏掉率分布。
+- **治理遥测（`governance`）**：聚合 `graph-state.json` 历史推进记录中的累计 `ack`、反复被 `ack` 的粗粒度热点节点比例、过短/敷衍 `ack` 警告、`repin` 次数、豁免到期状态与超密度节点计数。
+- `scan()` 新增统一 `entityNodes` 映射（向后兼容 `_meta/code-graph.json`），为阶段 2 接入数据契约层（VO/DO/Convert/Enum 与读写边）预留统一实体表。
+
+## 2.0.0 — 2026-12-08
+
+按甲方评审报告整改（单引擎 + 堵门禁漏洞 + 补回代码图 + 决策框架 + 委派协议）。
+
+### 架构
+- 引擎改为可 vendor 的包 `engine/domain_graph/`（common/profile/scan/verify/watermark/query/triage/export_html/cli），
+  `scripts/domain_graph_cli.py` 仅为兼容入口；HTML 模板独立为 `graph_template.html`。
+- 删除所有特定项目的默认配置（旧版残留的兄弟仓路径、领域枚举、类名正则与模块范围）；
+  没有 `project-profile.json` 直接报 `PROFILE_MISSING`，不再静默兜底。
+- 覆盖率规则完全由 profile `coverage[]` 声明（files/list/regex/dirs/endpoints/mapperXmls/dbDocTables/dbViews/tla，支持分组与文本提及）。
+- 指纹规范 v1 文档化，并提供 `fingerprint_vectors.json` 共享测试向量供原生门禁（Java 等）对齐。
+
+### 扫描准确性
+- Spring 路由改为结构化注解解析（数组路径、无参 Mapping、`method=` 属性、注释剥离），`@ControllerAdvice` 不再误判为控制器；
+  非字面量路由报告 `ROUTE_PARSE_SKIPPED`，不猜。
+- 迁移按版本号自然排序执行 CREATE / ALTER ADD / DROP / RENAME COLUMN / DROP TABLE|VIEW。
+- 状态机原型正则收紧并可在 profile 覆盖；热点全量返回计数，不再静默截断；支持 `hotspotExclude`。
+- 完整代码图落盘 `_meta/code-graph.json`（不再只留 200 条样本）。
+
+### 门禁
+- 水位改为三枚内容指纹：监控树 / 图谱内容（推进后再改图谱即失配）/ 门禁引擎（vendored 引擎 + 薄封装 + 原生门禁）。
+- `advance` 要求：strict 校验通过且非 degraded；受影响节点要么内容有变化，要么逐个 `--ack 节点=理由`；
+  门禁变更必须 `--repin-gate "<批准理由>"`，记入 `gateHistory`。
+- 对齐只看内容指纹；base 提交不可达（rebase/squash/amend）只影响受影响清单；兄弟仓只看 `monitoredPrefixes` 内的提交；
+  推进时记录 `dirtyAtAdvance`，已覆盖的未提交改动提交后不会重复报受影响。
+- fail-closed：缺必需兄弟仓即报错；`EMPTY_DENOMINATOR` 防止空分母放行；无法校验的锚点计入 `unverified`。
+- `[AMBIGUOUS:AMB-xxx]` 必须带 ID 且登记到账本（不再因“链接了账本”而豁免）；雷达改为按 id 解析行，`N/A` 必须带理由；
+  Java 成员校验剥离注释；新增 `ANCHOR_DENSITY` 警告；`suppressions`（owner/reason/expires，过期即报错）。
+
+### 决策与流程
+- 新增 `triage`（T0/T1/T2 机械分级）；`query --impact` 返回文档节点 ∪ 代码图邻居，并列出“代码可达但图谱未覆盖”的实体；
+  `--path` 默认绕开账本类枢纽节点；过短查询被拒绝。
+- SKILL.md 重写为中文：Mode 0/A/B/C/D 路由、两轴真相层级、输出纪律；新增 profile 参考、错误码手册、委派协议。
+- `--batch N` 由命名阶段 `--stage scaffold|authoring|strict` 取代（旧参数仍兼容）；`--report` 输出完整错误清单。
+
+## 1.x
+- 单文件 2032 行 CLI（已备份，不再维护）。

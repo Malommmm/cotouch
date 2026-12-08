@@ -1,0 +1,303 @@
+"""Command line entry: python -m domain_graph <subcommand> (or scripts/domain_graph_cli.py)."""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import ENGINE_NAME, __version__
+from .common import file_digest
+from .profile import ProfileError, load_profile, siblings, write_default_profile
+from .scan import scan, summary, write_code_graph, load_code_graph
+from .verify import stage_from_batch, verify
+
+GITIGNORE_LINES = [".obsidian/", "{g}/_meta/graph.html", "{g}/_meta/code-graph.json", "**/domain_graph/__pycache__/"]
+
+
+def _dump(obj: Any) -> None:
+    print(json.dumps(obj, ensure_ascii=False, indent=2, default=lambda o: sorted(o) if isinstance(o, set) else str(o)))
+
+
+def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
+    root = Path(args.root).resolve()
+    gdir_arg = Path(args.graph_dir)
+    gdir = gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)
+    prof = load_profile(root, gdir.resolve(), args.repo, required=required)
+    return root, gdir.resolve(), prof, siblings(root, prof)
+
+
+def _verify_out(res: dict[str, Any], report: str | None) -> dict[str, Any]:
+    if report:
+        Path(report).parent.mkdir(parents=True, exist_ok=True)
+        Path(report).write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return {"ok": res["ok"], "stage": res["stage"], "degraded": res["degraded"], "stats": res["stats"],
+            "errorCount": len(res["errors"]), "sampleErrors": res["errors"][:30],
+            "warningCount": len(res["warnings"]), "sampleWarnings": res["warnings"][:15],
+            **({"fullReport": report} if report else {"hint": "pass --report <file> for the complete error list"} if len(res["errors"]) > 30 else {})}
+
+
+def cmd_scan(a: argparse.Namespace) -> int:
+    root, gdir, prof, sib = _ctx(a, required=False)
+    inv = scan(root, prof, sib)
+    if a.write_code_graph:
+        write_code_graph(gdir, inv)
+    s = summary(inv)
+    if a.out:
+        out = Path(a.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        full = {k: v for k, v in inv.items() if k not in ("primaryRels",)}
+        out.write_text(json.dumps(full, ensure_ascii=False, indent=2, default=lambda o: sorted(o) if isinstance(o, set) else str(o)) + "\n",
+                       encoding="utf-8", newline="\n")
+        s["savedFullSeedTo"] = str(out)
+    _dump(s)
+    return 0
+
+
+def cmd_init(a: argparse.Namespace) -> int:
+    root = Path(a.root).resolve()
+    gdir = (root / a.graph_dir).resolve()
+    for sub in ("_meta", "capabilities", "flows", "lineage", "infra", "ledgers"):
+        (gdir / sub).mkdir(parents=True, exist_ok=True)
+    created = []
+    prof_path = gdir / "_meta/project-profile.json"
+    if not prof_path.exists():
+        mon = [d for d in ("src", "app", "pkg", "internal", "cmd", "db", "docs/contracts") if (root / d).is_dir()]
+        mon += [f"{c.name}/src" for c in sorted(root.iterdir()) if c.is_dir() and (c / "src").is_dir() and not c.name.startswith(".")]
+        tmp = load_profile(root, gdir, a.repo, required=False)
+        write_default_profile(root, gdir, siblings(root, tmp), sorted(set(mon)))
+        created.append(str(prof_path))
+    ledger = gdir / "ledgers/pending-and-drift-ledger.md"
+    if not ledger.exists():
+        ledger.write_text(
+            "---\nid: ledger.pending_and_drift\nkind: ledger_index\ntitle: Pending, drift and ambiguous items\nstatus: ACTIVE\n"
+            "owners: [all]\ntruth_sources:\n  - " + f"{gdir.relative_to(root).as_posix()}/README.md\n---\n\n"
+            "# Pending / Drift / Ambiguous Ledger\n\n| ID | Node | Question / drift | Owner | Opened | Due |\n| --- | --- | --- | --- | --- | --- |\n",
+            encoding="utf-8", newline="\n")
+        created.append(str(ledger))
+    readme = gdir / "README.md"
+    if not readme.exists():
+        readme.write_text("# Domain Knowledge Graph\n\n## Entry Index\n- [[ledgers/pending-and-drift-ledger]]\n", encoding="utf-8", newline="\n")
+        created.append(str(readme))
+    gi = root / ".gitignore"
+    txt = gi.read_text(encoding="utf-8") if gi.is_file() else ""
+    g = gdir.relative_to(root).as_posix()
+    add = [ln.format(g=g) for ln in GITIGNORE_LINES if ln.format(g=g) not in txt]
+    if add:
+        gi.write_text(txt + ("" if txt.endswith("\n") or not txt else "\n") + "\n".join(add) + "\n", encoding="utf-8", newline="\n")
+    _dump({"ok": True, "created": created, "gitignoreAdded": add, "next": "edit _meta/project-profile.json (coverage, radar, siblings) before authoring"})
+    return 0
+
+
+def cmd_verify(a: argparse.Namespace) -> int:
+    root, gdir, prof, sib = _ctx(a)
+    stage = a.stage or ("strict" if a.strict_100 else stage_from_batch(a.batch))
+    res = verify(root, prof, gdir, sib, stage=stage, allow_missing_siblings=a.allow_missing_siblings)
+    if a.check_watermark and res["ok"]:
+        from .watermark import status
+        st = status(root, prof, gdir, sib)
+        if not st["aligned"]:
+            res["ok"] = False
+            res["errors"].append(f"WATERMARK_OUT_OF_SYNC [graph-state]: {json.dumps({k: st.get(k) for k in ('checks', 'notes', 'siblings', 'impactedGraphNodes')}, ensure_ascii=False)}")
+    _dump(_verify_out(res, a.report))
+    return 0 if res["ok"] else 1
+
+
+def cmd_sync(a: argparse.Namespace) -> int:
+    from .watermark import advance, parse_acks, status
+    root, gdir, prof, sib = _ctx(a)
+    if a.advance_watermark:
+        try:
+            acks = parse_acks(a.ack)
+        except ValueError as ex:
+            _dump({"ok": False, "reason": str(ex)})
+            return 2
+        inv = scan(root, prof, sib)
+        vres = verify(root, prof, gdir, sib, stage="strict", inv=inv)
+        res = advance(root, prof, gdir, sib, acks, a.repin_gate, vres)
+        if res["ok"]:
+            write_code_graph(gdir, inv)
+            if prof.get("exportHtmlOnAdvance", True):
+                from .export_html import export_html
+                res["html"] = export_html(gdir, prof, gdir / "_meta/graph.html")
+        print(json.dumps(res, ensure_ascii=False, indent=2), file=sys.stdout if res["ok"] else sys.stderr)
+        return 0 if res["ok"] else 1
+    st = status(root, prof, gdir, sib)
+    _dump(st)
+    return 1 if a.require_aligned and not st["aligned"] else 0
+
+
+def cmd_query(a: argparse.Namespace) -> int:
+    from .query import run_query
+    root, gdir, prof, sib = _ctx(a)
+    cg = None
+    if a.impact or a.god_nodes or a.writers or a.field:
+        cg = None if a.refresh_code_graph else load_code_graph(gdir)
+        if cg is None and not a.no_code_graph:
+            write_code_graph(gdir, scan(root, prof, sib))
+            cg = load_code_graph(gdir)
+    _dump(run_query(gdir, prof, impact=a.impact or None, path_pair=a.path, god_nodes=a.god_nodes, drifts=a.drifts,
+                    tla_only=a.tla, writers=a.writers or None, field=a.field or None,
+                    code_graph=None if a.no_code_graph else cg, depth=a.depth))
+    return 0
+
+
+def cmd_triage(a: argparse.Namespace) -> int:
+    from .triage import triage
+    root, gdir, prof, sib = _ctx(a)
+    _dump(triage(root, prof, gdir, sib, files=a.files or None))
+    return 0
+
+
+def cmd_eval(a: argparse.Namespace) -> int:
+    from .eval import run_eval
+    root, gdir, prof, sib = _ctx(a)
+    res = run_eval(root, prof, gdir, sib, since=a.since or None, until=a.until or None,
+                   split_at=a.split_at, min_files=a.min_files, max_files=a.max_files,
+                   max_commits=a.max_commits, depth=a.depth, scope=a.scope or None,
+                   include_sql=a.include_sql)
+    if a.out:
+        out = Path(a.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    _dump(res)
+    return 0 if res.get("ok") else 1
+
+
+def cmd_export(a: argparse.Namespace) -> int:
+    from .export_html import export_html
+    root, gdir, prof, _ = _ctx(a)
+    _dump(export_html(gdir, prof, Path(a.out) if a.out else gdir / "_meta/graph.html"))
+    return 0
+
+
+def cmd_fingerprint(a: argparse.Namespace) -> int:
+    from .watermark import compute_fingerprints
+    root, _, prof, _ = _ctx(a)
+    fps = compute_fingerprints(root, prof)
+    if not a.verbose:
+        fps.pop("gateFileDigests")
+    _dump(fps)
+    return 0
+
+
+def cmd_vendor(a: argparse.Namespace) -> int:
+    src = Path(__file__).resolve().parent
+    dest = Path(a.dest).resolve()
+    pkg = dest / "domain_graph"
+    pkg.mkdir(parents=True, exist_ok=True)
+    keep = {p.name for p in src.iterdir() if p.suffix in (".py", ".html", ".json")}
+    for p in pkg.iterdir():
+        if p.is_file() and p.suffix in (".py", ".html", ".json") and p.name not in keep:
+            p.unlink()
+    for name in sorted(keep):
+        shutil.copyfile(src / name, pkg / name)
+    shutil.rmtree(pkg / "__pycache__", ignore_errors=True)
+    manifest = {"engine": ENGINE_NAME, "version": __version__,
+                "files": {f"domain_graph/{n}": file_digest(pkg / n) for n in sorted(keep)}}
+    (dest / "VENDORED.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (dest / "README.md").write_text(
+        f"# Vendored `{ENGINE_NAME}` engine v{__version__}\n\nDo NOT edit these files. They are pinned by the gate fingerprint "
+        "(`gateFingerprint` in graph-state.json).\nUpgrade: `python <skill>/scripts/domain_graph_cli.py vendor --dest <this dir>` "
+        "then `sync --advance-watermark --repin-gate \"<approval + reason>\"`.\n", encoding="utf-8", newline="\n")
+    _dump({"ok": True, "vendoredTo": str(dest), "version": __version__, "files": len(keep)})
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="domain_graph", description=f"{ENGINE_NAME} engine v{__version__}")
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def common(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--root", default=".")
+        sp.add_argument("--graph-dir", default="docs/domain-graph")
+        sp.add_argument("--repo", action="append", default=[], help="override sibling: alias=path[:readonly]")
+
+    s = sub.add_parser("scan", help="inventory + code graph + hotspots (summary to stdout)")
+    common(s)
+    s.add_argument("--out", default="")
+    s.add_argument("--write-code-graph", action="store_true")
+    s.set_defaults(fn=cmd_scan)
+
+    s = sub.add_parser("init", help="scaffold graph dir, default profile, ledger, .gitignore")
+    common(s)
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("verify", help="structural + coverage gate")
+    common(s)
+    s.add_argument("--stage", choices=["scaffold", "authoring", "strict"])
+    s.add_argument("--strict-100", action="store_true")
+    s.add_argument("--batch", type=int, default=None, help="legacy: 1=scaffold, 2-5=authoring, 6=strict")
+    s.add_argument("--check-watermark", action="store_true")
+    s.add_argument("--allow-missing-siblings", action="store_true")
+    s.add_argument("--report", default="")
+    s.set_defaults(fn=cmd_verify)
+
+    s = sub.add_parser("sync", help="watermark status / guarded advance")
+    common(s)
+    s.add_argument("--status", action="store_true")
+    s.add_argument("--require-aligned", action="store_true")
+    s.add_argument("--advance-watermark", action="store_true")
+    s.add_argument("--ack", action="append", default=[], help="<node>=<reason> for an impacted node left unchanged")
+    s.add_argument("--repin-gate", default=None, help="explicit, user-approved reason for a gate/engine change")
+    s.set_defaults(fn=cmd_sync)
+
+    s = sub.add_parser("query", help="doc graph + code graph + table writers + field lineage lookup")
+    common(s)
+    s.add_argument("--impact", "--symbol", dest="impact", default="")
+    s.add_argument("--writers", default="", help="export all write/bypass/job channels mutating a table or entity (for TLA+)")
+    s.add_argument("--field", default="", help="trace field lineage across DB column, DO/Entity, VO/DTO, Convert, XML, and docs")
+    s.add_argument("--path", nargs=2, metavar=("START", "END"))
+    s.add_argument("--god-nodes", action="store_true")
+    s.add_argument("--drifts", action="store_true")
+    s.add_argument("--tla", action="store_true")
+    s.add_argument("--depth", type=int, default=2)
+    s.add_argument("--refresh-code-graph", action="store_true")
+    s.add_argument("--no-code-graph", action="store_true")
+    s.set_defaults(fn=cmd_query)
+
+    s = sub.add_parser("triage", help="T0/T1/T2 risk tier of current (or given) changes")
+    common(s)
+    s.add_argument("--files", nargs="*")
+    s.set_defaults(fn=cmd_triage)
+
+    s = sub.add_parser("eval", help="historical co-change replay benchmark (anti-leakage split) + governance telemetry")
+    common(s)
+    s.add_argument("--since", default="", help="git --since filter (e.g. 2026-11-01)")
+    s.add_argument("--until", default="", help="git --until filter")
+    s.add_argument("--split-at", default="auto", help="temporal split: auto (graph birth commit) | <ref/ISO> | none")
+    s.add_argument("--min-files", type=int, default=2)
+    s.add_argument("--max-files", type=int, default=25)
+    s.add_argument("--max-commits", type=int, default=500)
+    s.add_argument("--depth", type=int, default=2)
+    s.add_argument("--scope", action="append", default=[], help="optional glob(s) narrowing evaluated paths")
+    s.add_argument("--include-sql", action="store_true", help="include .sql migration files in co-change sets")
+    s.add_argument("--out", default="", help="optional JSON report output path")
+    s.set_defaults(fn=cmd_eval)
+
+    s = sub.add_parser("export-html", help="standalone graph.html")
+    common(s)
+    s.add_argument("--out", default="")
+    s.set_defaults(fn=cmd_export)
+
+    s = sub.add_parser("fingerprint", help="print live fingerprints (monitored / graph / gate)")
+    common(s)
+    s.add_argument("--verbose", action="store_true")
+    s.set_defaults(fn=cmd_fingerprint)
+
+    s = sub.add_parser("vendor", help="copy this engine into a project (pinned by gateFingerprint)")
+    s.add_argument("--dest", required=True)
+    s.set_defaults(fn=cmd_vendor)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.fn(args)
+    except ProfileError as ex:
+        print(json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        return 2

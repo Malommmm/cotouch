@@ -1,0 +1,60 @@
+{
+  "algo": "v1",
+  "spec": [
+    "Walk walkBase recursively (\"\" = root). Skip a file when any path segment starts with '.', the file name starts with '~$', or any directory segment is target/node_modules/__pycache__.",
+    "Keep files whose lower-cased extension is in `extensions`. Paths are root-relative POSIX strings, sorted by code point.",
+    "For each file: bytes, replace CRLF with LF unless the name ends with .docx (case-insensitive); digest = sha256 hex.",
+    "Fingerprint = sha256 hex over the UTF-8 concatenation of `rel + \\0 + digest + \\n` for every file in order."
+  ],
+  "cases": [
+    {
+      "name": "crlf-normalized-docx-raw-sorted-utf8",
+      "files": {
+        "b/x.md": "line1\r\nline2\n",
+        "a/Y.java": "class Y {}\r\n",
+        "a/t.docx": "PK\r\n\u0003",
+        "docs/数据库说明.md": "# 表\r\n"
+      },
+      "walkBase": "",
+      "extensions": [
+        ".md",
+        ".java",
+        ".docx"
+      ],
+      "expectedRels": [
+        "a/Y.java",
+        "a/t.docx",
+        "b/x.md",
+        "docs/数据库说明.md"
+      ],
+      "expectedFingerprint": "d22ba4ce62accd940ae210f86c2b6d8d8d187d22bacff69d6b1efdb1f0fa3535"
+    },
+    {
+      "name": "skip-hidden-temp-target-node_modules",
+      "files": {
+        "a/keep.md": "k\n",
+        "a/.hidden.md": "h\n",
+        "a/.git/x.md": "g\n",
+        "a/~$lock.docx": "l",
+        "a/target/gen.java": "t\n",
+        "a/sub/node_modules/m.ts": "m\n",
+        "a/sub/__pycache__/c.py": "c\n",
+        "a/sub/ok.ts": "o\n",
+        "a/notes.txt": "n\n"
+      },
+      "walkBase": "a",
+      "extensions": [
+        ".md",
+        ".java",
+        ".docx",
+        ".ts",
+        ".py"
+      ],
+      "expectedRels": [
+        "a/keep.md",
+        "a/sub/ok.ts"
+      ],
+      "expectedFingerprint": "a3d3d28eeaf7c6dd152a46e7afccc25bf6e54773a11dd62120f62c30f1f5391a"
+    }
+  ]
+}
