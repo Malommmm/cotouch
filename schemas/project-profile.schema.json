@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/malom/domain-graph/schemas/project-profile.schema.json",
+  "$id": "https://raw.githubusercontent.com/Malommmm/deep-graph/main/schemas/project-profile.schema.json",
   "title": "domain-graph project-profile.json",
   "type": "object",
   "required": ["schemaVersion", "graphDir"],
@@ -80,6 +80,10 @@
     "forbiddenApiPatterns": { "type": "array", "items": { "type": "string" } },
     "customAnchors": { "type": "object" },
     "endpointScan": { "type": "object" },
+    "stateArchetypes": {
+      "type": ["object", "null"],
+      "additionalProperties": { "type": "string" }
+    },
     "hotspotExclude": { "type": "array", "items": { "type": "string" } },
     "coverage": { "type": "array", "items": { "type": "object" } },
     "suppressions": {

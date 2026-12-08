@@ -1,0 +1,19 @@
+<mapper namespace="shop.order.OrderMapper">
+    <resultMap id="OrderResultMap" type="shop.order.OrderDO">
+        <result column="customer_ref" property="customerRef"/>
+        <result column="total_cents" property="totalCents"/>
+    </resultMap>
+
+    <select id="selectByStatus">
+        SELECT id, customer_ref, total_cents, status, version FROM orders WHERE status = #{status}
+    </select>
+
+    <select id="lockForCapture">
+        SELECT id, total_cents, status, version FROM orders WHERE id = #{id} FOR UPDATE
+    </select>
+
+    <update id="markCaptured">
+        UPDATE orders SET status = 'CAPTURED', version = version + 1
+        WHERE id = #{id} AND status = 'PENDING' AND total_cents = #{totalCents}
+    </update>
+</mapper>

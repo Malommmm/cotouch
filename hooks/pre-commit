@@ -5,20 +5,39 @@ set -eu
 
 ROOT="$(git rev-parse --show-toplevel)"
 GRAPH_DIR="${DOMAIN_GRAPH_DIR:-docs/domain-graph}"
+PROFILE="$ROOT/$GRAPH_DIR/_meta/project-profile.json"
 
-if [ ! -f "$ROOT/$GRAPH_DIR/_meta/project-profile.json" ]; then
+if [ ! -f "$PROFILE" ]; then
   exit 0
 fi
 
+PY=""
+if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  PY="python3"
+elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  PY="python"
+fi
+
 if command -v domain-graph >/dev/null 2>&1; then
-  CLI="domain-graph"
+  echo "[domain-graph] Checking T0/T1/T2 triage & watermark alignment..."
+  domain-graph triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
+  domain-graph sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned
+  exit 0
+fi
+
+if [ -z "$PY" ]; then
+  exit 0
+fi
+
+ENGINE_DIR="$("$PY" -c "import json, sys; print((json.load(open(sys.argv[1], encoding='utf-8')).get('engineDir') or '').strip('/'))" "$PROFILE" 2>/dev/null || true)"
+if [ -n "$ENGINE_DIR" ] && [ -f "$ROOT/$ENGINE_DIR/domain_graph/cli.py" ]; then
+  export PYTHONPATH="$ROOT/$ENGINE_DIR:${PYTHONPATH:-}"
 elif [ -f "$ROOT/scripts/domain_graph_engine/domain_graph/cli.py" ]; then
-  CLI="python3 -m domain_graph"
   export PYTHONPATH="$ROOT/scripts/domain_graph_engine:${PYTHONPATH:-}"
 else
   exit 0
 fi
 
 echo "[domain-graph] Checking T0/T1/T2 triage & watermark alignment..."
-$CLI triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
-$CLI sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned
+"$PY" -m domain_graph triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
+"$PY" -m domain_graph sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned

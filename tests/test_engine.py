@@ -328,7 +328,8 @@ class EngineTest(unittest.TestCase):
         repo_root = ENGINE.parent
         banned = ("ky" + "gl", "yu" + "dao", "io" + "coder", "lin" + "99", "jet" + "brains", "tok" + "less")
         for fp in repo_root.rglob("*"):
-            if not fp.is_file() or any(seg.startswith(".") or seg == "__pycache__" for seg in fp.relative_to(repo_root).parts):
+            rel_parts = fp.relative_to(repo_root).parts
+            if not fp.is_file() or ".git" in rel_parts or "__pycache__" in rel_parts:
                 continue
             if fp.suffix.lower() in (".py", ".md", ".json", ".toml", ".html", ".java", ".mjs", ".yml"):
                 low = fp.read_text(encoding="utf-8").lower()
@@ -738,6 +739,80 @@ class EngineTest(unittest.TestCase):
         warn_adv = wm.advance(self.root, prof, g, sib, {"lineage/order.md": "ok"}, None, self.verify())
         self.assertTrue(warn_adv["ok"])
         self.assertTrue(any("WEAK_ACK_REASON" in w for w in warn_adv["ackWarnings"]))
+
+    def test_v241_crlf_frontmatter_prisma_map_plugins_and_demo_shop(self):
+        import re
+        from domain_graph import __version__
+
+        # 1. Windows CRLF (\r\n) Markdown nodes must parse frontmatter cleanly
+        p = self.root / "docs/domain-graph/lineage/order.md"
+        lf_bytes = p.read_bytes().replace(b"\r\n", b"\n")
+        p.write_bytes(lf_bytes.replace(b"\n", b"\r\n"))
+        res_crlf = self.verify()
+        self.assertTrue(res_crlf["ok"], res_crlf["errors"])
+
+        # 2. Prisma irregular @@map table name resolves EXTRACTED WRITES_TABLE + triage inferredImpactNodes
+        ts_root = Path(self._tmp.name) / "prisma_custom"
+        _w(ts_root / "prisma/schema.prisma", (
+            "model TaxCategory {\n"
+            "  id Int @id\n"
+            "  rateBps Int @map(\"rate_bps\")\n"
+            "  @@map(\"tbl_tax_categories\")\n"
+            "}\n"
+        ))
+        _w(ts_root / "src/tax/dto/update-tax.dto.ts", "export interface UpdateTaxDto { rateBps: number; }\n")
+        _w(ts_root / "src/tax/tax.service.ts", (
+            "import { UpdateTaxDto } from './dto/update-tax.dto';\n"
+            "export class TaxService {\n"
+            "  save(prisma: any, dto: UpdateTaxDto) { return prisma.taxCategory.update({ data: dto }); }\n"
+            "}\n"
+        ))
+        _w(ts_root / "src/tax/tax.controller.ts", (
+            "import { TaxService } from './tax.service';\n"
+            "@Controller('tax')\n"
+            "export class TaxController { @Post('save') save() {} }\n"
+        ))
+        self.assertEqual(cli.main(["init", "--root", str(ts_root), "--preset", "nestjs"]), 0)
+        tg, tprof, tsib = ctx(ts_root)
+        dres = draft_nodes(ts_root, tprof, tg, tsib, write_to_graph=True)
+        _w(tg / "README.md", (tg / "README.md").read_text(encoding="utf-8") + "\n".join(f"- [[{f[:-3]}]]" for f in dres["writtenFiles"]) + "\n")
+        tinv = scan(ts_root, tprof, tsib, use_cache=False)
+        write_code_graph(tg, tinv)
+        self.assertIn(
+            ("be:ts:src/tax/tax.service.ts", "WRITES_TABLE", "db:table:tbl_tax_categories", "EXTRACTED"),
+            {(e["source"], e["relation"], e["target"], e["confidence"]) for e in tinv["edges"]},
+        )
+        tri = triage(ts_root, tprof, tg, tsib, files=["src/tax/dto/update-tax.dto.ts"])
+        self.assertIn("capabilities/cap-tax.md", tri["inferredImpactNodes"])
+
+        # 3. Synthetic showcase examples/demo-shop passes strict verify, writers, field, and rule queries
+        repo_root = ENGINE.parent
+        demo_root = repo_root / "examples/demo-shop"
+        dg, dprof, dsib = ctx(demo_root)
+        dinv = scan(demo_root, dprof, dsib, use_cache=False)
+        dvres = verify(demo_root, dprof, dg, dsib, stage="strict", inv=dinv)
+        self.assertTrue(dvres["ok"], dvres["errors"])
+        self.assertEqual(dvres["warnings"], [])
+        dcg = {"nodes": dinv["entityNodes"], "edges": dinv["edges"], "tables": {k: sorted(v) for k, v in dinv["tables"].items()}}
+        dw = run_query(dg, dprof, writers="orders", code_graph=dcg)
+        self.assertIn("be:class:OrderService", [x["entity"] for x in dw["normalWriters"]])
+        self.assertIn("be:class:OrderRecoveryJob", [x["entity"] for x in dw["bypassAndAsyncWriters"]])
+        self.assertEqual(len(dw["tlaSpecs"]), 2)
+        df = run_query(dg, dprof, field="orders.total_cents", code_graph=dcg)
+        self.assertEqual(df["dbColumns"], [{"table": "orders", "column": "total_cents"}])
+        dr = run_query(dg, dprof, rule="RULE-ORD-01")
+        self.assertEqual(dr["count"], 1)
+
+        # 4. Multi-tool root plugin manifests & SKILL.md relative links stay synchronized
+        for mrel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json"):
+            mdata = json.loads((repo_root / mrel).read_text(encoding="utf-8"))
+            self.assertEqual(mdata["version"], __version__, mrel)
+        for srel in ("SKILL.md", "skills/domain-graph/SKILL.md"):
+            sp = repo_root / srel
+            stxt = sp.read_text(encoding="utf-8")
+            for link in re.findall(r"\]\(([^)#]+)\)", stxt):
+                if not link.startswith(("http://", "https://")):
+                    self.assertTrue((sp.parent / link).is_file(), f"broken link '{link}' in {srel}")
 
 
 if __name__ == "__main__":

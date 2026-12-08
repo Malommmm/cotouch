@@ -55,6 +55,22 @@
         "a/sub/ok.ts"
       ],
       "expectedFingerprint": "a3d3d28eeaf7c6dd152a46e7afccc25bf6e54773a11dd62120f62c30f1f5391a"
+    },
+    {
+      "name": "unicode-codepoint-order-vs-utf16",
+      "files": {
+        "docs/📄note.md": "# smp\n",
+        "docs/（说明）.md": "# bmp\n"
+      },
+      "walkBase": "",
+      "extensions": [
+        ".md"
+      ],
+      "expectedRels": [
+        "docs/（说明）.md",
+        "docs/📄note.md"
+      ],
+      "expectedFingerprint": "8fbd00f8c7e39ebb4718a4e3fc039b470c5b0a3c4975fed57f579e3199d9eab6"
     }
   ]
 }

@@ -1,7 +1,0 @@
-{
-  "name": "domain-graph",
-  "version": "2.4.0",
-  "description": "Full-stack domain & code lineage graph, blast-radius radar, three-fingerprint watermark gate, and TLA+ invariant bridge.",
-  "license": "Apache-2.0",
-  "skills": ["../../SKILL.md"]
-}

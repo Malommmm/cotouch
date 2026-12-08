@@ -32,8 +32,13 @@
 | `coverage` | [] | 覆盖率规则，见下 |
 | `suppressions` | [] | `{code, target(glob), reason, owner, expires}`，全部必填；过期即报错且失效；未命中会警告 |
 | `ledger` / `ambiguousIdPattern` | `ledgers/pending-and-drift-ledger.md` / `AMB-[0-9]{3,}` | `[AMBIGUOUS:AMB-001 ...]` 必须带 ID 且在账本中出现 |
+| `ruleIdPattern` / `requireStructuredRules` | `RULE-[A-Z0-9][A-Z0-9_-]{2,}` / `false` | 结构化真相规则表行校验正则与是否强制要求 `radarNodePrefixes` 节点包含规则表 |
+| `rejectWeakAcks` | `false` | 为 `true` 时将过短/敷衍或批量重复的 `--ack` 升级为推进阻断（`WEAK_ACK_REJECTED`） |
+| `preset` | — | `init --preset` 生成时记录的技术栈预设名称（说明性字段） |
 | `anchorDensityWarn` | 1.0 | 锚点/行 超过阈值时警告（清单式刷覆盖） |
 | `pathExcludePrefixes` | `["ledgers/"]` | `query --path` 不经过的枢纽节点 |
+| `exportHtmlOnAdvance` | `true` | `sync --advance-watermark` 成功后是否自动刷新 `_meta/graph.html` |
+| `eval` | 见引擎 | 历史回放评测参数：`include`、`exclude`、`extensions`、`broadNodePrefixes` |
 | `triage` | 见引擎 | `t0Globs`、`t0Except`、`t2Globs`、`t2WhenNodeHasTla`、`t2WhenStateHotspot`、`t2WhenSiblingChanged`、`actions` |
 
 ## 2. 覆盖率规则（`coverage[]`）
@@ -61,7 +66,7 @@
 4. 指纹 = 对每个文件依次喂入 UTF-8 的 `rel + "\0" + digest + "\n"` 后取 sha256 hex。
 5. 三个集合：
    - **monitored**：`monitoredDirs` 下扩展名命中且未豁免的文件 ∪ 存在的 `monitoredFiles`；豁免 = `exemptPrefixes` + `graphDir/` + `engineDir/` + `gateFiles`。
-   - **graphContent**：`graphDir` 下 `.md/.json`，排除 `_meta/graph-state.json`、`_meta/code-graph.json`。
+   - **graphContent**：`graphDir` 下 `.md/.json`，排除 `_meta/graph-state.json`、`_meta/code-graph.json`、`_meta/scan-cache.json`。
    - **gate**：`engineDir` 下 `.py/.html/.json` ∪ 存在的 `gateFiles`。
 6. 一致性：`engine/domain_graph/fingerprint_vectors.json` 是共享测试向量，原生门禁必须跑通。
 

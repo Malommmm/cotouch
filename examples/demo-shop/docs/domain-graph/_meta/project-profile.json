@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 2,
+  "projectName": "demo-shop",
+  "preset": "spring-mybatis",
+  "graphDir": "docs/domain-graph",
+  "engineDir": null,
+  "gateFiles": [],
+  "monitoredDirs": ["src", "db", "docs/contracts"],
+  "monitoredFiles": [],
+  "exemptPrefixes": ["docs/domain-graph/"],
+  "requireSiblings": false,
+  "requireStructuredRules": true,
+  "rejectWeakAcks": true,
+  "radar": [
+    { "id": "①", "name": "Concurrency & optimistic locks" },
+    { "id": "②", "name": "Scheduled / async bypass writers" },
+    { "id": "③", "name": "Multi-query SQL read/write consistency" },
+    { "id": "④", "name": "Contract & field immutability" },
+    { "id": "⑤", "name": "Formal TLA+ safety invariants" }
+  ],
+  "database": {
+    "docFiles": [],
+    "migrationDirs": ["db/migration"],
+    "extraTables": {}
+  },
+  "tla": {
+    "dirs": ["formal"],
+    "invariantPrefix": "Inv_",
+    "excludeNameContains": ["_TTrace_"],
+    "stateIndex": null
+  },
+  "coverage": [
+    { "id": "controllers", "code": "UNCOVERED_CONTROLLER", "type": "endpointControllers", "anchors": ["be-java"] },
+    { "id": "endpoints", "code": "UNCOVERED_ENDPOINT", "type": "endpoints" },
+    { "id": "mapper-xml", "code": "UNCOVERED_MAPPER_XML", "type": "mapperXmls" },
+    { "id": "tla", "type": "tla", "requireAllInvariants": true }
+  ],
+  "suppressions": []
+}

@@ -1,0 +1,14 @@
+{
+  "name": "domain-graph",
+  "displayName": "Domain Graph — Code Lineage, Blast-Radius Radar & Watermark Gate",
+  "version": "2.4.1",
+  "description": "Zero-dependency full-stack domain & code lineage graph, Blast-Radius Radar, three-fingerprint watermark gate, historical co-change eval, and TLA+ invariant bridge.",
+  "logo": "assets/logo.svg",
+  "homepage": "https://github.com/Malommmm/deep-graph",
+  "repository": "https://github.com/Malommmm/deep-graph",
+  "suggestedPrompts": [
+    "Run domain-graph doctor on this workspace to assess whether a domain graph is worth building",
+    "Query the domain-graph blast radius and write channels for our core order or billing table",
+    "Run domain-graph triage on current changes and verify strict 100% watermark alignment"
+  ]
+}

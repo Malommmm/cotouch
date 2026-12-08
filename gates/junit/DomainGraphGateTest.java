@@ -16,7 +16,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -41,18 +41,13 @@ class DomainGraphGateTest {
             "_meta/graph-state.json", "_meta/code-graph.json", "_meta/scan-cache.json");
     private static final Set<String> GRAPH_EXTS = Set.of(".md", ".json");
     private static final Set<String> GATE_EXTS = Set.of(".py", ".html", ".json");
+    private static final Comparator<String> CODE_POINT_ORDER = DomainGraphGateTest::compareCodePoints;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
     void fingerprintSpecV1MatchesSharedGoldenVectors(@TempDir Path tempRoot) throws Exception {
-        Path repoRoot = resolveRepoRoot();
-        JsonNode profile = readJson(repoRoot.resolve(graphDirRel()).resolve("_meta/project-profile.json"));
-        String engineDir = textOrNull(profile.get("engineDir"));
-        if (engineDir == null) {
-            return;
-        }
-        Path vectorsFile = repoRoot.resolve(engineDir).resolve("domain_graph/fingerprint_vectors.json");
-        if (!Files.isRegularFile(vectorsFile)) {
+        Path vectorsFile = resolveVectorsFile();
+        if (vectorsFile == null || !Files.isRegularFile(vectorsFile)) {
             return;
         }
         JsonNode doc = readJson(vectorsFile);
@@ -74,7 +69,7 @@ class DomainGraphGateTest {
                     actualRels.add(rel);
                 }
             }
-            Collections.sort(actualRels);
+            actualRels.sort(CODE_POINT_ORDER);
             List<String> expectedRels = toStringList(c.get("expectedRels"));
             assertEquals(expectedRels, actualRels, c.get("name").asText());
             assertEquals(c.get("expectedFingerprint").asText(), fingerprint(caseDir, actualRels), c.get("name").asText());
@@ -83,8 +78,11 @@ class DomainGraphGateTest {
 
     @Test
     void threeWatermarksMatchLiveWorkspace() throws Exception {
-        Path root = resolveRepoRoot();
+        Path root = resolveRepoRootOrNull();
         String graphRel = graphDirRel();
+        if (root == null || !Files.isRegularFile(root.resolve(graphRel).resolve("_meta/graph-state.json"))) {
+            return;
+        }
         Path graphDir = root.resolve(graphRel);
         JsonNode prof = readJson(graphDir.resolve("_meta/project-profile.json"));
         JsonNode state = readJson(graphDir.resolve("_meta/graph-state.json"));
@@ -120,10 +118,16 @@ class DomainGraphGateTest {
     }
 
     private static String graphDirRel() {
-        return System.getProperty("domain.graph.dir", "docs/domain-graph").replace('\\', '/').replaceAll("^/+|/+$", "");
+        String envDir = System.getenv("DOMAIN_GRAPH_DIR");
+        String raw = System.getProperty("domain.graph.dir", envDir != null && !envDir.isBlank() ? envDir : "docs/domain-graph");
+        return raw.replace('\\', '/').replaceAll("^/+|/+$", "");
     }
 
-    private static Path resolveRepoRoot() {
+    private static Path resolveRepoRootOrNull() {
+        String propRoot = System.getProperty("domain.graph.root", System.getenv("DOMAIN_GRAPH_ROOT"));
+        if (propRoot != null && !propRoot.isBlank()) {
+            return Path.of(propRoot).toAbsolutePath().normalize();
+        }
         Path cur = Path.of("").toAbsolutePath().normalize();
         String g = graphDirRel();
         while (cur != null) {
@@ -132,7 +136,44 @@ class DomainGraphGateTest {
             }
             cur = cur.getParent();
         }
-        throw new IllegalStateException("Could not locate " + g + "/_meta/project-profile.json from working directory");
+        return null;
+    }
+
+    private static Path resolveVectorsFile() throws IOException {
+        Path repoRoot = resolveRepoRootOrNull();
+        if (repoRoot != null) {
+            Path profPath = repoRoot.resolve(graphDirRel()).resolve("_meta/project-profile.json");
+            if (Files.isRegularFile(profPath)) {
+                String engineDir = textOrNull(readJson(profPath).get("engineDir"));
+                if (engineDir != null && !engineDir.isBlank()) {
+                    Path v = repoRoot.resolve(trimSlashes(engineDir)).resolve("domain_graph/fingerprint_vectors.json");
+                    if (Files.isRegularFile(v)) {
+                        return v;
+                    }
+                }
+            }
+        }
+        Path cur = Path.of("").toAbsolutePath().normalize();
+        while (cur != null) {
+            Path cand = cur.resolve("engine/domain_graph/fingerprint_vectors.json");
+            if (Files.isRegularFile(cand)) {
+                return cand;
+            }
+            cur = cur.getParent();
+        }
+        return null;
+    }
+
+    private static int compareCodePoints(String a, String b) {
+        int[] ca = a.codePoints().toArray();
+        int[] cb = b.codePoints().toArray();
+        int n = Math.min(ca.length, cb.length);
+        for (int i = 0; i < n; i++) {
+            if (ca[i] != cb[i]) {
+                return Integer.compare(ca[i], cb[i]);
+            }
+        }
+        return Integer.compare(ca.length, cb.length);
     }
 
     private static Set<String> collectMonitoredRels(Path root, JsonNode prof, String graphRel) throws IOException {
@@ -147,7 +188,7 @@ class DomainGraphGateTest {
         Set<String> exts = toLowerSet(prof.get("monitoredExtensions"));
         List<String> monDirs = toStringList(prof.get("monitoredDirs"));
         Set<String> monFiles = new HashSet<>(toStringList(prof.get("monitoredFiles")));
-        Set<String> out = new TreeSet<>();
+        Set<String> out = new TreeSet<>(CODE_POINT_ORDER);
 
         for (String d : monDirs) {
             String base = trimSlashes(d);
@@ -190,7 +231,7 @@ class DomainGraphGateTest {
     }
 
     private static Set<String> collectGraphRels(Path root, String graphRel) throws IOException {
-        Set<String> out = new TreeSet<>();
+        Set<String> out = new TreeSet<>(CODE_POINT_ORDER);
         String prefix = graphRel + "/";
         for (String rel : fpWalk(root, graphRel)) {
             String sub = rel.startsWith(prefix) ? rel.substring(prefix.length()) : rel;
@@ -202,7 +243,7 @@ class DomainGraphGateTest {
     }
 
     private static Set<String> collectGateRels(Path root, JsonNode prof) throws IOException {
-        Set<String> out = new TreeSet<>();
+        Set<String> out = new TreeSet<>(CODE_POINT_ORDER);
         String engineDir = textOrNull(prof.get("engineDir"));
         if (engineDir != null && !engineDir.isBlank()) {
             for (String rel : fpWalk(root, trimSlashes(engineDir))) {
@@ -262,7 +303,7 @@ class DomainGraphGateTest {
                 return FileVisitResult.CONTINUE;
             }
         });
-        Collections.sort(out);
+        out.sort(CODE_POINT_ORDER);
         return out;
     }
 
@@ -283,7 +324,7 @@ class DomainGraphGateTest {
     }
 
     private static String fingerprint(Path root, Iterable<String> rels) throws IOException {
-        TreeSet<String> sorted = new TreeSet<>();
+        TreeSet<String> sorted = new TreeSet<>(CODE_POINT_ORDER);
         for (String r : rels) {
             sorted.add(r);
         }

@@ -78,6 +78,8 @@ def triage(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, dic
                          "impactedNodes": sorted(impacted_nodes(root, [], {alias: fl}, idx, sib))})
     tier = max((r["tier"] for r in rows), key=_RANK.get, default="T0")
     nodes = sorted({n for r in rows for n in r["impactedNodes"]})
+    inferred_nodes = sorted({n for r in rows for n in r.get("inferredNodesViaCodeGraph", []) if n not in nodes})
     actions = {**DEFAULT_ACTIONS, **(cfg.get("actions") or {})}
-    return {"tier": tier, "fileCount": len(files), "impactedNodes": nodes, "requiredActions": actions[tier],
+    return {"tier": tier, "fileCount": len(files), "impactedNodes": nodes,
+            "inferredImpactNodes": inferred_nodes, "requiredActions": actions[tier],
             "files": sorted(rows, key=lambda r: (-_RANK[r["tier"]], r["file"]))}

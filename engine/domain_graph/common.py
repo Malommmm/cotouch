@@ -42,10 +42,11 @@ def anchor_regex(extra_kinds: Iterable[str] = ()) -> re.Pattern[str]:
 def read_text(path: Path) -> str:
     raw = path.read_bytes()
     try:
-        return raw.decode("utf-8-sig")
+        txt = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         DECODE_WARNINGS.append(path.as_posix())
-        return raw.decode("utf-8", errors="replace")
+        txt = raw.decode("utf-8", errors="replace")
+    return txt.replace("\r\n", "\n")
 
 
 def walk_source(base: Path) -> list[Path]:
@@ -142,6 +143,7 @@ def glob_match(rel: str, patterns: Iterable[str]) -> bool:
 
 
 def parse_frontmatter(raw: str) -> tuple[dict[str, str], str]:
+    raw = raw.replace("\r\n", "\n")
     if not raw.startswith("---\n"):
         return {}, raw
     end = raw.find("\n---\n", 4)

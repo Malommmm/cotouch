@@ -59,7 +59,8 @@ def cmd_scan(a: argparse.Namespace) -> int:
 def cmd_init(a: argparse.Namespace) -> int:
     from .presets import available_presets, build_preset_profile
     root = Path(a.root).resolve()
-    gdir = (root / a.graph_dir).resolve()
+    gdir_arg = Path(a.graph_dir)
+    gdir = (gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)).resolve()
     mon = [d for d in ("src", "app", "pkg", "internal", "cmd", "db", "alembic", "prisma", "docs/contracts") if (root / d).is_dir()]
     mon += [f"{c.name}/src" for c in sorted(root.iterdir()) if c.is_dir() and (c / "src").is_dir() and not c.name.startswith(".")]
     mon_sorted = sorted(set(mon))
@@ -258,7 +259,7 @@ def cmd_vendor(a: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="domain_graph", description=f"{ENGINE_NAME} engine v{__version__}")
+    p = argparse.ArgumentParser(prog="domain-graph", description=f"{ENGINE_NAME} engine v{__version__}")
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="cmd", required=True)
 

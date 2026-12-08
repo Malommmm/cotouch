@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.4.1 — 2026-12-08
+
+开源发布前查漏补缺与跨平台健壮性加固：
+
+- **Windows CRLF 与跨语言门禁码点一致性修复**：
+  - 修复 `common.read_text()` / `parse_frontmatter()` 在 Windows CRLF（`\r\n`）换行符下无法识别 Markdown Frontmatter 的问题（指纹计算 `file_digest` 仍保持原始字节规范不变）。
+  - 修复 `gates/junit/DomainGraphGateTest.java` 默认 `String.compareTo`（UTF-16 码元序）在高位 BMP 字符（如全角括号 `（` `U+FF08`）与辅助平面字符（如 `U+1F4C4`）并存时偏离 Fingerprint Spec v1 Unicode 码点序的问题；补齐第 3 组跨语言黄金测试向量 `unicode-codepoint-order-vs-utf16`（Python / Java 17 / Node 20 三端逐字节通过），并支持无 profile 独立运行与 `DOMAIN_GRAPH_ROOT` / `DOMAIN_GRAPH_DIR` 环境变量。
+  - 修复 `hooks/pre-commit` 在 Windows Git Bash 下的 Python 解释器探测（避开 Microsoft Store 空桩）并支持从 `project-profile.json` 动态读取 `engineDir`；为 `hooks/pre-commit` 与 `scripts/domain_graph_cli.py` 补齐 Git `+x` 可执行权限位。
+- **Prisma `@@map` 精确映射与 `triage` 顶层桥接输出**：
+  - `scan.py` 直接复用 `schema.prisma` 解析出的 `model -> @@map` 映射关系生成 `EXTRACTED` 级 `WRITES_TABLE` 边，兼容不规则复数与自定义表名前缀。
+  - `triage` 顶层 JSON 新增 `inferredImpactNodes`，在仅修改未直接锚定的 `VO/DO/Rule` 类时直接汇总 1 跳代码图桥接到的业务节点。
+- **多智能体根插件打包、开箱示例与双语文档**：
+  - 将多智能体插件清单迁移为仓库根目录标准结构（`plugin.json` + `skills/domain-graph/SKILL.md` + `assets/logo.svg`、`.claude-plugin/plugin.json`、`.codex-plugin/plugin.json`、`gemini-extension.json`），保留根 `SKILL.md` 兼容直接克隆安装。
+  - 新增零配置可运行的合成示例项目 `examples/demo-shop/`（Spring + MyBatis + Flyway SQL + TLA+ + 结构化 `RULE-*` + 漏改雷达）并纳入三平台 CI 自测；补齐 `README.zh-CN.md`、`CONTRIBUTING.md` 及 `project-profile.schema.json` / `profile-reference.md` 遗漏字段。
+
 ## 2.4.0 — 2026-12-08
 
 成熟化阶段 4 & 5：跨技术栈预设与多语言扫描补强、三语言通用原生门禁、结构化真相规则行、`ack` 质量把关与开源 CI 矩阵。

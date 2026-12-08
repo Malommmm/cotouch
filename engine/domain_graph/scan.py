@@ -390,7 +390,11 @@ def parse_db_doc(path: Path) -> dict[str, set[str]]:
     return tables
 
 
-def parse_prisma_schemas(root: Path, rels: list[str]) -> dict[str, set[str]]:
+def parse_prisma_schemas(
+    root: Path,
+    rels: list[str],
+    model_map: dict[str, str] | None = None,
+) -> dict[str, set[str]]:
     from .contracts import camel_to_snake
     tables: dict[str, set[str]] = {}
     for r in rels:
@@ -401,6 +405,8 @@ def parse_prisma_schemas(root: Path, rels: list[str]) -> dict[str, set[str]]:
             mname, body = mm.group(1), mm.group(2)
             mp = _PRISMA_MAP_RE.search(body)
             tname = (mp.group(1) if mp else camel_to_snake(mname)).lower()
+            if model_map is not None:
+                model_map[camel_to_snake(mname).lower()] = tname
             cols: set[str] = set()
             for fm in _PRISMA_FIELD_RE.finditer(body):
                 fn, col_map = fm.group(1), fm.group(2)
@@ -534,7 +540,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     sql_files = [root / r for r in rels if r.endswith(".sql") and (not mig_dirs or any(r.startswith(d.rstrip("/") + "/") for d in mig_dirs))]
     for sp in sorted(sql_files, key=_version_key):
         apply_sql(read_text(sp), mig_tables, views)
-    prisma_tables = parse_prisma_schemas(root, rels)
+    prisma_model_map: dict[str, str] = {}
+    prisma_tables = parse_prisma_schemas(root, rels, prisma_model_map)
     tables: dict[str, set[str]] = {}
     for src in (doc_tables, mig_tables, prisma_tables, views, {k: set(v) for k, v in db.get("extraTables", {}).items()}):
         for t, cols in src.items():
@@ -665,9 +672,15 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             for t in tinfo["tables"]:
                 add(tnid, f"db:table:{t}", "MAPS_TABLE", "EXTRACTED", rel)
             for pm_name in tinfo["prismaWriteModels"]:
-                for cand_t in (pm_name, pm_name + "s"):
-                    if cand_t in known_tables:
-                        add(tnid, f"db:table:{cand_t}", "WRITES_TABLE", "INFERRED", f"prisma write in {rel}")
+                mapped_t = prisma_model_map.get(pm_name.lower())
+                cands = ([mapped_t] if mapped_t else []) + [
+                    pm_name, pm_name + "s", pm_name + "es",
+                    (pm_name[:-1] + "ies") if pm_name.endswith("y") else "",
+                ]
+                for cand_t in cands:
+                    if cand_t and cand_t in known_tables:
+                        conf = "EXTRACTED" if cand_t == mapped_t else "INFERRED"
+                        add(tnid, f"db:table:{cand_t}", "WRITES_TABLE", conf, f"prisma write in {rel}")
                         break
         for tnid, tinfo in ts_parsed:
             for imp_target in tinfo["imports"]:
