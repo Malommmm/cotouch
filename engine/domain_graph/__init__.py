@@ -6,7 +6,7 @@ plus thin wrappers. Never edit a vendored copy by hand: the gate fingerprint wil
 reject it until it is re-pinned with an explicit reason.
 """
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 ENGINE_NAME = "domain-graph"
 FINGERPRINT_ALGO = "v1"
 STATE_SCHEMA_VERSION = 2

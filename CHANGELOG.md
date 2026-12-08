@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.3.0 — 2026-12-08
+
+成熟化阶段 3：增量缓存提速、Git 重命名自动修锚与近似候选、`doctor` 建图顾问与 `draft` 节点自动起草。
+
+- **增量扫描缓存（`engine/domain_graph/cache.py`）**：
+  - 基于文件 `(size, mtime_ns)` 清单签名与 Git index 同款 2 秒防竞态内容摘要（racy-clean guard），缓存自动存放于 `.git/domain-graph-scan-cache.json`（不污染工作区、不干扰图谱内容指纹）。
+  - 热缓存命中时，`scan` / `verify` 在数千文件多仓项目上从 ~10 秒降至 **< 0.3 秒**（支持 `--no-cache` 强制冷扫）。
+- **`DEAD_*` 近似候选与 `fix-anchors` 自动修锚（`engine/domain_graph/assist.py`）**：
+  - `verify` 所有 `DEAD_*` 断链错误自动附带编辑距离最相近的候选提示（`did you mean: ...?`）。
+  - 新增 `fix-anchors [--since-ref <sha>] [--apply] [--include-inferred] [--advise-density]`：结合主仓与兄弟仓 `git diff -M` 重命名检测（`EXTRACTED` 确定性替换）与高置信度模糊匹配（`INFERRED`），一键修复类/XML/前端文件/节点改名后的失效锚点，并给出超密度节点的冗余标量列剥离建议。
+- **`doctor` 建图顾问与 `draft` 节点自动起草**：
+  - 新增 `doctor`：无需前置 profile 即可统计主/兄弟仓代码规模、技术栈、多 XML 共享表、状态机热点与 TLA 模型，机械输出 `SKIP_OR_README_ONLY` / `LITE` / `FULL` 建图建议与推荐预设。
+  - 新增 `draft [--out-dir <dir>] [--write]`：根据全类型代码图自动按领域模块聚类起草 `capabilities/cap-*.md` 与跨模块共享表 `lineage/shared-*.md` 骨架（预填真实端点、服务、表、读写 XML、前端模块与雷达模板，永不覆盖已有节点）。
+
 ## 2.2.0 — 2026-12-08
 
 成熟化阶段 2：数据契约层、全类型代码图、读写边分离、字段级血缘与聚焦降噪排序。

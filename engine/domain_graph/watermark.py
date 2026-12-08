@@ -14,7 +14,7 @@ from .common import (anchor_regex, file_digest, fingerprint, fp_skip, fp_walk, g
                      git_untracked, read_text)
 
 STATE_REL = "_meta/graph-state.json"
-GRAPH_GENERATED = {"_meta/graph-state.json", "_meta/code-graph.json"}
+GRAPH_GENERATED = {"_meta/graph-state.json", "_meta/code-graph.json", "_meta/scan-cache.json"}
 GRAPH_EXTS = {".md", ".json"}
 GATE_EXTS = {".py", ".html", ".json"}
 

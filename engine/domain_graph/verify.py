@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import collections
 import datetime
+import difflib
 import fnmatch
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .common import (ERR_RE, VALID_STATUSES, WIKILINK_RE, anchor_regex, err, glob_match,
                      parse_frontmatter, read_text, strip_java_comments)
@@ -64,6 +65,20 @@ def _ambiguous_markers(text: str) -> list[str | None]:
 def _radar_line(body: str, rid: str) -> str | None:
     m = re.search(rf"^\s*(?:[-*+]\s+|\|\s*|\d+\.\s+)?(?:\*\*)?\s*{re.escape(rid)}(.*)$", body, flags=re.M)
     return m.group(0) if m else None
+
+
+def _did_you_mean(query: str, pool: Iterable[str], n: int = 3, cutoff: float = 0.55) -> str:
+    cands = sorted({c for c in pool if c})
+    if not cands or not query:
+        return ""
+    matches = difflib.get_close_matches(query, cands, n=n, cutoff=cutoff)
+    if not matches:
+        ql = query.lower()
+        matches = [c for c in cands if ql in c.lower() or c.lower() in ql][:n]
+    return f" (did you mean: {', '.join(matches)}?)" if matches else ""
+
+
+_IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b")
 
 
 def verify(
@@ -184,7 +199,7 @@ def verify(
                 adj[rel].add(tmd)
                 adj[tmd].add(rel)
             elif tmd not in planned:
-                errors.append(err("DEAD_WIKILINK", rel, f"[[{t}]]"))
+                errors.append(err("DEAD_WIKILINK", rel, f"[[{t}]]" + _did_you_mean(tmd, node_rels)))
 
         n_anchor = 0
         for m in a_re.finditer(raw):
@@ -200,7 +215,7 @@ def verify(
                     if any(p.endswith(suffix) for p in pkg_infos):
                         covered["be-package"].add(cls_part)
                     else:
-                        errors.append(err("DEAD_JAVA_ANCHOR", rel, f"@{kind}:{spec}"))
+                        errors.append(err("DEAD_JAVA_ANCHOR", rel, f"@{kind}:{spec}" + _did_you_mean(simple, inv["javaByName"].keys())))
                     continue
                 if kind == "be-port":
                     cands = [c for c in cands if any(pm in c or pm.replace(".", "/") in c for pm in ports)]
@@ -209,16 +224,17 @@ def verify(
                         continue
                 covered[kind].add(simple)
                 if member.strip() and not any(re.search(rf"\b{re.escape(member.strip())}\b", src_text(root / c, java=True)) for c in cands):
-                    errors.append(err("DEAD_JAVA_MEMBER", rel, f"@{kind}:{spec}"))
+                    mem_pool = set().union(*(set(_IDENT_TOKEN_RE.findall(src_text(root / c, java=True))) for c in cands))
+                    errors.append(err("DEAD_JAVA_MEMBER", rel, f"@{kind}:{spec}" + _did_you_mean(member.strip(), mem_pool)))
             elif kind in ("be-py", "be-go", "be-ts"):
                 fpart, _, sym = spec.partition("#")
                 fp = root / fpart.strip()
                 if not fp.is_file():
-                    errors.append(err("DEAD_CODE_FILE", rel, f"@{kind}:{spec}"))
+                    errors.append(err("DEAD_CODE_FILE", rel, f"@{kind}:{spec}" + _did_you_mean(fpart.strip(), inv["primaryRels"])))
                     continue
                 covered[kind].add(fpart.strip())
                 if sym.strip() and not re.search(rf"\b{re.escape(sym.strip())}\b", src_text(fp)):
-                    errors.append(err("DEAD_CODE_SYMBOL", rel, f"@{kind}:{spec}"))
+                    errors.append(err("DEAD_CODE_SYMBOL", rel, f"@{kind}:{spec}" + _did_you_mean(sym.strip(), _IDENT_TOKEN_RE.findall(src_text(fp)))))
             elif kind == "be-api":
                 parts = spec.split(None, 1)
                 if len(parts) != 2:
@@ -235,7 +251,8 @@ def verify(
                     continue
                 hits = api.match(verb, pat, slugs)
                 if not hits:
-                    errors.append(err("DEAD_API_ANCHOR", rel, f"@be-api:{spec}"))
+                    ep_pool = [f"{e['method']} {e['path']}" for e in inv["endpoints"]]
+                    errors.append(err("DEAD_API_ANCHOR", rel, f"@be-api:{spec}" + _did_you_mean(f"{verb} {pat}", ep_pool)))
                 else:
                     api_patterns += 1
                     covered["be-api"].update(hits)
@@ -244,11 +261,11 @@ def verify(
                 for x in expand_slugs(xpart.strip(), slugs):
                     xi = inv["mapperXmls"].get(x)
                     if xi is None:
-                        errors.append(err("DEAD_XML_ANCHOR", rel, f"@be-xml:{spec} ({x})"))
+                        errors.append(err("DEAD_XML_ANCHOR", rel, f"@be-xml:{spec} ({x})" + _did_you_mean(x, inv["mapperXmls"].keys())))
                         continue
                     covered["be-xml"].add(x)
                     if sql_id.strip() and sql_id.strip() not in xi["sqlIds"]:
-                        errors.append(err("DEAD_XML_SQL_ID", rel, f"@be-xml:{spec}"))
+                        errors.append(err("DEAD_XML_SQL_ID", rel, f"@be-xml:{spec}" + _did_you_mean(sql_id.strip(), xi["sqlIds"])))
             elif kind == "be-db":
                 low = spec.lower()
                 tname, _, cname = low.partition(".")
@@ -259,22 +276,22 @@ def verify(
                         empty_reported.add("tables")
                     continue
                 if tname not in inv["tables"]:
-                    errors.append(err("DEAD_DB_TABLE", rel, f"@be-db:{spec}"))
+                    errors.append(err("DEAD_DB_TABLE", rel, f"@be-db:{spec}" + _did_you_mean(tname, inv["tables"].keys())))
                     continue
                 covered["be-db"].add(tname)
                 cols = inv["tables"][tname]
                 if cname and cname != "*" and cols and cname not in cols:
-                    errors.append(err("DEAD_DB_COLUMN", rel, f"@be-db:{spec}"))
+                    errors.append(err("DEAD_DB_COLUMN", rel, f"@be-db:{spec}" + _did_you_mean(cname, cols)))
             elif kind == "be-bpmn":
                 if spec in inv["bpmns"]:
                     covered["be-bpmn"].add(spec)
                 else:
-                    errors.append(err("DEAD_BPMN_ANCHOR", rel, spec))
+                    errors.append(err("DEAD_BPMN_ANCHOR", rel, spec + _did_you_mean(spec, inv["bpmns"].keys())))
             elif kind == "be-docx":
                 for d in expand_slugs(spec, slugs):
                     full = inv["docx"].get(d)
                     if full is None:
-                        errors.append(err("DEAD_DOCX_ANCHOR", rel, f"@be-docx:{spec} ({d})"))
+                        errors.append(err("DEAD_DOCX_ANCHOR", rel, f"@be-docx:{spec} ({d})" + _did_you_mean(d, inv["docx"].keys())))
                     else:
                         covered["be-docx"].update({d, full})
             elif kind == "tla-spec":
@@ -282,7 +299,7 @@ def verify(
                 tname = Path(tfile.strip()).name
                 ti = inv["tla"].get(tname)
                 if ti is None:
-                    errors.append(err("DEAD_TLA_SPEC", rel, spec))
+                    errors.append(err("DEAD_TLA_SPEC", rel, spec + _did_you_mean(tname, inv["tla"].keys())))
                     continue
                 covered["tla-spec"].add(tname)
                 sym = sym.strip()
@@ -291,7 +308,7 @@ def verify(
                         if sym in ti["invariants"]:
                             covered["tla-inv"].add(f"{tname}#{sym}")
                     else:
-                        errors.append(err("DEAD_TLA_SYMBOL", rel, spec))
+                        errors.append(err("DEAD_TLA_SYMBOL", rel, spec + _did_you_mean(sym, ti["symbols"])))
             elif kind in prof.get("customAnchors", {}):
                 pat = prof["customAnchors"][kind].get("pattern", ".*")
                 covered[kind].add(spec)
@@ -311,10 +328,10 @@ def verify(
                         unverified[kind] += 1
                     elif ek and si.get("routeKeys"):
                         if ek.group(1) not in si["routeKeys"]:
-                            errors.append(err("DEAD_ROUTE_KEY", rel, f"@{kind}:{spec}"))
+                            errors.append(err("DEAD_ROUTE_KEY", rel, f"@{kind}:{spec}" + _did_you_mean(ek.group(1), si["routeKeys"])))
                     elif si.get("routePaths") and path:
                         if not any(path == p or path.endswith("/" + p.lstrip("/")) for p in si["routePaths"]):
-                            errors.append(err("DEAD_ROUTE_PATH", rel, f"@{kind}:{spec}"))
+                            errors.append(err("DEAD_ROUTE_PATH", rel, f"@{kind}:{spec}" + _did_you_mean(path, si["routePaths"])))
                     else:
                         unverified[kind] += 1
                     continue
@@ -326,9 +343,9 @@ def verify(
                     continue
                 fp = si["srcRoot"] / fpart
                 if not fp.is_file():
-                    errors.append(err(f"DEAD_{label}_FILE", rel, f"@{kind}:{spec}"))
+                    errors.append(err(f"DEAD_{label}_FILE", rel, f"@{kind}:{spec}" + _did_you_mean(fpart, si.get("files", ()))))
                 elif sym and not sym.startswith("[") and not re.search(rf"\b{re.escape(sym)}\b", src_text(fp)):
-                    errors.append(err(f"DEAD_{label}_SYMBOL", rel, f"@{kind}:{spec}"))
+                    errors.append(err(f"DEAD_{label}_SYMBOL", rel, f"@{kind}:{spec}" + _did_you_mean(sym, _IDENT_TOKEN_RE.findall(src_text(fp)))))
         lines = max(1, raw.count("\n"))
         if density_warn and n_anchor / lines > density_warn:
             density.append((n_anchor / lines, rel, n_anchor, lines))

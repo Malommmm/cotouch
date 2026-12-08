@@ -41,7 +41,7 @@ def _verify_out(res: dict[str, Any], report: str | None) -> dict[str, Any]:
 
 def cmd_scan(a: argparse.Namespace) -> int:
     root, gdir, prof, sib = _ctx(a, required=False)
-    inv = scan(root, prof, sib)
+    inv = scan(root, prof, sib, use_cache=not a.no_cache)
     if a.write_code_graph:
         write_code_graph(gdir, inv)
     s = summary(inv)
@@ -94,7 +94,8 @@ def cmd_init(a: argparse.Namespace) -> int:
 def cmd_verify(a: argparse.Namespace) -> int:
     root, gdir, prof, sib = _ctx(a)
     stage = a.stage or ("strict" if a.strict_100 else stage_from_batch(a.batch))
-    res = verify(root, prof, gdir, sib, stage=stage, allow_missing_siblings=a.allow_missing_siblings)
+    inv = scan(root, prof, sib, use_cache=not a.no_cache) if stage != "scaffold" else None
+    res = verify(root, prof, gdir, sib, stage=stage, allow_missing_siblings=a.allow_missing_siblings, inv=inv)
     if a.check_watermark and res["ok"]:
         from .watermark import status
         st = status(root, prof, gdir, sib)
@@ -166,6 +167,31 @@ def cmd_eval(a: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_doctor(a: argparse.Namespace) -> int:
+    from .assist import run_doctor
+    root = Path(a.root).resolve()
+    gdir_arg = Path(a.graph_dir)
+    gdir = (gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)).resolve()
+    _dump(run_doctor(root, gdir, a.repo))
+    return 0
+
+
+def cmd_draft(a: argparse.Namespace) -> int:
+    from .assist import draft_nodes
+    root, gdir, prof, sib = _ctx(a, required=False)
+    out_dir = Path(a.out_dir).resolve() if a.out_dir else None
+    _dump(draft_nodes(root, prof, gdir, sib, out_dir=out_dir, write_to_graph=a.write, max_nodes=a.max_nodes))
+    return 0
+
+
+def cmd_fix_anchors(a: argparse.Namespace) -> int:
+    from .assist import fix_anchors
+    root, gdir, prof, sib = _ctx(a)
+    _dump(fix_anchors(root, prof, gdir, sib, since_ref=a.since_ref, apply=a.apply,
+                      include_inferred=a.include_inferred, advise_density=a.advise_density))
+    return 0
+
+
 def cmd_export(a: argparse.Namespace) -> int:
     from .export_html import export_html
     root, gdir, prof, _ = _ctx(a)
@@ -220,11 +246,23 @@ def build_parser() -> argparse.ArgumentParser:
     common(s)
     s.add_argument("--out", default="")
     s.add_argument("--write-code-graph", action="store_true")
+    s.add_argument("--no-cache", action="store_true", help="bypass incremental scan cache")
     s.set_defaults(fn=cmd_scan)
+
+    s = sub.add_parser("doctor", help="Mode 0 readiness check: assess codebase coupling and whether a graph is worth building")
+    common(s)
+    s.set_defaults(fn=cmd_doctor)
 
     s = sub.add_parser("init", help="scaffold graph dir, default profile, ledger, .gitignore")
     common(s)
     s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("draft", help="auto-draft capability and shared-table lineage Markdown skeletons from code graph")
+    common(s)
+    s.add_argument("--out-dir", default="", help="directory to write draft Markdown skeletons into")
+    s.add_argument("--write", action="store_true", help="write non-existing draft nodes directly into graphDir (never overwrites)")
+    s.add_argument("--max-nodes", type=int, default=25)
+    s.set_defaults(fn=cmd_draft)
 
     s = sub.add_parser("verify", help="structural + coverage gate")
     common(s)
@@ -233,8 +271,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--batch", type=int, default=None, help="legacy: 1=scaffold, 2-5=authoring, 6=strict")
     s.add_argument("--check-watermark", action="store_true")
     s.add_argument("--allow-missing-siblings", action="store_true")
+    s.add_argument("--no-cache", action="store_true", help="bypass incremental scan cache")
     s.add_argument("--report", default="")
     s.set_defaults(fn=cmd_verify)
+
+    s = sub.add_parser("fix-anchors", help="detect Git renames & fuzzy matches for broken anchors/wikilinks (+ density slimming advice)")
+    common(s)
+    s.add_argument("--since-ref", default="", help="base git ref for rename detection (defaults to watermark baseCommitSha)")
+    s.add_argument("--apply", action="store_true", help="apply deterministic git-rename repairs in place")
+    s.add_argument("--include-inferred", action="store_true", help="with --apply, also apply high-confidence fuzzy repairs")
+    s.add_argument("--advise-density", action="store_true", help="report removable scalar @be-db:table.col anchors on dense nodes")
+    s.set_defaults(fn=cmd_fix_anchors)
 
     s = sub.add_parser("sync", help="watermark status / guarded advance")
     common(s)

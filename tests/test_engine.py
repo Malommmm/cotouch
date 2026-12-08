@@ -12,6 +12,7 @@ ENGINE = Path(__file__).resolve().parents[1] / "engine"
 sys.path.insert(0, str(ENGINE))
 
 from domain_graph import cli  # noqa: E402
+from domain_graph.assist import draft_nodes, fix_anchors, run_doctor  # noqa: E402
 from domain_graph.common import fingerprint, fp_walk  # noqa: E402
 from domain_graph.eval import run_eval  # noqa: E402
 from domain_graph.profile import ProfileError, load_profile, siblings  # noqa: E402
@@ -483,6 +484,79 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(gov["repeatedAckNodes"][0]["node"], "lineage/order.md")
         self.assertEqual(gov["repeatedAckNodes"][0]["ackCount"], 2)
         self.assertGreaterEqual(gov["weakAckCount"], 1)
+
+    # ---------------------------------------------------------------- stage 3: cache, fix-anchors, doctor, draft
+    def test_incremental_scan_cache_and_racy_invalidation(self):
+        g, prof, sib = ctx(self.root)
+        inv1 = scan(self.root, prof, sib, use_cache=True)
+        self.assertFalse(inv1["cacheHit"])
+        inv2 = scan(self.root, prof, sib, use_cache=True)
+        self.assertTrue(inv2["cacheHit"])
+        self.assertEqual(inv2["tables"]["orders"], {"id", "remark", "amount2"})
+
+        # Same-byte-length edit in the exact same second must invalidate via racy-clean hash check
+        ctrl_p = self.root / "svc/src/main/java/demo/OrderController.java"
+        _w(ctrl_p, CONTROLLER.replace('"/list"', '"/item"'))
+        inv3 = scan(self.root, prof, sib, use_cache=True)
+        self.assertFalse(inv3["cacheHit"])
+        self.assertIn("/orders/item", {e["path"] for e in inv3["endpoints"]})
+
+    def test_dead_anchor_fuzzy_suggestions(self):
+        p = self.root / "docs/domain-graph/lineage/order.md"
+        _w(p, p.read_text(encoding="utf-8") + "- `@be-java:OrderServic` `@be-db:orders.remrk`\n")
+        joined = "\n".join(self.verify()["errors"])
+        self.assertIn("OrderService", joined)
+        self.assertIn("remark", joined)
+
+    def test_fix_anchors_git_rename_and_density_advice(self):
+        p = self.root / "docs/domain-graph/lineage/order.md"
+        _w(p, p.read_text(encoding="utf-8") + "- `@be-db:orders` `@be-db:orders.id` `@be-db:orders.remark` `@be-db:orders.amount2`\n")
+        prof_p = self.root / "docs/domain-graph/_meta/project-profile.json"
+        raw_prof = json.loads(prof_p.read_text(encoding="utf-8"))
+        raw_prof["anchorDensityWarn"] = 0.2
+        _w(prof_p, json.dumps(raw_prof, indent=2))
+
+        git(self.root, "init")
+        git(self.root, "config", "user.email", "t@e.st")
+        git(self.root, "config", "user.name", "t")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-m", "base")
+
+        # Rename OrderService.java -> OrderWorkflowService.java
+        old_f = self.root / "svc/src/main/java/demo/OrderService.java"
+        new_f = self.root / "svc/src/main/java/demo/OrderWorkflowService.java"
+        git(self.root, "mv", str(old_f), str(new_f))
+        _w(new_f, SERVICE.replace("OrderService", "OrderWorkflowService"))
+        ctrl_p = self.root / "svc/src/main/java/demo/OrderController.java"
+        _w(ctrl_p, CONTROLLER.replace("OrderService", "OrderWorkflowService"))
+
+        self.assertFalse(self.verify()["ok"])
+        g, prof, sib = ctx(self.root)
+        fix_res = fix_anchors(self.root, prof, g, sib, since_ref="HEAD", apply=True, advise_density=True)
+        self.assertEqual(fix_res["appliedCount"], 1)
+        self.assertEqual(fix_res["repairs"][0]["confidence"], "EXTRACTED")
+        self.assertIn("@be-java:OrderWorkflowService#submit", p.read_text(encoding="utf-8"))
+        self.assertTrue(self.verify()["ok"], self.verify()["errors"])
+
+        # Density advice flags scalar columns (`remark`, `amount2`) while keeping structural `id`
+        advice = fix_res["densityAdvice"][0]
+        self.assertIn("@be-db:orders.remark", advice["sampleRemovable"])
+        self.assertNotIn("@be-db:orders.id", advice["sampleRemovable"])
+
+    def test_doctor_and_draft_skeletons(self):
+        g, prof, sib = ctx(self.root)
+        doc = run_doctor(self.root, g, [])
+        self.assertTrue(doc["ok"])
+        self.assertIn("spring-mybatis", doc["detectedStacks"])
+        self.assertIn("tla-plus", doc["detectedStacks"])
+
+        draft_dir = Path(self._tmp.name) / "drafts"
+        dres = draft_nodes(self.root, prof, g, sib, out_dir=draft_dir)
+        self.assertTrue(dres["ok"])
+        self.assertGreaterEqual(len(dres["writtenFiles"]), 1)
+        cap_txt = (draft_dir / dres["writtenFiles"][0]).read_text(encoding="utf-8")
+        self.assertIn("@be-api:GET /orders/list", cap_txt)
+        self.assertIn("@be-db:orders", cap_txt)
 
 
 if __name__ == "__main__":

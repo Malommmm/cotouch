@@ -15,7 +15,7 @@ description: >-
 
 ```bash
 # 下文 CLI 指本技能目录下的 scripts/domain_graph_cli.py（勿写死绝对路径）
-python <skill>/scripts/domain_graph_cli.py <scan|init|verify|sync|query|triage|eval|export-html|fingerprint|vendor> [--root .]
+python <skill>/scripts/domain_graph_cli.py <doctor|init|scan|draft|verify|fix-anchors|sync|query|triage|eval|export-html|fingerprint|vendor> [--root .]
 ```
 
 项目内一律通过 vendored 副本调用（例：`python scripts/docs/sync_domain_graph.py ...`），**禁止手改 vendored 引擎**；
@@ -38,13 +38,12 @@ python <skill>/scripts/domain_graph_cli.py <scan|init|verify|sync|query|triage|e
 | 有图谱且有项目级图谱技能 | 服从项目技能；本技能仅作引擎/升级 |
 | 有图谱、无项目技能 | **Mode B 日常守护** |
 
-**Mode 0 值不值得建**（任一不满足就建议不建或只建轻量 README + 雷达）：单仓 ≥ 3 万行或多仓协作；有跨层耦合
-（多份独立查询/导出/管理侧门/状态机）；项目生命周期 ≥ 6 个月；有人愿意维护 profile。
+**Mode 0 值不值得建**：先运行 `doctor` 机械诊断代码量、兄弟仓、多 XML 共享表与状态机热点，按返回的 `SKIP_OR_README_ONLY` / `LITE` / `FULL` 建议与用户确认，不满足时只建轻量 README。
 
 ## 1. Mode A：新建
 
-1. `init`：生成目录、**默认 profile**、账本、`.gitignore`（`.obsidian/`、`graph.html`、`code-graph.json`）。
-2. `scan --out <scratch>/seed.json --write-code-graph`：只看摘要（分母、上帝节点、多 XML 共享表、状态机热点**全量计数**）。
+1. `doctor` → `init`：生成目录、**默认 profile**、账本、`.gitignore`（`.obsidian/`、`graph.html`、`code-graph.json`）。
+2. `scan --out <scratch>/seed.json --write-code-graph` + `draft --out-dir <scratch>/drafts`：自动按代码图聚类起草能力域与跨模块共享表血缘骨架（预填真实端点、服务、表、XML 与前端调用），大幅减少手敲锚点开销。
    扫描说明要如实：Spring 路由是结构化注解解析；其他框架与前端调用是启发式（INFERRED）。
 3. 编辑 profile：`monitoredDirs`、`siblingRepos`（只读/可选/`monitoredPrefixes`）、`coverage` 规则、`radar`（6–10 项，**写项目真实漏改陷阱**）、
    `tla.dirs`、`triage`。项目事实只能写在 profile，不得改引擎。
@@ -63,7 +62,7 @@ python <skill>/scripts/domain_graph_cli.py <scan|init|verify|sync|query|triage|e
    - `query --impact <类|VO|DO|表|端点|文件>`：同时看 `docNodes`（未直接锚定的 VO/DO/规则类会自动经 1 跳代码图桥接到所属业务节点，聚焦节点优先于目录节点）和 `codeGraph`（含 1:1 接口/实现与 Mapper/XML 零跳配对及上帝节点阻尼）。
    - `query --writers <表|实体>`：从代码图机械导出改写该表的全部 XML 写语句、常规服务及旁路/定时任务写入方（直接喂给 `tla-state-audit` 的 `Next` 动作集）。
    - `query --field <[表或类.]字段名>`：跨数据库列、`DO/Entity`、`ReqVO/RespVO/DTO`、`Convert`、Mapper XML 与文档节点追踪字段血缘。
-3. **编码后**：更新受影响节点 → `verify --strict-100` → `sync --advance-watermark`。
+3. **编码后**：如有类/文件/列重命名，先跑 `fix-anchors [--apply]` 自动修复重构断链 → 更新受影响节点 → `verify --strict-100` → `sync --advance-watermark`。
    受影响但确实不需要改的节点，必须逐个 `--ack <节点>=<理由>`（写入 `graph-state.json.lastAdvance`）；禁止批量盖章。
 4. **门禁/引擎变更**：`advance` 会报 `GATE_CHANGED_REQUIRES_REPIN`。只有在用户明确批准后才能 `--repin-gate`，理由写清谁批准、为什么。
    **永远不要为了让门禁通过而修改引擎、profile 规则或加 suppression**——先报告用户。
@@ -85,7 +84,7 @@ python <skill>/scripts/domain_graph_cli.py <scan|init|verify|sync|query|triage|e
 ## 5. 输出纪律
 
 - `verify` 只打印前 30 条错误；需要全量时加 `--report <scratch>/verify.json`，不要反复重跑。
-- `ANCHOR_DENSITY` 警告说明节点在堆清单刷覆盖率：改为语义表格（步骤/规则/雷达行），不要再加锚点。
+- `ANCHOR_DENSITY` 警告说明节点在堆清单刷覆盖率：可跑 `fix-anchors --advise-density` 查看可剥离的冗余标量列锚点，改为语义表格（步骤/规则/雷达行），不要再加锚点。
 - `unverified` 计数非零 = 有锚点无法机械校验（例如兄弟仓缺失、路由无配置），交付说明里必须如实写出。
 - 交付时说明 T 级、受影响节点、ack 理由、是否 repin、验证命令与结果。
 - 评估防漏改实效与治理健康度时运行 `eval [--since YYYY-MM-DD] [--split-at auto]`：重点看建图后的样本外桶 `postGraph`（合并召回率、推荐集合中位数、零命中率、按文件角色的漏掉分布）以及 `governance`（反复被 `--ack` 的粗粒度节点与敷衍 ack 警告）。

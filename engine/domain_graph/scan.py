@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .cache import save_cached_scan, try_load_cached_scan
 from .common import glob_match, read_text, walk_source
 from .contracts import (
     analyze_jvm_file,
@@ -384,9 +385,18 @@ def parse_db_doc(path: Path) -> dict[str, set[str]]:
 
 # ----------------------------------------------------------------------------- inventory
 
-def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_cache: bool = True) -> dict[str, Any]:
     warnings: list[str] = []
     files = walk_source(root)
+    sib_walked: dict[str, list[Path]] = {}
+    for alias, s in sib.items():
+        if s["available"]:
+            src_root = s["abs"] / s["srcBase"] if s["srcBase"] else s["abs"]
+            sib_walked[alias] = walk_source(src_root)
+    if use_cache:
+        cached = try_load_cached_scan(root, prof, sib, files, sib_walked)
+        if cached is not None:
+            return cached
     rels = [f.relative_to(root).as_posix() for f in files]
     arch = compile_archetypes(prof)
     ep_inc = prof["endpointScan"].get("include", ["**"])
@@ -513,7 +523,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
             sib_inv[alias] = {"available": False, "files": set(), "routeKeys": set(), "routePaths": set()}
             continue
         src_root = s["abs"] / s["srcBase"] if s["srcBase"] else s["abs"]
-        sfiles = walk_source(src_root)
+        sfiles = sib_walked.get(alias) or walk_source(src_root)
         frels = {p.relative_to(src_root).as_posix() for p in sfiles}
         keys: set[str] = set()
         paths: set[str] = set()
@@ -627,8 +637,9 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
     if dups:
         warnings.append(f"DUPLICATE_SIMPLE_CLASS_NAMES [{len(dups)}]: {', '.join(dups[:10])}")
 
-    return {
+    result = {
         "scannedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "cacheHit": False,
         "primaryRels": rels,
         "entityNodes": entity_nodes,
         "javaByName": dict(java_by_name),
@@ -650,6 +661,9 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
         "stateHotspots": hotspots,
         "warnings": warnings,
     }
+    if use_cache:
+        save_cached_scan(root, prof, sib, files, sib_walked, result)
+    return result
 
 
 def summary(inv: dict[str, Any], top: int = 25) -> dict[str, Any]:
@@ -658,6 +672,7 @@ def summary(inv: dict[str, Any], top: int = 25) -> dict[str, Any]:
     role_counts = collections.Counter(m.get("role", "unknown") for m in (inv.get("entityNodes") or {}).values())
     return {
         "scannedAt": inv["scannedAt"],
+        "cacheHit": bool(inv.get("cacheHit", False)),
         "denominators": {
             "endpoints": len(inv["endpoints"]),
             "controllers": len(inv["controllers"]),
