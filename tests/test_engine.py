@@ -1,4 +1,4 @@
-"""Regression suite for the domain-graph engine (stdlib unittest; run: python tests/test_engine.py)."""
+"""Regression suite for the deep-graph engine (stdlib unittest; run: python tests/test_engine.py)."""
 from __future__ import annotations
 
 import json
@@ -11,16 +11,16 @@ from pathlib import Path
 ENGINE = Path(__file__).resolve().parents[1] / "engine"
 sys.path.insert(0, str(ENGINE))
 
-from domain_graph import cli  # noqa: E402
-from domain_graph.assist import draft_nodes, fix_anchors, run_doctor  # noqa: E402
-from domain_graph.common import fingerprint, fp_walk  # noqa: E402
-from domain_graph.eval import run_eval  # noqa: E402
-from domain_graph.profile import ProfileError, load_profile, siblings  # noqa: E402
-from domain_graph.query import run_query  # noqa: E402
-from domain_graph.scan import apply_sql, parse_spring_controller, scan, write_code_graph, load_code_graph  # noqa: E402
-from domain_graph.triage import triage  # noqa: E402
-from domain_graph.verify import verify  # noqa: E402
-from domain_graph import watermark as wm  # noqa: E402
+from deep_graph import cli  # noqa: E402
+from deep_graph.assist import draft_nodes, fix_anchors, run_doctor  # noqa: E402
+from deep_graph.common import fingerprint, fp_walk  # noqa: E402
+from deep_graph.eval import run_eval  # noqa: E402
+from deep_graph.profile import ProfileError, load_profile, siblings  # noqa: E402
+from deep_graph.query import run_query  # noqa: E402
+from deep_graph.scan import apply_sql, parse_spring_controller, scan, write_code_graph, load_code_graph  # noqa: E402
+from deep_graph.triage import triage  # noqa: E402
+from deep_graph.verify import verify  # noqa: E402
+from deep_graph import watermark as wm  # noqa: E402
 
 CONTROLLER = """package demo;
 import org.springframework.web.bind.annotation.*;
@@ -89,17 +89,17 @@ def build_fixture(tmp: Path) -> Path:
     _w(root / "db/migration/V10__later.sql", "ALTER TABLE orders ADD COLUMN amount2 INT;\n")
     _w(root / "docs/contracts/order.md", "# order contract\n")
     _w(root / "formal/Order.tla", "---- MODULE Order ----\nInv_NoLost == TRUE\nNext == TRUE\n====\n")
-    _w(root / "tools/engine/domain_graph/__init__.py", "# vendored stand-in\n")
+    _w(root / "tools/engine/deep_graph/__init__.py", "# vendored stand-in\n")
     web = tmp / "web"
     _w(web / "src/api/order.ts", "export const listOrders = () => request.get({ url: '/admin-api/orders/list' })\n")
     _w(web / "src/views/orders/Form.vue", "<template><div/></template>\n")
-    g = root / "docs/domain-graph"
+    g = root / "docs/deep-graph"
     _w(g / "README.md", "# Graph\n- [[lineage/order]]\n- [[ledgers/pending-and-drift-ledger]]\n")
     _w(g / "lineage/order.md", LINEAGE)
     _w(g / "ledgers/pending-and-drift-ledger.md",
        "---\nid: ledger\nkind: ledger_index\ntitle: Ledger\nstatus: ACTIVE\nowners: [all]\ntruth_sources:\n  - docs/contracts/order.md\n---\n# Ledger\n")
     prof = {
-        "schemaVersion": 2, "projectName": "demo", "graphDir": "docs/domain-graph",
+        "schemaVersion": 2, "projectName": "demo", "graphDir": "docs/deep-graph",
         "engineDir": "tools/engine", "gateFiles": [],
         "monitoredDirs": ["svc/src", "db"], "monitoredFiles": ["docs/contracts/order.md"],
         "siblingRepos": {"web": {"path": "../web", "readOnly": True, "srcBase": "src", "monitoredPrefixes": ["src/"]}},
@@ -119,7 +119,7 @@ def build_fixture(tmp: Path) -> Path:
 
 
 def ctx(root: Path, allow: bool = False):
-    g = root / "docs/domain-graph"
+    g = root / "docs/deep-graph"
     prof = load_profile(root, g)
     sib = siblings(root, prof)
     return g, prof, sib
@@ -174,7 +174,7 @@ class EngineTest(unittest.TestCase):
         self.assertIn(("be:xml:mapper/OrderMapper.xml", "READS_TABLE", "db:table:orders"), rels)
 
     def test_dead_anchors_detected(self):
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-db:orders.amount` `@be-api:GET /orders/nope` `@tla-spec:Order.tla#Inv_Missing` `@be-java:OrderService#ghost`\n")
         joined = "\n".join(self.verify()["errors"])
         for code in ("DEAD_DB_COLUMN", "DEAD_API_ANCHOR", "DEAD_TLA_SYMBOL", "DEAD_JAVA_MEMBER"):
@@ -182,23 +182,23 @@ class EngineTest(unittest.TestCase):
 
     def test_member_in_comment_does_not_count(self):
         _w(self.root / "svc/src/main/java/demo/OrderService.java", SERVICE.replace("public void submit", "// ghostly\n    public void submit"))
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-java:OrderService#ghostly`\n")
         self.assertIn("DEAD_JAVA_MEMBER", "\n".join(self.verify()["errors"]))
 
     def test_ambiguous_requires_id_and_ledger_registration(self):
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         base = p.read_text(encoding="utf-8")
         _w(p, base + "- [AMBIGUOUS] discount rule? see [[ledgers/pending-and-drift-ledger]]\n")
         self.assertIn("AMBIGUOUS_WITHOUT_ID", "\n".join(self.verify()["errors"]))
         _w(p, base + "- [AMBIGUOUS:AMB-001 discount rule] see [[ledgers/pending-and-drift-ledger]]\n")
         self.assertIn("UNTRACKED_AMBIGUOUS_RULE", "\n".join(self.verify()["errors"]))
-        led = self.root / "docs/domain-graph/ledgers/pending-and-drift-ledger.md"
+        led = self.root / "docs/deep-graph/ledgers/pending-and-drift-ledger.md"
         _w(led, led.read_text(encoding="utf-8") + "| AMB-001 | lineage/order | discount rule | PM | 2026-12-01 | 2026-12-15 |\n")
         self.assertTrue(self.verify()["ok"])
 
     def test_radar_missing_and_na_without_reason(self):
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         txt = p.read_text(encoding="utf-8").replace("- **② Locks**: `@be-java:OrderService#submit` uses optimistic version", "- **② Locks**: N/A")
         _w(p, txt)
         self.assertIn("RADAR_NA_WITHOUT_REASON", "\n".join(self.verify()["errors"]))
@@ -208,7 +208,7 @@ class EngineTest(unittest.TestCase):
         self.assertIn("RADAR_INCOMPLETE", "\n".join(self.verify()["errors"]))
 
     def test_uncovered_denominators(self):
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8").replace("`@be-api:POST /orders` / ", "").replace("`@tla-spec:Order.tla#Inv_NoLost`", "x"))
         joined = "\n".join(self.verify()["errors"])
         self.assertIn("UNCOVERED_ENDPOINT [POST /orders]", joined)
@@ -231,9 +231,9 @@ class EngineTest(unittest.TestCase):
         self.assertIn("EMPTY_DENOMINATOR [tables]", "\n".join(self.verify()["errors"]))
 
     def test_suppressions_apply_and_expire(self):
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-api:GET /orders/legacy`\n")
-        pp = self.root / "docs/domain-graph/_meta/project-profile.json"
+        pp = self.root / "docs/deep-graph/_meta/project-profile.json"
         prof = json.loads(pp.read_text(encoding="utf-8"))
         prof["suppressions"] = [{"code": "DEAD_API_ANCHOR", "target": "lineage/*", "reason": "scanner gap", "owner": "me", "expires": "2999-01-01"}]
         _w(pp, json.dumps(prof))
@@ -271,10 +271,10 @@ class EngineTest(unittest.TestCase):
         git(self.root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "tweak")
         self.assertEqual(wm.status(self.root, prof, g, sib)["impactedGraphNodes"], [])
 
-        _w(self.root / "tools/engine/domain_graph/__init__.py", "# relaxed gate\n")
+        _w(self.root / "tools/engine/deep_graph/__init__.py", "# relaxed gate\n")
         rej = wm.advance(self.root, prof, g, sib, {}, None, ok())
         self.assertEqual(rej["reason"], "GATE_CHANGED_REQUIRES_REPIN")
-        self.assertIn("tools/engine/domain_graph/__init__.py", rej["gateChangedFiles"])
+        self.assertIn("tools/engine/deep_graph/__init__.py", rej["gateChangedFiles"])
         self.assertTrue(wm.advance(self.root, prof, g, sib, {}, "user approved engine upgrade", ok())["ok"])
         self.assertEqual(len(wm.load_state(g)["gateHistory"]), 2)
 
@@ -289,7 +289,7 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(wm.status(self.root, prof, g, sib)["checks"]["graphContent"])
 
     def test_fingerprint_vectors(self):
-        doc = json.loads((ENGINE / "domain_graph/fingerprint_vectors.json").read_text(encoding="utf-8"))
+        doc = json.loads((ENGINE / "deep_graph/fingerprint_vectors.json").read_text(encoding="utf-8"))
         for case in doc["cases"]:
             with tempfile.TemporaryDirectory() as tmp:
                 r = Path(tmp)
@@ -322,7 +322,7 @@ class EngineTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- hygiene
     def test_profile_required_and_no_project_hardcoding(self):
-        (self.root / "docs/domain-graph/_meta/project-profile.json").unlink()
+        (self.root / "docs/deep-graph/_meta/project-profile.json").unlink()
         with self.assertRaises(ProfileError):
             ctx(self.root)
         repo_root = ENGINE.parent
@@ -340,10 +340,10 @@ class EngineTest(unittest.TestCase):
         dest = Path(self._tmp.name) / "vend"
         self.assertEqual(cli.main(["vendor", "--dest", str(dest)]), 0)
         man = json.loads((dest / "VENDORED.json").read_text(encoding="utf-8"))
-        self.assertIn("domain_graph/verify.py", man["files"])
-        self.assertIn("domain_graph/contracts.py", man["files"])
-        self.assertIn("domain_graph/eval.py", man["files"])
-        self.assertTrue((dest / "domain_graph/graph_template.html").is_file())
+        self.assertIn("deep_graph/verify.py", man["files"])
+        self.assertIn("deep_graph/contracts.py", man["files"])
+        self.assertIn("deep_graph/eval.py", man["files"])
+        self.assertTrue((dest / "deep_graph/graph_template.html").is_file())
 
     def test_stage2_contracts_rw_writers_field_and_bridging(self):
         j = self.root / "svc/src/main/java/demo"
@@ -426,7 +426,7 @@ class EngineTest(unittest.TestCase):
 
     def test_eval_temporal_split_roles_and_governance(self):
         import shutil
-        g = self.root / "docs/domain-graph"
+        g = self.root / "docs/deep-graph"
         saved_graph = Path(self._tmp.name) / "saved_graph"
         shutil.move(str(g), str(saved_graph))
 
@@ -503,16 +503,16 @@ class EngineTest(unittest.TestCase):
         self.assertIn("/orders/item", {e["path"] for e in inv3["endpoints"]})
 
     def test_dead_anchor_fuzzy_suggestions(self):
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-java:OrderServic` `@be-db:orders.remrk`\n")
         joined = "\n".join(self.verify()["errors"])
         self.assertIn("OrderService", joined)
         self.assertIn("remark", joined)
 
     def test_fix_anchors_git_rename_and_density_advice(self):
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-db:orders` `@be-db:orders.id` `@be-db:orders.remark` `@be-db:orders.amount2`\n")
-        prof_p = self.root / "docs/domain-graph/_meta/project-profile.json"
+        prof_p = self.root / "docs/deep-graph/_meta/project-profile.json"
         raw_prof = json.loads(prof_p.read_text(encoding="utf-8"))
         raw_prof["anchorDensityWarn"] = 0.2
         _w(prof_p, json.dumps(raw_prof, indent=2))
@@ -591,10 +591,10 @@ class EngineTest(unittest.TestCase):
             "CREATE TABLE invoices (id BIGINT, total_cents INT, status VARCHAR(16));\n"
         ))
 
-        doc = run_doctor(py_root, py_root / "docs/domain-graph", [])
+        doc = run_doctor(py_root, py_root / "docs/deep-graph", [])
         self.assertEqual(doc["recommendedPreset"], "fastapi")
         self.assertEqual(cli.main(["init", "--root", str(py_root), "--preset", "auto", "--dry-run"]), 0)
-        self.assertFalse((py_root / "docs/domain-graph").exists())
+        self.assertFalse((py_root / "docs/deep-graph").exists())
         self.assertEqual(cli.main(["init", "--root", str(py_root), "--preset", "auto"]), 0)
 
         g, prof, sib = ctx(py_root)
@@ -647,7 +647,7 @@ class EngineTest(unittest.TestCase):
             "}\n"
         ))
 
-        doc = run_doctor(ts_root, ts_root / "docs/domain-graph", [])
+        doc = run_doctor(ts_root, ts_root / "docs/deep-graph", [])
         self.assertEqual(doc["recommendedPreset"], "nestjs")
         self.assertEqual(cli.main(["init", "--root", str(ts_root), "--preset", "auto"]), 0)
         g, prof, sib = ctx(ts_root)
@@ -685,7 +685,7 @@ class EngineTest(unittest.TestCase):
                       {(e["source"], e["relation"], e["target"]) for e in ginv["edges"]})
 
         # Structured rule rows + query --rule + ack quality enforcement
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         base_md = p.read_text(encoding="utf-8")
         valid_rules = (
             "\n## Rules\n"
@@ -742,10 +742,10 @@ class EngineTest(unittest.TestCase):
 
     def test_v241_crlf_frontmatter_prisma_map_plugins_and_demo_shop(self):
         import re
-        from domain_graph import __version__
+        from deep_graph import __version__
 
         # 1. Windows CRLF (\r\n) Markdown nodes must parse frontmatter cleanly
-        p = self.root / "docs/domain-graph/lineage/order.md"
+        p = self.root / "docs/deep-graph/lineage/order.md"
         lf_bytes = p.read_bytes().replace(b"\r\n", b"\n")
         p.write_bytes(lf_bytes.replace(b"\n", b"\r\n"))
         res_crlf = self.verify()
@@ -807,12 +807,30 @@ class EngineTest(unittest.TestCase):
         for mrel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json"):
             mdata = json.loads((repo_root / mrel).read_text(encoding="utf-8"))
             self.assertEqual(mdata["version"], __version__, mrel)
-        for srel in ("SKILL.md", "skills/domain-graph/SKILL.md"):
+        for srel in ("SKILL.md", "skills/deep-graph/SKILL.md"):
             sp = repo_root / srel
             stxt = sp.read_text(encoding="utf-8")
             for link in re.findall(r"\]\(([^)#]+)\)", stxt):
                 if not link.startswith(("http://", "https://")):
                     self.assertTrue((sp.parent / link).is_file(), f"broken link '{link}' in {srel}")
+
+        # 5. Legacy docs/domain-graph fallback & git mv birth commit preservation
+        from deep_graph.eval import detect_graph_birth
+        leg = Path(self._tmp.name) / "legacy_rename"
+        _w(leg / ("docs/dom" + "ain-graph/README.md"), "# Legacy Graph\n")
+        _w(leg / ("docs/dom" + "ain-graph/_meta/project-profile.json"),
+           json.dumps({"schemaVersion": 2, "graphDir": "docs/dom" + "ain-graph"}))
+        self.assertEqual(cli.main(["fingerprint", "--root", str(leg)]), 0)
+        git(leg, "init", "-q")
+        git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "birth")
+        birth_sha = subprocess.run(["git", "-C", str(leg), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        git(leg, "mv", "docs/dom" + "ain-graph", "docs/deep-graph")
+        _w(leg / "docs/deep-graph/_meta/project-profile.json", json.dumps({"schemaVersion": 2, "graphDir": "docs/deep-graph"}))
+        git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "rename to deep-graph")
+        detected = detect_graph_birth(leg, leg / "docs/deep-graph", None)
+        self.assertEqual(detected["commit"], birth_sha)
 
 
 if __name__ == "__main__":

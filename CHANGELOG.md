@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.0 — 2026-12-08
+
+品牌与全链路命名统一升级为 **`deep-graph`**：
+
+- **包名、CLI、目录与插件全面统一为 `deep-graph`**：
+  - Python 引擎包统一为 `engine/deep_graph/`（`ENGINE_NAME = "deep-graph"`），打包名与主命令统一为 `deep-graph`（`pyproject.toml` 同时保留 `domain-graph` 兼容命令入口），独立脚本入口统一为 `scripts/deep_graph_cli.py`。
+  - 默认图谱目录更新为 `docs/deep-graph`（CLI 在未显式传 `--graph-dir` 且目标仓仅存在旧版 `docs/domain-graph` 时自动兼容回退识别）；`vendor` 命令升级旧目录时自动清理历史 `domain_graph/` 残留包。
+  - 全部根插件与技能清单（`plugin.json`、`.claude-plugin/plugin.json`、`.codex-plugin/plugin.json`、`gemini-extension.json`、`SKILL.md`、`skills/deep-graph/SKILL.md`）、三语言原生门禁（`DeepGraphGateTest.java`、`test_deep_graph_gate.py`、`deepGraphGate.mjs`，环境变量优先读 `DEEP_GRAPH_ROOT` / `DEEP_GRAPH_DIR` 并向下兼容 `DOMAIN_GRAPH_*`）、`hooks/pre-commit` 与合成示例 `examples/demo-shop/docs/deep-graph/` 全部对齐。
+- **`eval` 目录重命名历史溯源加固**：
+  - `detect_graph_birth` 优先通过 `git log --follow --diff-filter=A -- <graphDir>/README.md` 穿透 `git mv docs/domain-graph docs/deep-graph` 目录迁移，确保防泄露时间切分始终锚定真实首次建图提交。
+
 ## 2.4.1 — 2026-12-08
 
 开源发布前查漏补缺与跨平台健壮性加固：

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Malommmm/deep-graph/main/schemas/graph-state.schema.json",
-  "title": "domain-graph graph-state.json",
+  "title": "deep-graph graph-state.json",
   "type": "object",
   "required": [
     "schemaVersion",

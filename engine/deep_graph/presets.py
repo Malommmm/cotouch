@@ -1,4 +1,4 @@
-"""Built-in stack presets for `domain-graph init --preset <name|auto>`."""
+"""Built-in stack presets for `deep-graph init --preset <name|auto>`."""
 from __future__ import annotations
 
 import copy

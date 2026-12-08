@@ -3,7 +3,7 @@
 ## 1. 目录（20–60 个高内聚节点；用骨架 + 差异表，不做 M 类型 × N 阶段的文件爆炸）
 
 ```text
-docs/domain-graph/
+docs/deep-graph/
 ├── README.md                      # 入口，所有节点必须经 [[wikilink]] 可达
 ├── _meta/
 │   ├── project-profile.json       # 项目全部事实（见 profile-reference.md）——计入图谱内容指纹

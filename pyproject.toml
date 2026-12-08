@@ -3,14 +3,14 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "domain-graph"
-version = "2.4.1"
+name = "deep-graph"
+version = "2.5.0"
 description = "Profile-driven full-stack domain & code lineage graph, blast-radius radar, three-fingerprint watermark gate, and TLA+ invariant bridge for AI coding agents."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = []
-keywords = ["knowledge-graph", "code-lineage", "blast-radius", "ai-agents", "tla-plus", "architecture-gate"]
+keywords = ["deep-graph", "knowledge-graph", "code-lineage", "blast-radius", "ai-agents", "tla-plus", "architecture-gate"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -30,11 +30,12 @@ Repository = "https://github.com/Malommmm/deep-graph"
 Issues = "https://github.com/Malommmm/deep-graph/issues"
 
 [project.scripts]
-domain-graph = "domain_graph.cli:main"
+deep-graph = "deep_graph.cli:main"
+domain-graph = "deep_graph.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "engine"}
-packages = ["domain_graph"]
+packages = ["deep_graph"]
 
 [tool.setuptools.package-data]
-domain_graph = ["*.html", "*.json"]
+deep_graph = ["*.html", "*.json"]

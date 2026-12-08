@@ -1,7 +1,7 @@
 /**
- * Portable zero-dependency Node.js / Vitest watermark gate (Fingerprint Spec v1).
+ * Portable zero-dependency Node.js / Vitest watermark gate for deep-graph (Fingerprint Spec v1).
  *
- * Runs standalone with Node 18+ (`node --test gates/vitest/domainGraphGate.mjs`)
+ * Runs standalone with Node 18+ (`node --test gates/vitest/deepGraphGate.mjs`)
  * or imported inside a Vitest / Jest suite.
  */
 import assert from "node:assert/strict";
@@ -92,7 +92,7 @@ export function fingerprint(rootDir, rels) {
 
 test("Fingerprint Spec v1 matches shared golden vectors (Python <-> Java <-> Node parity)", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const cand = path.resolve(here, "../../engine/domain_graph/fingerprint_vectors.json");
+  const cand = path.resolve(here, "../../engine/deep_graph/fingerprint_vectors.json");
   if (!fs.existsSync(cand)) return;
   const doc = JSON.parse(fs.readFileSync(cand, "utf8"));
   for (const c of doc.cases) {
@@ -113,9 +113,10 @@ test("Fingerprint Spec v1 matches shared golden vectors (Python <-> Java <-> Nod
   }
 });
 
-test("Live workspace three-watermark verification (when DOMAIN_GRAPH_ROOT is set)", () => {
-  const graphRel = (process.env.DOMAIN_GRAPH_DIR || "docs/domain-graph").replace(/^\/+|\/+$/g, "");
-  const rootDir = process.env.DOMAIN_GRAPH_ROOT ? path.resolve(process.env.DOMAIN_GRAPH_ROOT) : null;
+test("Live workspace three-watermark verification (when DEEP_GRAPH_ROOT is set)", () => {
+  const graphRel = (process.env.DEEP_GRAPH_DIR || process.env.DOMAIN_GRAPH_DIR || "docs/deep-graph").replace(/^\/+|\/+$/g, "");
+  const rawRoot = process.env.DEEP_GRAPH_ROOT || process.env.DOMAIN_GRAPH_ROOT;
+  const rootDir = rawRoot ? path.resolve(rawRoot) : null;
   if (!rootDir || !fs.existsSync(path.join(rootDir, graphRel, "_meta/graph-state.json"))) return;
 
   const gdir = path.join(rootDir, graphRel);

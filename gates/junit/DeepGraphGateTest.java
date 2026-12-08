@@ -1,4 +1,4 @@
-package tools.domaingraph;
+package tools.deepgraph;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,19 +29,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Portable zero-process JUnit 5 watermark gate for domain-graph (Fingerprint Spec v1).
+ * Portable zero-process JUnit 5 watermark gate for deep-graph (Fingerprint Spec v1).
  *
  * <p>Copy into your server/test module, adjust package declaration if needed, and ensure
- * {@code docs/domain-graph/_meta/project-profile.json} exists (or set {@code -Ddomain.graph.dir=...}).</p>
+ * {@code docs/deep-graph/_meta/project-profile.json} exists (or set {@code -Ddeep.graph.dir=...}).</p>
  */
-class DomainGraphGateTest {
+class DeepGraphGateTest {
 
     private static final Set<String> PRUNE_DIRS = Set.of("target", "node_modules", "__pycache__");
     private static final Set<String> GRAPH_GENERATED = Set.of(
             "_meta/graph-state.json", "_meta/code-graph.json", "_meta/scan-cache.json");
     private static final Set<String> GRAPH_EXTS = Set.of(".md", ".json");
     private static final Set<String> GATE_EXTS = Set.of(".py", ".html", ".json");
-    private static final Comparator<String> CODE_POINT_ORDER = DomainGraphGateTest::compareCodePoints;
+    private static final Comparator<String> CODE_POINT_ORDER = DeepGraphGateTest::compareCodePoints;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
@@ -110,7 +110,7 @@ class DomainGraphGateTest {
         JsonNode repos = state.get("repos");
         JsonNode prim = repos.has("primary") ? repos.get("primary") : repos.get("backend");
         assertEquals(prim.get("monitoredTreeFingerprint").asText(), fingerprint(root, monitored),
-                "Monitored source tree drifted from domain-graph watermark; run domain-graph sync --advance-watermark");
+                "Monitored source tree drifted from deep-graph watermark; run deep-graph sync --advance-watermark");
         assertEquals(state.get("graphContentFingerprint").asText(), fingerprint(root, graphFiles),
                 "Graph content modified after watermark advance; re-run verify --strict-100 and sync --advance-watermark");
         assertEquals(state.get("gateFingerprint").asText(), fingerprint(root, gateFiles),
@@ -118,13 +118,21 @@ class DomainGraphGateTest {
     }
 
     private static String graphDirRel() {
-        String envDir = System.getenv("DOMAIN_GRAPH_DIR");
-        String raw = System.getProperty("domain.graph.dir", envDir != null && !envDir.isBlank() ? envDir : "docs/domain-graph");
+        String envDir = System.getenv("DEEP_GRAPH_DIR");
+        if (envDir == null || envDir.isBlank()) {
+            envDir = System.getenv("DOMAIN_GRAPH_DIR");
+        }
+        String raw = System.getProperty("deep.graph.dir",
+                System.getProperty("domain.graph.dir", envDir != null && !envDir.isBlank() ? envDir : "docs/deep-graph"));
         return raw.replace('\\', '/').replaceAll("^/+|/+$", "");
     }
 
     private static Path resolveRepoRootOrNull() {
-        String propRoot = System.getProperty("domain.graph.root", System.getenv("DOMAIN_GRAPH_ROOT"));
+        String envRoot = System.getenv("DEEP_GRAPH_ROOT");
+        if (envRoot == null || envRoot.isBlank()) {
+            envRoot = System.getenv("DOMAIN_GRAPH_ROOT");
+        }
+        String propRoot = System.getProperty("deep.graph.root", System.getProperty("domain.graph.root", envRoot));
         if (propRoot != null && !propRoot.isBlank()) {
             return Path.of(propRoot).toAbsolutePath().normalize();
         }
@@ -146,16 +154,18 @@ class DomainGraphGateTest {
             if (Files.isRegularFile(profPath)) {
                 String engineDir = textOrNull(readJson(profPath).get("engineDir"));
                 if (engineDir != null && !engineDir.isBlank()) {
-                    Path v = repoRoot.resolve(trimSlashes(engineDir)).resolve("domain_graph/fingerprint_vectors.json");
-                    if (Files.isRegularFile(v)) {
-                        return v;
+                    for (String pkg : List.of("deep_graph", "domain_graph")) {
+                        Path v = repoRoot.resolve(trimSlashes(engineDir)).resolve(pkg + "/fingerprint_vectors.json");
+                        if (Files.isRegularFile(v)) {
+                            return v;
+                        }
                     }
                 }
             }
         }
         Path cur = Path.of("").toAbsolutePath().normalize();
         while (cur != null) {
-            Path cand = cur.resolve("engine/domain_graph/fingerprint_vectors.json");
+            Path cand = cur.resolve("engine/deep_graph/fingerprint_vectors.json");
             if (Files.isRegularFile(cand)) {
                 return cand;
             }

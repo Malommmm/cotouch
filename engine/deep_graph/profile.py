@@ -15,7 +15,7 @@ DEFAULT_RADAR = [{"id": n, "name": ""} for n in ("①", "②", "③", "④", "�
 DEFAULT_PROFILE: dict[str, Any] = {
     "schemaVersion": PROFILE_SCHEMA_VERSION,
     "projectName": "",
-    "graphDir": "docs/domain-graph",
+    "graphDir": "docs/deep-graph",
     # Vendored engine directory (relative to root). Its *.py/*.html/*.json files are part of
     # the gate fingerprint, together with `gateFiles` (wrappers, native test gates).
     "engineDir": None,

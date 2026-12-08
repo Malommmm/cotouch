@@ -1,4 +1,4 @@
-"""Command line entry: python -m domain_graph <subcommand> (or scripts/domain_graph_cli.py)."""
+"""Command line entry: python -m deep_graph <subcommand> (or scripts/deep_graph_cli.py)."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,15 @@ from .profile import ProfileError, load_profile, siblings, write_default_profile
 from .scan import scan, summary, write_code_graph, load_code_graph
 from .verify import stage_from_batch, verify
 
-GITIGNORE_LINES = [".obsidian/", "{g}/_meta/graph.html", "{g}/_meta/code-graph.json", "**/domain_graph/__pycache__/"]
+GITIGNORE_LINES = [".obsidian/", "{g}/_meta/graph.html", "{g}/_meta/code-graph.json", "**/deep_graph/__pycache__/"]
+
+
+def _resolve_graph_dir(root: Path, raw_graph_dir: str, allow_legacy_fallback: bool = True) -> Path:
+    gdir_arg = Path(raw_graph_dir)
+    gdir = gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)
+    if allow_legacy_fallback and raw_graph_dir == "docs/deep-graph" and not gdir.exists() and (root / "docs/domain-graph").is_dir():
+        return (root / "docs/domain-graph").resolve()
+    return gdir.resolve()
 
 
 def _dump(obj: Any) -> None:
@@ -23,10 +31,9 @@ def _dump(obj: Any) -> None:
 
 def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
     root = Path(args.root).resolve()
-    gdir_arg = Path(args.graph_dir)
-    gdir = gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)
-    prof = load_profile(root, gdir.resolve(), args.repo, required=required)
-    return root, gdir.resolve(), prof, siblings(root, prof)
+    gdir = _resolve_graph_dir(root, args.graph_dir, allow_legacy_fallback=True)
+    prof = load_profile(root, gdir, args.repo, required=required)
+    return root, gdir, prof, siblings(root, prof)
 
 
 def _verify_out(res: dict[str, Any], report: str | None) -> dict[str, Any]:
@@ -196,8 +203,7 @@ def cmd_eval(a: argparse.Namespace) -> int:
 def cmd_doctor(a: argparse.Namespace) -> int:
     from .assist import run_doctor
     root = Path(a.root).resolve()
-    gdir_arg = Path(a.graph_dir)
-    gdir = (gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)).resolve()
+    gdir = _resolve_graph_dir(root, a.graph_dir, allow_legacy_fallback=True)
     _dump(run_doctor(root, gdir, a.repo))
     return 0
 
@@ -238,7 +244,8 @@ def cmd_fingerprint(a: argparse.Namespace) -> int:
 def cmd_vendor(a: argparse.Namespace) -> int:
     src = Path(__file__).resolve().parent
     dest = Path(a.dest).resolve()
-    pkg = dest / "domain_graph"
+    shutil.rmtree(dest / "domain_graph", ignore_errors=True)
+    pkg = dest / "deep_graph"
     pkg.mkdir(parents=True, exist_ok=True)
     keep = {p.name for p in src.iterdir() if p.suffix in (".py", ".html", ".json")}
     for p in pkg.iterdir():
@@ -248,24 +255,24 @@ def cmd_vendor(a: argparse.Namespace) -> int:
         shutil.copyfile(src / name, pkg / name)
     shutil.rmtree(pkg / "__pycache__", ignore_errors=True)
     manifest = {"engine": ENGINE_NAME, "version": __version__,
-                "files": {f"domain_graph/{n}": file_digest(pkg / n) for n in sorted(keep)}}
+                "files": {f"deep_graph/{n}": file_digest(pkg / n) for n in sorted(keep)}}
     (dest / "VENDORED.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     (dest / "README.md").write_text(
         f"# Vendored `{ENGINE_NAME}` engine v{__version__}\n\nDo NOT edit these files. They are pinned by the gate fingerprint "
-        "(`gateFingerprint` in graph-state.json).\nUpgrade: `python <skill>/scripts/domain_graph_cli.py vendor --dest <this dir>` "
+        "(`gateFingerprint` in graph-state.json).\nUpgrade: `python <skill>/scripts/deep_graph_cli.py vendor --dest <this dir>` "
         "then `sync --advance-watermark --repin-gate \"<approval + reason>\"`.\n", encoding="utf-8", newline="\n")
     _dump({"ok": True, "vendoredTo": str(dest), "version": __version__, "files": len(keep)})
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="domain-graph", description=f"{ENGINE_NAME} engine v{__version__}")
+    p = argparse.ArgumentParser(prog="deep-graph", description=f"{ENGINE_NAME} engine v{__version__}")
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--root", default=".")
-        sp.add_argument("--graph-dir", default="docs/domain-graph")
+        sp.add_argument("--graph-dir", default="docs/deep-graph")
         sp.add_argument("--repo", action="append", default=[], help="override sibling: alias=path[:readonly]")
 
     s = sub.add_parser("scan", help="inventory + code graph + hotspots (summary to stdout)")

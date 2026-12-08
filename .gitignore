@@ -8,6 +8,8 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .obsidian/
+**/docs/deep-graph/_meta/code-graph.json
+**/docs/deep-graph/_meta/graph.html
 **/docs/domain-graph/_meta/code-graph.json
 **/docs/domain-graph/_meta/graph.html
 .DS_Store

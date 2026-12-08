@@ -1,7 +1,7 @@
-"""Portable zero-dependency Pytest / unittest watermark gate (Fingerprint Spec v1).
+"""Portable zero-dependency Pytest / unittest watermark gate for deep-graph (Fingerprint Spec v1).
 
 Drop into your project's `tests/` directory (or run directly). Independently recomputes
-all three domain-graph watermarks without importing the vendored engine, and verifies
+all three deep-graph watermarks without importing the vendored engine, and verifies
 `fingerprint_vectors.json` cross-language parity.
 """
 from __future__ import annotations
@@ -79,18 +79,18 @@ def verify_vectors_file(vectors_path: Path) -> int:
     return count
 
 
-class DomainGraphNativeGateTest(unittest.TestCase):
+class DeepGraphNativeGateTest(unittest.TestCase):
     def test_golden_vectors_if_present(self) -> None:
         here = Path(__file__).resolve()
         for parent in [here.parent] + list(here.parents):
-            cand = parent / "engine/domain_graph/fingerprint_vectors.json"
+            cand = parent / "engine/deep_graph/fingerprint_vectors.json"
             if cand.is_file():
                 self.assertGreaterEqual(verify_vectors_file(cand), 2)
                 return
 
     def test_live_workspace_watermarks_if_configured(self) -> None:
-        graph_rel = os.environ.get("DOMAIN_GRAPH_DIR", "docs/domain-graph").strip("/")
-        root_env = os.environ.get("DOMAIN_GRAPH_ROOT", "")
+        graph_rel = (os.environ.get("DEEP_GRAPH_DIR") or os.environ.get("DOMAIN_GRAPH_DIR") or "docs/deep-graph").strip("/")
+        root_env = os.environ.get("DEEP_GRAPH_ROOT") or os.environ.get("DOMAIN_GRAPH_ROOT") or ""
         root = Path(root_env).resolve() if root_env else None
         if root is None:
             cur = Path.cwd().resolve()

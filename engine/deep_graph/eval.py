@@ -75,6 +75,14 @@ def detect_graph_birth(root: Path, graph_dir: Path, state: dict[str, Any] | None
         except ValueError:
             rel_g = ""
         if rel_g:
+            readme_rel = f"{rel_g}/README.md"
+            if (root / readme_rel).is_file():
+                fproc = _git(root, "log", "--follow", "--diff-filter=A", "--format=%H|%cI", "--", readme_rel)
+                if fproc.returncode == 0 and fproc.stdout.strip():
+                    oldest = fproc.stdout.strip().splitlines()[-1]
+                    sha, _, iso = oldest.partition("|")
+                    if sha and iso:
+                        return {"commit": sha.strip(), "timestamp": iso.strip(), "source": "git-first-add"}
             proc = _git(root, "log", "--diff-filter=A", "--reverse", "--format=%H|%cI", "--", rel_g)
             if proc.returncode == 0 and proc.stdout.strip():
                 first = proc.stdout.strip().splitlines()[0]

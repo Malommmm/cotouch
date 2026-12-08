@@ -1,24 +1,24 @@
 ---
-name: domain-graph
+name: deep-graph
 description: >-
-  全栈业务与代码血缘知识图谱（docs/domain-graph/）的单一引擎与协议：profile 驱动的覆盖率/死链校验、
+  全栈业务与代码血缘知识图谱（docs/deep-graph/）的单一引擎与协议：profile 驱动的覆盖率/死链校验、
   三指纹水位（监控树/图谱内容/门禁引擎）、文档图 ∪ 代码图爆炸半径查询、T0/T1/T2 改动分级、
-  TLA+ 不变量锚点。用于：为任意项目新建图谱（Mode A）；仓库已有 docs/domain-graph/ 但没有项目级
+  TLA+ 不变量锚点。用于：为任意项目新建图谱（Mode A）；仓库已有 docs/deep-graph/ 但没有项目级
   图谱技能时的日常守护（Mode B）；图谱过期或由旧引擎生成时的迁移修复（Mode C）。
   仓库已有项目级图谱技能（如 .agents/skills/ 下绑定本仓 profile 的薄技能）时，以项目技能为准，
   本技能只提供引擎与升级（vendor）。只读问答/E2E 消费图谱时不要触发写入义务。
 ---
 
-# domain-graph（引擎 v2）
+# deep-graph（引擎 v2）
 
-单一引擎，项目只保留 `_meta/project-profile.json` 和薄封装。引擎目录：本技能的 `engine/domain_graph/`。
+单一引擎，项目只保留 `_meta/project-profile.json` 和薄封装。引擎目录：本技能的 `engine/deep_graph/`。
 
 ```bash
-# 下文 CLI 指本技能目录下的 scripts/domain_graph_cli.py（勿写死绝对路径）
-python <skill>/scripts/domain_graph_cli.py <doctor|init|scan|draft|verify|fix-anchors|sync|query|triage|eval|export-html|fingerprint|vendor> [--root .]
+# 下文 CLI 指本技能目录下的 scripts/deep_graph_cli.py（勿写死绝对路径）
+python <skill>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anchors|sync|query|triage|eval|export-html|fingerprint|vendor> [--root .]
 ```
 
-项目内一律通过 vendored 副本调用（例：`python scripts/docs/sync_domain_graph.py ...`），**禁止手改 vendored 引擎**；
+项目内一律通过 vendored 副本调用（例：`python scripts/docs/sync_deep_graph.py ...`），**禁止手改 vendored 引擎**；
 升级只走 `vendor --dest <engineDir>` + `sync --advance-watermark --repin-gate "<谁批准+原因>"`。
 
 参考：[profile-reference.md](references/profile-reference.md)（全部配置项与指纹规范）·
@@ -33,7 +33,7 @@ python <skill>/scripts/domain_graph_cli.py <doctor|init|scan|draft|verify|fix-an
 | 判定 | 模式 |
 | --- | --- |
 | 用户只是提问、做 E2E、看图谱 | **Mode D 只读消费**：只用 `query`/`triage`，不推进水位、不改节点 |
-| 无 `docs/domain-graph/`，用户要求建图 | 先过 **Mode 0 值不值得建**，再 **Mode A** |
+| 无 `docs/deep-graph/`，用户要求建图 | 先过 **Mode 0 值不值得建**，再 **Mode A** |
 | 有图谱，`graph-state.json` 的 `engine.version` ≠ 当前引擎，或无 `project-profile.json`，或 `sync --status` 大面积失配 | **Mode C 迁移/修复** |
 | 有图谱且有项目级图谱技能 | 服从项目技能；本技能仅作引擎/升级 |
 | 有图谱、无项目技能 | **Mode B 日常守护** |
