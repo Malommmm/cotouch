@@ -1,65 +1,140 @@
-# deep-graph
+<p align="center">
+  <img src="assets/logo.svg" width="96" height="96" alt="deep-graph logo"/>
+</p>
 
-[English](README.md) | 简体中文
+<h1 align="center">deep-graph</h1>
 
-**终结多层与多仓代码库中“改一处、漏三处”的跨层漏改回归。**
+<p align="center">
+  <b>终结多层与多仓代码库中“改一处、漏三处”的跨层漏改回归。</b>
+  <br/>
+  面向 AI 编程智能体的零依赖代码与数据契约血缘图 + 双轴业务真相层 + 反作弊三指纹水位门禁 + TLA+ 状态机形式化桥接引擎。
+</p>
 
-`deep-graph` 将**确定性、零依赖的全类型代码与数据契约血缘图**（`code-graph.json`）与**人类/智能体共同维护的业务真相节点**（`docs/deep-graph/*.md`）结合在一起，并由**三指纹防作弊水位门禁**与可选的 **TLA+ 形式化不变量锚点**协同守护。
+<p align="center">
+  <a href="README.md">English</a> &nbsp;&middot;&nbsp; <a href="README.zh-CN.md"><b>简体中文</b></a>
+</p>
 
-- **零运行时依赖**：纯 Python 3.10+ 标准库 + `git`。无需向量数据库、零联网请求、无需原生编译。
-- **跨智能体工具通用**：既可作为独立 CLI（`deep-graph` / `python scripts/deep_graph_cli.py`）使用，也可直接作为 Antigravity、Claude Code、Codex、Cursor 与 Gemini CLI 的原生插件/技能安装。
-- **反古德哈特（Anti-Goodhart）门禁**：基于内容寻址的三枚指纹（`monitoredTree` 监控源码、`graphContent` 图谱内容、`gateEngine` 门禁引擎）、强制逐节点 `--ack <节点>=<理由>`（内置敷衍理由与批量粘贴拦截）、显式 `--repin-gate` 审计留痕、`[AMBIGUOUS:AMB-xxx]` 账本闭环，以及 Python / JUnit / Vitest 共享的跨语言黄金测试向量 `fingerprint_vectors.json`。
-- **内置历史回放评测（`eval`）**：基于真实 Git 共同修改历史量化召回率、推荐集合中位数、零命中率及各文件角色漏掉分布，自动按图谱入库拓扑节点做防答案泄露前后切分。
+<p align="center">
+  <a href="https://github.com/Malommmm/deep-graph/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/deep-graph/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache-2.0"/></a>
+  <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
+  <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
+</p>
 
 ---
 
-## 10 秒零配置体验（内置 `examples/demo-shop`）
+AI 编程智能体非常擅长修改你指给它的那一个文件，却极易漏掉**纯 `grep` 搜不到的隐式耦合触点**：读写同一张表的第三份独立 MyBatis XML、跨前端兄弟仓的 `ReqVO`/`RespVO` 字段映射、绕过常规 Service 直接改状态列的定时任务或管理员更正旁路，以及“代码实现早已偏离已确认需求决策”的契约漂移。
+
+`deep-graph` 通过四层闭环解决跨层漏改问题：
+1. **本地确定性全类型代码与数据契约图（`_meta/code-graph.json`）** — 抽取路由、Controller、Service、领域规则组件、`ReqVO/RespVO/DTO`、`DO/Entity`、MapStruct `Convert`、枚举、语句级 `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE` 读写分离边及前端 API 调用链。
+2. **双轴业务真相节点（`docs/deep-graph/*.md`）** — 兼容 Obsidian 的纯 Markdown 节点，严格区分**应然**（已确认需求/契约/决策编号）与**实然**（当前代码与表结构），精准暴露 `[CONTRACT_DRIFT]`、`[AMBIGUOUS:AMB-xxx]` 待裁决台账与项目专属**防漏改爆炸半径雷达**。
+3. **反古德哈特（Anti-Goodhart）三指纹水位门禁** — 对监控源码树、图谱内容与门禁引擎自身分别计算内容寻址 SHA-256 指纹，支持零外部进程的原生 **JUnit 5**、**Pytest**、**Node/Vitest** 门禁（1 秒内完验）。
+4. **空间拓扑 → 时间并发的 TLA+ 形式化桥接** — `query --writers` 一键从代码图机械导出改写目标表的常规服务、定时任务与治理旁路写入通道（喂给 TLA+ `Next` 动作集），并通过 `@tla-spec:Model.tla#Inv_*` 将后续触及改动自动升级为 `T2` 严审档。
+
+---
+
+## 10 秒实机体验（零依赖，开箱即跑）
+
+克隆仓库后无需 `pip install`，直接用 Python 3.10+ 标准库在内置的 [`examples/demo-shop/`](examples/demo-shop/) 合成示例上体验：
 
 ```bash
-# 无需 pip install，直接用 Python 3.10+ 标准库运行：
 python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
-python scripts/deep_graph_cli.py query --root examples/demo-shop --writers orders
-python scripts/deep_graph_cli.py query --root examples/demo-shop --field orders.total_cents
-python scripts/deep_graph_cli.py query --root examples/demo-shop --rule RULE-ORD-01
+python scripts/deep_graph_cli.py query  --root examples/demo-shop --writers orders
+python scripts/deep_graph_cli.py query  --root examples/demo-shop --field orders.total_cents
+python scripts/deep_graph_cli.py query  --root examples/demo-shop --rule RULE-ORD-01
 ```
+
+`query --writers orders` 实机输出（同时揪出常规写入服务与定时对账旁路写入方，供 TLA+ 建模）：
+
+```json
+{
+  "mode": "writers",
+  "target": "orders",
+  "found": true,
+  "tables": ["orders"],
+  "mappedEntities": ["be:class:OrderDO"],
+  "xmlWriteChannels": [
+    { "xml": "be:xml:mapper/OrderMapper.xml", "relation": "LOCKS_TABLE",  "evidence": "mapper/OrderMapper.xml#lockForCapture" },
+    { "xml": "be:xml:mapper/OrderMapper.xml", "relation": "WRITES_TABLE", "evidence": "mapper/OrderMapper.xml#markCaptured" }
+  ],
+  "normalWriters": [
+    { "entity": "be:class:OrderService", "role": "service", "channel": "CALLS_REPO_WRITE -> be:class:OrderMapper" }
+  ],
+  "bypassAndAsyncWriters": [
+    { "entity": "be:class:OrderRecoveryJob", "role": "job", "channel": "CALLS_REPO_WRITE -> be:class:OrderMapper" }
+  ],
+  "tlaSpecs": [
+    "@tla-spec:OrderSettlement.tla#Inv_CapturedAmountImmutable",
+    "@tla-spec:OrderSettlement.tla#Inv_NoDoubleCapture"
+  ]
+}
+```
+
+---
+
+## 什么时候该用 `deep-graph`（什么时候不该用）
+
+先跑 `deep-graph doctor --root /path/to/project`，引擎会基于耦合信号诚实给出建图分级建议：
+
+| 项目特征 | `doctor` 诊断结论 | 推荐接入档位 |
+| --- | --- | --- |
+| 小型单仓服务（<5k 行代码、无共享表与复杂状态机） | `SKIP_OR_README_ONLY` | 写一份 `ARCHITECTURE.md` 即可，无需承担多节点门禁维护成本。 |
+| 中型业务服务（5k–25k 行代码、存在共享表或多状态流转） | `LITE` | `init --preset auto` + `scan --write-code-graph` + 6–15 个核心 `flows/` 与 `lineage/` 节点，享受秒级 `query` 与 `triage`。 |
+| 大型多层/多仓系统（25k+ 行代码、前后端分仓、多 XML 共表、并发锁与 TLA+ 不变量） | `FULL` | 20–60 个高内聚节点 + 项目专属防漏改雷达 + 100% 分母覆盖门禁 + 原生 JUnit/Pytest/Vitest 三指纹水位守护。 |
+
+---
 
 ## 60 秒接入你的项目
 
 ```bash
-# 可选安装全局命令（或直接调用 python scripts/deep_graph_cli.py）
+# 可选安装全局命令（或直接运行 python scripts/deep_graph_cli.py）
 pip install -e .
 
-# 1. 机械评估项目是否值得建图，并按自动识别的技术栈预设初始化
+# 1. 机械诊断是否值得建图，并按自动探测的技术栈预设初始化目录
 deep-graph doctor --root /path/to/your-project
-deep-graph init --root /path/to/your-project --preset auto
+deep-graph init   --root /path/to/your-project --preset auto
 
-# 2. 扫描路由、全类型代码与契约图、读写分离边，并自动聚类起草节点骨架
-deep-graph scan --root /path/to/your-project --write-code-graph
+# 2. 扫描路由、全类型契约图与读写分离边，并自动聚类生成节点初稿骨架
+deep-graph scan  --root /path/to/your-project --write-code-graph
 deep-graph draft --root /path/to/your-project --out-dir /tmp/drafts
 
-# 3. 查询爆炸半径、表写入通道（供 TLA+ Next 建模）、跨层字段血缘或结构化规则
+# 3. 查询爆炸半径、表写入通道、跨层字段血缘或结构化业务规则
 deep-graph query --root /path/to/your-project --impact OrderService
 deep-graph query --root /path/to/your-project --writers orders
 deep-graph query --root /path/to/your-project --field orders.total_amount
 deep-graph query --root /path/to/your-project --rule RULE-ORD-01
 
-# 4. 编码前对改动集做 T0 / T1 / T2 机械风险分级
-deep-graph triage --root /path/to/your-project
+# 4. 编码前做 T0/T1/T2 机械分级；重构改名后一键按 Git rename 修复断链锚点
+deep-graph triage      --root /path/to/your-project
+deep-graph fix-anchors --root /path/to/your-project --apply
 
-# 5. 严格校验 100% 分母覆盖率与锚点存活后推进三指纹水位
+# 5. 校验 100% 分母覆盖率与锚点存活，推进三指纹水位
 deep-graph verify --root /path/to/your-project --strict-100
-deep-graph sync --root /path/to/your-project --advance-watermark --repin-gate "initial bootstrap"
+deep-graph sync   --root /path/to/your-project --advance-watermark --repin-gate "initial bootstrap"
 
-# 6. 在真实 Git 历史提交上评测共同修改召回率（自动时间切分防泄露）
+# 6. 在真实 Git 历史提交上量化评测共同修改召回率（自动时间切分防泄露）
 deep-graph eval --root /path/to/your-project --split-at auto
 ```
 
-## 多智能体工具安装
+## 多智能体工具安装（CLI 按需调用，零常驻 MCP 底座税）
 
 - **Antigravity 插件**：`git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph`（自动识别根目录 `plugin.json` + `skills/deep-graph/SKILL.md`）
-- **Claude Code / Codex 技能**：`git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph` 或 `~/.agents/skills/deep-graph`（同时内置 `.claude-plugin/plugin.json` 与 `.codex-plugin/plugin.json`）
-- **Gemini CLI 扩展**：`gemini extensions install https://github.com/Malommmm/deep-graph.git`（自动识别 `gemini-extension.json` -> `SKILL.md`）
+- **Claude Code / Codex 技能**：`git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph` 或 `~/.agents/skills/deep-graph`（内置 `.claude-plugin/plugin.json` 与 `.codex-plugin/plugin.json`）
+- **Gemini CLI 扩展**：`gemini extensions install https://github.com/Malommmm/deep-graph.git`（自动识别 `gemini-extension.json` → `SKILL.md`）
 - **项目内固定版本副本（推荐用于 CI 门禁钉死）**：`python scripts/deep_graph_cli.py vendor --dest <your-repo>/scripts/deep_graph_engine`
+
+---
+
+## 量化回放评测（`deep-graph eval`）
+
+`deep-graph` 内置基于真实 Git 共同修改提交的历史回放评测器（`eval`），自动以图谱首次入库提交为界做前后时间切分（`--split-at auto`）以**杜绝答案泄露**。在三仓企业级生产项目（约 3,700 个受监控后端/SQL/契约文件 + 双前端仓，54 个图谱节点，`postGraph` 严格样本外分桶）上的实测对比：
+
+| 指标 | v2.1 基线（窄后缀图） | v2.5 全类型契约图 + 聚焦降噪 |
+| --- | --- | --- |
+| **样本外种子文件零命中率** | 33.7% | **2.1%** |
+| **`ReqVO` / `RespVO` 数据契约漏掉率** | 100.0% | **30.8% – 34.7%** |
+| **样本外共同修改召回率** | 34.4%（中位数推荐 64 文件） | **57.2%**（紧凑 ≤39 文件）/ **66.4%**（全量并集） |
+| **热缓存 `verify --strict-100` 耗时** | ~10.5 秒 | **< 0.3 秒**（`.git/` 2 秒防竞态增量缓存） |
 
 ---
 
@@ -74,12 +149,43 @@ deep-graph eval --root /path/to/your-project --split-at auto
 
 ---
 
-## 与 Graphify 的关系
+## 与 Graphify 的互补定位
 
-`deep-graph` 与 [Graphify](https://github.com/Graphify-Labs/graphify) 互补而非竞争：
-- **吸收自 Graphify 的工程理念**：本地确定性抽取、三级置信度标签（`EXTRACTED` / `INFERRED` / `AMBIGUOUS`）、上帝节点（God-Node）枢纽识别，以及零外部 CDN 的单文件交互式 `graph.html`。
-- **`deep-graph` 解决的额外问题**：双轴业务真相管理（需求/决策契约的“应然” vs 代码实现的“实然”，精准暴露 `CONTRACT_DRIFT`）、项目专属防漏改雷达（Blast-Radius Radar）、面向 TLA+ 状态机的全量写入/旁路通道机械导出、非循环三指纹水位门禁，以及基于 Git 共同修改历史的量化回放评测（`eval`）。
+`deep-graph` 深受 [Graphify](https://github.com/Graphify-Labs/graphify) 启发，两者面向研发周期的不同阶段，**完全可以并存互补**：
 
-## 贡献与安全策略
+| 维度 | [Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify) | `deep-graph` |
+| --- | --- | --- |
+| **核心场景** | 接手陌生项目时，自底向上把代码、文档、PDF、图片迅速建成可遍历的多模态概念图 | 复杂业务长期迭代（Day-2）中，防止跨层/跨仓漏改、业务契约漂移与并发状态机回退 |
+| **运行时依赖** | `tree-sitter`（~40 种语言）、`networkx`、Leiden 聚类（`graspologic`）及可选视觉/语音模型 | **零第三方依赖**（纯 Python 3.10+ 标准库 + `git`，18 个文件可直接 vendor 进项目） |
+| **真相模型** | 单轴现状抽取（`EXTRACTED` / `INFERRED` / `AMBIGUOUS`） | **双轴真相仲裁**（需求/决策契约的“应然” vs 代码的“实然”，机械暴露 `CONTRACT_DRIFT` 并强制台账闭环 `[AMBIGUOUS:AMB-xxx]`） |
+| **契约与血缘深度** | 跨 ~40 种语言通用 AST 调用/导入图与社区聚类 | 深度企业数据契约链路（`表.列 ↔ XML/ORM ↔ DO ↔ Convert ↔ ReqVO/RespVO ↔ 前端`）+ 语句级 `READS / WRITES / LOCKS` 分离 |
+| **CI 门禁强度** | `post-commit` / `--watch` 自动重建钩子 | **Fail-closed 反作弊门禁**：100% 分母覆盖、三枚内容指纹水位、逐节点 `--ack` 敷衍拦截、`--repin-gate` 审批留痕、JUnit/Pytest/Vitest 零进程原生门禁 |
+| **形式化验证协同** | 架构依赖查询 | **`query --writers` → TLA+ `Next` 写入/旁路通道机械导出** + `@tla-spec` 不变量 `T2` 自动升档 |
 
-请参阅 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。开源许可证为 Apache-2.0（见 [LICENSE](LICENSE)）。
+---
+
+## 隐私与安全边界
+
+- **100% 本地离线执行**：仅使用 Python 3.10+ 标准库与本地 `git`（不启用 `shell=True`），零网络请求、零 API Key 需求、零遥测上报。
+- **兄弟仓物理只读保证**：`siblingRepos` 中声明的外部前端/协作者仓库严格只读，任何命令绝不向兄弟仓写入或删除文件。
+- **防篡改门禁钉死**：项目内 vendored 引擎与门禁测试均由 `gateFingerprint` 锁定，擅自放宽门禁会被立即拦截，直至由人工批准 `--repin-gate` 留痕。详见 [SECURITY.md](SECURITY.md)。
+
+---
+
+## 灵感来源与开源致谢（Inspirations & Acknowledgments）
+
+`deep-graph` 的诞生站在众多优秀开源项目与工程思想的肩膀之上，在此致以诚挚感谢：
+
+- **[Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify)** *（Apache-2.0，Safi Shamsi & Graphify Labs）* — 启发了我们“**用本地确定性可遍历图谱替代向量库盲搜**”的核心路线，以及关系边置信度分层（`EXTRACTED` / `INFERRED` / `AMBIGUOUS`）、上帝节点（God-Node）枢纽排序、SHA-256 增量缓存与零 CDN 单文件 `graph.html` 交互可视化理念。*（注：`deep-graph` 为纯 Python 标准库全新独立实现，未拷贝 Graphify 源码，亦与 Graphify Labs 无官方隶属或背书关系。）*
+- **[TLA+ 与 TLC 模型检测器 (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *（MIT，图灵奖得主 Leslie Lamport & TLA+ Foundation）* — 启发了我们将**空间代码血缘图**与**时间并发状态机**打通：通过机械导出全量写入与定时/治理旁路通道（`query --writers`）喂给 TLA+ `Next` 关系，并以 `@tla-spec` 锚点守住已证明的并发安全不变量。
+- **[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *（MIT，Affaan Mustafa 及社区贡献者）* — 启发了我们的**多智能体工具无关外壳设计**（以零常驻 MCP 税的 CLI 为核心，一套仓库同时原生适配 Claude Code、Codex、Antigravity、Cursor 与 Gemini CLI）、`doctor` 建图顾问、可选的 0-Token `pre-commit` 钩子，以及诚实的能力矩阵与供应链安全边界。
+- **[Obsidian](https://obsidian.md/) 与纯文本 `[[wikilink]]` 知识库生态** — 启发我们将业务真相节点保持为人类与智能体皆可直接审阅编辑的纯 Markdown 双链文件，零私有格式锁定即可直接作为 Obsidian 知识库打开浏览。
+- **[Andrej Karpathy 的 LLM 编程实践准则](https://x.com/karpathy/status/2015883857489522876)** — 启发了我们的反脑补与可验证闭环原则：遇到契约冲突强制暴露 `[AMBIGUOUS:AMB-xxx]` 登记台账交由人类拍板，并用可复现的 `eval` 回放指标度量每一次引擎改进。
+
+---
+
+## 贡献与开源许可
+
+欢迎提交语言扫描器增强、真实开源项目示例与 Bug 反馈！请参阅 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
+
+本项目基于 **Apache License 2.0** 开源发布，详见 [LICENSE](LICENSE)。
