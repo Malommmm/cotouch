@@ -14,7 +14,7 @@ DEFAULT_ACTIONS = {
     "T1": ["Read every impacted node; walk only the radar rows those nodes list.",
            "Update impacted nodes, then `verify --strict-100` and `sync --advance-watermark` (ack untouched impacted nodes with a reason)."],
     "T2": ["Walk the FULL radar on every impacted lineage node and write the checklist before editing.",
-           "Load `tla-state-audit` for every impacted @tla-spec / state hotspot; feed all write channels into the model; TLC must pass.",
+           "Verify every impacted @tla-spec / state hotspot (via `tlc2.TLC` or optional `tla-state-audit` skill); feed all `query --writers` channels into `Next`; TLC must pass.",
            "If a sibling repo contract changes: issue a focused frontend handoff instead of editing read-only repos.",
            "Delegate per the delegation protocol when impacted nodes > 5."],
 }

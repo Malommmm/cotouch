@@ -3,7 +3,7 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "deep-graph"
+name = "deepgraph-ai"
 version = "2.5.0"
 description = "Profile-driven full-stack domain & code lineage graph, blast-radius radar, three-fingerprint watermark gate, and TLA+ invariant bridge for AI coding agents."
 readme = "README.md"

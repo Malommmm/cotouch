@@ -31,6 +31,10 @@ AI 编程智能体非常擅长修改你指给它的那一个文件，却极易�
 3. **反古德哈特（Anti-Goodhart）三指纹水位门禁** — 对监控源码树、图谱内容与门禁引擎自身分别计算内容寻址 SHA-256 指纹，支持零外部进程的原生 **JUnit 5**、**Pytest**、**Node/Vitest** 门禁（1 秒内完验）。
 4. **空间拓扑 → 时间并发的 TLA+ 形式化桥接** — `query --writers` 一键从代码图机械导出改写目标表的常规服务、定时任务与治理旁路写入通道（喂给 TLA+ `Next` 动作集），并通过 `@tla-spec:Model.tla#Inv_*` 将后续触及改动自动升级为 `T2` 严审档。
 
+<p align="center">
+  <img src="assets/graph-preview.svg" width="900" alt="deep-graph 交互式知识图谱、常规与旁路写入通道、双轴业务规则及防漏改雷达预览"/>
+</p>
+
 ---
 
 ## 10 秒实机体验（零依赖，开箱即跑）
@@ -87,8 +91,9 @@ python scripts/deep_graph_cli.py query  --root examples/demo-shop --rule RULE-OR
 ## 60 秒接入你的项目
 
 ```bash
-# 可选安装全局命令（或直接运行 python scripts/deep_graph_cli.py）
-pip install -e .
+# 通过 Git URL 直接安装 `deep-graph` 全局 CLI（零第三方依赖）：
+uv tool install git+https://github.com/Malommmm/deep-graph.git
+# 或：pipx install git+https://github.com/Malommmm/deep-graph.git
 
 # 1. 机械诊断是否值得建图，并按自动探测的技术栈预设初始化目录
 deep-graph doctor --root /path/to/your-project
@@ -118,6 +123,7 @@ deep-graph eval --root /path/to/your-project --split-at auto
 
 ## 多智能体工具安装（CLI 按需调用，零常驻 MCP 底座税）
 
+- **全局 CLI（`uv` / `pipx` 直连 Git URL）**：`uv tool install git+https://github.com/Malommmm/deep-graph.git`（或 `pipx install git+https://github.com/Malommmm/deep-graph.git`）
 - **Antigravity 插件**：`git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph`（自动识别根目录 `plugin.json` + `skills/deep-graph/SKILL.md`）
 - **Claude Code / Codex 技能**：`git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph` 或 `~/.agents/skills/deep-graph`（内置 `.claude-plugin/plugin.json` 与 `.codex-plugin/plugin.json`）
 - **Gemini CLI 扩展**：`gemini extensions install https://github.com/Malommmm/deep-graph.git`（自动识别 `gemini-extension.json` → `SKILL.md`）

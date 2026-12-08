@@ -1,0 +1,32 @@
+name: Language / Framework Scanner Gap
+description: Share a route, ORM, SQL DDL, or contract pattern that scan missed or misclassified
+labels: ["enhancement", "scanner"]
+body:
+  - type: dropdown
+    id: stack
+    attributes:
+      label: Stack / Layer
+      options:
+        - Java / Kotlin (Spring MVC / MyBatis)
+        - SQL DDL / Migration
+        - Python (FastAPI / SQLAlchemy / Pydantic)
+        - TypeScript (NestJS / Prisma / TypeORM / Vue / React)
+        - Go (Gin / Chi / net-http / SQL)
+        - TLA+ (.tla)
+        - Other (new preset request)
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Minimal input snippet
+      description: Paste a small anonymized source snippet demonstrating the pattern.
+    validations:
+      required: true
+  - type: textarea
+    id: expected_edge
+    attributes:
+      label: Expected extracted node / edge / endpoint
+      placeholder: "e.g. POST /api/v1/orders/{id}/cancel -> OrderController, WRITES_TABLE -> orders"
+    validations:
+      required: true

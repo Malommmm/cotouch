@@ -31,6 +31,10 @@ AI coding agents are fast at editing the file you point them to—and notoriousl
 3. **Three-fingerprint anti-Goodhart watermark gates** — content-addressed SHA-256 watermarks over the monitored source tree, graph content, and the gate engine itself, verifiable in <1s inside native **JUnit 5**, **Pytest**, or **Node/Vitest** suites with zero external processes.
 4. **Spatial-to-temporal TLA+ bridge** — mechanically exports every normal, async, and admin-bypass table writer (`query --writers`) into TLA+ `Next` actions, and escalates edits touching `@tla-spec:Model.tla#Inv_*` invariants to `T2` formal review.
 
+<p align="center">
+  <img src="assets/graph-preview.svg" width="900" alt="deep-graph interactive explorer, normal vs bypass write channels, two-axis business rules, and Blast-Radius Radar"/>
+</p>
+
 ---
 
 ## See It in Action (10 Seconds, Zero Install)
@@ -104,8 +108,9 @@ Run `deep-graph doctor --root /path/to/project` first—it scores your codebase 
 ## Quickstart on Your Project (60 Seconds)
 
 ```bash
-# Optional editable install (or invoke python scripts/deep_graph_cli.py directly)
-pip install -e .
+# Install the `deep-graph` CLI directly from GitHub via uv or pipx (zero dependencies):
+uv tool install git+https://github.com/Malommmm/deep-graph.git
+# Or: pipx install git+https://github.com/Malommmm/deep-graph.git
 
 # 1. Assess coupling signals, then scaffold docs/deep-graph/ with stack auto-detection
 deep-graph doctor --root /path/to/your-project
@@ -137,6 +142,7 @@ deep-graph eval --root /path/to/your-project --split-at auto
 
 `deep-graph` runs via lightweight on-demand CLI calls rather than mounting 20+ resident MCP tool schemas into every prompt turn:
 
+- **Global CLI (`uv` / `pipx` via Git URL)**: `uv tool install git+https://github.com/Malommmm/deep-graph.git` (or `pipx install git+https://github.com/Malommmm/deep-graph.git`)
 - **Antigravity Plugin**: `git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph` (discovers `plugin.json` + `skills/deep-graph/SKILL.md`)
 - **Claude Code / Codex Skill**: `git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph` or `~/.agents/skills/deep-graph` (root `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` included)
 - **Gemini CLI Extension**: `gemini extensions install https://github.com/Malommmm/deep-graph.git` (discovers `gemini-extension.json` → `SKILL.md`)

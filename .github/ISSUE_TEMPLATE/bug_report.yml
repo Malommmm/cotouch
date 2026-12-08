@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a verification error, false positive, or watermark drift bug
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: deep-graph version & OS / Python version
+      placeholder: "v2.5.0, Ubuntu 24.04 / Windows 11, Python 3.12"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Command run and a minimal snippet or file layout that triggers the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual output
+    validations:
+      required: true

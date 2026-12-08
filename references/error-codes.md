@@ -25,7 +25,7 @@
 | `DEAD_XML_ANCHOR` / `DEAD_XML_SQL_ID` | XML 或语句 id 不存在 | 键为 `resources/` 之后的路径 |
 | `DEAD_DB_TABLE` / `DEAD_DB_COLUMN` | 表/列不存在（已应用迁移里的 ADD/DROP/RENAME） | 改锚点；新列先补迁移与字典 |
 | `DEAD_BPMN_ANCHOR` / `DEAD_DOCX_ANCHOR` | 流程/模板不存在 | 改键；模板可写相对 `docxBases` 的路径 |
-| `DEAD_TLA_SPEC` / `DEAD_TLA_SYMBOL` | 模型/符号不存在 | 与 `tla-state-audit` 同步 |
+| `DEAD_TLA_SPEC` / `DEAD_TLA_SYMBOL` | 模型/符号不存在 | 与 `.tla` 形式化模型同步（可选配合 `tla-state-audit`） |
 | `DEAD_WEB_FILE` / `DEAD_WEB_SYMBOL` / `DEAD_ADMIN_FILE` / `DEAD_ADMIN_SYMBOL` | 兄弟仓文件/符号不存在 | 路径相对兄弟仓 `srcBase`；`#[SECTION]` 形式不校验符号 |
 | `DEAD_ROUTE_KEY` / `DEAD_ROUTE_PATH` | 路由 entryKey/路径不存在 | 按 profile `siblingRepos.*.routes` 抽取结果修正 |
 | `INVALID_<CUSTOM>` | 自定义锚点不匹配 `customAnchors` 正则 | 修锚点 |

@@ -57,10 +57,10 @@ python <skill>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anch
 1. **编码前**：`triage`（默认取水位以来的改动，或 `--files`）。
    - **T0**（测试/文档/样式、或不在监控树）：不走雷达。
    - **T1**：读受影响节点，只核对这些节点列出的雷达行。
-   - **T2**（命中 `t2Globs`、TLA 锚点节点、状态机热点、兄弟仓契约）：全量雷达清单 + 自动加载 `tla-state-audit`（把节点列出的全部写入通道/旁路送进 `.tla` 的 `Next`，TLC 0 违例）+ 前端回执。
+   - **T2**（命中 `t2Globs`、TLA 锚点节点、状态机热点、兄弟仓契约）：全量雷达清单 + TLA+ 状态机形式化校验（把全部写入通道/旁路送进 `.tla` 的 `Next` 并跑通 `tlc2.TLC` 0 违例；如已安装 `tla-state-audit` 技能则自动加载）+ 前端回执。
 2. **查爆炸半径、写入通道与字段血缘**：
    - `query --impact <类|VO|DO|表|端点|文件>`：同时看 `docNodes`（未直接锚定的 VO/DO/规则类会自动经 1 跳代码图桥接到所属业务节点，聚焦节点优先于目录节点）和 `codeGraph`（含 1:1 接口/实现与 Mapper/XML 零跳配对及上帝节点阻尼）。
-   - `query --writers <表|实体>`：从代码图机械导出改写该表的全部 XML 写语句、常规服务及旁路/定时任务写入方（直接喂给 `tla-state-audit` 的 `Next` 动作集）。
+   - `query --writers <表|实体>`：从代码图机械导出改写该表的全部 XML 写语句、常规服务及旁路/定时任务写入方（直接喂给 TLA+ `.tla` 模型的 `Next` 动作集，可选配合 `tla-state-audit`）。
    - `query --field <[表或类.]字段名>`：跨数据库列、`DO/Entity`、`ReqVO/RespVO/DTO`、`Convert`、Mapper XML 与文档节点追踪字段血缘。
    - `query --rule <RULE-ID|关键词>`：检索结构化业务规则行（`RULE-* | 规则 | 应然来源 | 实然锚点 | 状态`）。
 3. **编码后**：如有类/文件/列重命名，先跑 `fix-anchors [--apply]` 自动修复重构断链 → 更新受影响节点 → `verify --strict-100` → `sync --advance-watermark`。
