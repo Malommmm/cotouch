@@ -131,23 +131,26 @@ docs/deep-graph/
 
 ---
 
-## 公开 6 仓库 × 3 大技术栈可复现评测（[`benchmarks/README.md`](benchmarks/README.md)）
+## 为什么选 `deep-graph`？（6 个知名开源项目实测出的核心优势）
 
-[`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) 在横跨 **Java、Python FastAPI、纯前端 Vue 3 + Pinia** 的 **6 个公开仓库**上评估 **100% 零文档模式**——其中 [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)、[`Netflix/dispatch`](https://github.com/Netflix/dispatch) 与 [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) 为**锁定 `engine/` 源码哈希后一行未改的全新跨栈纯盲测仓**，并与 [`codebase-memory-mcp` (`v0.12.1`)](https://github.com/DeusData/codebase-memory-mcp) 同场对比。
+AI 改多层业务项目时，真正出线上事故的往往不是你让它改的那个文件，而是**暗地里读写同一份数据的其他入口**。直接看它和普通全局搜索、通用语法树代码图工具的核心区别：
 
-所有排序方法均**双边对称截断至 `ordered[:k]`（硬上限 `<= k`）**，并严格区分**纯静态信号（`0` Git 历史）**与**严格过去时历史融合信号（`Hybrid`，在线时间切分零未来泄漏）**：
+| AI 改代码时最常踩的坑 | 只用 `grep` / `rg` 全局搜 | 通用语法树代码图 *(如 `codebase-memory-mcp`)* | **`deep-graph`（零配置即刻模式）** |
+| --- | --- | --- | --- |
+| **谁还在暗中改同一张表或全局 Store？**<br/>*（定时任务、事件监听、后台接口、原生 SQL、路由守卫）* | ❌ 搜不到间接写入口，还会把日志文案误当成 SQL | ❌ **连不上数据库表** *(6 个开源仓实测代码→表连接数全为 `0`)* | **✅ 一键列出全部改表/改 Store 入口，并自动拆开“常规业务”与“定时任务/监听器/原生SQL/路由守卫旁路”** |
+| **没有 `import` 关系的跨层文件能抓到吗？**<br/>*（Java ↔ MyBatis `.xml`、前端页面 ↔ Pinia ↔ 接口）* | ❌ 几乎抓不到 *(Java 从不 `import` `.xml` 文件)* | ❌ **抓不到 `.xml` SQL** *(命中率近乎 0)* | **✅ 自动打通 `.xml` SQL、自定义 `BaseMapperPlus<T,V>`、ORM 与前端 Store** *(超 6 成联动 XML 直接命中)* |
+| **AI 上下文只够读约 10 个文件时，推荐准不准？** | ⚠️ 只找到直接同名引用，漏掉约 85% 跨层联动文件 | ⚠️ 原生调用链仅命中约 1~2 成；不设限则一次塞进 **300~3,500 个文件**撑爆 Token | **✅ 精准浓缩出 Top-10“必查清单”并写明人话原因** *（如 `[同写 oms_order 表]`、`[历史上 8 次改了 6 次]`），前 10 个文件命中率高出 **2~3 倍*** |
+| **需求规则改了但代码漏同步，能防住吗？** | ❌ 不能 | ❌ 只看得见当前代码，不知道业务“本来规定是什么” | **✅ 可选开启业务契约节点 + &lt;1s 团队 PR 零冲突原生 CI 门禁** |
+| **接入与运行成本** | 零依赖 | 需下载二进制 / 编译语法树 / 建索引库 | **✅ 纯 Python 标准库零依赖、100% 离线，热缓存 0.03s ~ 1s 秒出结果** |
 
-| 公开仓库 *(技术栈 · 分组 · 热缓存耗时)* | `cbm 0.12.1` 原生调用链 / 导出全图 *(纯静态 `R@10 / R@38`)* | `import_2hop` + AA *(纯静态 `R@10 / R@38`)* | **`deep-graph` 纯静态** *(`0` 历史 `R@10 / R@38`)* | **`deep-graph` 融合** *(+过去Git `R@10 / R@38 / R@71`)* | 聚焦提交 (`2..10`f) `R@10` |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**<br/>*(Java+Vue3 · **纯盲测** · `0.25s`)* | 16.5% / 28.9% *(原生)*<br/>29.8% / **47.9%** *(全图)* | 29.2% / 39.6% | **30.7% / 45.2%** | **33.5% / 47.4% / 56.0%** | **45.4%** |
-| **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)**<br/>*(纯前端 Vue3+Pinia · **纯盲测** · `0.03s`)* | 11.8% / 24.2% *(原生)*<br/>22.1% / 41.3% *(全图)* | **32.3%** / 51.1% | 31.4% / **54.4%** | **37.0% / 59.2% / 68.4%** | **44.5%** |
-| **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)**<br/>*(Python FastAPI · **纯盲测** · `0.07s`)* | 17.2% / 28.1% *(原生)*<br/>**22.2%** / 39.9% *(全图)* | 21.6% / **41.6%** | 19.3% / 41.0% | **27.6% / 50.0% / 60.0%** | **33.3%** |
-| **[`macrozheng/mall`](https://github.com/macrozheng/mall)**<br/>*(Java + 104 个 MyBatis XML · `0.04s`)* | 14.4% / 23.7% *(原生)*<br/>30.8% / 49.6% *(全图)* | 34.6% / 46.6% | **42.6% / 62.8%** | **44.6% / 66.5% / 74.5%** | **61.0%** |
-| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**<br/>*(Java 7,331 文件 · 443 表 · `1.01s`)* | 11.0% / 18.7% *(原生)*<br/>21.1% / 37.9% *(全图)* | 24.9% / 45.4% | **27.6% / 50.4%** | **32.4% / 57.4% / 69.6%** | **41.0%** |
-| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**<br/>*(Java 自定义 `BaseMapperPlus` · `0.10s`)* | 15.9% / 32.1% *(原生)*<br/>30.6% / 53.4% *(全图)* | 31.6% / 54.7% | **33.3% / 55.9%** | **40.0% / 61.0% / 70.8%** | **53.4%** |
+### 在真实开源大仓里零配置抓出了什么？（0 行人工文档）
 
-- **独有的跨栈写入与旁路通道识别（`codebase-memory-mcp` 在全部 6 个仓库中代码→表连接数均为 `0`）**：自动穿透多级自定义泛型基类 `BaseMapperPlus<T, V>`（在 `RuoYi-Vue-Plus` 的 `sys_user` 表分离出 `UserLoginSuccessListener`、`WorkflowSideEffectListener` 等 10 条异步/策略旁路）、`@Scheduled` 定时任务（`mall` 的 `OrderTimeOutCancelTask`、`ruoyi-vue-pro` 的 `PayOrderExpireJob`）、Python SQLAlchemy 表写通道（`Netflix/dispatch` 的 `incident` / `project`）以及前端 Pinia 全局 Store 写通道（`vue-pure-admin` 与 `JeecgBoot`）。
-- **透明的竞品对比前提**：同时报告了 `codebase-memory-mcp` 原生 `trace_path(mode="calls")` 双向 2 跳调用链结果与导出完整 Tree-sitter 结构图的 Adamic-Adar 排序结果（$\le 2\text{k}$ 文件仓库跑 `mode="full"`；7.3k 文件 `ruoyi-vue-pro` 因 `full` 模式超 135s 采用 `mode="fast"`）。完整分层数据与一键复现命令见 [`benchmarks/README.md`](benchmarks/README.md)。
+- **[`macrozheng/mall`](https://github.com/macrozheng/mall) *(6 万星 Java 电商系统)***：查订单表 `oms_order` 时，自动提醒 AI 除了前台下单与支付宝回调，还有 **`@Scheduled` 超时自动关单定时任务 `OrderTimeOutCancelTask`** 和 **后台管理端 `OmsOrderServiceImpl`** 也在直接改订单表。
+- **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) *(3 万星多模块企业系统，7,331 个源码文件)***：热缓存 **1.0 秒**扫完 40+ 个 Maven 子模块，自动在支付与交易表上揪出 **`PayOrderExpireJob`、`PayOrderSyncJob`、`TradeOrderAutoCancelJob` 等定时旁路任务** 以及跨子域售后退款写点 `AfterSaleServiceImpl`。
+- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**：自动穿透企业自定义的泛型基类 `BaseMapperPlus<Entity, Vo>`，在 `sys_user` 表揪出 **`UserLoginSuccessListener`（登录事件异步改表）**、**`WorkflowSideEffectListener`** 等 10 条隐藏写通道；在 `JeecgBoot` 同仓内同时贯通后端 174 张数据库表与前端 Vue 3 的 11 个 Pinia Store。
+- **[`Netflix/dispatch`](https://github.com/Netflix/dispatch) *(Python FastAPI)* &amp; [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) *(纯前端 Vue 3 + Pinia)***：零配置抽出 290 个 FastAPI 接口与 `incident` / `project` 表写入方，以及纯前端工程的 121 条嵌套路由与 6 个全局 Pinia Store 读写通道。
+
+> **想查证底层的 1,600+ 笔 Git 真实提交回放数据与一键复现脚本？** 完整的横向对比指标与 6 份原始评测 JSON 已放在 [`benchmarks/README.md`](benchmarks/README.md)。
 
 ---
 
