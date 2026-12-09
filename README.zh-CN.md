@@ -129,16 +129,21 @@ docs/deep-graph/
 
 ---
 
-## 量化回放评测（`deep-graph eval`）
+## 公开可复现评测（[`YunaiV/ruoyi-vue-pro`](benchmarks/README.md)）
 
-`deep-graph` 内置基于真实 Git 共同修改提交的历史回放评测器（`eval`），自动以图谱首次入库提交为界做前后时间切分（`--split-at auto`）以**杜绝答案泄露**。在三仓企业级生产项目（约 3,700 个受监控后端/SQL/契约文件 + 双前端仓，54 个图谱节点，`postGraph` 严格样本外分桶）上的实测对比：
+拒绝无法复现的“私有闭源跑分”——[`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) 在公开 30k+ 星开源企业仓库 [`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)（固定提交 `8a508568ae57`，`7,331` 个生产文件、约 67.9 万行代码、`3,619` 个接口、`443` 张表）上，以 **100% 零文档模式**（`0` 篇人工 Markdown，热缓存扫描 **`0.92s`**）回放最近 **300 个真实多文件提交（`2,100` 个种子实例）**，同口径横向对比 5 种基线：
 
-| 指标 | v2.1 基线（窄后缀图） | v2.5 全类型契约图 + 聚焦降噪 |
-| --- | --- | --- |
-| **样本外种子文件零命中率** | 33.7% | **2.1%** |
-| **`ReqVO` / `RespVO` 数据契约漏掉率** | 100.0% | **30.8% – 34.7%** |
-| **样本外共同修改召回率** | 34.4%（中位数推荐 64 文件） | **57.2%**（紧凑 ≤39 文件）/ **66.4%**（全量并集） |
-| **热缓存 `verify --strict-100` 耗时** | ~10.5 秒 | **< 0.3 秒**（`.git/` 2 秒防竞态增量缓存） |
+| 预测器 *(同一批 300 个提交 / 2,100 个种子)* | 平均召回率 | 中位数召回率 | F1 | 至少命中 1 个关联文件率 | 推荐文件数中位数 (p90) |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **`same_dir`** *(同目录邻居)* | 9.67% | 0.00% | 0.1439 | 45.67% | 2.0 (8.0) |
+| **`exact_grep_rg`** *(`rg \b<类名>\b` 全仓搜索)* | 13.19% | 4.55% | 0.1809 | 50.29% | 2.0 (14.0) |
+| **`untyped_import_2hop_uncapped`** *(无阻尼 2 跳全量 Import 图)* | 67.39% | 71.43% | 0.0964 | 94.71% | **699.0 (2,291.0)** *(撑爆上下文)* |
+| **`untyped_import_2hop_budget38`** *(同 38 文件预算的通用 Import 图)* | 35.94% | 30.00% | 0.1617 | 83.62% | 38.0 (38.0) |
+| **`deep-graph`（零文档 2 跳数据契约 + 表血缘图）** | **49.08%** | **47.06%** | **0.2185** | **90.38%** | **38.0 (71.0)** |
+
+- **跨介质盲区穿透**：对 `MapperXML`（`.xml`）联动修改，纯 Java Import 图即使塞入 2,291 个文件召回率依然是 **0.00%**，而 `deep-graph` 零文档模式自动达到 **42.22%**（`ReqVO` 召回为 `rg` 的 **24.9 倍**，`RespVO` 为 `rg` 的 **18.8 倍**）。
+- **零配置揪出定时任务与跨子域旁路写点**：无需任何配置，`query --writers` 自动在 `ruoyi-vue-pro` 中分离出 `pay_order` 的 8 个常规服务与 **2 个定时旁路任务**（`PayOrderExpireJob`、`PayOrderSyncJob`），以及 `trade_order` 的跨子域售后写入方 `AfterSaleServiceImpl` 与 **3 个定时旁路任务**（`TradeOrderAutoCancelJob` / `AutoReceiveJob` / `AutoCommentJob`）。
+- **任何人一条命令即可复现**：详见 [`benchmarks/README.md`](benchmarks/README.md) 与原始结果 [`benchmarks/results/ruoyi-vue-pro.json`](benchmarks/results/ruoyi-vue-pro.json)（在此基础上按需补充核心业务节点后，样本外召回率可进一步提升至 ~57%–66%）。
 
 ---
 

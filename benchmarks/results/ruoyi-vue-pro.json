@@ -1,0 +1,348 @@
+{
+  "benchmarkSchemaVersion": 1,
+  "engineVersion": "2.6.0",
+  "mode": "zero-doc (0 hand-written Markdown files; 100% automated stdlib extraction)",
+  "repository": {
+    "name": "ruoyi-vue-pro",
+    "headCommit": "8a508568ae57887b5cd45ccc9485561343200459",
+    "headTimestamp": "2026-12-08T23:10:10+08:00",
+    "headSubject": "fix(system,infra): 修复 JDK8 文件流异常和邮件单测",
+    "monitoredProductionFiles": 7331,
+    "endpointsExtracted": 3619,
+    "tablesExtracted": 443,
+    "mapperXmlsExtracted": 29,
+    "entityNodesExtracted": 7330,
+    "typedEdgesExtracted": 39743,
+    "stateHotspotsDetected": 165
+  },
+  "latencySeconds": {
+    "coldFullScan": 12.438,
+    "warmIncrementalCacheHit": 0.917
+  },
+  "evaluationProtocol": {
+    "commitsEvaluated": 300,
+    "seedInstances": 2100,
+    "minFilesPerCommit": 2,
+    "maxFilesPerCommit": 25,
+    "antiLeakage": "Zero-Doc Mode uses 0 human-written graph documents; no historical commit information is fed into scan()"
+  },
+  "predictors": {
+    "same_dir": {
+      "meanRecall": 0.0967,
+      "medianRecall": 0.0,
+      "meanPrecision": 0.2812,
+      "f1FromMeans": 0.1439,
+      "atLeastOneHitRate": 0.4567,
+      "emptyPredictionRate": 0.1486,
+      "medianPredictedFiles": 2.0,
+      "p90PredictedFiles": 8.0
+    },
+    "exact_grep_rg": {
+      "meanRecall": 0.1319,
+      "medianRecall": 0.0455,
+      "meanPrecision": 0.288,
+      "f1FromMeans": 0.1809,
+      "atLeastOneHitRate": 0.5029,
+      "emptyPredictionRate": 0.2705,
+      "medianPredictedFiles": 2.0,
+      "p90PredictedFiles": 14.0
+    },
+    "domain_stem_fd": {
+      "meanRecall": 0.1185,
+      "medianRecall": 0.0,
+      "meanPrecision": 0.1628,
+      "f1FromMeans": 0.1371,
+      "atLeastOneHitRate": 0.3605,
+      "emptyPredictionRate": 0.3648,
+      "medianPredictedFiles": 5.0,
+      "p90PredictedFiles": 9.0
+    },
+    "untyped_import_2hop_budget38": {
+      "meanRecall": 0.3594,
+      "medianRecall": 0.3,
+      "meanPrecision": 0.1043,
+      "f1FromMeans": 0.1617,
+      "atLeastOneHitRate": 0.8362,
+      "emptyPredictionRate": 0.0229,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 38.0
+    },
+    "untyped_import_2hop_uncapped": {
+      "meanRecall": 0.6739,
+      "medianRecall": 0.7143,
+      "meanPrecision": 0.0519,
+      "f1FromMeans": 0.0964,
+      "atLeastOneHitRate": 0.9471,
+      "emptyPredictionRate": 0.0229,
+      "medianPredictedFiles": 699.0,
+      "p90PredictedFiles": 2291.0
+    },
+    "deep_graph_zero_doc_2hop": {
+      "meanRecall": 0.4908,
+      "medianRecall": 0.4706,
+      "meanPrecision": 0.1405,
+      "f1FromMeans": 0.2185,
+      "atLeastOneHitRate": 0.9038,
+      "emptyPredictionRate": 0.0033,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 71.0
+    }
+  },
+  "recallByTargetRole": {
+    "Other": {
+      "instances": 6711,
+      "recallByPredictor": {
+        "same_dir": 0.0814,
+        "exact_grep_rg": 0.1015,
+        "domain_stem_fd": 0.0015,
+        "untyped_import_2hop_budget38": 0.3499,
+        "untyped_import_2hop_uncapped": 0.6015,
+        "deep_graph_zero_doc_2hop": 0.378
+      }
+    },
+    "Service": {
+      "instances": 5612,
+      "recallByPredictor": {
+        "same_dir": 0.1085,
+        "exact_grep_rg": 0.1696,
+        "domain_stem_fd": 0.1292,
+        "untyped_import_2hop_budget38": 0.3316,
+        "untyped_import_2hop_uncapped": 0.7619,
+        "deep_graph_zero_doc_2hop": 0.5677
+      }
+    },
+    "Controller": {
+      "instances": 1963,
+      "recallByPredictor": {
+        "same_dir": 0.026,
+        "exact_grep_rg": 0.1533,
+        "domain_stem_fd": 0.1411,
+        "untyped_import_2hop_budget38": 0.2318,
+        "untyped_import_2hop_uncapped": 0.6312,
+        "deep_graph_zero_doc_2hop": 0.4279
+      }
+    },
+    "ReqVO": {
+      "instances": 1695,
+      "recallByPredictor": {
+        "same_dir": 0.1316,
+        "exact_grep_rg": 0.0171,
+        "domain_stem_fd": 0.1457,
+        "untyped_import_2hop_budget38": 0.3534,
+        "untyped_import_2hop_uncapped": 0.5858,
+        "deep_graph_zero_doc_2hop": 0.4254
+      }
+    },
+    "Mapper": {
+      "instances": 1459,
+      "recallByPredictor": {
+        "same_dir": 0.0521,
+        "exact_grep_rg": 0.0685,
+        "domain_stem_fd": 0.1604,
+        "untyped_import_2hop_budget38": 0.2337,
+        "untyped_import_2hop_uncapped": 0.6367,
+        "deep_graph_zero_doc_2hop": 0.3968
+      }
+    },
+    "DO/Entity": {
+      "instances": 1156,
+      "recallByPredictor": {
+        "same_dir": 0.0346,
+        "exact_grep_rg": 0.0355,
+        "domain_stem_fd": 0.1263,
+        "untyped_import_2hop_budget38": 0.372,
+        "untyped_import_2hop_uncapped": 0.6825,
+        "deep_graph_zero_doc_2hop": 0.4239
+      }
+    },
+    "Enum": {
+      "instances": 1123,
+      "recallByPredictor": {
+        "same_dir": 0.0338,
+        "exact_grep_rg": 0.0098,
+        "domain_stem_fd": 0.0,
+        "untyped_import_2hop_budget38": 0.3045,
+        "untyped_import_2hop_uncapped": 0.5654,
+        "deep_graph_zero_doc_2hop": 0.3268
+      }
+    },
+    "RespVO": {
+      "instances": 1040,
+      "recallByPredictor": {
+        "same_dir": 0.0894,
+        "exact_grep_rg": 0.0163,
+        "domain_stem_fd": 0.1673,
+        "untyped_import_2hop_budget38": 0.2231,
+        "untyped_import_2hop_uncapped": 0.3212,
+        "deep_graph_zero_doc_2hop": 0.3058
+      }
+    },
+    "MapperXML": {
+      "instances": 315,
+      "recallByPredictor": {
+        "same_dir": 0.1016,
+        "exact_grep_rg": 0.0762,
+        "domain_stem_fd": 0.0571,
+        "untyped_import_2hop_budget38": 0.0,
+        "untyped_import_2hop_uncapped": 0.0,
+        "deep_graph_zero_doc_2hop": 0.4222
+      }
+    },
+    "VO/DTO": {
+      "instances": 205,
+      "recallByPredictor": {
+        "same_dir": 0.0195,
+        "exact_grep_rg": 0.0683,
+        "domain_stem_fd": 0.0146,
+        "untyped_import_2hop_budget38": 0.478,
+        "untyped_import_2hop_uncapped": 0.6829,
+        "deep_graph_zero_doc_2hop": 0.6
+      }
+    },
+    "Job/Listener": {
+      "instances": 167,
+      "recallByPredictor": {
+        "same_dir": 0.0958,
+        "exact_grep_rg": 0.1018,
+        "domain_stem_fd": 0.0,
+        "untyped_import_2hop_budget38": 0.4251,
+        "untyped_import_2hop_uncapped": 0.6347,
+        "deep_graph_zero_doc_2hop": 0.3413
+      }
+    },
+    "Convert": {
+      "instances": 94,
+      "recallByPredictor": {
+        "same_dir": 0.0,
+        "exact_grep_rg": 0.2553,
+        "domain_stem_fd": 0.1915,
+        "untyped_import_2hop_budget38": 0.4787,
+        "untyped_import_2hop_uncapped": 0.7447,
+        "deep_graph_zero_doc_2hop": 0.5319
+      }
+    }
+  },
+  "writeChannelAndBypassAudits": {
+    "pay_order": {
+      "mappedEntities": [
+        "be:class:PayOrderDO"
+      ],
+      "normalWriterCount": 8,
+      "normalWriters": [
+        "be:class:PayAppServiceImpl",
+        "be:class:PayNotifyServiceImpl",
+        "be:class:PayOrderApiImpl",
+        "be:class:PayOrderServiceImpl",
+        "be:class:PayRefundServiceImpl",
+        "be:class:PayWalletRechargeServiceImpl",
+        "be:class:PayWalletServiceImpl",
+        "be:class:WalletPayClient"
+      ],
+      "bypassAndAsyncWriterCount": 2,
+      "bypassAndAsyncWriters": [
+        {
+          "entity": "be:class:PayOrderExpireJob",
+          "role": "job",
+          "file": "yudao-module-pay/src/main/java/cn/iocoder/yudao/module/pay/job/order/PayOrderExpireJob.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:PayOrderService"
+        },
+        {
+          "entity": "be:class:PayOrderSyncJob",
+          "role": "job",
+          "file": "yudao-module-pay/src/main/java/cn/iocoder/yudao/module/pay/job/order/PayOrderSyncJob.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:PayOrderService"
+        }
+      ],
+      "entryControllerCount": 10,
+      "entryControllers": [
+        "be:class:AppPayOrderController",
+        "be:class:AppPayWalletController",
+        "be:class:AppPayWalletRechargeController",
+        "be:class:PayAppController",
+        "be:class:PayNotifyController",
+        "be:class:PayOrderController",
+        "be:class:PayRefundController",
+        "be:class:PayTransferController",
+        "be:class:PayWalletController",
+        "be:class:PayWalletRechargeController"
+      ]
+    },
+    "trade_order": {
+      "mappedEntities": [
+        "be:class:TradeOrderDO"
+      ],
+      "normalWriterCount": 5,
+      "normalWriters": [
+        "be:class:AfterSaleServiceImpl",
+        "be:class:TradeCombinationOrderHandler",
+        "be:class:TradeCouponOrderHandler",
+        "be:class:TradeOrderApiImpl",
+        "be:class:TradeOrderUpdateServiceImpl"
+      ],
+      "bypassAndAsyncWriterCount": 3,
+      "bypassAndAsyncWriters": [
+        {
+          "entity": "be:class:TradeOrderAutoCancelJob",
+          "role": "job",
+          "file": "yudao-module-mall/yudao-module-trade/src/main/java/cn/iocoder/yudao/module/trade/job/order/TradeOrderAutoCancelJob.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:TradeOrderUpdateService"
+        },
+        {
+          "entity": "be:class:TradeOrderAutoCommentJob",
+          "role": "job",
+          "file": "yudao-module-mall/yudao-module-trade/src/main/java/cn/iocoder/yudao/module/trade/job/order/TradeOrderAutoCommentJob.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:TradeOrderUpdateService"
+        },
+        {
+          "entity": "be:class:TradeOrderAutoReceiveJob",
+          "role": "job",
+          "file": "yudao-module-mall/yudao-module-trade/src/main/java/cn/iocoder/yudao/module/trade/job/order/TradeOrderAutoReceiveJob.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:TradeOrderUpdateService"
+        }
+      ],
+      "entryControllerCount": 6,
+      "entryControllers": [
+        "be:class:AfterSaleController",
+        "be:class:AppAfterSaleController",
+        "be:class:AppAfterSaleLogController",
+        "be:class:AppBargainRecordController",
+        "be:class:AppTradeOrderController",
+        "be:class:TradeOrderController"
+      ]
+    },
+    "pay_refund": {
+      "mappedEntities": [
+        "be:class:PayRefundDO"
+      ],
+      "normalWriterCount": 6,
+      "normalWriters": [
+        "be:class:PayAppServiceImpl",
+        "be:class:PayNotifyServiceImpl",
+        "be:class:PayRefundApiImpl",
+        "be:class:PayRefundServiceImpl",
+        "be:class:PayWalletServiceImpl",
+        "be:class:WalletPayClient"
+      ],
+      "bypassAndAsyncWriterCount": 1,
+      "bypassAndAsyncWriters": [
+        {
+          "entity": "be:class:PayRefundSyncJob",
+          "role": "job",
+          "file": "yudao-module-pay/src/main/java/cn/iocoder/yudao/module/pay/job/refund/PayRefundSyncJob.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:PayRefundService"
+        }
+      ],
+      "entryControllerCount": 8,
+      "entryControllers": [
+        "be:class:AppPayOrderController",
+        "be:class:AppPayWalletController",
+        "be:class:PayAppController",
+        "be:class:PayNotifyController",
+        "be:class:PayOrderController",
+        "be:class:PayRefundController",
+        "be:class:PayTransferController",
+        "be:class:PayWalletController"
+      ]
+    }
+  }
+}

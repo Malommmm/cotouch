@@ -9,7 +9,7 @@ from typing import Any
 
 _TOKEN_COMMENT_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 _JVM_PKG_RE = re.compile(r"^\s*package\s+([A-Za-z_][\w.]*)\s*;", re.M)
-_JVM_IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([A-Za-z_][\w.*]*)\s*;", re.M)
+_JVM_IMPORT_ALL_RE = re.compile(r"^\s*import\s+(static\s+)?([A-Za-z_][\w.*]*)\s*;", re.M)
 _JVM_DECL_RE = re.compile(
     r"\b(class|interface|enum|record)\s+([A-Za-z_]\w*)"
     r"(?:\s*<[^{;]*?>)?"
@@ -298,10 +298,16 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
     pkg = pm.group(1) if pm else ""
     explicit_imports: dict[str, str] = {}
     wildcard_pkgs: set[str] = set()
-    for imp in _JVM_IMPORT_RE.findall(clean):
+    static_import_classes: set[str] = set()
+    for is_static, imp in _JVM_IMPORT_ALL_RE.findall(clean):
         if imp.startswith(_IGNORE_IMPORT_PREFIXES):
             continue
-        if imp.endswith(".*"):
+        if is_static:
+            cls_fqcn = imp[:-2] if imp.endswith(".*") else imp.rsplit(".", 1)[0]
+            if cls_fqcn:
+                static_import_classes.add(cls_fqcn)
+                explicit_imports.setdefault(cls_fqcn.rsplit(".", 1)[-1], cls_fqcn)
+        elif imp.endswith(".*"):
             wildcard_pkgs.add(imp[:-2])
         else:
             explicit_imports[imp.rsplit(".", 1)[-1]] = imp
@@ -358,6 +364,7 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "isConstants": is_constants,
         "explicitImports": explicit_imports,
         "wildcardPkgs": wildcard_pkgs,
+        "staticImportClasses": sorted(static_import_classes),
         "superTypes": super_types,
         "managedEntity": managed_entity,
         "explicitTable": explicit_table,
@@ -1077,12 +1084,22 @@ def wire_jvm_and_xml_edges(
                 if outer in by_fqcn:
                     visible[outer.rsplit(".", 1)[-1]] = by_fqcn[outer]
 
-        # Mapper<DO> generic binding
+        # Mapper<DO> generic binding (+ XML-less BaseMapper / JpaRepository READS_TABLE binding)
         if it["managedEntity"]:
             ent_nid = visible.get(it["managedEntity"]) or by_simple_unique.get(it["managedEntity"])
             if ent_nid and ent_nid in meta_by_id:
                 add_edge(nid, ent_nid, "MANAGES_ENTITY", "EXTRACTED", it["file"])
                 it["managedEntityNode"] = ent_nid
+                managed_tbl = entity_table.get(ent_nid)
+                if managed_tbl:
+                    add_edge(nid, f"db:table:{managed_tbl}", "READS_TABLE", "EXTRACTED", it["file"])
+
+        for s_fqcn in it.get("staticImportClasses", ()):
+            s_dst = by_fqcn.get(s_fqcn) or by_simple_unique.get(s_fqcn.rsplit(".", 1)[-1])
+            if s_dst and s_dst != nid and s_dst in meta_by_id:
+                s_role = meta_by_id[s_dst]["role"]
+                s_rel = "USES_CONSTANTS" if s_role == "constants" else ("USES_ENUM" if s_role == "enum" else "DEPENDS_ON")
+                add_edge(nid, s_dst, s_rel, "EXTRACTED", "static import")
 
         src_role = it["role"]
         for tok in it["tokens"] | it["superTypes"]:
@@ -1090,9 +1107,12 @@ def wire_jvm_and_xml_edges(
             if not dst_id or dst_id == nid:
                 continue
             dst = meta_by_id.get(dst_id)
-            if not dst or dst["isConstants"]:
+            if not dst:
                 continue
             dst_role = dst["role"]
+            if dst["isConstants"]:
+                add_edge(nid, dst_id, "USES_CONSTANTS", "EXTRACTED", "import+symbol")
+                continue
             if tok in it["superTypes"]:
                 rel_type = "IMPLEMENTS"
             elif dst_role == "mapper":

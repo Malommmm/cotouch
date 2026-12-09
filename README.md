@@ -129,20 +129,21 @@ docs/deep-graph/
 
 ---
 
-## Evaluation & Benchmarks (`deep-graph eval`)
+## Reproducible Public Benchmark ([`YunaiV/ruoyi-vue-pro`](benchmarks/README.md))
 
-Instead of claiming "AI understands your code better" without proof, `deep-graph` ships a built-in historical co-change replay benchmark (`eval`). It replays real multi-file Git commits, splits history at the exact commit where the graph entered the repository (`--split-at auto`) to prevent **answer leakage**, and measures how well a single seed file predicts the rest of the co-changed files.
+Instead of unverifiable claims on private code, [`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) replays **300 real multi-file commits (`2,100` seed instances)** on the public 30k+-star [`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) repository (`7,331` production files, ~679k LOC, `3,619` endpoints, `443` tables, pinned at commit `8a508568ae57`) in **100% Zero-Doc Mode** (`0` hand-written Markdown files; `0.92s` warm cached scan):
 
-Measured on a 3-repository production enterprise system (~3,700 monitored backend/SQL/contract files + 2 frontend repositories, 54 graph nodes, strict out-of-sample `postGraph` bucket):
+| Predictor *(exact same 300 commits / 2,100 seeds)* | Mean Recall | Median Recall | F1 | `>=1` Hit Rate | Median Predicted Files (p90) |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **`same_dir`** *(same folder siblings)* | 9.67% | 0.00% | 0.1439 | 45.67% | 2.0 (8.0) |
+| **`exact_grep_rg`** *(`rg \b<SeedClass>\b`)* | 13.19% | 4.55% | 0.1809 | 50.29% | 2.0 (14.0) |
+| **`untyped_import_2hop_uncapped`** *(all Java imports, no damping)* | 67.39% | 71.43% | 0.0964 | 94.71% | **699.0 (2,291.0)** *(context blowup)* |
+| **`untyped_import_2hop_budget38`** *(all Java imports, 38-file cap)* | 35.94% | 30.00% | 0.1617 | 83.62% | 38.0 (38.0) |
+| **`deep-graph` (Zero-Doc 2-hop Contract + Table Graph)** | **49.08%** | **47.06%** | **0.2185** | **90.38%** | **38.0 (71.0)** |
 
-| Metric | v2.1 Baseline (thin suffix graph) | v2.5 Full Contract + Focused Union |
-| --- | --- | --- |
-| **Out-of-sample seed zero-hit rate** | 33.7% | **2.1%** |
-| **`ReqVO` / `RespVO` contract miss rate** | 100.0% | **30.8% – 34.7%** |
-| **Out-of-sample co-change recall** | 34.4% (median 64 predicted files) | **57.2%** (compact ≤39 files) / **66.4%** (full union) |
-| **Warm `verify --strict-100` latency** | ~10.5 s | **< 0.3 s** (2s racy-clean `.git/` scan cache) |
-
-Reproduce on your own repository anytime with `deep-graph eval --root . --split-at auto`.
+- **Cross-medium recall**: On `MapperXML` (`.xml`) co-changes, pure Java import graphs score **0.00%** (even uncapped at 2,291 files), while `deep-graph` Zero-Doc reaches **42.22%** (`ReqVO` **24.9× `rg`**, `RespVO` **18.8× `rg`**).
+- **Automated bypass writer discovery**: Without any config, `query --writers` separates normal services from background `@Scheduled` bypass mutators—such as `PayOrderExpireJob` & `PayOrderSyncJob` on `pay_order`, and `TradeOrderAutoCancelJob` / `AutoReceiveJob` / `AutoCommentJob` + cross-subdomain `AfterSaleServiceImpl` on `trade_order`.
+- **Reproduce in one command**: see [`benchmarks/README.md`](benchmarks/README.md) and raw data [`benchmarks/results/ruoyi-vue-pro.json`](benchmarks/results/ruoyi-vue-pro.json) (curating domain nodes in Lite/Full mode lifts recall further to ~57%–66%).
 
 ---
 
@@ -197,6 +198,7 @@ Reproduce on your own repository anytime with `deep-graph eval --root . --split-
 ## Repository Layout
 
 - `engine/deep_graph/` — Pure-stdlib Python engine (vendorable via `deep-graph vendor --dest <dir>`).
+- `benchmarks/` — Reproducible public OSS benchmark runner (`run_oss_benchmark.py`) and pinned evaluation report on `YunaiV/ruoyi-vue-pro`.
 - `examples/demo-shop/` — Runnable synthetic showcase (Spring + MyBatis + Flyway SQL + TLA+ + 100% verified domain graph).
 - `gates/` — Zero-dependency native watermark gates (`junit/DeepGraphGateTest.java`, `pytest/test_deep_graph_gate.py`, `vitest/deepGraphGate.mjs`), verified against shared `fingerprint_vectors.json`.
 - `hooks/pre-commit` — Optional 0-token Git pre-commit check (`triage` + `sync --status --require-aligned`).

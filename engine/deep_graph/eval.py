@@ -115,7 +115,7 @@ def _node_anchored_files(root: Path, graph_dir: Path, prof: dict[str, Any], inv:
     a_re = anchor_regex(prof.get("customAnchors", {}).keys())
     slugs = prof.get("slugExpansions", {})
     out: dict[str, set[str]] = collections.defaultdict(set)
-    for md in sorted(graph_dir.rglob("*.md")):
+    for md in (sorted(graph_dir.rglob("*.md")) if graph_dir.is_dir() else []):
         rel = md.relative_to(graph_dir).as_posix()
         for m in a_re.finditer(read_text(md)):
             kind, raw_spec = m.group(1), m.group(2).strip()
@@ -339,7 +339,7 @@ def run_eval(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, d
         if anc.returncode == 0:
             post_shas = {ln.strip() for ln in anc.stdout.splitlines() if ln.strip()}
 
-    git_args = ["log", "--no-merges", "--name-only", "--format=@@%H|%cI"]
+    git_args = ["log", "--no-merges", "--no-renames", "--name-only", "--format=@@%H|%cI"]
     if since:
         git_args.append(f"--since={since}")
     if until:

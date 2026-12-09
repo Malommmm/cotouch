@@ -413,6 +413,8 @@ def is_production_source(rel: str) -> bool:
         "/test/" not in f"/{rel}"
         and "/tests/" not in f"/{rel}"
         and "/__tests__/" not in f"/{rel}"
+        and not rel.endswith("/package-info.java")
+        and rel != "package-info.java"
         and not rel.startswith(_NON_PROD_TOP_DIRS)
     )
 

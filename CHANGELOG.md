@@ -19,6 +19,9 @@
   - 使用 Python 标准库 `ast` 重写 Python 解析器，将 FastAPI/Flask/Django 路由、SQLAlchemy/SQLModel/Django ORM 模型、Pydantic/dataclass 字段、相对模块导入、AST 级 ORM 与 `execute(text(...))` 原生 SQL 读写边提升至 `EXTRACTED` 精度，并支持**函数级符号调用切片**与单调依赖遍历（消除经公共工具模块或 CLI 路由器的全仓 V/Λ 型假阳性扩散）。
   - Java/Kotlin 侧新增基于执行点作用域的原生 SQL 解析（支持 `JdbcTemplate` Java 15+ `"""` 文本块、`EntityManager.createNativeQuery`、`@Select/@Update/@Insert/@Delete/@Query` 注解写表识别，严格忽略普通字符串变量与日志中的 SQL 文本）。
   - TypeScript 侧新增 Drizzle ORM（`pgTable`/`mysqlTable`/`sqliteTable` 表列定义与读写边）、Prisma `READS_TABLE` 边、Zod `z.object` 契约字段提取，并支持按接口/Schema 名称（如 `CheckoutForm.totalAmount`）与单复数归一化精准执行 `query --field`；`glob_to_regex` 补齐 `{a,b}` 花括号扩展。
+- **公开大型仓库可复现评测基线与企业多模块增强（`benchmarks/` + `contracts.py` + `cli.py` + `eval.py`）**：
+  - 新增 `benchmarks/run_oss_benchmark.py` 与 `YunaiV/ruoyi-vue-pro`（7,331 个生产源码文件、300 笔真实多文件提交、2,100 个种子触点）零文档一键复现评测套件与实测报告（`benchmarks/results/ruoyi-vue-pro.json`），同场对比 `same_dir`、`fd`、`rg`、无阻尼全量 Import 2-hop 与同预算 Import 2-hop 基线。
+  - 补强大型多模块 Java 仓库零配置解析：支持二级 Maven/Gradle 嵌套子模块自动发现、无 XML 的 MyBatis-Plus `BaseMapper<DO>` / `JpaRepository<Entity>` 默认 `READS_TABLE` 绑定、`import static` 常量引用（`USES_CONSTANTS`）阻尼建模、`package-info.java` 排除及 `eval` 在 `--filter=blob:none` 克隆下的 `--no-renames` 提速。
 
 ## 2.5.0 — 2026-12-08
 

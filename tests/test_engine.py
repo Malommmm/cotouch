@@ -326,15 +326,19 @@ class EngineTest(unittest.TestCase):
         with self.assertRaises(ProfileError):
             ctx(self.root)
         repo_root = ENGINE.parent
-        banned = ("ky" + "gl", "yu" + "dao", "io" + "coder", "lin" + "99", "jet" + "brains", "tok" + "less")
+        banned_everywhere = ("ky" + "gl", "lin" + "99", "jet" + "brains", "tok" + "less")
+        banned_outside_benchmarks = ("yu" + "dao", "io" + "coder")
         for fp in repo_root.rglob("*"):
             rel_parts = fp.relative_to(repo_root).parts
             if not fp.is_file() or ".git" in rel_parts or "__pycache__" in rel_parts:
                 continue
             if fp.suffix.lower() in (".py", ".md", ".json", ".toml", ".html", ".java", ".mjs", ".yml"):
                 low = fp.read_text(encoding="utf-8").lower()
-                for word in banned:
+                for word in banned_everywhere:
                     self.assertNotIn(word, low, f"forbidden internal token '{word}' found in {fp.relative_to(repo_root)}")
+                if not rel_parts or rel_parts[0] != "benchmarks":
+                    for word in banned_outside_benchmarks:
+                        self.assertNotIn(word, low, f"forbidden OSS-target hardcoding '{word}' found in {fp.relative_to(repo_root)}")
 
     def test_vendor_copies_and_manifests(self):
         dest = Path(self._tmp.name) / "vend"

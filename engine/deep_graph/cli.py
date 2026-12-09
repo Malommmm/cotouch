@@ -38,16 +38,20 @@ def _discover_monitored_dirs(root: Path) -> list[str]:
         if (root / d).is_dir()
     ]
     for c in sorted(root.iterdir()) if root.is_dir() else []:
-        if not c.is_dir() or c.name.startswith(".") or c.name in ("node_modules", "target", "dist", "build", "docs"):
+        if not c.is_dir() or c.name.startswith(".") or c.name in (
+            "node_modules", "target", "dist", "build", "docs", "examples", "example",
+            "fixtures", "fixture", "samples", "benchmarks", "gates", "tests", "test",
+            "script", "scripts", "sql",
+        ):
             continue
         if (c / "src").is_dir():
             mon.append(f"{c.name}/src")
-        if c.name in ("apps", "packages", "services", "modules"):
-            for sub in sorted(c.iterdir()):
-                if sub.is_dir() and not sub.name.startswith("."):
-                    for leaf in ("src", "app", "pages", "server"):
-                        if (sub / leaf).is_dir():
-                            mon.append(f"{c.name}/{sub.name}/{leaf}")
+        for sub in sorted(c.iterdir()):
+            if not sub.is_dir() or sub.name.startswith(".") or sub.name in ("node_modules", "target", "dist", "build", "src", "test", "tests"):
+                continue
+            for leaf in ("src", "app", "pages", "server"):
+                if (sub / leaf).is_dir():
+                    mon.append(f"{c.name}/{sub.name}/{leaf}")
     return sorted(set(mon))
 
 

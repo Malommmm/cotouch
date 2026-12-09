@@ -93,6 +93,7 @@ _EDGE_TIER = {
     "CALLS_REPO_WRITE": 0, "<-CALLS_REPO_WRITE": 0, "CALLS_REPO": 0, "<-CALLS_REPO": 0,
     "CONVERTS_TYPE": 1, "<-CONVERTS_TYPE": 1, "USES_CONVERT": 1, "<-USES_CONVERT": 1,
     "USES_ENTITY": 1, "<-USES_ENTITY": 1, "USES_CONTRACT": 1, "<-USES_CONTRACT": 1,
+    "USES_CONSTANTS": 2, "<-USES_CONSTANTS": 2,
     "WRITES_TABLE": 1, "<-WRITES_TABLE": 1, "LOCKS_TABLE": 1, "<-LOCKS_TABLE": 1,
     "WRITES_STORE": 1, "<-WRITES_STORE": 1, "READS_STORE": 1, "<-READS_STORE": 1,
     "CALLS_HTTP": 1, "<-CALLS_HTTP": 1,
@@ -202,10 +203,16 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                 # 2) Never Lambda-bounce through orchestrators (A <- cli -> B)
                 # 3) Do not expand transitive DEPENDS_ON -> DEPENDS_ON utility chains (typed data/repo/HTTP/store edges still expand)
                 if d >= 2 and cur not in seeds:
-                    if cur_via.startswith(("DEPENDS_ON", "FE_IMPORTS", "USES_ENUM")) and rel in ("<-DEPENDS_ON", "<-FE_IMPORTS", "DEPENDS_ON"):
-                        continue
+                    if cur_via.startswith(("DEPENDS_ON", "FE_IMPORTS", "USES_ENUM", "USES_CONSTANTS")):
+                        if rel in ("DEPENDS_ON", "FE_IMPORTS"):
+                            continue
+                        if rel in ("<-DEPENDS_ON", "<-FE_IMPORTS"):
+                            # Allow tight same-domain local helper co-changes (<=6 callers + >=4-char shared prefix), block global utils
+                            if not (in_deg[cur] <= 6 and _common_prefix_len(seed_ref, nb) >= 4):
+                                continue
                     if cur_via.startswith(("<-DEPENDS_ON", "<-FE_IMPORTS")) and rel in ("DEPENDS_ON", "FE_IMPORTS"):
-                        continue
+                        if not (out_deg[cur] <= 8 and _common_prefix_len(seed_ref, nb) >= 4):
+                            continue
                 if d >= 2 and cur not in seeds and not cur.startswith("db:table:"):
                     if rel.startswith("<-") and in_deg[cur] > hub_cap:
                         continue
