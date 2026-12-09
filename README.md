@@ -23,7 +23,7 @@
 
 ---
 
-AI coding agents are fast at editing the file you point them to—and notoriously prone to missing the **coupled touchpoints** that don't show up in a simple `grep`: a second MyBatis XML querying the same table, a `ReqVO`/`RespVO` field rename across sibling frontend repos, an admin recovery/scheduled-job bypass mutating a locked state column, or an informal business rule where code silently drifted from confirmed product decisions.
+AI coding agents are fast at editing the file you point them to—and notoriously prone to missing the **coupled touchpoints** that don't show up in a simple `grep`: a Pinia/Zustand store mutated silently inside a route guard, a `ReqVO`/Zod/TS field rename across frontend and backend layers, a second MyBatis XML or Drizzle/Prisma query touching the same table, an async recovery job bypassing a locked state column, or code that silently drifted from confirmed product decisions.
 
 `deep-graph` solves that problem by combining:
 1. **Zero-doc instant code & data-contract lineage (`brief` / `query` / `export`)** — works on any repository in seconds with zero setup: routes (Spring, FastAPI/Flask/Django AST, Next.js/Nuxt, Vue/React Router), services, `ReqVO/RespVO/DTO/Zod`, `DO/Entity/Prisma/Drizzle`, `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`, Pinia/Zustand/Redux `READS_STORE` / `WRITES_STORE`, and monorepo/sibling frontend `CALLS_HTTP` edges.
@@ -108,6 +108,21 @@ docs/deep-graph/
 ```
 
 </details>
+
+---
+
+## Supported Project Types
+
+`deep-graph` auto-detects your architecture (`preset: "auto"`) and adapts its lineage graph, Blast-Radius Radar, and native CI gate to **4 project shapes**:
+
+| Project Type | Supported Stacks (`auto` Preset) | What `deep-graph` Catches for You |
+| --- | --- | --- |
+| **Pure Frontend SPAs** | **Vue 3 / React / Vite**<br/>*(Vue Router, React Router, Pinia, Zustand, Redux Toolkit, Axios/Fetch, TypeScript)* | Page route → view rendering lineage, **normal component writers vs. route-guard / HTTP-interceptor store mutators** (`query --writers useCartStore`), form/DTO TS field lineage, external API consumption map, 8-item Frontend Radar & zero-dependency Node/Vitest gate. |
+| **Full-Stack Web Apps** | **Next.js (App &amp; Pages Router) / Nuxt**<br/>*(Route Handlers, `server/api`, Prisma, Drizzle, Zod, Zustand/Pinia)* | End-to-end single-repo lineage from `page.tsx / pages/*.vue → client fetch → app/api route.ts → Prisma/Drizzle READS/WRITES_TABLE → Zod/TS schemas`. |
+| **Backend Services &amp; APIs** | **Java / Kotlin** *(Spring MVC + MyBatis / JPA)* · **Python** *(FastAPI / Flask / Django via stdlib `ast`)* · **Node.js** *(NestJS / Express / Hono)* · **Go** *(Gin / Chi / `net/http`)* | Route &amp; controller topology, statement-level `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE` separation, scheduled-job &amp; admin-bypass table writers (bridged to TLA+ invariants), and `DB column ↔ Entity ↔ Convert ↔ DTO` field lineage. |
+| **Monorepos &amp; Multi-Repo Systems** | **Same-repo Monorepos** *(`apps/web` + `apps/api`, `packages/*`)* &amp; **Split Repos** *(backend + read-only `-web` / `-admin` sibling repos)* | Cross-package `@/` alias resolution, gateway-prefix stripping to stitch frontend `CALLS_HTTP` directly onto backend endpoints and DB tables, and PR-safe `"structural"` watermarks so parallel team branches don't conflict. |
+
+> **When NOT to use it**: Pure algorithm scripts, tiny stateless CLI utilities, or non-code office folders (standalone financial Excel accounting, HR policies, or PMO schedules).
 
 ---
 

@@ -23,7 +23,7 @@
 
 ---
 
-AI 编程智能体非常擅长修改你指给它的那一个文件，却极易漏掉**纯 `grep` 搜不到的隐式耦合触点**：读写同一张表的第三份独立 MyBatis XML、跨前端兄弟仓的 `ReqVO`/`RespVO` 字段映射、绕过常规 Service 直接改状态列的定时任务或管理员更正旁路，以及“代码实现早已偏离已确认需求决策”的契约漂移。
+AI 编程智能体非常擅长修改你指给它的那一个文件，却极易漏掉**纯 `grep` 搜不到的隐式耦合触点**：在路由守卫或请求拦截器里被暗中重置的 Pinia/Zustand 全局 Store、前后端 `ReqVO`/Zod/TS 接口改名漏同步的字段、读写同一张表的另一份 MyBatis XML 或 Prisma/Drizzle 查询、绕过主流程直接改状态列的定时补偿任务，以及早已偏离产品决策的契约漂移。
 
 `deep-graph` 通过四层闭环解决跨层漏改问题：
 1. **Level-0 零文档即刻代码与契约血缘图（`brief` / `query` / `export`）** — 无需预先建图即可在任意仓库秒级运行：抽取路由（Spring、FastAPI/Flask/Django 标准库 AST、Next.js/Nuxt、Vue/React Router）、Service、`ReqVO/RespVO/DTO/Zod`、`DO/Entity/Prisma/Drizzle`、`READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`、前端全局状态（Pinia/Zustand/Redux `READS_STORE` / `WRITES_STORE`）以及同仓 Monorepo / 跨仓前端 `CALLS_HTTP` 调用链。
@@ -108,6 +108,21 @@ docs/deep-graph/
 ```
 
 </details>
+
+---
+
+## 适用哪些类型的项目？
+
+`deep-graph` 会自动探测工程形态（`preset: "auto"`），原生支持以下 **4 类软件项目**（从纯前端到多仓全栈）：
+
+| 项目类型 | 支持的主流技术栈（自动识别预设） | 核心帮你防住哪些漏改与隐性 Bug |
+| --- | --- | --- |
+| **纯前端独立工程**<br/>*(Standalone Frontend)* | **Vue 3 / React / Vite**<br/>*(Vue Router、React Router、Pinia、Zustand、Redux Toolkit、Axios/Fetch、TS)* | 页面路由 → 视图组件渲染链、全局 Store **常规组件写点 vs 路由守卫/拦截器异步写点分离**（如查 `useCartStore` 被谁偷偷改了）、前端表单与 TS 接口字段血缘、外部 API 调用地图、8 项前端专属漏改雷达 + Node/Vitest 零依赖门禁 |
+| **现代全栈前端应用**<br/>*(Full-Stack Web)* | **Next.js（App &amp; Pages Router）/ Nuxt**<br/>*(Route Handlers、`server/api`、Prisma、Drizzle、Zod、Zustand/Pinia)* | 单仓自动贯通 `页面路由 → 组件请求 → app/api 服务端路由 → Prisma/Drizzle 表读写分离 → Zod/TS 契约字段` 全链路 |
+| **后端微服务与单体**<br/>*(Backend Services)* | **Java / Kotlin** *(Spring MVC + MyBatis / JPA)* · **Python** *(FastAPI / Flask / Django 标准库 AST)* · **Node.js** *(NestJS / Express / Hono)* · **Go** *(Gin / Chi / `net/http`)* | 接口拓扑、语句级 `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE` 读写锁分离、定时任务与管理端旁路写点机械导出（桥接 TLA+ 并发状态机）、`数据库列 ↔ Entity ↔ Convert ↔ DTO` 跨层字段血缘 |
+| **同仓 Monorepo 与前后端分仓系统**<br/>*(Monorepo &amp; Multi-Repo)* | **同仓多包** *(`apps/web` + `apps/api`、`packages/*`)* 或 **跨仓分离** *(后端主仓 + 只读 `-web` / `-admin` 前端兄弟仓)* | 跨子包 `@/` 路径别名解析、网关前缀剥离将前端 `CALLS_HTTP` 直连后端接口与底层数据库表；多人并行提 PR 支持 `"structural"` 契约表面水位零冲突 |
+
+> **不适用场景**：一次性算法脚本、极简无状态 CLI 小工具，或纯非代码办公文档目录（独立财务 Excel 核算台账、行政规章制度、纯项目管理排期表）。
 
 ---
 
