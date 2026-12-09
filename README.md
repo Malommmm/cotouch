@@ -23,12 +23,18 @@
 
 ---
 
-AI coding agents are fast at editing the file you point them to—and notoriously prone to missing the **coupled touchpoints** that don't show up in a simple `grep`: a Pinia/Zustand store mutated silently inside a route guard, a `ReqVO`/Zod/TS field rename across frontend and backend layers, a second MyBatis XML or Drizzle/Prisma query touching the same table, an async recovery job bypassing a locked state column, or code that silently drifted from confirmed product decisions.
+## The Pain Point: Why AI Edits Pass Tests and Break in Production
 
-`cotouch` gives coding agents the cross-layer context that call graphs and `grep` miss:
-1. **Table & Store Write-Channel Audit (`query --writers`)** — separates normal service/component writers from **bypass channels** (`@Scheduled` jobs, `JdbcTemplate` / raw SQL sinks, admin recovery endpoints, and frontend route guards / HTTP interceptors) without getting fooled by SQL words inside log strings.
-2. **One-Screen Pre-Edit Checklist (`brief`)** — runs in &lt;1s on **any bare repository** (zero files written): pins hidden same-table/store bypass writers and paired MyBatis `.xml` / DTO files into a **Must-Check Top-10** list with plain-English reasons (while demoting generated `*Example` boilerplate), and warns when a high-fan-in shared symbol needs a repo-wide reference sweep.
-3. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/cotouch/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside native **JUnit 5**, **Pytest**, and **Node/Vitest** checks that don't conflict across parallel team PRs.
+When you ask an AI coding agent to *"add a new order status"* or *"change how user sessions work"*, it quickly edits the file you pointed to—and misses the **hidden writers touching the exact same table or store** with zero `import` link to that file:
+
+| Without `cotouch` (`grep` / call graph only) | With `cotouch` (`0.4s` pre-edit check, 0 setup) |
+| --- | --- |
+| AI edits `OmsPortalOrderServiceImpl` and calls it done. That night, an unimported **`@Scheduled` timeout job (`OrderTimeOutCancelTask`)**, a **RabbitMQ consumer (`CancelOrderReceiver`)**, a **back-office admin service (`OmsOrderServiceImpl`)**, or a second **MyBatis `.xml`** overwrites the new `oms_order` state—or a frontend **Vue route guard** silently resets your Pinia store. | Before touching code, AI gets a **Must-Check Top-10** list with every coupled DTO, `.xml` mapper, and **same-table / same-store bypass writer** pinned right at the top—in plain English, with generated `*Example` boilerplate and read-only `select*` calls filtered out. |
+
+`cotouch` gives coding agents the three cross-layer checks that `grep` and generic AST call graphs miss:
+1. **One-Screen Pre-Edit Checklist (`brief`)** — runs in &lt;1s on **any bare repository** (zero files written): pairs interfaces, DTOs, and MyBatis `.xml` files, pins up to 3 high-confidence `@Scheduled` / MQ / listener / back-office bypass writers into **Must-Check**, folds repetitive strategy implementations into one line, and warns when a high-fan-in symbol needs a repo-wide sweep.
+2. **Table &amp; Store Write-Channel Audit (`query --writers`)** — lists every writer of a DB table or frontend Pinia/Zustand/Redux store, separating normal/peer writers from async/scheduled/raw-SQL/route-guard bypasses without getting fooled by SQL words inside log strings.
+3. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/cotouch/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside PR-safe **JUnit 5**, **Pytest**, and **Node/Vitest** checks.
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="Actual zero-config cotouch brief output on macrozheng/mall OmsPortalOrderServiceImpl"/>
