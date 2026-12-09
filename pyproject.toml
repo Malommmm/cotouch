@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "deepgraph-ai"
 version = "2.8.0"
-description = "Profile-driven full-stack domain & code lineage graph, blast-radius radar, three-fingerprint watermark gate, and TLA+ invariant bridge for AI coding agents."
+description = "Zero-setup pre-edit impact analysis and table/store write-channel check (Spring/MyBatis, FastAPI, Vue/Pinia) for AI coding agents."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = []
-keywords = ["deep-graph", "knowledge-graph", "code-lineage", "blast-radius", "ai-agents", "tla-plus", "architecture-gate"]
+keywords = ["impact-analysis", "mybatis", "spring-boot", "pinia", "fastapi", "code-graph", "ai-coding-agent", "mcp"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

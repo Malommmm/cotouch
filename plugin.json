@@ -1,14 +1,14 @@
 {
   "name": "deep-graph",
-  "displayName": "Deep Graph — Code Lineage, Blast-Radius Radar & Watermark Gate",
+  "displayName": "Deep Graph — Pre-Edit Impact & Table/Store Writer Check",
   "version": "2.8.0",
-  "description": "Zero-dependency full-stack domain & code lineage graph, Blast-Radius Radar, three-fingerprint watermark gate, historical co-change eval, and TLA+ invariant bridge.",
+  "description": "Zero-setup pre-edit impact analysis and table/store write-channel check for multi-layer codebases (Spring/MyBatis, FastAPI, Vue/Pinia). Lists coupled files (including MyBatis XMLs) and every writer/bypass (@Scheduled jobs, listeners, raw SQL, route guards) before AI edits code.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/Malommmm/deep-graph",
   "repository": "https://github.com/Malommmm/deep-graph",
   "suggestedPrompts": [
-    "Run deep-graph doctor on this workspace to assess whether a domain graph is worth building",
-    "Query the deep-graph blast radius and write channels for our core order or billing table",
-    "Run deep-graph triage on current changes and verify strict 100% watermark alignment"
+    "Before editing OrderService, use deep-graph brief to check coupled XMLs, DTOs, and other writers of the same DB tables",
+    "Use deep-graph query --writers to find every service, @Scheduled job, and listener mutating our order or user table",
+    "Export an interactive deep-graph HTML lineage explorer for this repository"
   ]
 }

@@ -1,44 +1,64 @@
 ---
 name: deep-graph
 description: >-
-  全栈业务与代码血缘知识图谱（docs/deep-graph/）的单一引擎与协议：profile 驱动的覆盖率/死链校验、
-  三指纹水位（监控树/图谱内容/门禁引擎）、文档图 ∪ 代码图爆炸半径查询、T0/T1/T2 改动分级、
-  TLA+ 不变量锚点。用于：为任意项目新建图谱（Mode A）；仓库已有 docs/deep-graph/ 但没有项目级
-  图谱技能时的日常守护（Mode B）；图谱过期或由旧引擎生成时的迁移修复（Mode C）。
-  仓库已有项目级图谱技能（如 .agents/skills/ 下绑定本仓 profile 的薄技能）时，以项目技能为准，
-  本技能只提供引擎与升级（vendor）。只读问答/E2E 消费图谱时不要触发写入义务。
+  Zero-setup pre-edit impact analysis and table/store write-channel check for
+  multi-layer codebases (Spring/MyBatis/MyBatis-Plus, FastAPI/SQLAlchemy,
+  Vue/Pinia, Next.js, NestJS, Go). Use BEFORE modifying a service, mapper, DB
+  table, SQL migration, DTO/VO, route, or frontend store to list coupled files
+  (including MyBatis XMLs) and every writer of the same table or store,
+  including @Scheduled jobs, event listeners, raw SQL, and route-guard
+  bypasses. Optional advanced tier: contract-drift docs and <1s CI gates.
 ---
 
-# deep-graph（引擎 v2）
+# deep-graph
 
-单一引擎，项目只保留 `_meta/project-profile.json` 和薄封装。引擎目录：本插件根目录的 `engine/deep_graph/`（相对本 `SKILL.md` 为 `../../engine/deep_graph/`）。
+Zero-dependency impact & write-channel guardrail for multi-layer repositories (`../../engine/deep_graph/`).
 
 ```bash
-# 下文 CLI 指本插件根目录下的 scripts/deep_graph_cli.py（相对本 SKILL.md 为 ../../scripts/deep_graph_cli.py）
-python <plugin-root>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anchors|sync|query|triage|brief|eval|export|fingerprint|vendor|mcp> [--root .]
+# CLI entry point relative to plugin root (../../scripts/deep_graph_cli.py from this SKILL.md):
+python <plugin-root>/scripts/deep_graph_cli.py <brief|query|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .]
 ```
 
-项目内一律通过 vendored 副本调用（例：`python scripts/docs/sync_deep_graph.py ...`），**禁止手改 vendored 引擎**；
-升级只走 `vendor --dest <engineDir>` + `sync --advance-watermark --repin-gate "<谁批准+原因>"`。
-
-参考：[profile-reference.md](../../references/profile-reference.md)（全部配置项与指纹规范）·
-[node-templates-and-anchors.md](../../references/node-templates-and-anchors.md)（节点模板/锚点/雷达/AMBIGUOUS）·
-[error-codes.md](../../references/error-codes.md)（每个错误码怎么修）·
-[delegation-protocol.md](../../references/delegation-protocol.md)（子智能体委派）· [CHANGELOG.md](../../CHANGELOG.md)
+References: [profile-reference.md](../../references/profile-reference.md) ·
+[node-templates-and-anchors.md](../../references/node-templates-and-anchors.md) ·
+[error-codes.md](../../references/error-codes.md) ·
+[delegation-protocol.md](../../references/delegation-protocol.md) · [CHANGELOG.md](../../CHANGELOG.md)
 
 ---
 
-## 0. 模式路由（先判定，再动手）
+## 0. Default Workflow: Zero-Setup Pre-Edit Check (No Docs Needed)
 
-| 判定 | 模式 |
+Whenever you are **about to modify** a service, mapper/repository, database table, SQL migration, DTO/VO/schema, route, or frontend store—or when the user asks *"what else touches this?"* / *"who writes to this table or store?"*—run these directly on the bare repository (**0 setup files written to the workspace**):
+
+1. **Pre-edit coupled files & hidden writers (`brief`)**:
+   ```bash
+   python <plugin-root>/scripts/deep_graph_cli.py brief --root <repo> <ClassOrFileOrTableOrStore>
+   python <plugin-root>/scripts/deep_graph_cli.py brief --root <repo> --diff
+   ```
+   Review `Must-Check Coupled Files` (paired interfaces, MyBatis `.xml` mappers, DTOs, and **pinned bypass writers** such as `@Scheduled` jobs, event listeners, back-office services, or route guards mutating the same table/store).
+2. **Targeted table/store writer or field-rename check (`query`)**:
+   ```bash
+   python <plugin-root>/scripts/deep_graph_cli.py query --root <repo> --writers <table_name_or_store_name>
+   python <plugin-root>/scripts/deep_graph_cli.py query --root <repo> --field <[TableOrClass.]field_name>
+   ```
+3. **Interactive visual HTML explorer (`export`)**:
+   ```bash
+   python <plugin-root>/scripts/deep_graph_cli.py export --root <repo> --out <scratch>/graph.html
+   ```
+
+---
+
+## 1. Mode Routing (Only When `docs/deep-graph/` Exists or User Asks for Persistent Governance)
+
+| Condition | Action |
 | --- | --- |
-| 用户只是提问、做 E2E、看图谱，或目标仓尚未建 `docs/deep-graph/` | **Mode D / Level-0 零文档消费**：直接跑 `brief`/`query`/`triage`/`export`（零配置内存构图，不污染工作区、不推进水位） |
-| 无 `docs/deep-graph/`，用户要求建图 | 先过 **Mode 0 值不值得建**，再 **Mode A** |
-| 有图谱，`graph-state.json` 的 `engine.version` ≠ 当前引擎，或无 `project-profile.json`，或 `sync --status` 大面积失配 | **Mode C 迁移/修复** |
-| 有图谱且有项目级图谱技能 | 服从项目技能；本技能仅作引擎/升级 |
-| 有图谱、无项目技能 | **Mode B 日常守护** |
+| Normal coding, bug fixing, refactoring, or repo has **no** `docs/deep-graph/` | Stay in **Section 0 (Zero-Setup `brief` / `query`)** — do NOT scaffold `docs/deep-graph/` unless asked |
+| Repo has no `docs/deep-graph/` and user explicitly asks to build a domain graph / CI gate | Run `doctor` first (`SKIP_OR_README_ONLY` / `LITE` / `FULL`), confirm with user, then **Mode A** |
+| Repo has `docs/deep-graph/` AND a project-specific skill under `.agents/skills/` | Follow the project-specific skill; use this skill only for `vendor` upgrades |
+| Repo has `docs/deep-graph/` with version mismatch or missing `project-profile.json` | **Mode C** (migration / repair) |
+| Repo has active `docs/deep-graph/` and no project-specific skill | **Mode B** (living contract & watermark maintenance) |
 
-**Mode 0 值不值得建**：先运行 `doctor` 机械诊断代码量、兄弟仓、多 XML 共享表与状态机热点，按返回的 `SKIP_OR_README_ONLY` / `LITE` / `FULL` 建议与用户确认，不满足时只建轻量 README。
+When a repo vendors the engine (`python scripts/docs/sync_deep_graph.py ...`), **never edit the vendored engine by hand**; upgrade only via `vendor --dest <engineDir>` + `sync --advance-watermark --repin-gate "<approver + reason>"`.
 
 ## 1. Mode A：新建
 

@@ -7,7 +7,7 @@
 <p align="center">
   <b>Cut "fix one place, forget three" omissions when AI edits multi-layer codebases.</b>
   <br/>
-  Find every table &amp; store writer (including scheduled jobs, raw SQL &amp; route-guard bypasses), rank coupled touchpoints via typed graph + Git co-change fusion, and optionally enforce contract alignment in &lt;1s native CI—with zero dependencies.
+  Before AI touches a service, mapper, DB table, or frontend store, check who else mutates the same data—including <code>@Scheduled</code> jobs, event listeners, raw SQL, MyBatis XMLs, and route-guard bypasses—with zero setup and zero dependencies.
 </p>
 
 <p align="center">
@@ -27,12 +27,11 @@ AI coding agents are fast at editing the file you point them to—and notoriousl
 
 `deep-graph` gives coding agents the cross-layer context that call graphs and `grep` miss:
 1. **Table & Store Write-Channel Audit (`query --writers`)** — separates normal service/component writers from **bypass channels** (`@Scheduled` jobs, `JdbcTemplate` / raw SQL sinks, admin recovery endpoints, and frontend route guards / HTTP interceptors) without getting fooled by SQL words inside log strings.
-2. **Tiered Pre-Edit Briefing (`brief`)** — works in seconds on **any bare repository** (zero setup files written): fuses typed Personalized PageRank, hard data-contract edges, and local Git co-change history (`RRF`) into **Must-Check (Top 10)** + **Extended** tiers with explicit reasons, plus **Sweep-Mode advisories** when editing high-fan-in shared symbols.
-3. **Contract vs. Code Drift Tracking (`docs/deep-graph/*.md`)** — optional Obsidian-compatible Markdown nodes that keep confirmed product rules separate from current code reality, flagging `[CONTRACT_DRIFT]` and unresolved `[AMBIGUOUS:AMB-xxx]` questions instead of letting agents guess.
-4. **&lt;1s PR-Safe Native CI Gates** — zero-process **JUnit 5**, **Pytest**, and **Node/Vitest** checks (`"structural"` mode locks only contract surfaces so parallel team PRs don't conflict; optional `@tla-spec` anchors guard TLA+ concurrency invariants).
+2. **One-Screen Pre-Edit Checklist (`brief`)** — runs in &lt;1s on **any bare repository** (zero files written): pins hidden same-table/store bypass writers and paired MyBatis `.xml` / DTO files into a **Must-Check Top-10** list with plain-English reasons (while demoting generated `*Example` boilerplate), and warns when a high-fan-in shared symbol needs a repo-wide reference sweep.
+3. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/deep-graph/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside native **JUnit 5**, **Pytest**, and **Node/Vitest** checks that don't conflict across parallel team PRs.
 
 <p align="center">
-  <img src="assets/graph-preview.svg" width="900" alt="deep-graph interactive explorer, normal vs bypass write channels, two-axis business rules, and Blast-Radius Radar"/>
+  <img src="assets/brief-mall-output.svg" width="940" alt="Actual zero-config deep-graph brief output on macrozheng/mall OmsPortalOrderServiceImpl"/>
 </p>
 
 ---
@@ -122,10 +121,10 @@ docs/deep-graph/
 
 | Project Type | Supported Stacks (`auto` Preset) | Evidence &amp; Maturity | What `deep-graph` Catches for You |
 | --- | --- | :---: | --- |
-| **Backend Services &amp; APIs** | **Java / Kotlin** *(Spring MVC + MyBatis / MyBatis-Plus / JPA)*<br/>**Python** *(FastAPI / Flask / Django via stdlib `ast`)*<br/>**Node.js** *(NestJS / Express / Hono)* · **Go** *(Gin / Chi)* | **Java &amp; Python: Production** *(5 OSS benchmarks)*<br/>**NestJS &amp; Go: Beta** *(E2E tested)* | Route &amp; controller topology, transitive custom `BaseMapperPlus` / `ServiceImpl` &amp; raw SQL `READS` / `WRITES` / `LOCKS` separation, `@Scheduled` &amp; listener bypass writers, and `DB ↔ Entity ↔ Convert ↔ DTO` field lineage. |
-| **Pure Frontend SPAs** | **Vue 3 / React / Vite**<br/>*(Vue Router, React Router, Pinia, Zustand, Redux Toolkit, TypeScript)* | **Vue 3 + Pinia: Production** *(2 OSS benchmarks)*<br/>**React / Zustand / Redux: Beta** *(E2E tested)* | Page route → view rendering lineage, **normal component writers vs. route-guard / HTTP-interceptor store mutators** (`query --writers useCartStore`), TS form/DTO field lineage, and zero-dependency Node/Vitest gate. |
-| **Full-Stack Web Apps** | **Next.js (App &amp; Pages Router) / Nuxt**<br/>*(Route Handlers, `server/api`, Prisma, Drizzle, Zod)* | **Beta** *(E2E regression suite tested)* | End-to-end single-repo lineage from `page.tsx / pages/*.vue → client fetch → app/api route.ts → Prisma/Drizzle READS/WRITES_TABLE → Zod/TS schemas`. |
-| **Monorepos &amp; Multi-Repo Systems** | **Same-repo Monorepos** *(`jeecg-boot` + `jeecgboot-vue3`, `apps/*`)* &amp; **Split Repos** *(backend + read-only `-web` sibling)* | **Production** *(benchmarked on `JeecgBoot` &amp; `dispatch`)* | Cross-package `@/` alias resolution, gateway-prefix stripping to stitch frontend `CALLS_HTTP` onto backend endpoints and DB tables, and PR-safe `"structural"` watermarks. |
+| **Java / Kotlin Enterprise Backends** | **Spring MVC + MyBatis / MyBatis-Plus / JPA**<br/>*(XML mappers, custom `BaseMapperPlus`, `JdbcTemplate`, Flyway/DDL)* | **Production**<br/>*(4 public OSS benchmarks)* | Endpoint topology, `.xml` + ORM + raw SQL `READS` / `WRITES` / `LOCKS` separation, `@Scheduled` / listener / back-office bypass writers, and `DB ↔ Entity ↔ Convert ↔ DTO` field lineage. |
+| **Python Backends &amp; Pure Vue 3 Frontends** | **Python** *(FastAPI / Flask / Django + SQLAlchemy via stdlib `ast`)*<br/>**Vue 3 + Vite** *(Vue Router, Pinia, TypeScript)* | **Validated Beta**<br/>*(benchmarked on `Netflix/dispatch` &amp; `vue-pure-admin`)* | FastAPI route &amp; SQLAlchemy table write channels; nested Vue Router → view lineage and Pinia store **normal component writers vs. route-guard / interceptor mutators**. |
+| **Other Full-Stack &amp; Backend Frameworks** | **Next.js / Nuxt** *(Route Handlers, Prisma, Drizzle, Zod)* · **React** *(Zustand/Redux)* · **NestJS** · **Go** *(Gin/Chi)* | **Experimental**<br/>*(E2E test suite only)* | File-system &amp; controller routes, Prisma/Drizzle table reads/writes, Zustand/Redux store mutators, and cross-package `@/` imports. |
+| **Monorepos &amp; Split Frontend/Backend Repos** | **Same-repo Monorepos** *(`jeecg-boot` + `jeecgboot-vue3`, `apps/*`)* &amp; **Split Repos** *(backend + read-only `-web` sibling)* | **Production** *(Java+Vue3)* / **Beta** *(other stacks)* | Gateway-prefix stripping to connect frontend `CALLS_HTTP` calls onto backend endpoints and DB tables, plus PR-safe `"structural"` CI watermarks. |
 
 > **When NOT to use it**: Pure algorithm scripts, tiny stateless CLI utilities, or non-code office folders (standalone financial Excel accounting, HR policies, or PMO schedules).
 
@@ -139,7 +138,7 @@ When AI modifies a multi-layer project, most bugs don't happen inside the file y
 | --- | --- | --- | --- |
 | **Who else is mutating this DB table or frontend store?** *(cron jobs, listeners, raw SQL, route guards)* | ❌ Misses indirect callers &amp; mixes up log strings | ❌ **Cannot link code to DB tables** *(0 code→table links across all 6 tested repos)* | **✅ Lists every writer and separates normal business code from `@Scheduled` jobs, event listeners, raw SQL &amp; route-guard bypasses** |
 | **Does it catch non-`import` cross-layer files?** *(Java ↔ MyBatis `.xml`, Vue view ↔ Pinia store ↔ API)* | ❌ Hardly *(Java files never `import` `.xml` files)* | ❌ **Misses MyBatis `.xml` SQL** *(~0% hit rate)* | **✅ Bridges `.xml` SQL, custom `BaseMapperPlus<T,V>`, SQLAlchemy &amp; Pinia stores** *(catches >60% of coupled XMLs automatically)* |
-| **When AI only has budget to inspect ~10 files, are they the right ones?** | ⚠️ Only finds direct name matches; misses ~85% of cross-layer files | ⚠️ Native call traces catch only ~10%–20%; uncapped 2-hop dumps **300–3,500 files** and blows up tokens | **✅ Gives a focused "Top-10 Must-Check" list with plain reasons** *(`[writes same table: oms_order]`, `[modified together in 6/8 past commits]`)—**2×–3× more hits** in 10 files* |
+| **When AI only inspects ~10 files, how good is that Top-10 list?** | ⚠️ Only finds direct name matches; misses ~85% of cross-layer files | ⚠️ Native call traces catch ~11%–17%; uncapped 2-hop dumps **300–3,500 files** and blows up context | **✅ 2×–3× higher than `grep` / call-only trace**; on par (`±3%`) with `import graph + Git history` on plain imports while **leading at 20–38+ files** and **pinning same-table bypass jobs &amp; `.xml` mappers into the Top 10** *(`[bypass writer of same table: oms_order]`, `[writes same table: oms_order, pms_sku_stock]`)* |
 | **Can it catch code drifting away from product rules?** | ❌ No | ❌ Only sees current code, not what rules *should* be | **✅ Optional Markdown rule nodes + &lt;1s PR-safe JUnit / Pytest / Vitest CI gates** |
 | **Install &amp; runtime cost** | 0 dependencies | Binary / native grammar download + index DB | **✅ 0 third-party packages (pure Python stdlib), 100% offline, 0.03s–1s cached runs** |
 
@@ -167,45 +166,24 @@ When AI modifies a multi-layer project, most bugs don't happen inside the file y
 
 ---
 
-## How `deep-graph` Compares to Graphify
+## How `deep-graph` Relates to Other Tools &amp; Inspirations
 
-`deep-graph` was directly inspired by [Graphify](https://github.com/Graphify-Labs/graphify) and targets a **complementary layer** of the engineering stack (you can use both side by side):
-
-| Dimension | [Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify) | `deep-graph` |
-| --- | --- | --- |
-| **Primary Goal** | Rapid bottom-up multimodal comprehension of any codebase, docs, PDFs, images, and papers | Preventing cross-layer/multi-repo omissions & contract drift during day-2 feature and bug-fix evolution |
-| **Runtime Dependencies** | `tree-sitter` (~40 languages), `networkx`, Leiden (`graspologic`), optional vision/whisper | **Zero third-party packages** (pure Python 3.10+ stdlib + `git`; vendorable in 20 files; opt-in 3-tool `deep-graph mcp` stdio mode) |
-| **Truth Model** | Single-axis discovery (`EXTRACTED` / `INFERRED` / `AMBIGUOUS` over existing artifacts) | **Two-axis truth** (**ought** from decisions/contracts vs **is** from code, surfacing `CONTRACT_DRIFT` & ledger-enforced `[AMBIGUOUS:AMB-xxx]`) |
-| **Domain & Contract Depth** | Broad ~40-language call/import AST + Leiden community clustering | Deep enterprise data-contract lineage (`Table.col ↔ XML/ORM ↔ DO ↔ Convert ↔ ReqVO/RespVO ↔ FE`) + statement-level `READS` vs `WRITES` vs `LOCKS` |
-| **CI Enforcement** | Post-commit / `--watch` auto-rebuild hooks | **Fail-closed anti-Goodhart CI gates**: 100% denominator coverage, 3-fingerprint watermarks, per-node `--ack` quality checks, `--repin-gate` audit history, native JUnit/Pytest/Vitest zero-process runners |
-| **Formal Verification Bridge** | Architectural graph queries | Direct **`query --writers` → TLA+ `Next`** action export + `@tla-spec:Model.tla#Inv_*` `T2` escalation |
+- **Complementary to LSP / [Serena](https://github.com/oraios/serena) &amp; [Graphify](https://github.com/Graphify-Labs/graphify)**: Use LSP tools for compiler-exact symbol renaming and Graphify for broad ~40-language multimodal codebase onboarding. Use `deep-graph` right before editing data-touching code when you need **table/store write channels, `@Scheduled` / listener bypass detection, MyBatis `.xml` &amp; DTO field lineage, or optional CI contract gates** with zero runtime dependencies.
+- **Acknowledgments**: Inspired by **[Graphify](https://github.com/Graphify-Labs/graphify)** *(deterministic local graphs over vector stores &amp; zero-CDN HTML explorer; `deep-graph` is an independent clean-room Python stdlib implementation)*, **[TLA+ (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *(feeding extracted table write/bypass channels into formal state-machine `Next` specs)*, **[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *(CLI-first multi-agent Skill packaging)*, **[Obsidian](https://obsidian.md/)** *(plain `[[wikilink]]` Markdown)*, and **[Andrej Karpathy's LLM Coding Guidelines](https://x.com/karpathy/status/2015883857489522876)**.
 
 ---
 
-## Privacy & Security Boundaries
+## Privacy &amp; Security Boundaries
 
-- **100% Local & Offline**: Uses only Python 3.10+ standard library and local `git` (`subprocess.run` without `shell=True`). Zero HTTP/DNS calls, zero API keys, zero telemetry.
-- **Read-Only Sibling Guarantee**: External sibling repositories configured in `siblingRepos` (e.g. separate frontend repos) are strictly read-only—no command ever writes inside them.
-- **Tamper-Evident Gate Pinning**: Vendored engine files and native gate tests are hashed by `gateFingerprint`; relaxing a gate blocks watermark advancement until explicitly approved via `--repin-gate`. See [SECURITY.md](SECURITY.md).
-
----
-
-## Inspirations & Acknowledgments
-
-`deep-graph` stands on the shoulders of several open-source projects and engineering ideas. We gratefully acknowledge:
-
-- **[Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify)** *(Apache-2.0, by Safi Shamsi & Graphify Labs)* — Inspired our core conviction that coding agents need a **local, deterministic, traversable graph rather than a vector store**, as well as edge confidence tiers (`EXTRACTED` / `INFERRED` / `AMBIGUOUS`), God-Node hub ranking, SHA-256 incremental caching, and standalone zero-CDN `graph.html` exploration. *(`deep-graph` is an independent clean-room Python stdlib implementation and is not affiliated with or endorsed by Graphify Labs.)*
-- **[TLA+ & TLC Model Checker (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *(MIT, created by Leslie Lamport & the TLA+ Foundation)* — Inspired our spatial-to-temporal verification bridge: pairing static code-lineage graphs with formal state-machine invariants (`@tla-spec`) and mechanical write/bypass channel extraction (`query --writers`) to catch multi-transaction races and deadlocks that static call graphs cannot see.
-- **[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *(MIT, by Affaan Mustafa & contributors)* — Inspired our **CLI-first, multi-agent shell packaging** (one repository cleanly serving Claude Code, Codex, Antigravity, Cursor, and Gemini CLI without resident MCP token bloat), the `doctor` readiness advisor, opt-in 0-token pre-commit hooks, and honest capability/security boundaries.
-- **[Obsidian](https://obsidian.md/) & Plain-Markdown Wikilink Knowledge Bases** — Inspired keeping human/agent-curated domain truth in plain `[[wikilink]]` Markdown files that render natively as an interactive Obsidian vault with zero proprietary lock-in.
-- **[Andrej Karpathy's LLM Coding Guidelines](https://x.com/karpathy/status/2015883857489522876)** — Inspired our anti-sycophancy and anti-guessing guardrails: surfacing `[AMBIGUOUS:AMB-xxx]` conflicts explicitly in a tracked ledger instead of letting agents silently invent business rules, and grounding improvements in verifiable `eval` metrics.
+- **100% Local &amp; Offline**: Uses only Python 3.10+ standard library and local `git` (`subprocess.run` without `shell=True`). Zero network calls, zero API keys, zero telemetry.
+- **Read-Only Sibling Guarantee**: External sibling repositories in `siblingRepos` are strictly read-only. See [SECURITY.md](SECURITY.md).
 
 ---
 
 ## Repository Layout
 
 - `engine/deep_graph/` — Pure-stdlib Python engine (vendorable via `deep-graph vendor --dest <dir>`).
-- `benchmarks/` — Reproducible public OSS benchmark runner (`run_oss_benchmark.py`) and pinned evaluation report on `YunaiV/ruoyi-vue-pro`.
+- `benchmarks/` — Reproducible multi-stack benchmark runner (`run_oss_benchmark.py`) and JSON results across 6 public repos (`mall`, `ruoyi-vue-pro`, `RuoYi-Vue-Plus`, `JeecgBoot`, Netflix `dispatch`, `vue-pure-admin`).
 - `examples/demo-shop/` — Runnable synthetic showcase (Spring + MyBatis + Flyway SQL + TLA+ + 100% verified domain graph).
 - `gates/` — Zero-dependency native watermark gates (`junit/DeepGraphGateTest.java`, `pytest/test_deep_graph_gate.py`, `vitest/deepGraphGate.mjs`), verified against shared `fingerprint_vectors.json`.
 - `hooks/pre-commit` — Optional 0-token Git pre-commit check (`triage` + `sync --status --require-aligned`).

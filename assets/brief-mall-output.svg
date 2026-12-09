@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 530" width="980" height="530" role="img" aria-label="Real deep-graph brief output on macrozheng/mall OmsPortalOrderServiceImpl">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .bar { fill: #161b22; }
+      .border { stroke: #30363d; stroke-width: 1.5; fill: none; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; font-size: 12.5px; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12px; fill: #8b949e; }
+      .cmd { fill: #79c0ff; font-weight: 600; }
+      .prompt { fill: #3fb950; font-weight: 700; }
+      .h1 { fill: #f0f6fc; font-weight: 700; }
+      .h2 { fill: #d2a8ff; font-weight: 700; }
+      .bypass { fill: #ffa657; font-weight: 600; }
+      .tbl { fill: #56d364; }
+      .why { fill: #a5d6ff; }
+      .sym { fill: #f0f6fc; font-weight: 600; }
+      .path { fill: #8b949e; }
+    </style>
+  </defs>
+  <rect class="bg" x="1" y="1" width="978" height="528" rx="10"/>
+  <path fill="#161b22" d="M1,11 a10,10 0 0,1 10,-10 h958 a10,10 0 0,1 10,10 v27 h-978 z"/>
+  <rect class="border" x="1" y="1" width="978" height="528" rx="10"/>
+  <line x1="1" y1="38" x2="979" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="20" cy="20" r="6" fill="#ff5f56"/>
+  <circle cx="40" cy="20" r="6" fill="#ffbd2e"/>
+  <circle cx="60" cy="20" r="6" fill="#27c93f"/>
+  <text class="title" x="490" y="24" text-anchor="middle">Actual zero-config output on macrozheng/mall (0 docs written · 0.42s)</text>
+
+  <text class="mono" x="22" y="66"><tspan class="prompt">$</tspan> <tspan class="cmd">deep-graph brief --root ./mall OmsPortalOrderServiceImpl</tspan></text>
+
+  <text class="mono h1" x="22" y="96"># deep-graph Guardrail Brief (zero-doc | Tier: T1)</text>
+  <text class="mono path" x="22" y="116">- Targets: <tspan class="sym">OmsPortalOrderServiceImpl</tspan></text>
+
+  <text class="mono h2" x="22" y="146">## Must-Check Coupled Files (Top Priority)</text>
+  <text class="mono" x="22" y="168"><tspan class="why">- [interface / implementation pair; modified together in 9/22 past commits]</tspan> <tspan class="sym">OmsPortalOrderService</tspan> <tspan class="path">(.../OmsPortalOrderService.java)</tspan></text>
+  <text class="mono" x="22" y="190"><tspan class="bypass">- [bypass writer of same table: oms_order]</tspan> <tspan class="sym">OmsOrderServiceImpl</tspan> <tspan class="path">(mall-admin/.../service/impl/OmsOrderServiceImpl.java)</tspan></text>
+  <text class="mono" x="22" y="212"><tspan class="bypass">- [bypass writer of same table: oms_order, oms_order_item; direct caller]</tspan> <tspan class="sym">OrderTimeOutCancelTask</tspan> <tspan class="path">(.../OrderTimeOutCancelTask.java)</tspan></text>
+  <text class="mono" x="22" y="234"><tspan class="why">- [direct caller; modified together in 7/22 past commits]</tspan> <tspan class="sym">OmsPortalOrderController</tspan> <tspan class="path">(.../OmsPortalOrderController.java)</tspan></text>
+  <text class="mono" x="22" y="256"><tspan class="why">- [request / response DTO contract]</tspan> <tspan class="sym">OrderParam</tspan> <tspan class="path">(mall-portal/.../domain/OrderParam.java)</tspan></text>
+  <text class="mono" x="22" y="278"><tspan class="why">- [direct dependency]</tspan> <tspan class="sym">OmsOrderItem</tspan> <tspan class="path">(mall-mbg/.../model/OmsOrderItem.java)</tspan></text>
+  <text class="mono" x="22" y="300"><tspan class="why">- [direct dependency]</tspan> <tspan class="sym">OmsOrder</tspan> <tspan class="path">(mall-mbg/.../model/OmsOrder.java)</tspan></text>
+  <text class="mono" x="22" y="322"><tspan class="tbl">- [writes same table: oms_order, pms_sku_stock; mapper write dependency]</tspan> <tspan class="sym">PortalOrderDao</tspan> <tspan class="path">(mall-portal/.../dao/PortalOrderDao.java)</tspan></text>
+  <text class="mono" x="22" y="344"><tspan class="tbl">- [writes same table: oms_order_item; MyBatis XML SQL mapper]</tspan> <tspan class="sym">OmsOrderItemMapper.xml</tspan> <tspan class="path">(mall-mbg/.../OmsOrderItemMapper.xml)</tspan></text>
+  <text class="mono" x="22" y="366"><tspan class="why">- [direct dependency]</tspan> <tspan class="sym">CancelOrderSender</tspan> <tspan class="path">(mall-portal/.../component/CancelOrderSender.java)</tspan></text>
+
+  <text class="mono h2" x="22" y="398">## Extended Neighborhood (Worth Scanning)</text>
+  <text class="mono" x="22" y="420"><tspan class="tbl">- [writes same table: oms_order; MyBatis XML SQL mapper]</tspan> <tspan class="sym">OmsOrderMapper.xml</tspan> <tspan class="path">(mall-mbg/.../mapper/OmsOrderMapper.xml)</tspan></text>
+  <text class="mono" x="22" y="442"><tspan class="tbl">- [writes same table: oms_order, oms_order_item; direct caller]</tspan> <tspan class="sym">AlipayServiceImpl</tspan> &amp; <tspan class="sym">CancelOrderReceiver</tspan> <tspan class="path">(RabbitMQ consumer)</tspan></text>
+
+  <text class="mono h2" x="22" y="474">## Shared Table Writers &amp; Bypass Channels</text>
+  <text class="mono" x="22" y="496"><tspan class="path">- Table</tspan> <tspan class="sym">oms_order</tspan> <tspan class="path">— normal:</tspan> <tspan class="tbl">AlipayServiceImpl, CancelOrderReceiver, OmsPortalOrderServiceImpl</tspan><tspan class="path">; bypass:</tspan> <tspan class="bypass">OmsOrderServiceImpl, OrderTimeOutCancelTask</tspan></text>
+</svg>

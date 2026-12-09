@@ -118,6 +118,122 @@ def build_brief(
     table_writers = [run_writers_query(graph_dir, prof, f"db:table:{t}", cg) for t in sorted(touched_tables)[:6]]
     store_writers = [run_writers_query(graph_dir, prof, f"state:store:{s}", cg) for s in sorted(touched_stores)[:6]]
 
+    # Identify tables/stores directly written or mapped by the target itself, and pin their bypass writers into Must-Check!
+    seed_family = set(all_matched_seeds)
+    for s in all_matched_seeds:
+        for p_ent, _ in (t_idx.get("partners") or {}).get(s, ()):
+            seed_family.add(p_ent)
+
+    bypass_by_file: dict[str, dict[str, Any]] = {}
+    cowriter_by_file: dict[str, list[str]] = {}
+    for w in table_writers:
+        if not w.get("found"):
+            continue
+        w_ents = (
+            {x["entity"] for x in w.get("normalWriters", [])}
+            | {x["entity"] for x in w.get("bypassAndAsyncWriters", [])}
+            | set(w.get("mappedEntities", []))
+        )
+        tbl_names = w.get("tables", [])
+        if not tbl_names or not ( (seed_family & w_ents) or any(f"db:table:{t}" in seed_family for t in tbl_names) ):
+            continue
+        t_lbl = tbl_names[0]
+        for bw in w.get("bypassAndAsyncWriters", []):
+            bf = bw.get("file", "")
+            if not bf or bf in all_seed_files or bw["entity"] in seed_family:
+                continue
+            entry = bypass_by_file.setdefault(bf, {
+                "entity": bw["entity"],
+                "file": bf,
+                "role": bw.get("role", "job"),
+                "hop": 2,
+                "via": "BYPASS_WRITER",
+                "rrfScore": 0.99,
+                "tables": [],
+            })
+            if t_lbl not in entry["tables"]:
+                entry["tables"].append(t_lbl)
+        for nw in w.get("normalWriters", []):
+            nf = nw.get("file", "")
+            if nf and nf not in all_seed_files and nw["entity"] not in seed_family:
+                lst = cowriter_by_file.setdefault(nf, [])
+                if t_lbl not in lst:
+                    lst.append(t_lbl)
+
+    for sw in store_writers:
+        if not sw.get("found"):
+            continue
+        sw_ents = (
+            {x["entity"] for x in sw.get("normalWriters", [])}
+            | {x["entity"] for x in sw.get("bypassAndAsyncWriters", [])}
+            | set(sw.get("definitions", []))
+        )
+        st_names = sw.get("stores", [])
+        if not st_names or not ((seed_family & sw_ents) or any(f"state:store:{s}" in seed_family for s in st_names)):
+            continue
+        s_lbl = st_names[0]
+        for bw in sw.get("bypassAndAsyncWriters", []):
+            bf = bw.get("file", "")
+            if not bf or bf in all_seed_files or bw["entity"] in seed_family:
+                continue
+            entry = bypass_by_file.setdefault(bf, {
+                "entity": bw["entity"],
+                "file": bf,
+                "role": bw.get("role", "frontend"),
+                "hop": 2,
+                "via": "BYPASS_STORE_WRITER",
+                "rrfScore": 0.99,
+                "stores": [],
+            })
+            entry.setdefault("stores", [])
+            if s_lbl not in entry["stores"]:
+                entry["stores"].append(s_lbl)
+
+    # Enrich existing items with co-writer table labels and promote all same-table/store bypass writers into Must-Check
+    for pool in (coupled_must, coupled_ext):
+        for f_key, item in pool.items():
+            if f_key in bypass_by_file:
+                bp = bypass_by_file[f_key]
+                if bp.get("tables"):
+                    tag = f"bypass writer of same table: {', '.join(bp['tables'][:3])}"
+                else:
+                    tag = f"bypass mutator of same store: {', '.join(bp.get('stores', [])[:2])}"
+                item["reasons"] = [tag] + [r for r in item.get("reasons", []) if not r.startswith(("bypass ", "writes same table:"))]
+            elif f_key in cowriter_by_file:
+                tag = f"writes same table: {', '.join(cowriter_by_file[f_key][:3])}"
+                if not any(r.startswith(("writes same table:", "bypass writer of same table:")) for r in item.get("reasons", [])):
+                    item["reasons"] = [tag] + list(item.get("reasons", []))
+
+    pinned_must: dict[str, dict[str, Any]] = {}
+    # Keep hop-0 direct interface/XML pairs at the very top, followed immediately by pinned bypass writers!
+    for f_key, item in list(coupled_must.items()):
+        if item.get("hop") == 0:
+            pinned_must[f_key] = coupled_must.pop(f_key)
+    for bf, bp in bypass_by_file.items():
+        existing = coupled_must.pop(bf, None) or coupled_ext.pop(bf, None)
+        if existing is not None:
+            pinned_must[bf] = existing
+        else:
+            if bp.get("tables"):
+                why = [f"bypass writer of same table: {', '.join(bp['tables'][:3])}"]
+            else:
+                why = [f"bypass mutator of same store: {', '.join(bp.get('stores', [])[:2])}"]
+            pinned_must[bf] = {
+                "entity": bp["entity"],
+                "file": bf,
+                "role": bp["role"],
+                "hop": bp["hop"],
+                "via": bp["via"],
+                "rrfScore": bp["rrfScore"],
+                "reasons": why,
+            }
+    for f_key, item in coupled_must.items():
+        if len(pinned_must) < 10:
+            pinned_must[f_key] = item
+        else:
+            coupled_ext = {f_key: item, **coupled_ext}
+    coupled_must = pinned_must
+
     rules: list[dict[str, Any]] = []
     radars: list[tuple[str, str]] = []
     tla_specs: set[str] = set()
@@ -157,6 +273,17 @@ def build_brief(
     return data
 
 
+def _pretty_entity_name(ent: str) -> str:
+    for pfx in ("be:class:", "be:py:", "be:ts:", "be:go:", "be:xml:"):
+        if ent.startswith(pfx):
+            tail = ent[len(pfx):]
+            return Path(tail).name if "/" in tail else tail
+    if ent.startswith("fe:"):
+        parts = ent.split(":", 2)
+        return f"{parts[1]}:{Path(parts[2]).name}" if len(parts) == 3 else ent
+    return ent
+
+
 def render_brief_markdown(d: dict[str, Any]) -> str:
     lines: list[str] = [
         f"# deep-graph Guardrail Brief ({d['mode']} | Tier: {d['tier']})",
@@ -169,7 +296,7 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         lines.append(f"- **TLA+ Safety Invariants**: {', '.join(f'`{t}`' for t in d['tlaSpecs'])}")
     sweep = d.get("sweepMode") or {}
     if sweep.get("triggered"):
-        hubs = ", ".join(f"`{h['entity']}` (in-degree {h['inDegree']})" for h in sweep.get("hubEntities", [])[:4])
+        hubs = ", ".join(f"`{_pretty_entity_name(h['entity'])}` (in-degree {h['inDegree']})" for h in sweep.get("hubEntities", [])[:4])
         lines.append(f"- **Sweep-Mode Advisory**: {hubs} — {sweep.get('guidance', '')}")
 
     must_tps = d.get("mustCheckTouchpoints", [])
@@ -180,22 +307,22 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
             loc = f" (`{nb['file']}`)" if nb.get("file") else ""
             role = f" [{nb['role']}]" if nb.get("role") else ""
             why = "; ".join(nb.get("reasons") or [f"hop {nb['hop']} via `{nb['via']}`"])
-            lines.append(f"- [{why}] `{nb['entity']}`{role}{loc}")
+            lines.append(f"- [{why}] `{_pretty_entity_name(nb['entity'])}`{role}{loc}")
     if ext_tps:
         lines.append("\n## Extended Neighborhood (Worth Scanning)")
         for nb in ext_tps[:12]:
             loc = f" (`{nb['file']}`)" if nb.get("file") else ""
             role = f" [{nb['role']}]" if nb.get("role") else ""
             why = "; ".join(nb.get("reasons") or [f"hop {nb['hop']} via `{nb['via']}`"])
-            lines.append(f"- [{why}] `{nb['entity']}`{role}{loc}")
+            lines.append(f"- [{why}] `{_pretty_entity_name(nb['entity'])}`{role}{loc}")
 
     tws = d.get("tableWriteChannels", [])
     if tws:
         lines.append("\n## Shared Table Writers & Bypass Channels")
         for w in tws:
             tbl = ", ".join(w.get("tables", []))
-            norm = ", ".join(f"`{x['entity']}`" for x in w.get("normalWriters", [])[:6]) or "_none_"
-            byp = ", ".join(f"`{x['entity']}`" for x in w.get("bypassAndAsyncWriters", [])[:6]) or "_none_"
+            norm = ", ".join(f"`{_pretty_entity_name(x['entity'])}`" for x in w.get("normalWriters", [])[:6]) or "_none_"
+            byp = ", ".join(f"`{_pretty_entity_name(x['entity'])}`" for x in w.get("bypassAndAsyncWriters", [])[:6]) or "_none_"
             lines.append(f"- **Table `{tbl}`** — normal writers: {norm}; async/bypass writers: {byp}")
 
     sws = d.get("storeWriteChannels", [])
@@ -203,8 +330,8 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         lines.append("\n## Frontend Store Writers & Async Mutators")
         for w in sws:
             st = ", ".join(w.get("stores", []))
-            norm = ", ".join(f"`{x['entity']}`" for x in w.get("normalWriters", [])[:6]) or "_none_"
-            byp = ", ".join(f"`{x['entity']}`" for x in w.get("bypassAndAsyncWriters", [])[:6]) or "_none_"
+            norm = ", ".join(f"`{_pretty_entity_name(x['entity'])}`" for x in w.get("normalWriters", [])[:6]) or "_none_"
+            byp = ", ".join(f"`{_pretty_entity_name(x['entity'])}`" for x in w.get("bypassAndAsyncWriters", [])[:6]) or "_none_"
             lines.append(f"- **Store `{st}`** — normal writers: {norm}; guard/interceptor/async writers: {byp}")
 
     if d.get("rules"):

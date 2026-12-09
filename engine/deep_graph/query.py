@@ -114,6 +114,71 @@ _PPR_EDGE_WEIGHT = {
     "USES_ENUM": 0.3, "USES_CONSTANTS": 0.2,
 }
 
+_GENERATED_BOILERPLATE_RE = re.compile(
+    r"(?:^|/)(?:generated|generated-sources|__generated__)/"
+    r"|(?:Example\.java|\.pb\.go|_pb2(?:_grpc)?\.py|\.generated\.ts|\.g\.dart)$"
+)
+
+
+def is_generated_boilerplate(file_path: str) -> bool:
+    if not file_path:
+        return False
+    norm = file_path.replace("\\", "/")
+    if norm.endswith("Example.java"):
+        low = f"/{norm.lower()}"
+        return any(seg in low for seg in ("/mbg/", "/model/", "/domain/", "/entity/", "/po/", "/dal/", "/dao/"))
+    return bool(_GENERATED_BOILERPLATE_RE.search(norm))
+
+
+def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
+    if hop == 0:
+        if via == "BINDS_XML":
+            return "paired MyBatis XML SQL mapper"
+        if via in ("IMPLEMENTS", "<-IMPLEMENTS"):
+            return "interface / implementation pair"
+        return "target file"
+    if via in ("BINDS_XML", "<-BINDS_XML") or role == "mapper_xml":
+        return "MyBatis XML SQL mapper"
+    if via == "CALLS_REPO_WRITE":
+        return "mapper / repository write dependency"
+    if via == "<-CALLS_REPO_WRITE":
+        return "service mutating data via this mapper" if hop == 1 else "mutates shared mapper / repository"
+    if via in ("CALLS_REPO", "<-CALLS_REPO"):
+        return "mapper / repository collaborator"
+    if via in ("MANAGES_ENTITY", "<-MANAGES_ENTITY", "USES_ENTITY", "<-USES_ENTITY"):
+        return "table entity model"
+    if via in ("USES_CONTRACT", "<-USES_CONTRACT"):
+        return "request / response DTO contract"
+    if via in ("USES_CONVERT", "<-USES_CONVERT", "CONVERTS_TYPE", "<-CONVERTS_TYPE"):
+        return "DTO / entity converter"
+    if via in ("WRITES_TABLE", "<-WRITES_TABLE", "LOCKS_TABLE", "<-LOCKS_TABLE"):
+        return "writes same database table"
+    if via in ("READS_TABLE", "<-READS_TABLE", "MAPS_TABLE", "<-MAPS_TABLE"):
+        return "reads or maps same database table"
+    if via in ("WRITES_STORE", "<-WRITES_STORE"):
+        return "mutates shared frontend store"
+    if via in ("READS_STORE", "<-READS_STORE", "MAPS_STORE", "<-MAPS_STORE"):
+        return "reads or defines shared frontend store"
+    if via in ("CALLS_HTTP", "<-CALLS_HTTP", "HANDLED_BY", "<-HANDLED_BY"):
+        return "frontend-backend HTTP API endpoint"
+    if via in ("RENDERS_VIEW", "<-RENDERS_VIEW"):
+        return "route view component"
+    if via in ("FE_IMPORTS", "<-FE_IMPORTS"):
+        return "frontend module import"
+    if via in ("USES_ENUM", "<-USES_ENUM"):
+        return "shared status / type enum"
+    if via in ("USES_CONSTANTS", "<-USES_CONSTANTS"):
+        return "shared error-code / constants"
+    if via.startswith("<-DEPENDS_ON(") and via.endswith(")"):
+        return f"direct caller of `{via[13:-1]}`"
+    if via == "<-DEPENDS_ON":
+        return "direct caller" if hop == 1 else "upstream caller"
+    if via == "DEPENDS_ON":
+        return "direct dependency" if hop == 1 else "transitive dependency"
+    if via in ("IMPLEMENTS", "<-IMPLEMENTS"):
+        return "interface / base-type collaborator"
+    return "coupled contract / call neighbor"
+
 
 def _common_prefix_len(a: str, b: str) -> int:
     sa = a.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
@@ -181,7 +246,8 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
             bucket.append(ent)
         for p_ent, p_rel in partners.get(ent, ()):
             if p_ent not in seen:
-                seen[p_ent] = (d, p_rel)
+                eff_rel = p_rel if (d == 0 or p_rel == "BINDS_XML") else rel
+                seen[p_ent] = (d, eff_rel)
                 bucket.append(p_ent)
 
     frontier: list[str] = []
@@ -439,10 +505,62 @@ def rank_coupled_files(
             evo_files.append(pf)
 
     if evo_files:
-        hybrid_pairs = rrf_fuse([evo_files, ppr_files, bfs_files], weights=[1.0, 1.0, 1.0])
+        raw_hybrid = rrf_fuse([evo_files, ppr_files, bfs_files], weights=[1.0, 1.0, 1.0])
     else:
-        hybrid_pairs = static_pairs
+        raw_hybrid = static_pairs
+
+    # Penalize generated boilerplate (*Example.java Criteria, generated-sources, protobufs) so real code leads
+    static_pairs = sorted(
+        ((f, sc * (0.15 if is_generated_boilerplate(f) else 1.0)) for f, sc in static_pairs),
+        key=lambda kv: (-kv[1], kv[0]),
+    )
+    static_ranked = [f for f, _ in static_pairs]
+    hybrid_pairs = sorted(
+        ((f, sc * (0.15 if is_generated_boilerplate(f) else 1.0)) for f, sc in raw_hybrid),
+        key=lambda kv: (-kv[1], kv[0]),
+    )
     hybrid_ranked = [f for f, _ in hybrid_pairs]
+
+    # Map code entities/files to tables/stores they directly write or map (for human-readable `[writes same table: ...]`)
+    ent_writes_tables: dict[str, set[str]] = collections.defaultdict(set)
+    ent_maps_tables: dict[str, set[str]] = collections.defaultdict(set)
+    ent_writes_stores: dict[str, set[str]] = collections.defaultdict(set)
+    xml_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
+    mapper_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
+    for e in t_idx.get("rawEdges", ()):
+        s_e, t_e, r_e = e["source"], e["target"], e["relation"]
+        if t_e.startswith("db:table:"):
+            tname = t_e[9:]
+            if r_e in ("WRITES_TABLE", "LOCKS_TABLE"):
+                ent_writes_tables[s_e].add(tname)
+                if s_e.startswith("be:xml:"):
+                    xml_write_tbls[s_e].add(tname)
+                elif s_e.startswith("be:class:"):
+                    mapper_write_tbls[s_e].add(tname)
+            elif r_e == "MAPS_TABLE":
+                ent_maps_tables[s_e].add(tname)
+        elif t_e.startswith("state:store:") and r_e == "WRITES_STORE":
+            ent_writes_stores[s_e].add(t_e[12:])
+    for e in t_idx.get("rawEdges", ()):
+        if e["relation"] == "BINDS_XML" and e["target"] in xml_write_tbls:
+            mapper_write_tbls[e["source"]].update(xml_write_tbls[e["target"]])
+            ent_writes_tables[e["source"]].update(xml_write_tbls[e["target"]])
+    for e in t_idx.get("rawEdges", ()):
+        if e["relation"] == "CALLS_REPO_WRITE" and e["target"] in mapper_write_tbls:
+            ent_writes_tables[e["source"]].update(mapper_write_tbls[e["target"]])
+
+    seed_partners = set(seeds)
+    for s in seeds:
+        for p_ent, _ in (t_idx.get("partners") or {}).get(s, ()):
+            seed_partners.add(p_ent)
+    seed_written_tables: set[str] = set()
+    seed_mapped_tables: set[str] = set()
+    seed_written_stores: set[str] = set()
+    for sp in seed_partners:
+        seed_written_tables.update(ent_writes_tables.get(sp, ()))
+        seed_mapped_tables.update(ent_maps_tables.get(sp, ()))
+        seed_written_stores.update(ent_writes_stores.get(sp, ()))
+    seed_focus_tables = seed_written_tables | seed_mapped_tables
 
     file_to_primary_ent: dict[str, str] = {}
     for ent, meta in nodes.items():
@@ -456,29 +574,57 @@ def rank_coupled_files(
         bm = bfs_meta.get(f)
         pm = ppr_meta.get(f)
         em = evo_meta.get(f)
+        is_gen = is_generated_boilerplate(f)
+        strong_evo = bool(em and ((em[1] >= 3 and (em[1] / max(1, em[2])) >= 0.25) or (em[1] >= 2 and em[2] <= 5)))
 
-        # Require >=2 co-changes if candidate has zero static graph support (prevents 1-off tangled commit noise in brief)
-        if bm is None and pm is None and (em is None or em[1] < 2):
+        # Require genuinely strong history (>=25% co-change confidence) if candidate has zero static graph support
+        if bm is None and pm is None and not strong_evo:
             continue
 
         ent_id = (bm[0] if bm else (pm[0] if pm else file_to_primary_ent.get(f, f"file:{f}")))
         role = (nodes.get(ent_id) or {}).get("role", "")
-        hop = bm[1] if bm else (3 if pm else None)
-        via = bm[2] if bm else ("PPR-3hop" if pm else "GIT_HISTORY")
+        hop = bm[1] if bm is not None else (3 if pm is not None else 2)
+        via = bm[2] if bm is not None else ("PPR-3hop" if pm is not None else "GIT_HISTORY")
 
         reasons: list[str] = []
-        if bm:
-            reasons.append(f"hop {bm[1]} via `{bm[2]}`")
-        elif pm:
-            reasons.append("3+ hop typed contract/call proximity")
-        if em and em[1] >= 2:
-            reasons.append(f"co-changed in {em[1]}/{em[2]} past commits")
+        shared_w_tbls = sorted((ent_writes_tables.get(ent_id, set())) & seed_focus_tables)
+        shared_m_tbls = sorted((ent_maps_tables.get(ent_id, set())) & seed_focus_tables)
+        shared_w_stores = sorted((ent_writes_stores.get(ent_id, set())) & seed_written_stores)
+        if shared_w_tbls:
+            tbl_lbl = ", ".join(shared_w_tbls[:3])
+            if role == "job" or _BYPASS_OR_ASYNC_RE.search(ent_id):
+                reasons.append(f"bypass writer of same table: {tbl_lbl}")
+            else:
+                reasons.append(f"writes same table: {tbl_lbl}")
+        elif shared_m_tbls:
+            reasons.append(f"maps table: {', '.join(shared_m_tbls[:2])}")
+        if shared_w_stores:
+            st_lbl = ", ".join(shared_w_stores[:2])
+            if _FE_BYPASS_OR_ASYNC_RE.search(ent_id) or _FE_BYPASS_OR_ASYNC_RE.search(f):
+                reasons.append(f"bypass mutator of same store: {st_lbl}")
+            else:
+                reasons.append(f"mutates same store: {st_lbl}")
+
+        if bm is not None:
+            h_txt = humanize_edge_reason(bm[1], bm[2], role=role)
+            redundant_tbl_phrase = bool(
+                shared_w_tbls and h_txt in ("writes same database table", "mutates shared mapper / repository")
+            )
+            if h_txt not in reasons and not redundant_tbl_phrase:
+                reasons.append(h_txt)
+        elif pm is not None and not reasons:
+            reasons.append("coupled via 2–3 hop contract / call chain")
+
+        if strong_evo and em is not None:
+            reasons.append(f"modified together in {em[1]}/{em[2]} past commits")
+        if is_gen:
+            reasons.append("generated boilerplate (low priority)")
 
         item: dict[str, Any] = {
             "entity": ent_id,
             "file": f,
             "role": role,
-            "hop": hop if hop is not None else 2,
+            "hop": hop,
             "via": via,
             "rrfScore": round(rrf_sc, 5),
             "reasons": reasons,
@@ -487,12 +633,13 @@ def rank_coupled_files(
             item["coChangedCommits"] = em[1]
             item["seedTotalCommits"] = em[2]
 
-        if len(must_check) < must_limit:
+        # Never let generated boilerplate (*Example.java) consume Top-10 Must-Check slots
+        if not is_gen and len(must_check) < must_limit:
             must_check.append(item)
         elif len(extended) < extended_limit:
             strong_enough = (
                 bm is not None
-                or (em is not None and em[1] >= 2)
+                or strong_evo
                 or (pm is not None and top_ppr_score > 0 and pm[1] >= 0.08 * top_ppr_score)
             )
             if strong_enough:

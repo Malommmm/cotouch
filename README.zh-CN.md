@@ -7,7 +7,7 @@
 <p align="center">
   <b>大幅降低 AI 改多层代码库时“改一处、漏三处”的跨层漏改回归。</b>
   <br/>
-  零依赖揪出数据库表与全局 Store 的全部改写入口（含定时任务、原生 SQL 与路由守卫旁路）、融合类型化图传播与 Git 历史演化排序关联触点，并支持按需开启 &lt;1s 原生 CI 契约门禁。
+  在 AI 动手修改 Service、Mapper、数据库表或前端 Store 之前，零配置查清还有谁在改同一份数据——包括 <code>@Scheduled</code> 定时任务、事件监听器、原生 SQL、MyBatis XML 与前端路由守卫旁路。
 </p>
 
 <p align="center">
@@ -27,12 +27,11 @@ AI 编程智能体非常擅长修改你指给它的那一个文件，却极易�
 
 `deep-graph` 为 AI 编程提供普通调用图与 `grep` 给不出的四项关键上下文：
 1. **表与全局状态的全量写入/旁路通道审计（`query --writers`）** — 精准分离常规业务写入方与**旁路暗门**（`@Scheduled` 定时任务、`JdbcTemplate` / 原生 SQL 执行点、管理端纠错接口、前端路由守卫与拦截器），且不会被普通日志字符串里的 SQL 关键词误导。
-2. **分层可解释的改前防漏改交底单（`brief`）** — **零配置直跑任意裸仓库**（不写工作区文件）：将类型化局部 Push PageRank、强数据契约边与本地 Git 历史共改信号通过 `RRF` 免训练融合，分层输出 **必查层（Must-Check Top 10，附具体关联原因）** 与 **扩展雷达层（Extended）**，并在命中高入度公共符号时自动触发**扫荡模式（Sweep-Mode）**预警。
-3. **需求契约 vs 代码现状漂移追踪（`docs/deep-graph/*.md`）** — 按需建立兼容 Obsidian 的纯 Markdown 业务节点，把已确认的业务规则与当前代码现实分开记录，主动暴露 `[CONTRACT_DRIFT]` 与 `[AMBIGUOUS:AMB-xxx]` 待确认清单，防止 AI 把历史 Bug 当成业务规则。
-4. **&lt;1s 团队 PR 零冲突原生 CI 门禁** — 提供零外部进程的 **JUnit 5**、**Pytest**、**Node/Vitest** 原生测试（`"structural"` 模式仅锁定接口/表/字段/Store 契约表面，多人并行提 PR 零合并冲突；可选挂载 `@tla-spec` 守护并发状态机不变量）。
+2. **一屏看清的改前必查清单（`brief`）** — **零配置秒扫任意裸仓库**（不向工作区写任何文件）：自动把写同一张表/同一个 Store 的定时任务与后台旁路置顶进 **Top-10 必查清单**（同时自动排掉 `*Example` 等生成代码噪音），附带人话关联理由，并在修改高扇入公共枚举/接口时提示切换全量引用搜索。
+3. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/deep-graph/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合团队并行提 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
 
 <p align="center">
-  <img src="assets/graph-preview.svg" width="900" alt="deep-graph 交互式知识图谱、常规与旁路写入通道、双轴业务规则及防漏改雷达预览"/>
+  <img src="assets/brief-mall-output.svg" width="940" alt="macrozheng/mall 仓库上运行 deep-graph brief OmsPortalOrderServiceImpl 的真实零配置输出"/>
 </p>
 
 ---
@@ -122,10 +121,10 @@ docs/deep-graph/
 
 | 项目类型 | 支持的主流技术栈（`auto` 预设） | 实证与成熟度分级 | 核心帮你防住哪些漏改与隐性 Bug |
 | --- | --- | :---: | --- |
-| **后端微服务与单体**<br/>*(Backend Services)* | **Java / Kotlin** *(Spring MVC + MyBatis / MyBatis-Plus / JPA)*<br/>**Python** *(FastAPI / Flask / Django 标准库 AST)*<br/>**Node.js** *(NestJS / Express)* · **Go** *(Gin / Chi)* | **Java &amp; Python：生产级** *(5 套公开大仓评测)*<br/>**NestJS &amp; Go：Beta** *(E2E 回归覆盖)* | 接口拓扑、多级自定义泛型 `BaseMapperPlus` / `ServiceImpl` 与原生 SQL `READS` / `WRITES` / `LOCKS` 分离、`@Scheduled` 与事件监听器旁路写点导出、`表列 ↔ Entity ↔ Convert ↔ DTO` 字段血缘 |
-| **纯前端独立工程**<br/>*(Standalone Frontend)* | **Vue 3 / React / Vite**<br/>*(Vue Router、React Router、Pinia、Zustand、Redux Toolkit、TS)* | **Vue 3 + Pinia：生产级** *(2 套公开仓评测)*<br/>**React / Zustand / Redux：Beta** *(E2E 覆盖)* | 页面路由 → 视图渲染链、全局 Store **常规组件写点 vs 路由守卫/拦截器异步写点分离**、前端表单与 TS 接口字段血缘 + Node/Vitest 零依赖门禁 |
-| **现代全栈前端应用**<br/>*(Full-Stack Web)* | **Next.js（App &amp; Pages Router）/ Nuxt**<br/>*(Route Handlers、`server/api`、Prisma、Drizzle、Zod)* | **Beta** *(E2E 回归测试覆盖)* | 单仓贯通 `页面路由 → 组件请求 → app/api 服务端路由 → Prisma/Drizzle 表读写分离 → Zod/TS 契约字段` |
-| **同仓 Monorepo 与分仓系统**<br/>*(Monorepo &amp; Multi-Repo)* | **同仓多包** *(`jeecg-boot` + `jeecgboot-vue3`、`apps/*`)* 或 **跨仓分离** *(后端主仓 + 只读 `-web` 兄弟仓)* | **生产级** *(`JeecgBoot` 与 `dispatch` 实测)* | 跨子包 `@/` 路径别名解析、网关前缀剥离将前端 `CALLS_HTTP` 直连后端接口与底层数据库表；多人并行提 PR 支持 `"structural"` 水位零冲突 |
+| **Java / Kotlin 企业级后端** | **Spring MVC + MyBatis / MyBatis-Plus / JPA**<br/>*(XML、自定义 `BaseMapperPlus`、`JdbcTemplate`、Flyway/DDL)* | **生产级（Production）**<br/>*(4 套公开大仓实测)* | 接口拓扑、`.xml` + ORM + 原生 SQL `READS` / `WRITES` / `LOCKS` 分离、`@Scheduled` / 事件监听器 / 管理端旁路写点、`表列 ↔ Entity ↔ Convert ↔ DTO` 字段血缘 |
+| **Python 后端与纯 Vue 3 前端** | **Python** *(FastAPI / Flask / Django + SQLAlchemy 标准库 AST)*<br/>**Vue 3 + Vite** *(Vue Router、Pinia、TypeScript)* | **已验证 Beta**<br/>*(`Netflix/dispatch` 与 `vue-pure-admin` 公开仓实测)* | FastAPI 路由与 SQLAlchemy 表写通道分离；Vue Router 嵌套路由 → 视图渲染链、全局 Pinia Store **常规组件写点 vs 路由守卫/拦截器异步写点分离** |
+| **其他全栈与后端框架** | **Next.js / Nuxt** *(Route Handlers、Prisma、Drizzle、Zod)* · **React** *(Zustand/Redux)* · **NestJS** · **Go** *(Gin/Chi)* | **实验性（Experimental）**<br/>*(仅 E2E 测试套件覆盖)* | 文件系统与控制器路由、Prisma/Drizzle 表读写识别、Zustand/Redux Store 写点及同仓 `@/` 别名解析 |
+| **同仓 Monorepo 与分仓系统** | **同仓多包** *(`jeecg-boot` + `jeecgboot-vue3`、`apps/*`)* 或 **跨仓分离** *(后端主仓 + 只读 `-web` 兄弟仓)* | **生产级** *(Java+Vue3)* / **Beta** *(其他栈)* | 网关前缀剥离将前端 `CALLS_HTTP` 直连后端接口与底层数据库表；多人并行提 PR 支持 `"structural"` 水位零冲突 |
 
 > **不适用场景**：一次性算法脚本、极简无状态 CLI 小工具，或纯非代码办公文档目录（独立财务 Excel 核算台账、行政规章制度、纯项目管理排期表）。
 
@@ -139,7 +138,7 @@ AI 改多层业务项目时，真正出线上事故的往往不是你让它改�
 | --- | --- | --- | --- |
 | **谁还在暗中改同一张表或全局 Store？**<br/>*（定时任务、事件监听、后台接口、原生 SQL、路由守卫）* | ❌ 搜不到间接写入口，还会把日志文案误当成 SQL | ❌ **连不上数据库表** *(6 个开源仓实测代码→表连接数全为 `0`)* | **✅ 一键列出全部改表/改 Store 入口，并自动拆开“常规业务”与“定时任务/监听器/原生SQL/路由守卫旁路”** |
 | **没有 `import` 关系的跨层文件能抓到吗？**<br/>*（Java ↔ MyBatis `.xml`、前端页面 ↔ Pinia ↔ 接口）* | ❌ 几乎抓不到 *(Java 从不 `import` `.xml` 文件)* | ❌ **抓不到 `.xml` SQL** *(命中率近乎 0)* | **✅ 自动打通 `.xml` SQL、自定义 `BaseMapperPlus<T,V>`、ORM 与前端 Store** *(超 6 成联动 XML 直接命中)* |
-| **AI 上下文只够读约 10 个文件时，推荐准不准？** | ⚠️ 只找到直接同名引用，漏掉约 85% 跨层联动文件 | ⚠️ 原生调用链仅命中约 1~2 成；不设限则一次塞进 **300~3,500 个文件**撑爆 Token | **✅ 精准浓缩出 Top-10“必查清单”并写明人话原因** *（如 `[同写 oms_order 表]`、`[历史上 8 次改了 6 次]`），前 10 个文件命中率高出 **2~3 倍*** |
+| **AI 只够读前 10 个推荐文件时，表现如何？** | ⚠️ 只找到直接同名引用，漏掉约 85% 跨层联动文件 | ⚠️ 原生调用链仅命中约 11%~17%；不设限则一次塞进 **300~3,500 个文件**撑爆上下文 | **✅ 比 `grep` 与纯调用链高 2~3 倍**；在普通 import 文件上与 `import 图 + Git 历史` **基本持平（`±3%`）**，在 20~38+ 文件范围稳定反超，且**独有地把同表定时任务/旁路写点与 `.xml` 置顶进前 10** *（实测输出 `[bypass writer of same table: oms_order]`、`[writes same table: oms_order, pms_sku_stock]`，自动排掉 `*Example` 生成类）* |
 | **需求规则改了但代码漏同步，能防住吗？** | ❌ 不能 | ❌ 只看得见当前代码，不知道业务“本来规定是什么” | **✅ 可选开启业务契约节点 + &lt;1s 团队 PR 零冲突原生 CI 门禁** |
 | **接入与运行成本** | 零依赖 | 需下载二进制 / 编译语法树 / 建索引库 | **✅ 纯 Python 标准库零依赖、100% 离线，热缓存 0.03s ~ 1s 秒出结果** |
 
@@ -167,38 +166,17 @@ AI 改多层业务项目时，真正出线上事故的往往不是你让它改�
 
 ---
 
-## 与 Graphify 的互补定位
+## 与同类工具的互补关系及致谢
 
-`deep-graph` 深受 [Graphify](https://github.com/Graphify-Labs/graphify) 启发，两者面向研发周期的不同阶段，**完全可以并存互补**：
-
-| 维度 | [Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify) | `deep-graph` |
-| --- | --- | --- |
-| **核心场景** | 接手陌生项目时，自底向上把代码、文档、PDF、图片迅速建成可遍历的多模态概念图 | 复杂业务长期迭代（Day-2）中，防止跨层/跨仓漏改、业务契约漂移与并发状态机回退 |
-| **运行时依赖** | `tree-sitter`（~40 种语言）、`networkx`、Leiden 聚类（`graspologic`）及可选视觉/语音模型 | **零第三方依赖**（纯 Python 3.10+ 标准库 + `git`，20 个文件可直接 vendor 进项目；支持可选 3 工具 `deep-graph mcp` stdio 模式） |
-| **真相模型** | 单轴现状抽取（`EXTRACTED` / `INFERRED` / `AMBIGUOUS`） | **双轴真相仲裁**（需求/决策契约的“应然” vs 代码的“实然”，机械暴露 `CONTRACT_DRIFT` 并强制台账闭环 `[AMBIGUOUS:AMB-xxx]`） |
-| **契约与血缘深度** | 跨 ~40 种语言通用 AST 调用/导入图与社区聚类 | 深度企业数据契约链路（`表.列 ↔ XML/ORM ↔ DO ↔ Convert ↔ ReqVO/RespVO ↔ 前端`）+ 语句级 `READS / WRITES / LOCKS` 分离 |
-| **CI 门禁强度** | `post-commit` / `--watch` 自动重建钩子 | **Fail-closed 反作弊门禁**：100% 分母覆盖、三枚内容指纹水位、逐节点 `--ack` 敷衍拦截、`--repin-gate` 审批留痕、JUnit/Pytest/Vitest 零进程原生门禁 |
-| **形式化验证协同** | 架构依赖查询 | **`query --writers` → TLA+ `Next` 写入/旁路通道机械导出** + `@tla-spec` 不变量 `T2` 自动升档 |
+- **与 LSP / [Serena](https://github.com/oraios/serena) 及 [Graphify](https://github.com/Graphify-Labs/graphify) 互补使用**：精确符号重命名与编译器级跳转用 Serena / LSP；接手陌生多模态项目全貌理解用 Graphify（~40 种语言 Tree-sitter 聚类）；而在**动手改业务代码、表结构、DTO 或全局 Store 之前**，用零依赖的 `deep-graph` 查清**同表/同 Store 旁路写入方、MyBatis `.xml` 跨层联动与业务契约漂移**。
+- **开源致谢**：感谢 **[Graphify](https://github.com/Graphify-Labs/graphify)** *（本地确定性图谱与零 CDN HTML 可视化灵感；`deep-graph` 为纯 Python 标准库独立实现）*、**[TLA+ (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *（表写入通道桥接并发状态机校验）*、**[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *（CLI 优先的多智能体 Skill 封装）*、**[Obsidian](https://obsidian.md/)** 与 **[Andrej Karpathy 的 LLM 编程准则](https://x.com/karpathy/status/2015883857489522876)**。
 
 ---
 
 ## 隐私与安全边界
 
-- **100% 本地离线执行**：仅使用 Python 3.10+ 标准库与本地 `git`（不启用 `shell=True`），零网络请求、零 API Key 需求、零遥测上报。
-- **兄弟仓物理只读保证**：`siblingRepos` 中声明的外部前端/协作者仓库严格只读，任何命令绝不向兄弟仓写入或删除文件。
-- **防篡改门禁钉死**：项目内 vendored 引擎与门禁测试均由 `gateFingerprint` 锁定，擅自放宽门禁会被立即拦截，直至由人工批准 `--repin-gate` 留痕。详见 [SECURITY.md](SECURITY.md)。
-
----
-
-## 灵感来源与开源致谢（Inspirations & Acknowledgments）
-
-`deep-graph` 的诞生站在众多优秀开源项目与工程思想的肩膀之上，在此致以诚挚感谢：
-
-- **[Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify)** *（Apache-2.0，Safi Shamsi & Graphify Labs）* — 启发了我们“**用本地确定性可遍历图谱替代向量库盲搜**”的核心路线，以及关系边置信度分层（`EXTRACTED` / `INFERRED` / `AMBIGUOUS`）、上帝节点（God-Node）枢纽排序、SHA-256 增量缓存与零 CDN 单文件 `graph.html` 交互可视化理念。*（注：`deep-graph` 为纯 Python 标准库全新独立实现，未拷贝 Graphify 源码，亦与 Graphify Labs 无官方隶属或背书关系。）*
-- **[TLA+ 与 TLC 模型检测器 (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *（MIT，图灵奖得主 Leslie Lamport & TLA+ Foundation）* — 启发了我们将**空间代码血缘图**与**时间并发状态机**打通：通过机械导出全量写入与定时/治理旁路通道（`query --writers`）喂给 TLA+ `Next` 关系，并以 `@tla-spec` 锚点守住已证明的并发安全不变量。
-- **[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *（MIT，Affaan Mustafa 及社区贡献者）* — 启发了我们的**多智能体工具无关外壳设计**（以零常驻 MCP 税的 CLI 为核心，一套仓库同时原生适配 Claude Code、Codex、Antigravity、Cursor 与 Gemini CLI）、`doctor` 建图顾问、可选的 0-Token `pre-commit` 钩子，以及诚实的能力矩阵与供应链安全边界。
-- **[Obsidian](https://obsidian.md/) 与纯文本 `[[wikilink]]` 知识库生态** — 启发我们将业务真相节点保持为人类与智能体皆可直接审阅编辑的纯 Markdown 双链文件，零私有格式锁定即可直接作为 Obsidian 知识库打开浏览。
-- **[Andrej Karpathy 的 LLM 编程实践准则](https://x.com/karpathy/status/2015883857489522876)** — 启发了我们的反脑补与可验证闭环原则：遇到契约冲突强制暴露 `[AMBIGUOUS:AMB-xxx]` 登记台账交由人类拍板，并用可复现的 `eval` 回放指标度量每一次引擎改进。
+- **100% 本地离线执行**：仅使用 Python 3.10+ 标准库与本地 `git`（不启用 `shell=True`），零网络请求、零 API Key、零遥测。
+- **兄弟仓物理只读保证**：`siblingRepos` 中的外部仓库严格只读，详见 [SECURITY.md](SECURITY.md)。
 
 ---
 

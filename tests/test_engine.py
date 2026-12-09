@@ -1384,6 +1384,10 @@ class EngineTest(unittest.TestCase):
             "@TableName(\"inv_item\")\n"
             "public class ItemDO { private Long id; }\n"
         ))
+        _w(repo / "src/main/java/acme/item/model/ItemExample.java", (
+            "package acme.item.model;\n"
+            "public class ItemExample { public static class Criteria {} }\n"
+        ))
         _w(repo / "src/main/java/acme/item/ItemVo.java", (
             "package acme.item;\n"
             "public class ItemVo { private Long id; }\n"
@@ -1397,10 +1401,11 @@ class EngineTest(unittest.TestCase):
         ))
         _w(repo / "src/main/java/acme/item/ItemServiceImpl.java", (
             "package acme.item;\n"
+            "import acme.item.model.ItemExample;\n"
             "import org.springframework.stereotype.Service;\n"
             "@Service\n"
             "public class ItemServiceImpl extends ServiceImpl<ItemMapper, ItemDO> {\n"
-            "  public void archive(ItemDO item) { this.updateById(item); }\n"
+            "  public void archive(ItemDO item) { ItemExample ex = null; this.updateById(item); }\n"
             "}\n"
         ))
         _w(repo / "src/main/java/acme/item/ItemController.java", (
@@ -1480,7 +1485,15 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(any("past commits" in r for r in audit_entry["reasons"]))
         self.assertIn("## Must-Check Coupled Files", br["markdown"])
 
-        # 3. Sweep-Mode triggers on high-fan-in SharedStatusEnum (>=20 dependents)
+        # 3. Brief on ItemServiceImpl pins @Scheduled ItemArchiveJob into Must-Check with human table reason, and keeps ItemExample out of Must-Check
+        br_svc = build_brief(repo, prof, repo / "docs/deep-graph", {}, ["ItemServiceImpl"], cg)
+        must_files = [x["file"] for x in br_svc["mustCheckTouchpoints"]]
+        self.assertIn("src/main/java/acme/item/ItemArchiveJob.java", must_files)
+        self.assertNotIn("src/main/java/acme/item/model/ItemExample.java", must_files)
+        job_item = next(x for x in br_svc["mustCheckTouchpoints"] if x["file"].endswith("ItemArchiveJob.java"))
+        self.assertIn("bypass writer of same table: inv_item", job_item["reasons"])
+
+        # 4. Sweep-Mode triggers on high-fan-in SharedStatusEnum (>=20 dependents)
         br_sweep = build_brief(repo, prof, repo / "docs/deep-graph", {}, ["SharedStatusEnum"], cg)
         self.assertTrue(br_sweep["sweepMode"]["triggered"])
         self.assertGreaterEqual(br_sweep["sweepMode"]["maxInDegree"], 20)
