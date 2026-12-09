@@ -1144,11 +1144,11 @@ class EngineTest(unittest.TestCase):
         import shutil
         env_copy = dict(os.environ, DEEP_GRAPH_ROOT=str(self.root))
         gate_py = ENGINE.parent / "gates/pytest/test_deep_graph_gate.py"
-        py_proc = subprocess.run([sys.executable, str(gate_py)], env=env_copy, capture_output=True, text=True)
+        py_proc = subprocess.run([sys.executable, str(gate_py)], env=env_copy, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(py_proc.returncode, 0, py_proc.stderr)
         if shutil.which("node"):
             gate_mjs = ENGINE.parent / "gates/vitest/deepGraphGate.mjs"
-            node_proc = subprocess.run(["node", "--test", str(gate_mjs)], env=env_copy, capture_output=True, text=True)
+            node_proc = subprocess.run(["node", "--test", str(gate_mjs)], env=env_copy, capture_output=True, text=True, encoding="utf-8", errors="replace")
             self.assertEqual(node_proc.returncode, 0, node_proc.stderr)
 
         # 2. Adding a new endpoint mutates structuralSurfaceFingerprint -> misaligned!
@@ -1163,6 +1163,118 @@ class EngineTest(unittest.TestCase):
         _w(sql_file, "-- new migration\n")
         py_proc_fail = subprocess.run([sys.executable, str(gate_py)], env=env_copy, capture_output=True, text=True)
         self.assertNotEqual(py_proc_fail.returncode, 0)
+
+    def test_adversarial_probe_jdbc_textblock_self_doctor_py_fn_and_mcp(self):
+        import io
+        from deep_graph.mcp_server import serve_stdio
+
+        # 1. Adversarial Java probe: JdbcTemplate text block + @Update annotation + BaseMapper + @Scheduled + log trap
+        probe = Path(self._tmp.name) / "probe"
+        _w(probe / "src/main/java/acme/pay/PayOrderDO.java", (
+            "package acme.pay;\n"
+            "import com.baomidou.mybatisplus.annotation.TableName;\n"
+            "@TableName(\"pay_order\")\n"
+            "public class PayOrderDO { private Long id; private String status; }\n"
+        ))
+        _w(probe / "src/main/java/acme/pay/PayOrderMapper.java", (
+            "package acme.pay;\n"
+            "import com.baomidou.mybatisplus.core.mapper.BaseMapper;\n"
+            "import org.apache.ibatis.annotations.Mapper;\n"
+            "import org.apache.ibatis.annotations.Update;\n"
+            "@Mapper\n"
+            "public interface PayOrderMapper extends BaseMapper<PayOrderDO> {\n"
+            "  @Update(\"UPDATE pay_summary SET total = total + 1 WHERE id = #{id}\")\n"
+            "  int bumpSummary(Long id);\n"
+            "}\n"
+        ))
+        _w(probe / "src/main/java/acme/pay/PayService.java", (
+            "package acme.pay;\n"
+            "import org.springframework.stereotype.Service;\n"
+            "import org.springframework.jdbc.core.JdbcTemplate;\n"
+            "@Service\n"
+            "public class PayService {\n"
+            "  private final PayOrderMapper payOrderMapper = null;\n"
+            "  private final JdbcTemplate jdbc = null;\n"
+            "  public void refund(Long id) {\n"
+            "    payOrderMapper.update(null, null);\n"
+            "    payOrderMapper.bumpSummary(id);\n"
+            "    jdbc.update(\"\"\"\n"
+            "      UPDATE pay_ledger SET amount = 0 WHERE order_id = ?\n"
+            "      \"\"\", id);\n"
+            "    // payOrderMapper.deleteById(id);\n"
+            "    String s = \"DELETE FROM audit_log\"; // log string trap\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(probe / "src/main/java/acme/pay/PayRetryJob.java", (
+            "package acme.pay;\n"
+            "import org.springframework.scheduling.annotation.Scheduled;\n"
+            "public class PayRetryJob {\n"
+            "  private final PayOrderMapper mapper = null;\n"
+            "  @Scheduled(cron = \"0 */5 * * * *\")\n"
+            "  public void retry() { mapper.updateById(new PayOrderDO()); }\n"
+            "}\n"
+        ))
+        _w(probe / "src/main/java/acme/pay/PayAdminController.java", (
+            "package acme.pay;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/admin/pay\")\n"
+            "public class PayAdminController {\n"
+            "  private final PayService payService = null;\n"
+            "  @PostMapping(\"/{id}/refund\")\n"
+            "  public void refund(@PathVariable Long id) { payService.refund(id); }\n"
+            "}\n"
+        ))
+
+        pprof = load_profile(probe, probe / "docs/deep-graph", required=False)
+        pinv = scan(probe, pprof, {}, use_cache=False)
+        pcg = {"nodes": pinv["entityNodes"], "edges": pinv["edges"], "tables": {k: sorted(v) for k, v in pinv["tables"].items()}}
+
+        w_ledger = run_query(probe / "docs/deep-graph", pprof, writers="pay_ledger", code_graph=pcg)
+        self.assertTrue(w_ledger["found"])
+        self.assertIn("be:class:PayService", [x["entity"] for x in w_ledger["normalWriters"]])
+        self.assertIn("be:class:PayAdminController", w_ledger["entryControllers"])
+
+        w_summary = run_query(probe / "docs/deep-graph", pprof, writers="pay_summary", code_graph=pcg)
+        self.assertTrue(w_summary["found"])
+        self.assertIn("be:class:PayService", [x["entity"] for x in w_summary["normalWriters"]])
+
+        w_trap = run_query(probe / "docs/deep-graph", pprof, writers="audit_log", code_graph=pcg)
+        self.assertFalse(w_trap["found"])
+
+        # 2. Running doctor on deep-graph's own repo must exclude examples/demo-shop & tests/
+        repo_root = ENGINE.parent
+        self_doc = run_doctor(repo_root, repo_root / "docs/deep-graph")
+        self.assertEqual(self_doc["detectedStacks"], ["python"])
+        self.assertEqual(self_doc["signals"]["endpoints"], 0)
+        self.assertEqual(self_doc["signals"]["tables"], 0)
+        self.assertEqual(self_doc["recommendedPreset"], "generic")
+
+        # 3. Python function-level impact slicing does not explode to 100% of engine modules
+        self_prof = load_profile(repo_root, repo_root / "docs/deep-graph", required=False)
+        self_inv = scan(repo_root, self_prof, {}, use_cache=False)
+        self_cg = {"nodes": self_inv["entityNodes"], "edges": self_inv["edges"], "tables": {}}
+        fn_q = run_query(repo_root / "docs/deep-graph", self_prof, impact="parse_rule_rows", code_graph=self_cg)
+        self.assertEqual(fn_q["codeGraph"]["matchedSymbol"], "parse_rule_rows")
+        hop1_ents = [n["entity"] for n in fn_q["codeGraph"]["neighbors"] if n["hop"] == 1]
+        self.assertEqual(hop1_ents, ["be:py:engine/deep_graph/query.py"])
+
+        # 4. Opt-in thin 3-tool MCP stdio server & brief JSON schemaVersion=1
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "deep_graph_writers", "arguments": {"root": str(probe), "target": "pay_ledger"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "deep_graph_brief", "arguments": {"root": str(probe), "targets": ["PayService"]}}},
+        ]
+        in_buf = io.BytesIO(("\n".join(json.dumps(r) for r in reqs) + "\n").encode("utf-8"))
+        out_buf = io.BytesIO()
+        self.assertEqual(serve_stdio(default_root=str(probe), in_stream=in_buf, out_stream=out_buf), 0)
+        resps = [json.loads(line) for line in out_buf.getvalue().decode("utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(resps), 4)
+        self.assertEqual(len(resps[1]["result"]["tools"]), 3)
+        self.assertIn("PayService", resps[2]["result"]["content"][0]["text"])
+        self.assertIn("pay_ledger", resps[3]["result"]["content"][0]["text"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,157 @@
+"""Opt-in thin 3-tool MCP stdio server (pure Python stdlib, JSON-RPC 2.0 over stdio).
+
+Default `deep-graph` Skill mode pays 0 resident MCP tokens. Users or MCP registries that want
+native MCP discovery can mount `deep-graph mcp` (exposes only 3 compact tools: brief, writers, verify).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any, BinaryIO
+
+from . import __version__
+from .brief import build_brief
+from .query import run_writers_query
+from .scan import scan
+from .verify import verify
+
+MCP_PROTOCOL_VERSION = "2024-11-05"
+
+MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "deep_graph_brief",
+        "description": "One-shot anti-omission briefing before editing: coupled touchpoints, normal & bypass table/store writers, rules, and radar.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "description": "Repository root path (defaults to server --root or '.')"},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "Symbols, files, tables, or stores to brief on"},
+                "diff": {"type": "boolean", "description": "Auto-detect targets from git working tree diff"},
+            },
+        },
+    },
+    {
+        "name": "deep_graph_writers",
+        "description": "List every normal, scheduled-job, raw-SQL, or guard/interceptor bypass writer mutating a DB table or frontend store.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["target"],
+            "properties": {
+                "root": {"type": "string", "description": "Repository root path"},
+                "target": {"type": "string", "description": "Table name, entity class, or frontend store ID/hook"},
+            },
+        },
+    },
+    {
+        "name": "deep_graph_verify",
+        "description": "Run strict 100% denominator coverage, dead-anchor, and optional watermark alignment verification.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "description": "Repository root path"},
+                "checkWatermark": {"type": "boolean", "description": "Also verify graph-state.json watermark alignment"},
+            },
+        },
+    },
+]
+
+
+def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_graph_dir: str = "docs/deep-graph") -> dict[str, Any] | None:
+    from .cli import _ctx, _get_code_graph, _verify_out
+    from .watermark import status
+
+    msg_id = req.get("id")
+    method = req.get("method", "")
+    params = req.get("params") or {}
+
+    if msg_id is None:
+        return None  # JSON-RPC notification
+
+    def ok(result: Any) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+    def err_rpc(code: int, message: str) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
+
+    if method == "initialize":
+        req_proto = params.get("protocolVersion") or MCP_PROTOCOL_VERSION
+        return ok({
+            "protocolVersion": req_proto if isinstance(req_proto, str) else MCP_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "deep-graph", "version": __version__},
+        })
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": MCP_TOOLS})
+    if method == "tools/call":
+        name = params.get("name", "")
+        targs = params.get("arguments") or {}
+        ns = argparse.Namespace(root=targs.get("root") or default_root, graph_dir=default_graph_dir, repo=[])
+        try:
+            if name == "deep_graph_brief":
+                r_p, g_p, prof, sib = _ctx(ns, required=False)
+                cg = _get_code_graph(r_p, g_p, prof, sib)
+                res = build_brief(r_p, prof, g_p, sib, targets=list(targs.get("targets") or []), cg=cg, use_diff=bool(targs.get("diff", False)))
+                return ok({"content": [{"type": "text", "text": res["markdown"]}], "isError": False})
+            if name == "deep_graph_writers":
+                tgt = str(targs.get("target") or "").strip()
+                if not tgt:
+                    return ok({"content": [{"type": "text", "text": "Missing required argument: target"}], "isError": True})
+                r_p, g_p, prof, sib = _ctx(ns, required=False)
+                cg = _get_code_graph(r_p, g_p, prof, sib)
+                wres = run_writers_query(g_p, prof, tgt, cg)
+                return ok({"content": [{"type": "text", "text": json.dumps(wres, ensure_ascii=False, indent=2)}], "isError": False})
+            if name == "deep_graph_verify":
+                r_p, g_p, prof, sib = _ctx(ns, required=True)
+                inv = scan(r_p, prof, sib)
+                vres = verify(r_p, prof, g_p, sib, stage="strict", inv=inv)
+                if targs.get("checkWatermark") and vres["ok"]:
+                    st = status(r_p, prof, g_p, sib, inv=inv)
+                    if not st["aligned"]:
+                        vres["ok"] = False
+                        vres["errors"].append(f"WATERMARK_OUT_OF_SYNC: {json.dumps(st.get('checks'), ensure_ascii=False)}")
+                out_v = _verify_out(vres, None)
+                return ok({"content": [{"type": "text", "text": json.dumps(out_v, ensure_ascii=False, indent=2)}], "isError": not out_v["ok"]})
+            return err_rpc(-32601, f"Unknown tool: {name}")
+        except Exception as ex:
+            return ok({"content": [{"type": "text", "text": f"deep-graph error: {ex}"}], "isError": True})
+    return err_rpc(-32601, f"Method not found: {method}")
+
+
+def serve_stdio(default_root: str = ".", default_graph_dir: str = "docs/deep-graph",
+                in_stream: BinaryIO | None = None, out_stream: BinaryIO | None = None) -> int:
+    inp = in_stream or sys.stdin.buffer
+    out = out_stream or sys.stdout.buffer
+    while True:
+        line = inp.readline()
+        if not line:
+            break
+        stripped = line.strip()
+        if not stripped:
+            continue
+        use_headers = False
+        if stripped.lower().startswith(b"content-length:"):
+            use_headers = True
+            length = int(stripped.split(b":", 1)[1].strip())
+            while True:
+                hline = inp.readline()
+                if not hline or not hline.strip():
+                    break
+            raw_body = inp.read(length)
+        else:
+            raw_body = stripped
+        try:
+            req = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            continue
+        resp = handle_mcp_request(req, default_root=default_root, default_graph_dir=default_graph_dir)
+        if resp is not None:
+            enc = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+            if use_headers:
+                out.write(f"Content-Length: {len(enc)}\r\n\r\n".encode("ascii") + enc)
+            else:
+                out.write(enc + b"\n")
+            out.flush()
+    return 0

@@ -95,6 +95,7 @@ def build_brief(
         tla_specs.update(dn.get("tlaSpecs", []))
 
     data = {
+        "schemaVersion": 1,
         "ok": True,
         "mode": "full-graph" if has_docs else "zero-doc",
         "targets": resolved_targets,

@@ -5,9 +5,9 @@
 <h1 align="center">deep-graph</h1>
 
 <p align="center">
-  <b>终结多层与多仓代码库中“改一处、漏三处”的跨层漏改回归。</b>
+  <b>终结 AI 改多层代码库时“改一处、漏三处”的跨层漏改回归。</b>
   <br/>
-  面向 AI 编程智能体的零依赖代码与数据契约血缘图 + 双轴业务真相层 + 反作弊三指纹水位门禁 + TLA+ 状态机形式化桥接引擎。
+  零依赖揪出数据库表与全局 Store 的全部改写入口（含定时任务、原生 SQL 与路由守卫旁路）、追踪跨层字段改名、拦截需求契约与代码漂移，并在 &lt;1s 原生 CI 中守住底线。
 </p>
 
 <p align="center">
@@ -25,11 +25,11 @@
 
 AI 编程智能体非常擅长修改你指给它的那一个文件，却极易漏掉**纯 `grep` 搜不到的隐式耦合触点**：在路由守卫或请求拦截器里被暗中重置的 Pinia/Zustand 全局 Store、前后端 `ReqVO`/Zod/TS 接口改名漏同步的字段、读写同一张表的另一份 MyBatis XML 或 Prisma/Drizzle 查询、绕过主流程直接改状态列的定时补偿任务，以及早已偏离产品决策的契约漂移。
 
-`deep-graph` 通过四层闭环解决跨层漏改问题：
-1. **Level-0 零文档即刻代码与契约血缘图（`brief` / `query` / `export`）** — 无需预先建图即可在任意仓库秒级运行：抽取路由（Spring、FastAPI/Flask/Django 标准库 AST、Next.js/Nuxt、Vue/React Router）、Service、`ReqVO/RespVO/DTO/Zod`、`DO/Entity/Prisma/Drizzle`、`READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`、前端全局状态（Pinia/Zustand/Redux `READS_STORE` / `WRITES_STORE`）以及同仓 Monorepo / 跨仓前端 `CALLS_HTTP` 调用链。
-2. **双轴业务真相节点（`docs/deep-graph/*.md`）** — 兼容 Obsidian 的纯 Markdown 节点，严格区分**应然**（已确认需求/契约/决策编号）与**实然**（当前代码与表结构），精准暴露 `[CONTRACT_DRIFT]`、`[AMBIGUOUS:AMB-xxx]` 待裁决台账与后端/前端专属**防漏改爆炸半径雷达**。
-3. **反作弊水位门禁（支持 `strict-tree` 与团队 PR 零冲突 `structural` 双模式）** — 支持零外部进程的原生 **JUnit 5**、**Pytest**、**Node/Vitest** `<1s` 门禁；多人并行分支团队可开启 `"watermarkMode": "structural"` 仅锁定契约表面，日常内部逻辑 PR 零 `graph-state.json` 合并冲突。
-4. **空间拓扑 → 时间状态机桥接** — `query --writers` 一键从代码图机械导出改写目标数据库表或前端全局 Store 的常规入口与定时任务/路由守卫/拦截器旁路写入通道，并通过 `@tla-spec:Model.tla#Inv_*` 将触及不变量的改动自动升级为 `T2`。
+`deep-graph` 为 AI 编程提供普通调用图与 `grep` 给不出的四项关键上下文：
+1. **表与全局状态的全量写入/旁路通道审计（`query --writers`）** — 精准分离常规业务写入方与**旁路暗门**（`@Scheduled` 定时任务、`JdbcTemplate` / 原生 SQL 执行点、管理端纠错接口、前端路由守卫与拦截器），且不会被普通日志字符串里的 SQL 关键词误导。
+2. **一页式改前防漏改交底单（`brief`）** — **零配置直跑任意裸仓库**（不向工作区写文件）：一页汇总耦合代码触点、同表/同 Store 其他写入方、`数据库列 ↔ Entity ↔ DTO/Zod ↔ 前端` 跨层字段映射与高危触发项。
+3. **需求契约 vs 代码现状漂移追踪（`docs/deep-graph/*.md`）** — 按需建立兼容 Obsidian 的纯 Markdown 业务节点，把已确认的业务规则与当前代码现实分开记录，主动暴露 `[CONTRACT_DRIFT]` 与 `[AMBIGUOUS:AMB-xxx]` 待确认清单，防止 AI 把历史 Bug 当成业务规则。
+4. **&lt;1s 团队 PR 零冲突原生 CI 门禁** — 提供零外部进程的 **JUnit 5**、**Pytest**、**Node/Vitest** 原生测试（`"structural"` 模式仅锁定接口/表/字段/Store 契约表面，多人并行提 PR 零合并冲突；可选挂载 `@tla-spec` 守护并发状态机不变量）。
 
 <p align="center">
   <img src="assets/graph-preview.svg" width="900" alt="deep-graph 交互式知识图谱、常规与旁路写入通道、双轴业务规则及防漏改雷达预览"/>
@@ -89,6 +89,9 @@ python scripts/deep_graph_cli.py query  --root examples/demo-shop --field orders
 # CI 严格校验 100% 覆盖率与零死链，或将引擎 vendor 进业务仓固定门禁版本
 python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
 python scripts/deep_graph_cli.py vendor --dest <your-repo>/scripts/deep_graph_engine
+
+# 可选：以极薄 3 工具 stdio MCP 服务运行（仅暴露 brief / writers / verify，供 MCP 客户端发现）
+python scripts/deep_graph_cli.py mcp --root /path/to/your-project
 ```
 
 项目启用 **Lite / Full** 模式后生成的 `docs/deep-graph/` 结构（兼容 Obsidian 直接打开）：
@@ -143,9 +146,9 @@ docs/deep-graph/
 
 | 技术栈 / 层级 | 解析精度 | 抽取范围 |
 | --- | --- | --- |
-| **Java / Kotlin + Spring MVC** | **结构化确定性（`EXTRACTED`）** | 平衡括号注解解析（`@RequestMapping` 数组、`method=` 属性、剥离注释、排除 `@ControllerAdvice`）、按 `package + import` 消歧的全类型代码图（`Controller`、`Service`、`Component/Rule/Guard`、`ReqVO/RespVO/DTO`、`DO/Entity`、`Convert`、`Enum`、`Mapper`、`Job`）、`@TableName` / `@TableField` 映射及 ORM 写方法调用。 |
+| **Java / Kotlin + Spring MVC** | **结构化确定性（`EXTRACTED`）** | 平衡括号注解解析（`@RequestMapping` 数组、`method=` 属性、剥离注释、排除 `@ControllerAdvice`）、按 `package + import` 消歧的全类型代码图（`Controller`、`Service`、`Component/Rule/Guard`、`ReqVO/RespVO/DTO`、`DO/Entity`、`Convert`、`Enum`、`Mapper`、`Job`）、`@TableName` / `@TableField` 映射、ORM 写调用，以及基于执行点作用域的原生 SQL（`JdbcTemplate` 文本块、`EntityManager.createNativeQuery`、`@Select/@Update/@Insert/@Delete/@Query`，不误判日志字符串）。 |
 | **MyBatis Mapper XML & SQL DDL** | **结构化确定性（`EXTRACTED`）** | 按版本号自然排序重放 DDL（`CREATE`、`ALTER ADD/DROP/RENAME COLUMN`、`DROP TABLE/VIEW`）、`<resultMap>` 字段映射、`<include refid>` 片段展开，以及语句级 **`READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`** 分离。 |
-| **Python（标准库 `ast`：FastAPI / Flask / Django）** | **结构化确定性（`EXTRACTED`）** | 基于 Python 标准库 `ast` 解析 `APIRouter`/`Blueprint`/Django `urls.py` 路由、SQLAlchemy/SQLModel/Django ORM 模型（含 `Column` 重命名与 `Meta.db_table`）、Pydantic/dataclass/TypedDict 字段、相对模块导入及 AST 级 ORM `READS_TABLE` / `WRITES_TABLE` 分离。 |
+| **Python（标准库 `ast`：FastAPI / Flask / Django）** | **结构化确定性（`EXTRACTED`）** | 基于 Python 标准库 `ast` 解析 `APIRouter`/`Blueprint`/Django `urls.py` 路由、SQLAlchemy/SQLModel/Django ORM 模型（含 `Column` 重命名与 `Meta.db_table`）、Pydantic/dataclass/TypedDict 字段、函数级符号调用切片、相对模块导入及 AST 级 ORM / `execute(text(...))` 读写分离。 |
 | **前端、Next.js/Nuxt、Monorepo 与 TS ORM** | **结构化 + 启发式（`EXTRACTED` / `INFERRED`）** | Vue Router（平衡花括号嵌套 `children` 解析）、React Router `<Route>`、Next.js App/Pages Router（`page.tsx` + `route.ts` 动词导出）与 Nuxt `pages/` + `server/api/`、Pinia/Zustand/Redux 全局 Store（`READS_STORE` / `WRITES_STORE`）、Prisma（`@@map` 读写分离）与 Drizzle（`pgTable`/`mysqlTable` 列与读写边）、TS 接口 + Zod `z.object` 字段、同仓 Monorepo `@/` 别名解析与 `CALLS_HTTP` 边。 |
 | **Go（`Gin` / `Chi` / `net/http`）** | **启发式（`INFERRED`）** | 路由处理函数及内嵌 SQL `READS_TABLE` / `WRITES_TABLE` 引用。 |
 | **TLA+ 形式化模型（`.tla`）** | **结构化确定性（`EXTRACTED`）** | 模块符号与 `Inv_*` 安全不变量，经 `@tla-spec:Model.tla#Inv_*` 锚定后自动将后续触及改动升级为 `T2`。 |
@@ -159,7 +162,7 @@ docs/deep-graph/
 | 维度 | [Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify) | `deep-graph` |
 | --- | --- | --- |
 | **核心场景** | 接手陌生项目时，自底向上把代码、文档、PDF、图片迅速建成可遍历的多模态概念图 | 复杂业务长期迭代（Day-2）中，防止跨层/跨仓漏改、业务契约漂移与并发状态机回退 |
-| **运行时依赖** | `tree-sitter`（~40 种语言）、`networkx`、Leiden 聚类（`graspologic`）及可选视觉/语音模型 | **零第三方依赖**（纯 Python 3.10+ 标准库 + `git`，19 个文件可直接 vendor 进项目） |
+| **运行时依赖** | `tree-sitter`（~40 种语言）、`networkx`、Leiden 聚类（`graspologic`）及可选视觉/语音模型 | **零第三方依赖**（纯 Python 3.10+ 标准库 + `git`，20 个文件可直接 vendor 进项目；支持可选 3 工具 `deep-graph mcp` stdio 模式） |
 | **真相模型** | 单轴现状抽取（`EXTRACTED` / `INFERRED` / `AMBIGUOUS`） | **双轴真相仲裁**（需求/决策契约的“应然” vs 代码的“实然”，机械暴露 `CONTRACT_DRIFT` 并强制台账闭环 `[AMBIGUOUS:AMB-xxx]`） |
 | **契约与血缘深度** | 跨 ~40 种语言通用 AST 调用/导入图与社区聚类 | 深度企业数据契约链路（`表.列 ↔ XML/ORM ↔ DO ↔ Convert ↔ ReqVO/RespVO ↔ 前端`）+ 语句级 `READS / WRITES / LOCKS` 分离 |
 | **CI 门禁强度** | `post-commit` / `--watch` 自动重建钩子 | **Fail-closed 反作弊门禁**：100% 分母覆盖、三枚内容指纹水位、逐节点 `--ack` 敷衍拦截、`--repin-gate` 审批留痕、JUnit/Pytest/Vitest 零进程原生门禁 |

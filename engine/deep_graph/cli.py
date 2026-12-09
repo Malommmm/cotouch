@@ -339,6 +339,11 @@ def cmd_vendor(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp(a: argparse.Namespace) -> int:
+    from .mcp_server import serve_stdio
+    return serve_stdio(default_root=a.root, default_graph_dir=a.graph_dir)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="deep-graph", description=f"{ENGINE_NAME} engine v{__version__}")
     p.add_argument("--version", action="version", version=__version__)
@@ -457,10 +462,24 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("vendor", help="copy this engine into a project (pinned by gateFingerprint)")
     s.add_argument("--dest", required=True)
     s.set_defaults(fn=cmd_vendor)
+
+    s = sub.add_parser("mcp", help="run opt-in thin 3-tool MCP server over stdio (brief, writers, verify)")
+    common(s)
+    s.set_defaults(fn=cmd_mcp)
     return p
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)

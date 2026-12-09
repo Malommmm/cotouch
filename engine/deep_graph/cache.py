@@ -10,7 +10,7 @@ from typing import Any
 
 from . import __version__
 
-CACHE_FORMAT_VERSION = 2
+CACHE_FORMAT_VERSION = 4
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",

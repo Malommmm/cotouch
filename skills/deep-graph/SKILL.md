@@ -15,7 +15,7 @@ description: >-
 
 ```bash
 # 下文 CLI 指本插件根目录下的 scripts/deep_graph_cli.py（相对本 SKILL.md 为 ../../scripts/deep_graph_cli.py）
-python <plugin-root>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anchors|sync|query|triage|brief|eval|export|fingerprint|vendor> [--root .]
+python <plugin-root>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anchors|sync|query|triage|brief|eval|export|fingerprint|vendor|mcp> [--root .]
 ```
 
 项目内一律通过 vendored 副本调用（例：`python scripts/docs/sync_deep_graph.py ...`），**禁止手改 vendored 引擎**；

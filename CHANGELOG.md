@@ -11,11 +11,13 @@
   - 新增主仓语义化前端锚点（`@fe-route`、`@fe-store`、`@fe-view`、`@fe-api`、`@fe-file`）及 `feRoutes` / `feStores` 100% 覆盖率分母校验与 `fix-anchors` 重命名自动修复。
 - **Level-0 零文档即刻模式与 `deep-graph brief`（`brief.py` + `cli.py` + `export_html.py`）**：
   - `brief`、`query`、`triage`、`export`（原 `export-html` 新增短别名）与 `eval` 支持在未创建 `docs/deep-graph/` 的任意裸仓库直接运行，内存构图且零工作区文件污染；`export` 在无 Markdown 节点时自动投影交互式代码与数据契约血缘图。
-  - 新增 `deep-graph brief [<targets> | --diff]`：一条命令汇总风险等级、耦合代码触点、共享表/Store 正常与旁路写入方、命中 `RULE-*` 与雷达检查点，输出高信噪比 Markdown 交底单。
+  - 新增 `deep-graph brief [<targets> | --diff]`：一条命令汇总风险等级、耦合代码触点、共享表/Store 正常与旁路写入方、命中 `RULE-*` 与雷达检查点，输出高信噪比 Markdown 交底单（`--format json` 提供稳定的 `schemaVersion: 1` 输出契约）；同时新增可选的零依赖极薄 3 工具 stdio MCP 服务（`deep-graph mcp`）。
+  - 启动时强制将 `stdout`/`stderr` 重配为 UTF-8，消除中文 Windows 默认 GBK 管道下的字符乱码；`doctor` 与生产代码扫描默认排除 `examples/`、`fixtures/`、`samples/`、`benchmarks/`、`gates/` 与测试目录。
 - **团队 PR 零冲突 `structural` 水位模式（`watermark.py` + 三语言原生门禁）**：
   - `project-profile.json` 新增 `"watermarkMode": "strict-tree" | "structural"`：`"structural"` 模式仅锁定架构契约表面（HTTP 端点、前端页面路由、表/列、Store、DTO/Entity 字段、写边与 TLA+ 不变量）及契约文件（`.sql/.prisma/.tla/.bpmn/.docx`），普通内部逻辑 PR 无需改动 `graph-state.json`，彻底消除多人并行分支合并冲突；同步对齐 Pytest、Node/Vitest 与 Java/JUnit 原生门禁默认 `monitoredExtensions`。
 - **零依赖多语言解析精度拉齐（`contracts.py` + `common.py` + `query.py`）**：
-  - 使用 Python 标准库 `ast` 重写 Python 解析器，将 FastAPI/Flask/Django 路由、SQLAlchemy/SQLModel/Django ORM 模型、Pydantic/dataclass 字段、相对模块导入及 AST 级 ORM 读写边提升至 `EXTRACTED` 精度。
+  - 使用 Python 标准库 `ast` 重写 Python 解析器，将 FastAPI/Flask/Django 路由、SQLAlchemy/SQLModel/Django ORM 模型、Pydantic/dataclass 字段、相对模块导入、AST 级 ORM 与 `execute(text(...))` 原生 SQL 读写边提升至 `EXTRACTED` 精度，并支持**函数级符号调用切片**与单调依赖遍历（消除经公共工具模块或 CLI 路由器的全仓 V/Λ 型假阳性扩散）。
+  - Java/Kotlin 侧新增基于执行点作用域的原生 SQL 解析（支持 `JdbcTemplate` Java 15+ `"""` 文本块、`EntityManager.createNativeQuery`、`@Select/@Update/@Insert/@Delete/@Query` 注解写表识别，严格忽略普通字符串变量与日志中的 SQL 文本）。
   - TypeScript 侧新增 Drizzle ORM（`pgTable`/`mysqlTable`/`sqliteTable` 表列定义与读写边）、Prisma `READS_TABLE` 边、Zod `z.object` 契约字段提取，并支持按接口/Schema 名称（如 `CheckoutForm.totalAmount`）与单复数归一化精准执行 `query --field`；`glob_to_regex` 补齐 `{a,b}` 花括号扩展。
 
 ## 2.5.0 — 2026-12-08

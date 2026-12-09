@@ -117,10 +117,13 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
     impls_of: dict[str, set[str]] = collections.defaultdict(set)
     xml_pairs: dict[str, set[str]] = collections.defaultdict(set)
 
+    edge_symbols: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     for e in cg.get("edges", []):
         s, t, r = e["source"], e["target"], e["relation"]
         adj[s].add((t, r))
         adj[t].add((s, "<-" + r))
+        if e.get("symbols"):
+            edge_symbols[(s, t)].update(e["symbols"])
         if not s.startswith("api:") and not t.startswith("api:"):
             deg[s] += 1
             deg[t] += 1
@@ -142,14 +145,17 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
             for im in impls:
                 partners[iface].add((im, "<-IMPLEMENTS"))
                 partners[im].add((iface, "IMPLEMENTS"))
-    return {"adj": adj, "deg": deg, "inDeg": in_deg, "outDeg": out_deg, "partners": partners, "nodes": cg.get("nodes", {})}
+    return {"adj": adj, "deg": deg, "inDeg": in_deg, "outDeg": out_deg, "partners": partners,
+            "nodes": cg.get("nodes", {}), "edgeSymbols": edge_symbols}
 
 
 def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
-                     hub_cap: int = 16, table_hub_cap: int = 8, hop2_cap: int = 22) -> dict[str, tuple[int, str]]:
+                     hub_cap: int = 16, table_hub_cap: int = 8, hop2_cap: int = 22,
+                     target_symbol: str | None = None) -> dict[str, tuple[int, str]]:
     adj, deg, in_deg, out_deg, partners, nodes = (
         t_idx["adj"], t_idx["deg"], t_idx["inDeg"], t_idx["outDeg"], t_idx["partners"], t_idx["nodes"]
     )
+    edge_symbols: dict[tuple[str, str], set[str]] = t_idx.get("edgeSymbols") or {}
     seen: dict[str, tuple[int, str]] = {}
     seed_ref = seeds[0] if seeds else ""
 
@@ -169,6 +175,7 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
     for d in range(1, depth + 1):
         candidates: list[tuple[tuple[int, int, int, str], str, str]] = []
         for cur in frontier:
+            cur_via = seen[cur][1]
             cur_role = (nodes.get(cur) or {}).get("role", "")
             if d >= 2 and cur not in seeds:
                 if cur_role in ("enum", "constants"):
@@ -178,6 +185,27 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
             for nb, rel in adj.get(cur, ()):
                 if nb in seen:
                     continue
+                # Function-level Python precision at Hop 1: filter both incoming callers and outgoing callees to the matched symbol
+                if d == 1 and target_symbol and cur in seeds:
+                    if rel == "<-DEPENDS_ON":
+                        syms = edge_symbols.get((nb, cur))
+                        if syms and "*" not in syms and target_symbol not in syms:
+                            continue
+                    elif rel == "DEPENDS_ON":
+                        fn_map = (nodes.get(cur) or {}).get("functionCalls") or {}
+                        fn_used = set(fn_map.get(target_symbol) or ())
+                        syms_out = edge_symbols.get((cur, nb))
+                        if fn_used and syms_out and "*" not in syms_out and not (fn_used & syms_out):
+                            continue
+                # Monotonic program-slicing on generic code imports:
+                # 1) Never V-bounce (A -> common <- B)
+                # 2) Never Lambda-bounce through orchestrators (A <- cli -> B)
+                # 3) Do not expand transitive DEPENDS_ON -> DEPENDS_ON utility chains (typed data/repo/HTTP/store edges still expand)
+                if d >= 2 and cur not in seeds:
+                    if cur_via.startswith(("DEPENDS_ON", "FE_IMPORTS", "USES_ENUM")) and rel in ("<-DEPENDS_ON", "<-FE_IMPORTS", "DEPENDS_ON"):
+                        continue
+                    if cur_via.startswith(("<-DEPENDS_ON", "<-FE_IMPORTS")) and rel in ("DEPENDS_ON", "FE_IMPORTS"):
+                        continue
                 if d >= 2 and cur not in seeds and not cur.startswith("db:table:"):
                     if rel.startswith("<-") and in_deg[cur] > hub_cap:
                         continue
@@ -212,38 +240,77 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
     return seen
 
 
-def _match_code_seeds(ents: list[str], q: str) -> list[str]:
-    exact = [n for n in ents if n.lower().rsplit(":", 1)[-1].rsplit("/", 1)[-1].split(".")[0] == q
-             or n.lower().rsplit(":", 1)[-1].rsplit(".", 1)[-1] == q]
-    return exact or [n for n in ents if q in n.lower()][:10]
+def _match_code_seeds(ents: list[str], q: str, nodes_meta: dict[str, Any] | None = None) -> tuple[list[str], str | None]:
+    # Support explicit `module#func` or `module.func` or bare `func_name` lookup
+    mod_part, sym_part = "", ""
+    if "#" in q:
+        mod_part, _, sym_part = q.partition("#")
+    exact = [n for n in ents if n.lower().rsplit(":", 1)[-1].rsplit("/", 1)[-1].split(".")[0] == (mod_part or q)
+             or n.lower().rsplit(":", 1)[-1].rsplit(".", 1)[-1] == (mod_part or q)]
+    if exact and sym_part and nodes_meta:
+        for n in exact:
+            for fn in (nodes_meta.get(n) or {}).get("functions", ()):
+                if fn.lower() == sym_part or fn.lower().endswith("." + sym_part):
+                    return [n], fn.rsplit(".", 1)[-1]
+        return exact, None
+    if exact:
+        return exact, None
+    if nodes_meta:
+        fn_hits: list[tuple[str, str]] = []
+        mod_q, _, fn_q = q.rpartition(".") if "." in q else ("", "", q)
+        for n in ents:
+            meta = nodes_meta.get(n) or {}
+            if mod_q and mod_q not in n.lower():
+                continue
+            for fn in meta.get("functions", ()):
+                fn_low = fn.lower()
+                if fn_low == fn_q or fn_low.endswith("." + fn_q):
+                    fn_hits.append((n, fn.rsplit(".", 1)[-1]))
+            for cls_nm in meta.get("classes", ()):
+                if cls_nm.lower() == fn_q:
+                    fn_hits.append((n, cls_nm))
+        if fn_hits:
+            return sorted({n for n, _ in fn_hits}), fn_hits[0][1]
+    return [n for n in ents if q in n.lower()][:10], None
 
 
 def code_neighbors(cg: dict[str, Any], term: str, idx: dict[str, set[str]], depth: int = 2, limit: int = 60) -> dict[str, Any]:
     q = term.strip().lower()
     t_idx = build_traversal_index(cg)
-    ents = sorted(set(t_idx["adj"]) | set(cg.get("nodes", {})))
-    seeds = _match_code_seeds(ents, q)
-    seen = expand_smart_bfs(t_idx, seeds, depth=depth)
     nodes_meta = cg.get("nodes", {})
+    ents = sorted(set(t_idx["adj"]) | set(nodes_meta))
+    seeds, matched_sym = _match_code_seeds(ents, q, nodes_meta)
+    seen = expand_smart_bfs(t_idx, seeds, depth=depth, target_symbol=matched_sym)
     rows = []
+    edge_syms = t_idx.get("edgeSymbols") or {}
     for ent, (d, rel) in sorted(seen.items(), key=lambda x: (x[1][0], x[0])):
         if ent.startswith("api:") and d > 0:
             continue
         meta = nodes_meta.get(ent) or {}
-        row: dict[str, Any] = {"entity": ent, "hop": d, "via": rel, "coveredBy": _entity_nodes(ent, idx)}
+        via_label = rel
+        if d == 1 and seeds and rel == "<-DEPENDS_ON" and edge_syms.get((ent, seeds[0])):
+            s_list = sorted(s for s in edge_syms[(ent, seeds[0])] if s != "*")
+            if s_list:
+                via_label = f"<-DEPENDS_ON({','.join(s_list[:4])})"
+        row: dict[str, Any] = {"entity": ent, "hop": d, "via": via_label, "coveredBy": _entity_nodes(ent, idx)}
+        if d == 0 and matched_sym:
+            row["matchedSymbol"] = matched_sym
         if meta.get("role"):
             row["role"] = meta["role"]
         if meta.get("file"):
             row["file"] = meta["file"]
         rows.append(row)
     uncovered = [r["entity"] for r in rows if not r["coveredBy"] and not r["entity"].startswith("api:")]
-    return {
+    out_res: dict[str, Any] = {
         "seeds": seeds,
         "reachable": len(rows),
         "neighbors": rows[:limit],
         "uncoveredByGraph": uncovered[:limit],
         "uncoveredCount": len(uncovered),
     }
+    if matched_sym:
+        out_res["matchedSymbol"] = matched_sym
+    return out_res
 
 
 def _run_store_writers_query(

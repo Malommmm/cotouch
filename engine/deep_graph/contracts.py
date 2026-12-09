@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-_TOKEN_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
+_TOKEN_COMMENT_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 _JVM_PKG_RE = re.compile(r"^\s*package\s+([A-Za-z_][\w.]*)\s*;", re.M)
 _JVM_IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([A-Za-z_][\w.*]*)\s*;", re.M)
 _JVM_DECL_RE = re.compile(
@@ -35,6 +35,15 @@ _MANAGED_ENTITY_RE = re.compile(
     r"\s*<\s*([A-Za-z_]\w*)"
 )
 _MAPPER_VAR_RE = re.compile(r"\b([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\s+([a-zA-Z_]\w*)\b")
+_JVM_SQL_SINK_VAR_RE = re.compile(
+    r"\b(?:NamedParameterJdbcTemplate|JdbcTemplate|JdbcOperations|JdbcClient|EntityManager|SqlSession|SqlSessionTemplate|DSLContext|Connection|PreparedStatement)\s+([a-zA-Z_]\w*)\b"
+)
+_JVM_SQL_ANNOT_RE = re.compile(r"@(Select|Update|Insert|Delete|Query)\s*\(")
+_JAVA_STR_LITERAL_RE = re.compile(r'"""([\s\S]*?)"""|"((?:\\.|[^"\\])*)"')
+_SQL_KEYWORDS_BLACKLIST = {
+    "set", "into", "from", "where", "values", "select", "table", "only",
+    "dual", "lateral", "unnest", "join", "inner", "left", "right", "outer",
+}
 _UPPER_IDENT_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\b")
 
 _XML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
@@ -203,6 +212,86 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
     return fields
 
 
+def _extract_balanced_call_body(src: str, open_paren: int) -> tuple[str, int]:
+    depth = 1
+    i = open_paren + 1
+    n = len(src)
+    while i < n and depth > 0:
+        if src.startswith('"""', i):
+            end_q = src.find('"""', i + 3)
+            i = (end_q + 3) if end_q != -1 else n
+            continue
+        ch = src[i]
+        if ch in ('"', "'"):
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2
+                elif src[i] == ch:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return src[open_paren + 1:i], i + 1
+        i += 1
+    return src[open_paren + 1:], n
+
+
+def _extract_tables_from_sql_snippet(sql_text: str) -> tuple[set[str], set[str], set[str]]:
+    writes = {t.lower() for t in _SQL_WRITE_TABLE_RE.findall(sql_text) if t.lower() not in _SQL_KEYWORDS_BLACKLIST}
+    reads = {t.lower() for t in _SQL_READ_TABLE_RE.findall(sql_text) if t.lower() not in _SQL_KEYWORDS_BLACKLIST}
+    locks = set(reads) if re.search(r"\bFOR\s+UPDATE\b", sql_text, re.I) else set()
+    return writes, reads, locks
+
+
+def _extract_jvm_sql_sinks(clean: str) -> tuple[set[str], set[str], set[str], set[str]]:
+    """Extract SQL tables strictly from JDBC/JPA/MyBatis execution sinks & SQL annotations (never random log strings)."""
+    write_tables: set[str] = set()
+    read_tables: set[str] = set()
+    lock_tables: set[str] = set()
+    annot_write_methods: set[str] = set()
+
+    sink_vars = set(_JVM_SQL_SINK_VAR_RE.findall(clean)) | {
+        "jdbc", "jdbcTemplate", "namedJdbc", "namedParameterJdbcTemplate",
+        "jdbcClient", "entityManager", "em", "sqlSession",
+    }
+    sink_call_re = re.compile(
+        r"\b(?:" + "|".join(re.escape(v) for v in sorted(sink_vars)) + r")\s*\.\s*"
+        r"(update|batchUpdate|execute|query|queryForObject|queryForList|queryForMap|queryForRowSet|queryForStream|sql|createNativeQuery)\s*\("
+    )
+    for m in sink_call_re.finditer(clean):
+        body, _ = _extract_balanced_call_body(clean, m.end() - 1)
+        sql_str = " ".join((g1 or g2) for g1, g2 in _JAVA_STR_LITERAL_RE.findall(body))
+        if sql_str:
+            wt, rt, lt = _extract_tables_from_sql_snippet(sql_str)
+            write_tables |= wt
+            read_tables |= rt
+            lock_tables |= lt
+
+    for am in _JVM_SQL_ANNOT_RE.finditer(clean):
+        akind = am.group(1)
+        body, after_idx = _extract_balanced_call_body(clean, am.end() - 1)
+        sql_str = " ".join((g1 or g2) for g1, g2 in _JAVA_STR_LITERAL_RE.findall(body))
+        if sql_str:
+            wt, rt, lt = _extract_tables_from_sql_snippet(sql_str)
+            write_tables |= wt
+            read_tables |= rt
+            lock_tables |= lt
+            if akind in ("Update", "Insert", "Delete") or wt:
+                tail = clean[after_idx:after_idx + 240]
+                mm = re.search(r"\b([a-zA-Z_]\w*)\s*\(", tail)
+                if mm:
+                    annot_write_methods.add(mm.group(1))
+
+    return write_tables, read_tables, lock_tables, annot_write_methods
+
+
 def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False) -> dict[str, Any]:
     clean = strip_comments_preserve_strings(txt)
     pm = _JVM_PKG_RE.search(clean)
@@ -257,6 +346,7 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
             mapper_calls[mtype].add(meth)
 
     tokens = set(_UPPER_IDENT_RE.findall(clean)) - {stem}
+    raw_w, raw_r, raw_l, annot_w_methods = _extract_jvm_sql_sinks(clean)
     fqcn = f"{pkg}.{stem}" if pkg else stem
     return {
         "stem": stem,
@@ -274,6 +364,10 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "fields": fields,
         "mappings": mappings,
         "mapperCalls": dict(mapper_calls),
+        "rawSqlWriteTables": sorted(raw_w),
+        "rawSqlReadTables": sorted(raw_r),
+        "rawSqlLockTables": sorted(raw_l),
+        "annotWriteMethods": sorted(annot_w_methods),
         "tokens": tokens,
     }
 
@@ -410,8 +504,10 @@ def _analyze_python_regex_fallback(txt: str, rel: str, has_routes: bool = False)
     has_writes = bool(_PY_WRITE_RE.search(txt))
     return {
         "file": rel, "role": role, "tables": tables, "fields": fields[:60], "imports": imports,
+        "importedBindings": [], "functions": [], "functionCalls": {}, "usedNames": [],
         "classes": [c[0] for c in classes], "hasWrites": has_writes, "hasReads": False,
-        "writeSymbols": [], "readSymbols": [], "endpoints": [], "parser": "heuristic",
+        "writeSymbols": [], "readSymbols": [], "rawSqlWriteTables": [], "rawSqlReadTables": [],
+        "endpoints": [], "parser": "heuristic",
     }
 
 
@@ -428,8 +524,14 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
     fields: list[dict[str, Any]] = []
     seen_fields: set[str] = set()
     imports: set[str] = set()
+    imported_bindings: list[dict[str, Any]] = []
     symbol_modules: dict[str, str] = {}
     classes: list[str] = []
+    functions: list[str] = []
+    function_calls: dict[str, list[str]] = {}
+    used_names: set[str] = set()
+    raw_sql_writes: set[str] = set()
+    raw_sql_reads: set[str] = set()
     has_entity_cls = False
     has_vo_cls = False
     has_writes = False
@@ -438,12 +540,16 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
     read_symbols: set[str] = set()
     stem = Path(rel).stem
 
-    # Pass 1: top-level imports, router prefixes, Django urlpatterns
+    # Pass 1: top-level imports, router prefixes, usage identifiers
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+        if isinstance(node, ast.Name):
+            used_names.add(node.id)
+        elif isinstance(node, ast.Import):
             for alias in node.names:
                 imports.add(alias.name)
-                symbol_modules[alias.asname or alias.name.rsplit(".", 1)[-1]] = alias.name
+                loc = alias.asname or alias.name.rsplit(".", 1)[-1]
+                symbol_modules[loc] = alias.name
+                imported_bindings.append({"module": alias.name, "symbol": "*", "local": loc, "isConst": False})
         elif isinstance(node, ast.ImportFrom):
             mod_name = (
                 _resolve_py_relative_module(rel, node.level, node.module)
@@ -454,10 +560,15 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                 imports.add(mod_name)
             for alias in node.names:
                 if alias.name == "*":
+                    if mod_name:
+                        imported_bindings.append({"module": mod_name, "symbol": "*", "local": "*", "isConst": False})
                     continue
                 full_sym = f"{mod_name}.{alias.name}" if mod_name else alias.name
                 imports.add(full_sym)
-                symbol_modules[alias.asname or alias.name] = mod_name or alias.name
+                loc = alias.asname or alias.name
+                symbol_modules[loc] = mod_name or alias.name
+                is_const = bool(re.fullmatch(r"__[a-zA-Z0-9_]+__|[A-Z][A-Z0-9_]+", alias.name))
+                imported_bindings.append({"module": mod_name, "symbol": alias.name, "local": loc, "isConst": is_const})
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
             fn_name = _ast_name(node.value.func).rsplit(".", 1)[-1]
             if fn_name in ("APIRouter", "Blueprint"):
@@ -562,7 +673,23 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                         seen_fields.add(cf["name"])
                         fields.append(cf)
 
-    # Pass 3: route decorators (FastAPI / Flask / Ninja) & Django path(...) + ORM read/write calls
+    for top_node in tree.body:
+        if isinstance(top_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.append(top_node.name)
+            f_used = sorted({n.id for n in ast.walk(top_node) if isinstance(n, ast.Name)})
+            function_calls[top_node.name] = f_used
+        elif isinstance(top_node, ast.ClassDef):
+            c_used = sorted({n.id for n in ast.walk(top_node) if isinstance(n, ast.Name)})
+            function_calls[top_node.name] = c_used
+            for c_item in top_node.body:
+                if isinstance(c_item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not c_item.name.startswith("__"):
+                    qfn = f"{top_node.name}.{c_item.name}"
+                    functions.append(qfn)
+                    m_used = sorted({n.id for n in ast.walk(c_item) if isinstance(n, ast.Name)})
+                    function_calls[c_item.name] = m_used
+                    function_calls[qfn] = m_used
+
+    # Pass 3: route decorators (FastAPI / Flask / Ninja) & Django path(...) + ORM & raw SQL read/write calls
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in node.decorator_list:
@@ -628,6 +755,21 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
             elif csimple in ("select", "query"):
                 has_reads = True
                 read_symbols |= arg_caps
+            # Raw SQL execution sinks in Python (session.execute / cursor.execute / sa.text / read_sql)
+            if csimple in ("execute", "executemany", "executescript", "raw", "text", "read_sql", "read_sql_query"):
+                sql_chunks: list[str] = []
+                for arg_node in node.args:
+                    for sub_n in ast.walk(arg_node):
+                        if isinstance(sub_n, ast.Constant) and isinstance(sub_n.value, str):
+                            sql_chunks.append(sub_n.value)
+                if sql_chunks:
+                    wt, rt, _ = _extract_tables_from_sql_snippet(" ".join(sql_chunks))
+                    if wt:
+                        has_writes = True
+                        raw_sql_writes |= wt
+                    if rt:
+                        has_reads = True
+                        raw_sql_reads |= rt
 
     effective_routes = has_routes or bool(endpoints)
     role = (
@@ -642,12 +784,18 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         "tables": tables,
         "fields": fields[:60],
         "imports": sorted(imports),
+        "importedBindings": imported_bindings,
+        "functions": functions[:120],
+        "functionCalls": function_calls,
+        "usedNames": sorted(used_names),
         "symbolModules": symbol_modules,
         "classes": classes,
         "hasWrites": has_writes,
         "hasReads": has_reads,
         "writeSymbols": sorted(write_symbols),
         "readSymbols": sorted(read_symbols),
+        "rawSqlWriteTables": sorted(raw_sql_writes),
+        "rawSqlReadTables": sorted(raw_sql_reads),
         "endpoints": endpoints,
         "parser": "ast",
     }
@@ -854,9 +1002,19 @@ def wire_jvm_and_xml_edges(
         if it["mappings"]:
             node_info["mappings"] = it["mappings"]
         entity_Nodes[nid] = node_info
+        for t in it.get("rawSqlWriteTables", ()):
+            add_edge(nid, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"SQL sink in {it['file']}")
+        for t in it.get("rawSqlLockTables", ()):
+            if t not in it.get("rawSqlWriteTables", ()):
+                add_edge(nid, f"db:table:{t}", "LOCKS_TABLE", "EXTRACTED", f"SQL sink lock in {it['file']}")
+        for t in it.get("rawSqlReadTables", ()):
+            add_edge(nid, f"db:table:{t}", "READS_TABLE", "EXTRACTED", f"SQL sink in {it['file']}")
 
-    # Map XML writeSqlIds/lockSqlIds by mapper simple/fqcn
+    # Map XML writeSqlIds/lockSqlIds (+ @Update/@Insert/@Delete mapper methods) by mapper simple/fqcn
     xml_write_methods: dict[str, set[str]] = collections.defaultdict(set)
+    for nid, it in meta_by_id.items():
+        if it.get("annotWriteMethods"):
+            xml_write_methods[nid].update(it["annotWriteMethods"])
     table_xmls: dict[str, set[str]] = collections.defaultdict(set)
     for key, xi in mapper_xmls.items():
         xnode = f"be:xml:{key}"

@@ -401,8 +401,20 @@ def state_archetypes_of(text: str, arch: dict[str, re.Pattern[str]]) -> list[str
     return [k for k, p in arch.items() if p.search(text)]
 
 
+_NON_PROD_TOP_DIRS = (
+    "scripts/", "script/", "docs/", "sql/",
+    "examples/", "example/", "samples/", "sample/",
+    "fixtures/", "fixture/", "benchmarks/", "benchmark/", "gates/",
+)
+
+
 def is_production_source(rel: str) -> bool:
-    return "/test/" not in f"/{rel}" and "/tests/" not in f"/{rel}" and not rel.startswith(("scripts/", "script/", "docs/", "sql/"))
+    return (
+        "/test/" not in f"/{rel}"
+        and "/tests/" not in f"/{rel}"
+        and "/__tests__/" not in f"/{rel}"
+        and not rel.startswith(_NON_PROD_TOP_DIRS)
+    )
 
 
 def normalize_url(raw: str, strip_prefixes: list[str]) -> str:
@@ -614,7 +626,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             continue
         if ext not in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml"):
             continue
-        if ext in (".java", ".kt") and "/src/test/resources/" not in rel:
+        if ext in (".java", ".kt") and "/src/test/resources/" not in rel and not rel.startswith(("examples/", "example/", "fixtures/", "fixture/", "samples/", "benchmarks/", "gates/")):
             java_by_name[fp.stem].append(rel)
         txt = read_text(fp)
         if ext in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and not glob_match(rel, hotspot_exc):
@@ -623,7 +635,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 hotspots.append({"file": rel, "symbol": fp.stem, "archetypeCount": len(hit), "archetypes": hit})
         in_ep_scope = glob_match(rel, ep_inc) and not glob_match(rel, ep_exc)
         if ext in (".java", ".kt"):
-            if "/test/" in f"/{rel}" or fp.stem == "package-info":
+            if not is_production_source(rel) or fp.stem == "package-info":
                 continue
             is_ctrl = False
             if ext == ".java" and in_ep_scope and ("Controller" in txt):
@@ -718,7 +730,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 if ts_eps:
                     controllers[fp.stem] = rel
             ts_raw.append((rel, txt, ts_eps > 0))
-        elif ext == ".xml" and "<mapper" in txt:
+        elif ext == ".xml" and "<mapper" in txt and is_production_source(rel):
             parsed_xml = parse_mapper_xml_v2(txt, rel)
             mapper_xmls[parsed_xml["key"]] = parsed_xml
 
@@ -731,7 +743,15 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     mig_tables: dict[str, set[str]] = {}
     views: dict[str, set[str]] = {}
     mig_dirs = db.get("migrationDirs", [])
-    sql_files = [root / r for r in rels if r.endswith(".sql") and (not mig_dirs or any(r.startswith(d.rstrip("/") + "/") for d in mig_dirs))]
+    sql_files = [
+        root / r for r in rels
+        if r.endswith(".sql")
+        and (
+            any(r.startswith(d.rstrip("/") + "/") for d in mig_dirs)
+            if mig_dirs
+            else not r.startswith(("examples/", "example/", "fixtures/", "fixture/", "samples/", "benchmarks/", "tests/", "test/"))
+        )
+    ]
     for sp in sorted(sql_files, key=_version_key):
         apply_sql(read_text(sp), mig_tables, views)
     prisma_model_map: dict[str, str] = {}
@@ -875,6 +895,12 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             seen.add(k)
             edges.append({"source": src, "target": dst, "relation": rel_type, "confidence": conf, "evidence": ev})
 
+    for it in jvm_items:
+        for t in itertools.chain(it.get("rawSqlWriteTables", ()), it.get("rawSqlReadTables", ()), it.get("rawSqlLockTables", ())):
+            tables.setdefault(t, set())
+    for _, pinfo in py_items:
+        for t in itertools.chain(pinfo.get("rawSqlWriteTables", ()), pinfo.get("rawSqlReadTables", ())):
+            tables.setdefault(t, set())
     known_tables = set(tables)
     entity_nodes, table_xmls = wire_jvm_and_xml_edges(jvm_items, mapper_xmls, known_tables, add)
     for key, xi in mapper_xmls.items():
@@ -897,6 +923,12 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         pmeta: dict[str, Any] = {"file": rel, "role": pinfo["role"]}
         if pinfo["fields"]:
             pmeta["fields"] = pinfo["fields"]
+        if pinfo.get("functions"):
+            pmeta["functions"] = pinfo["functions"]
+        if pinfo.get("functionCalls"):
+            pmeta["functionCalls"] = pinfo["functionCalls"]
+        if pinfo.get("classes"):
+            pmeta["classes"] = pinfo["classes"]
         if pinfo["tables"]:
             pmeta["table"] = pinfo["tables"][0]
             py_entity_tables[pnid] = pinfo["tables"]
@@ -906,15 +938,56 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         for t in pinfo["tables"]:
             if not known_tables or t in known_tables:
                 add(pnid, f"db:table:{t}", "MAPS_TABLE", "EXTRACTED", rel)
+        for t in pinfo.get("rawSqlWriteTables", ()):
+            add(pnid, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"SQL sink in {rel}")
+        for t in pinfo.get("rawSqlReadTables", ()):
+            add(pnid, f"db:table:{t}", "READS_TABLE", "EXTRACTED", f"SQL sink in {rel}")
     for rel, pinfo in py_items:
         pnid = f"be:py:{rel}"
         imported_nids: set[str] = set()
-        for imp in pinfo["imports"]:
-            for mod_key, dst_nid in py_mod_map.items():
-                if dst_nid != pnid and (mod_key == imp or mod_key.endswith("." + imp) or imp.startswith(mod_key + ".")):
-                    conf_imp = "EXTRACTED" if pinfo.get("parser") == "ast" and (mod_key == imp or imp.startswith(mod_key + ".")) else "INFERRED"
-                    add(pnid, dst_nid, "DEPENDS_ON", conf_imp, f"import {imp}")
-                    imported_nids.add(dst_nid)
+        used_set = set(pinfo.get("usedNames") or ())
+        bindings = pinfo.get("importedBindings")
+        if bindings:
+            by_dst: dict[str, list[str]] = collections.defaultdict(list)
+            for b in bindings:
+                mod_b, sym_b, loc_b, is_c = b["module"], b["symbol"], b["local"], b["isConst"]
+                # Resolve either `from pkg.mod import fn` or `from pkg import mod`
+                cands_mod = [f"{mod_b}.{sym_b}" if mod_b and sym_b != "*" else mod_b, mod_b]
+                dst_hit = None
+                for cm in cands_mod:
+                    if not cm:
+                        continue
+                    if cm in py_mod_map:
+                        dst_hit = py_mod_map[cm]
+                        break
+                    for mk, dnid in py_mod_map.items():
+                        if mk.endswith("." + cm):
+                            dst_hit = dnid
+                            break
+                    if dst_hit:
+                        break
+                if not dst_hit or dst_hit == pnid:
+                    continue
+                if is_c and dst_hit.endswith("/__init__.py"):
+                    continue
+                if used_set and loc_b != "*" and loc_b not in used_set:
+                    continue
+                by_dst[dst_hit].append(sym_b)
+            for dst_nid, syms in sorted(by_dst.items()):
+                imported_nids.add(dst_nid)
+                uniq_syms = sorted(set(syms))
+                ev = f"symbols: {', '.join(uniq_syms[:8])}"
+                k = (pnid, dst_nid, "DEPENDS_ON")
+                if k not in seen:
+                    seen.add(k)
+                    edges.append({"source": pnid, "target": dst_nid, "relation": "DEPENDS_ON",
+                                  "confidence": "EXTRACTED", "evidence": ev, "symbols": uniq_syms})
+        else:
+            for imp in pinfo["imports"]:
+                for mod_key, dst_nid in py_mod_map.items():
+                    if dst_nid != pnid and (mod_key == imp or mod_key.endswith("." + imp) or imp.startswith(mod_key + ".")):
+                        add(pnid, dst_nid, "DEPENDS_ON", "INFERRED", f"import {imp}")
+                        imported_nids.add(dst_nid)
         wired_write_tables: set[str] = set()
         for wsym in pinfo.get("writeSymbols", []):
             for t in py_class_tables.get(wsym, ()):

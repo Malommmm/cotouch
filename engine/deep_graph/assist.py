@@ -165,13 +165,13 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
     preset = (
         "spring-mybatis-vue" if ("spring-mybatis" in stacks and "vue" in stacks) else
         "spring-mybatis" if "spring-mybatis" in stacks else
-        "fastapi" if "python" in stacks else
+        "fastapi" if ("python" in stacks and inv["endpoints"]) else
         "go" if "go" in stacks else
         "nextjs" if ("nextjs" in stacks or (fe_route_cnt and inv["endpoints"] and not has_nest_ctrl)) else
         "nestjs" if has_nest_ctrl else
         "vue" if "vue" in stacks else
         "react" if "react" in stacks else
-        "nestjs" if "typescript" in stacks else
+        "nestjs" if ("typescript" in stacks and inv["endpoints"]) else
         "generic"
     )
     return {
