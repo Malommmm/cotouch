@@ -68,8 +68,9 @@ gemini extensions install https://github.com/Malommmm/cotouch.git               
 
 | 你的场景 | 直接对 AI 说的话 |
 | --- | --- |
-| **日常改代码前防漏改** *（零配置，不写任何文档）* | *“改 `OrderService`（或 `useCartStore`）之前，先用 `cotouch` 查一下关联了哪些表、旁路任务和前端页面。”* |
-| **一键看交互式血缘图** | *“用 `cotouch` 给当前项目导出一份交互式 `graph.html` 血缘图。”* |
+| **日常改代码前防漏改** *（支持 `Class#method` / `file:line` 方法级精准切片）* | *“改 `OrderService#cancelOrder`（或 `useCartStore`）之前，先用 `cotouch` 查一下关联了哪些表、旁路任务、MQ/缓存 Key 和前端页面。”* |
+| **改完代码后一键查漏** *（0 模型 Token）* | *“跑一下 `cotouch check-diff`，检查刚改的代码有没有漏同步 Mapper XML、同表旁路任务、事件消费者或缓存清理。”* |
+| **零轮次自动护栏挂载** | *“运行 `cotouch install-hooks`，让 Claude Code 与 Git 提交前自动做防漏改检查。”* |
 | **为项目建长期图谱与 CI 门禁** | *“用 `cotouch` 评估当前项目是否值得建图，帮我初始化图谱草稿并接入团队 PR 零冲突门禁。”* |
 
 > **默认全程零文档、零维护**：日常改代码只需用默认零配置模式（不生成、不维护任何文档）；支付、订单等核心域如需持久化业务契约与 CI 门禁，可展开下方进阶选项。
@@ -85,19 +86,23 @@ gemini extensions install https://github.com/Malommmm/cotouch.git               
 如果你希望在终端或 CI 流水线中直接运行，可通过 `uv tool install git+https://github.com/Malommmm/cotouch.git` 安装全局命令，或直接对仓库自带的 [`examples/demo-shop/`](examples/demo-shop/) 示例试跑：
 
 ```bash
-# 一键生成 Markdown 防漏改交底单（耦合触点 + 常规/旁路写点 + 业务规则 + 雷达）
-python scripts/cotouch_cli.py brief  --root examples/demo-shop OrderService
+# 一键生成 Markdown 防漏改交底单（支持 文件 / 类名 / Class#method / file:line 方法级精准切片）
+python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#cancelOrder
 
-# 查询数据库表/前端 Store 写入通道或跨层字段血缘
-python scripts/cotouch_cli.py query  --root examples/demo-shop --writers orders
-python scripts/cotouch_cli.py query  --root examples/demo-shop --field orders.total_cents
+# 改后基于 git diff 自动揪出跨层漏改（+ 可选安装 Claude Code PreToolUse/PostToolUse 与 Git 零轮次自动钩子）
+python scripts/cotouch_cli.py check-diff --root examples/demo-shop
+python scripts/cotouch_cli.py install-hooks --root <your-repo> --target all
+
+# 查询数据库表 / 前端 Store / 缓存 Key / 事件与 MQ 队列 / 分布式锁写入通道，或跨层字段血缘
+python scripts/cotouch_cli.py query      --root examples/demo-shop --writers orders
+python scripts/cotouch_cli.py query      --root examples/demo-shop --field orders.total_cents
 
 # CI 严格校验 100% 覆盖率与零死链，或将引擎 vendor 进业务仓固定门禁版本
-python scripts/cotouch_cli.py verify --root examples/demo-shop --strict-100
-python scripts/cotouch_cli.py vendor --dest <your-repo>/scripts/cotouch_engine
+python scripts/cotouch_cli.py verify     --root examples/demo-shop --strict-100
+python scripts/cotouch_cli.py vendor     --dest <your-repo>/scripts/cotouch_engine
 
-# 可选：以极薄 3 工具 stdio MCP 服务运行（仅暴露 brief / writers / verify，供 MCP 客户端发现）
-python scripts/cotouch_cli.py mcp --root /path/to/your-project
+# 可选：以极薄 4 工具 stdio MCP 服务运行（暴露 brief / writers / check_diff / verify）
+python scripts/cotouch_cli.py mcp        --root /path/to/your-project
 ```
 
 项目启用 **Lite / Full** 模式后生成的 `docs/cotouch/` 结构（兼容 Obsidian 直接打开）：
@@ -141,18 +146,18 @@ AI 改多层业务项目时，真正出线上事故的往往不是你让它改�
 
 | AI 改代码时最常踩的坑 | 只用 `grep` / `rg` 全局搜 | 通用语法树代码图 *(如 `codebase-memory-mcp`)* | **`cotouch`（零配置即刻模式）** |
 | --- | --- | --- | --- |
-| **谁还在暗中改同一张表或全局 Store？**<br/>*（定时任务、事件监听、后台接口、原生 SQL、路由守卫）* | ❌ 搜不到间接写入口，还会把日志文案误当成 SQL | ❌ **连不上数据库表** *(6 个开源仓实测代码→表连接数全为 `0`)* | **✅ 一键列出全部改表/改 Store 入口，并自动拆开“常规业务”与“定时任务/监听器/原生SQL/路由守卫旁路”** |
-| **没有 `import` 关系的跨层文件能抓到吗？**<br/>*（Java ↔ MyBatis `.xml`、前端页面 ↔ Pinia ↔ 接口）* | ❌ 几乎抓不到 *(Java 从不 `import` `.xml` 文件)* | ❌ **抓不到 `.xml` SQL** *(命中率近乎 0)* | **✅ 自动打通 `.xml` SQL、自定义 `BaseMapperPlus<T,V>`、ORM 与前端 Store** *(超 6 成联动 XML 直接命中)* |
-| **AI 只够读前 10 个推荐文件时，表现如何？** | ⚠️ 只找到直接同名引用，漏掉约 85% 跨层联动文件 | ⚠️ 原生调用链仅命中约 11%~17%；不设限则一次塞进 **300~3,500 个文件**撑爆上下文 | **✅ 比 `grep` 与纯调用链高 2~3 倍**；在普通 import 文件上与 `import 图 + Git 历史` **基本持平（`±3%`）**，在 20~38+ 文件范围稳定反超，且**独有地把同表定时任务/旁路写点与 `.xml` 置顶进前 10** *（实测输出 `[bypass writer of same table: oms_order]`、`[writes same table: oms_order, pms_sku_stock]`，自动排掉 `*Example` 生成类）* |
-| **需求规则改了但代码漏同步，能防住吗？** | ❌ 不能 | ❌ 只看得见当前代码，不知道业务“本来规定是什么” | **✅ 可选开启业务契约节点 + &lt;1s 团队 PR 零冲突原生 CI 门禁** |
-| **接入与运行成本** | 零依赖 | 需下载二进制 / 编译语法树 / 建索引库 | **✅ 纯 Python 标准库零依赖、100% 离线，热缓存 0.03s ~ 1s 秒出结果** |
+| **谁还在暗中改同一张表或全局 Store？**<br/>*（定时任务、事件监听、后台接口、原生 SQL、路由守卫）* | ❌ 搜不到间接写入口，还会把日志文案误当成 SQL | ❌ **连不上数据库表** *(6 个开源仓实测代码→表连接数全为 `0`)* | **✅ 一键列出全部改表/改 Store 入口，并自动拆开“常规业务”与“定时任务/MQ监听器/原生SQL/路由守卫旁路”** |
+| **没有 `import` 关系的隐式跨层通道能抓到吗？**<br/>*（MyBatis `.xml`、RabbitMQ 死信队列/Kafka/Spring Event、Redis 缓存与分布式锁、Celery、前端 EventBus）* | ❌ 几乎抓不到 *(发送端与消费端互不 `import`)* | ❌ **抓不到 `.xml` SQL（近乎 0）、MQ 延迟死信转发与跨模块 Redis Key** | **✅ 自动打通 `.xml` SQL（超 6 成命中）、`@EventListener`、RabbitMQ DLX/Kafka/RocketMQ、Celery `.delay()`、`@Cacheable`/`@CacheEvict`/Redis Key 与 Redisson/`@Lock4j` 分布式锁** |
+| **1,000 行大 Service 只改 1 个方法，能精准切片并在改后验漏吗？** | ❌ 只能按文本搜全文件 | ⚠️ 仅有调用图，无改后跨层漏改审计 | **✅ 支持 `Class#method` 与 `file:line` 方法级切片 + 函数级 Git Hunk 历史共变挖掘 + `cotouch check-diff` 改后跨层漏改检测** |
+| **AI 只够读前 10 个推荐文件时，表现如何？** | ⚠️ 只找到直接同名引用，漏掉约 85% 跨层联动文件 | ⚠️ 原生调用链仅命中约 11%~17%；不设限则一次塞进 **300~3,500 个文件**撑爆上下文 | **✅ 比 `grep` 与纯调用链高 2~3 倍**；在普通 import 文件上与 `import 图 + Git 历史` **基本持平（`±2.5%`）**，在 20~38+ 文件范围稳定反超，且**独有地把同表旁路任务与 `.xml` 置顶进前 10** |
+| **接入与运行成本** | 零依赖 | 需下载二进制 / 编译语法树 / 建索引库 | **✅ 纯 Python 标准库零依赖、100% 离线，增量热缓存 0.11s ~ 0.40s 秒出结果（含 7,331 文件大仓）** |
 
 ### 在真实开源大仓里零配置抓出了什么？（0 行人工文档）
 
-- **[`macrozheng/mall`](https://github.com/macrozheng/mall) *(6 万星 Java 电商系统)***：查订单表 `oms_order` 时，自动提醒 AI 除了前台下单与支付宝回调，还有 **`@Scheduled` 超时自动关单定时任务 `OrderTimeOutCancelTask`** 和 **后台管理端 `OmsOrderServiceImpl`** 也在直接改订单表。
-- **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) *(3 万星多模块企业系统，7,331 个源码文件)***：热缓存 **1.0 秒**扫完 40+ 个 Maven 子模块，自动在支付与交易表上揪出 **`PayOrderExpireJob`、`PayOrderSyncJob`、`TradeOrderAutoCancelJob` 等定时旁路任务** 以及跨子域售后退款写点 `AfterSaleServiceImpl`。
-- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**：自动穿透企业自定义的泛型基类 `BaseMapperPlus<Entity, Vo>`，在 `sys_user` 表精准区分常规共同写入方（`SysLoginService`、`SysRegisterService` 与自动折叠为一行的 4 个 `IAuthStrategy` 登录策略）和真异步/批处理监听器（`SysUserImportListener`、`UserLoginSuccessListener`）；在 `JeecgBoot` 同仓内同时贯通后端 174 张数据库表与前端 Vue 3 的 11 个 Pinia Store。
-- **[`Netflix/dispatch`](https://github.com/Netflix/dispatch) *(Python FastAPI)* &amp; [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) *(纯前端 Vue 3 + Pinia)***：零配置抽出 290 个 FastAPI 接口与 `incident` / `project` 表写入方，以及纯前端工程的 121 条嵌套路由与 6 个全局 Pinia Store 读写通道。
+- **[`macrozheng/mall`](https://github.com/macrozheng/mall) *(6 万星 Java 电商系统)***：对 `OmsPortalOrderServiceImpl#cancelOrder` 做方法级切片时，不仅自动揪出 **`@Scheduled` 超时关单任务 `OrderTimeOutCancelTask`** 与 **管理端 `OmsOrderServiceImpl`**，还自动穿透 `QueueEnum.QUEUE_TTL_ORDER_CANCEL` **RabbitMQ 死信延迟队列**将发送端 `CancelOrderSender` 直连到消费端 **`@RabbitListener` `CancelOrderReceiver`**。
+- **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) *(3 万星多模块企业系统，7,331 个源码文件)***：增量热缓存仅需 **0.40 秒**扫完 40+ 个 Maven 子模块（抽出 25,756 个方法区间、25 条事件/MQ 通道、26 条缓存 Key 通道与 4 把分布式锁），在支付与交易表上精准标出 **`PayOrderExpireJob`、`PayOrderSyncJob`、`TradeOrderAutoCancelJob`** 与跨子域 `AfterSaleServiceImpl`。
+- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**：穿透 `BaseMapperPlus<Entity, Vo>`，在 `RuoYi-Vue-Plus` 中通过 `UserLoginSuccessEvent` 与共享 Redis Key **`online_tokens`** 自动把 `ruoyi-admin` 的 `UserActionListener`、`UserLoginSuccessListener` 与跨 Maven 模块 `ruoyi-system` 的 `SysUserOnlineController` 串联；在 `JeecgBoot` 同仓内同时贯通 174 张数据库表、52 条事件/MQ/EventBus 通道、22 条缓存通道与 11 个 Pinia Store。
+- **[`Netflix/dispatch`](https://github.com/Netflix/dispatch) *(Python FastAPI)* &amp; [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) *(纯前端 Vue 3 + Pinia)***：零配置抽出 290 个 FastAPI 接口、29 条异步任务/信号通道与 SQLAlchemy 表写通道，以及纯前端工程的 121 条嵌套路由、10 条 `mitt` EventBus 通道与 6 个全局 Pinia Store 读写通道。
 
 > **想查证底层的 1,600+ 笔 Git 真实提交回放数据与一键复现脚本？** 完整的横向对比指标与 6 份原始评测 JSON 已放在 [`benchmarks/README.md`](benchmarks/README.md)。
 

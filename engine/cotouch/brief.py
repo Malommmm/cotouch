@@ -14,6 +14,7 @@ from .query import (
     is_generated_boilerplate,
     load_graph,
     rank_coupled_files,
+    resolve_code_target,
     run_query,
     run_writers_query,
 )
@@ -335,6 +336,61 @@ def _default_diff_targets(root: Path, prof: dict[str, Any], graph_dir: Path, sib
     return out
 
 
+def _collect_brief_invisible_channels(
+    cg: dict[str, Any],
+    seed_entities: list[str],
+    active_symbol: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    nodes = cg.get("nodes") or {}
+    edges = cg.get("edges") or []
+    seed_set = set(seed_entities)
+    allowed_keys: set[str] | None = None
+    if active_symbol:
+        ak: set[str] = set()
+        for s in seed_entities:
+            fc = (nodes.get(s) or {}).get("functionCalls") or {}
+            ak.update(fc.get(active_symbol) or ())
+        if ak:
+            allowed_keys = ak
+
+    touched_virt: set[str] = set()
+    for e in edges:
+        if e["source"] in seed_set and e["target"].startswith(("event:", "cache:", "lock:")):
+            v = e["target"]
+            ckey = (nodes.get(v) or {}).get("channelKey") or v.split(":", 1)[-1]
+            if allowed_keys is not None and ckey not in allowed_keys:
+                continue
+            touched_virt.add(v)
+
+    if not touched_virt:
+        return {"events": [], "caches": [], "locks": []}
+
+    by_virt: dict[str, list[dict[str, Any]]] = {}
+    for e in edges:
+        if e["target"] in touched_virt:
+            by_virt.setdefault(e["target"], []).append(e)
+
+    ev_rows: list[dict[str, Any]] = []
+    ck_rows: list[dict[str, Any]] = []
+    lk_rows: list[dict[str, Any]] = []
+    for vid in sorted(touched_virt):
+        vmeta = nodes.get(vid) or {}
+        key = vmeta.get("channelKey") or vid.split(":", 1)[-1]
+        ves = by_virt.get(vid, [])
+        if vid.startswith("event:"):
+            pubs = sorted({e["source"] for e in ves if e["relation"] == "PUBLISHES_EVENT"})
+            subs = sorted({e["source"] for e in ves if e["relation"] == "HANDLES_EVENT"})
+            ev_rows.append({"channel": vid, "kind": vmeta.get("channelKind", "event"), "key": key, "publishers": pubs, "consumers": subs})
+        elif vid.startswith("cache:"):
+            readers = sorted({e["source"] for e in ves if e["relation"] == "CACHES_KEY"})
+            evictors = sorted({e["source"] for e in ves if e["relation"] == "EVICTS_KEY"})
+            ck_rows.append({"channel": vid, "key": key, "readers": readers, "evictors": evictors})
+        elif vid.startswith("lock:"):
+            holders = sorted({e["source"] for e in ves if e["relation"] == "LOCKS_KEY"})
+            lk_rows.append({"channel": vid, "key": key, "holders": holders})
+    return {"events": ev_rows[:6], "caches": ck_rows[:6], "locks": lk_rows[:6]}
+
+
 def build_brief(
     root: Path,
     prof: dict[str, Any],
@@ -353,7 +409,16 @@ def build_brief(
             if df not in resolved_targets:
                 resolved_targets.append(df)
 
-    file_candidates = [t for t in resolved_targets if (root / t).is_file()] or diff_files
+    def _strip_target_locator(t: str) -> str:
+        base = t.partition("#")[0] if "#" in t else t
+        m_ln = re.match(r"^(.+):(\d+)(?:-\d+)?$", base)
+        if m_ln and not re.match(r"^[A-Za-z]$", m_ln.group(1)):
+            base = m_ln.group(1)
+        return base
+
+    file_candidates = [
+        _strip_target_locator(t) for t in resolved_targets if (root / _strip_target_locator(t)).is_file()
+    ] or diff_files
     tr = triage(root, prof, graph_dir, sib, files=file_candidates) if file_candidates else {
         "tier": "T1", "fileCount": 0, "impactedNodes": [], "inferredImpactNodes": [], "requiredActions": [], "files": [],
     }
@@ -362,8 +427,6 @@ def build_brief(
     g = load_graph(graph_dir, prof)
     has_docs = any(k != "README.md" for k in g["nodes"])
 
-    coupled_must: dict[str, dict[str, Any]] = {}
-    coupled_ext: dict[str, dict[str, Any]] = {}
     touched_tables: set[str] = set()
     touched_stores: set[str] = set()
     doc_hits: dict[str, dict[str, Any]] = {}
@@ -374,51 +437,88 @@ def build_brief(
     evo_idx = load_or_build_evo_index(root)
 
     all_matched_seeds: list[str] = []
-    all_seed_files: set[str] = set(file_candidates)
+    all_seed_files: set[str] = {Path(fc).as_posix() for fc in file_candidates}
     matched_sym_first: str | None = None
+    method_slices: list[dict[str, Any]] = []
+    seed_methods_map: dict[str, tuple[str, tuple[int, int] | None]] = {}
 
     for tgt in resolved_targets[:12]:
-        is_path_tgt = ("/" in tgt or "\\" in tgt) and (root / tgt).is_file()
-        if is_path_tgt:
-            all_seed_files.add(Path(tgt).as_posix())
-        term = Path(tgt).stem if is_path_tgt else tgt
-        if len(term.strip()) < 3:
-            continue
-        qres = run_query(graph_dir, prof, impact=term, code_graph=cg, depth=depth)
-        for dn in qres.get("docNodes", []):
-            doc_hits.setdefault(dn["node"], dn)
-
-        seeds, msym = _match_code_seeds(all_ents, term.strip().lower(), nodes_meta)
-        if msym and matched_sym_first is None:
-            matched_sym_first = msym
-        for s in seeds:
+        res_t = resolve_code_target(tgt, all_ents, nodes_meta, root=root)
+        for sf in res_t["files"]:
+            all_seed_files.add(sf)
+        for s in res_t["seeds"]:
             if s not in all_matched_seeds:
                 all_matched_seeds.append(s)
-            sf = (nodes_meta.get(s) or {}).get("file")
-            if sf:
-                all_seed_files.add(sf)
+        if res_t["symbol"]:
+            if matched_sym_first is None:
+                matched_sym_first = res_t["symbol"]
+            for sf in res_t["files"]:
+                seed_methods_map[sf] = (res_t["symbol"], res_t["span"])
+            method_slices.append({
+                "target": tgt,
+                "entity": res_t["seeds"][0] if res_t["seeds"] else tgt,
+                "method": res_t["symbol"],
+                "span": list(res_t["span"]) if res_t["span"] else None,
+                "file": res_t["files"][0] if res_t["files"] else "",
+            })
 
-    evo_partners = rank_evo_partners(evo_idx, sorted(all_seed_files), existing_only_root=root)
+        base_clean = _strip_target_locator(tgt)
+        is_path_tgt = ("/" in base_clean or "\\" in base_clean) and (root / base_clean).is_file()
+        term = Path(base_clean).stem if is_path_tgt else base_clean
+        if len(term.strip()) >= 3:
+            qres = run_query(graph_dir, prof, impact=term, code_graph=cg, depth=depth)
+            for dn in qres.get("docNodes", []):
+                doc_hits.setdefault(dn["node"], dn)
+
+    active_sym = matched_sym_first if len(resolved_targets) == 1 else None
+    evo_partners = rank_evo_partners(
+        evo_idx,
+        sorted(all_seed_files),
+        existing_only_root=root,
+        root=root,
+        seed_methods=seed_methods_map if active_sym else None,
+    )
     ranked_bundle = rank_coupled_files(
         t_idx,
         all_matched_seeds,
         seed_files=all_seed_files,
         evo_partners=evo_partners,
-        target_symbol=matched_sym_first if len(resolved_targets) == 1 else None,
+        target_symbol=active_sym,
         must_limit=10,
         extended_limit=20,
     )
     touched_tables.update(ranked_bundle["touchedTables"])
     touched_stores.update(ranked_bundle["touchedStores"])
-    seed_and_hop1 = set(all_matched_seeds) | {
-        item["entity"] for item in ranked_bundle["mustCheck"] if item.get("hop", 9) <= 1
-    }
-    for edge in cg.get("edges", []):
-        if edge["source"] in seed_and_hop1:
-            if edge["target"].startswith("db:table:"):
-                touched_tables.add(edge["target"][9:])
-            elif edge["target"].startswith("state:store:"):
-                touched_stores.add(edge["target"][12:])
+    if active_sym:
+        # Scope table channels precisely to tables touched by the sliced method when methodWriteTables is available
+        has_scoped_mw = False
+        for s in all_matched_seeds:
+            mwt = (nodes_meta.get(s) or {}).get("methodWriteTables")
+            if mwt is not None:
+                has_scoped_mw = True
+                touched_tables.update(mwt.get(active_sym, ()))
+        if not has_scoped_mw:
+            seed_and_hop1 = set(all_matched_seeds) | {
+                item["entity"] for item in ranked_bundle["mustCheck"] if item.get("hop", 9) <= 1
+            }
+            for edge in cg.get("edges", []):
+                if edge["source"] in seed_and_hop1:
+                    if edge["target"].startswith("db:table:"):
+                        touched_tables.add(edge["target"][9:])
+                    elif edge["target"].startswith("state:store:"):
+                        touched_stores.add(edge["target"][12:])
+    else:
+        seed_and_hop1 = set(all_matched_seeds) | {
+            item["entity"] for item in ranked_bundle["mustCheck"] if item.get("hop", 9) <= 1
+        }
+        for edge in cg.get("edges", []):
+            if edge["source"] in seed_and_hop1:
+                if edge["target"].startswith("db:table:"):
+                    touched_tables.add(edge["target"][9:])
+                elif edge["target"].startswith("state:store:"):
+                    touched_stores.add(edge["target"][12:])
+
+    invisible_channels = _collect_brief_invisible_channels(cg, all_matched_seeds, active_symbol=active_sym)
 
     table_writers = [run_writers_query(graph_dir, prof, f"db:table:{t}", cg) for t in sorted(touched_tables)[:6]]
     store_writers = [run_writers_query(graph_dir, prof, f"state:store:{s}", cg) for s in sorted(touched_stores)[:6]]
@@ -455,6 +555,7 @@ def build_brief(
         "ok": True,
         "mode": "full-graph" if has_docs else "zero-doc",
         "targets": resolved_targets,
+        "methodSlices": method_slices,
         "tier": tr["tier"],
         "triageFiles": tr.get("files", []),
         "sweepMode": ranked_bundle["sweepMode"],
@@ -467,6 +568,7 @@ def build_brief(
         "coupledTouchpoints": (must_list + ext_list)[:30],
         "tableWriteChannels": delivered["tableWriteChannels"],
         "storeWriteChannels": delivered["storeWriteChannels"],
+        "invisibleChannels": invisible_channels,
         "docNodes": list(doc_hits.values())[:8],
         "rules": rules[:15],
         "tlaSpecs": sorted(tla_specs),
@@ -502,6 +604,12 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         f"# cotouch Guardrail Brief ({d['mode']} | Tier: {d['tier']})",
         f"- **Targets**: {', '.join(f'`{t}`' for t in d['targets']) or '_(working tree clean)_'}",
     ]
+    if d.get("methodSlices"):
+        s_chips = []
+        for ms in d["methodSlices"][:4]:
+            loc = f" (lines {ms['span'][0]}–{ms['span'][1]})" if ms.get("span") else ""
+            s_chips.append(f"`{_pretty_entity_name(ms['entity'])}#{ms['method']}`{loc}")
+        lines.append(f"- **Method Slice**: {', '.join(s_chips)}")
     hotspots = [f"`{r['file']}` ({'; '.join(r['reasons'])})" for r in d.get("triageFiles", []) if r.get("tier") == "T2"]
     if hotspots:
         lines.append(f"- **High-Risk Triggers**: {', '.join(hotspots[:6])}")
@@ -547,6 +655,21 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
             norm = ", ".join(f"`{_pretty_entity_name(x['entity'])}`" for x in w.get("normalWriters", [])[:6]) or "_none_"
             byp = ", ".join(f"`{_pretty_entity_name(x['entity'])}`" for x in w.get("bypassAndAsyncWriters", [])[:6]) or "_none_"
             lines.append(f"- **Store `{st}`** — normal writers: {norm}; guard/interceptor/async writers: {byp}")
+
+    inv_ch = d.get("invisibleChannels") or {}
+    if inv_ch.get("events") or inv_ch.get("caches") or inv_ch.get("locks"):
+        lines.append("\n## Async Event/MQ, Cache & Lock Channels")
+        for ev in inv_ch.get("events", []):
+            pubs = ", ".join(f"`{_pretty_entity_name(p)}`" for p in ev.get("publishers", [])[:5]) or "_none_"
+            subs = ", ".join(f"`{_pretty_entity_name(s)}`" for s in ev.get("consumers", [])[:5]) or "_none_"
+            lines.append(f"- **Event/MQ `{ev['key']}`** ({ev['kind']}) — publishers: {pubs}; consumers: {subs}")
+        for ck in inv_ch.get("caches", []):
+            rds = ", ".join(f"`{_pretty_entity_name(r)}`" for r in ck.get("readers", [])[:5]) or "_none_"
+            evs = ", ".join(f"`{_pretty_entity_name(e)}`" for e in ck.get("evictors", [])[:5]) or "_none_"
+            lines.append(f"- **Cache `{ck['key']}`** — readers: {rds}; writers/evictors: {evs}")
+        for lk in inv_ch.get("locks", []):
+            hds = ", ".join(f"`{_pretty_entity_name(h)}`" for h in lk.get("holders", [])[:6]) or "_none_"
+            lines.append(f"- **Distributed Lock `{lk['key']}`** — competing holders: {hds}")
 
     if d.get("rules"):
         lines.append("\n## Enforced Domain Rules (Ought vs Is)")

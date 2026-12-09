@@ -19,6 +19,7 @@ from typing import Any
 
 from .brief import _pretty_entity_name, build_brief
 from .check_diff import run_check_diff
+from .common import read_text
 from .scan import is_production_source
 
 DEDUP_TTL_SECONDS = 7200  # 2 hours
@@ -82,6 +83,42 @@ def extract_target_file_from_payload(payload: dict[str, Any], explicit_file: str
     return ""
 
 
+def _locate_edit_line_from_payload(fp: Path, payload: dict[str, Any]) -> int:
+    """Locate 1-based line number of an upcoming Edit/MultiEdit target inside `fp` for method-level slicing."""
+    if not fp.is_file():
+        return 0
+    ti = payload.get("tool_input") or payload.get("input") or payload.get("arguments") or {}
+    if not isinstance(ti, dict):
+        return 0
+    for lk in ("start_line", "StartLine", "line", "lineNumber"):
+        lv = ti.get(lk)
+        if isinstance(lv, int) and lv > 0:
+            return lv
+    snippet = ""
+    for sk in ("old_string", "old_str", "target", "Target", "oldText"):
+        sv = ti.get(sk)
+        if isinstance(sv, str) and sv.strip():
+            snippet = sv
+            break
+    if not snippet:
+        edits = ti.get("edits") or ti.get("Edits")
+        if isinstance(edits, list) and edits and isinstance(edits[0], dict):
+            for sk in ("old_string", "old_str", "target", "Target"):
+                sv = edits[0].get(sk)
+                if isinstance(sv, str) and sv.strip():
+                    snippet = sv
+                    break
+    if not snippet:
+        return 0
+    txt = read_text(fp)
+    pos = txt.find(snippet)
+    if pos == -1:
+        first_non_empty = next((ln.strip() for ln in snippet.splitlines() if len(ln.strip()) >= 12), "")
+        if first_non_empty:
+            pos = txt.find(first_non_empty)
+    return (txt.count("\n", 0, pos) + 1) if pos >= 0 else 0
+
+
 def _resolve_rel_inside_root(root: Path, raw_target: str) -> str:
     if not raw_target:
         return ""
@@ -128,12 +165,18 @@ def run_pre_edit_hook(
         return {"triggered": False, "reason": "unsupported_ext", "text": "", "output": ""}
 
     sess_id = str(pl.get("session_id") or pl.get("sessionId") or os.environ.get("CLAUDE_SESSION_ID") or "")
-    if not no_dedup and _already_seen_and_mark(root, sess_id, rel):
+    fp_full = root / rel
+    edit_line = _locate_edit_line_from_payload(fp_full, pl) if fp_full.is_file() else 0
+
+    # If editing a brand-new file that does not exist on disk yet, pass its stem; if edit line is known, slice to enclosing method
+    target_arg = (f"{rel}:{edit_line}" if edit_line > 0 else rel) if fp_full.is_file() else Path(rel).stem
+    br = build_brief(root, prof, graph_dir, sib, targets=[target_arg], cg=cg)
+    m_slices = br.get("methodSlices") or []
+    sliced_meth = m_slices[0]["method"] if m_slices else ""
+    dedup_key = f"{rel}#{sliced_meth}" if sliced_meth else rel
+    if not no_dedup and _already_seen_and_mark(root, sess_id, dedup_key):
         return {"triggered": False, "reason": "deduplicated_in_session", "file": rel, "text": "", "output": ""}
 
-    # If editing a brand-new file that does not exist on disk yet, pass its stem
-    target_arg = rel if (root / rel).is_file() else Path(rel).stem
-    br = build_brief(root, prof, graph_dir, sib, targets=[target_arg], cg=cg)
     must = br.get("mustCheckTouchpoints") or []
 
     bypasses = [
@@ -151,15 +194,33 @@ def run_pre_edit_hook(
         for x in must
         if x.get("role") in ("vo", "convert", "controller", "fe_view", "fe_store")
     ]
+    inv_ch = br.get("invisibleChannels") or {}
+    ev_consumers = [
+        f"{ev['key']} -> {', '.join(_pretty_entity_name(c) for c in ev.get('consumers', [])[:3])}"
+        for ev in (inv_ch.get("events") or ())
+        if ev.get("consumers")
+    ]
+    cache_or_locks = [
+        f"cache:{ck['key']}" for ck in (inv_ch.get("caches") or ())
+    ] + [
+        f"lock:{lk['key']}" for lk in (inv_ch.get("locks") or ())
+    ]
     tla_specs = br.get("tlaSpecs") or []
     sweep = br.get("sweepMode") or {}
-    has_hazard = bool(bypasses or xml_or_mappers or tla_specs or sweep.get("triggered") or br.get("tier") == "T2")
+    has_hazard = bool(
+        bypasses or xml_or_mappers or ev_consumers or cache_or_locks or tla_specs or sweep.get("triggered") or br.get("tier") == "T2"
+    )
     if not has_hazard:
         return {"triggered": False, "reason": "low_risk_no_hidden_channels", "file": rel, "text": "", "output": ""}
 
-    lines = [f"[cotouch pre-edit guardrail] Editing `{rel}`:"]
+    hdr_loc = f"`{rel}#{sliced_meth}`" if sliced_meth else f"`{rel}`"
+    lines = [f"[cotouch pre-edit guardrail] Editing {hdr_loc}:"]
     if bypasses:
         lines.append(f"  - Same-table/store bypass writers to verify: {', '.join(bypasses[:3])}")
+    if ev_consumers:
+        lines.append(f"  - Async Event/MQ channels: {'; '.join(ev_consumers[:3])}")
+    if cache_or_locks:
+        lines.append(f"  - Shared Cache/Lock keys: {', '.join(cache_or_locks[:4])}")
     if xml_or_mappers:
         lines.append(f"  - Coupled Mapper / XML / Entity: {', '.join(xml_or_mappers[:4])}")
     if dto_or_callers:
@@ -172,6 +233,7 @@ def run_pre_edit_hook(
     return {
         "triggered": True,
         "file": rel,
+        "method": sliced_meth,
         "text": text,
         "output": format_hook_response(text, pl, "PreToolUse"),
     }

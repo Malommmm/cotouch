@@ -7,6 +7,14 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .channels import (
+    extract_jvm_channels,
+    extract_jvm_const_strings,
+    extract_jvm_methods,
+    extract_python_channels_and_spans,
+    extract_ts_methods_and_channels,
+)
+
 _TOKEN_COMMENT_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 _JVM_PKG_RE = re.compile(r"^\s*package\s+([A-Za-z_][\w.]*)\s*;", re.M)
 _JVM_IMPORT_ALL_RE = re.compile(r"^\s*import\s+(static\s+)?([A-Za-z_][\w.*]*)\s*;", re.M)
@@ -89,7 +97,8 @@ _PY_FIELD_RE = re.compile(r"^\s+([a-zA-Z_]\w*)\s*(?::\s*([A-Za-z_][\w.\[\], |]*)
 _PY_FROM_IMPORT_RE = re.compile(r"^\s*from\s+([\w.]+)\s+import\s+([^\n#]+)", re.M)
 _PY_WRITE_RE = re.compile(r"\b(?:session|db)\s*\.\s*(?:add|add_all|delete|execute)\s*\(|\b(?:insert|update|delete)\s*\(\s*([A-Z]\w*)")
 
-_TS_IMPORT_RE = re.compile(r"""(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]""")
+_TS_IMPORT_FROM_RE = re.compile(r"""\b(?:import|export)\s+(?:type\s+)?([^;'"`]+?)\s+from\s+['"]([^'"]+)['"]""")
+_TS_SIDE_EFFECT_IMPORT_RE = re.compile(r"""\bimport\s+['"]([^'"]+)['"]""")
 _TS_DYN_IMPORT_RE = re.compile(r"""\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)""")
 _TS_ENTITY_RE = re.compile(r"""@Entity\s*\(\s*['"]([A-Za-z0-9_]+)['"]""")
 _TS_DRIZZLE_TABLE_RE = re.compile(
@@ -180,7 +189,10 @@ def classify_jvm_role(name: str, kind: str, clean_txt: str, rel: str, is_control
         return "convert", False
     if name.endswith(("Mapper", "Repository", "Dao", "Repo")) and (kind == "interface" or "/dal/" in low_rel or "/mapper/" in low_rel):
         return "mapper", False
-    if "@Scheduled" in clean_txt or name.endswith(("Job", "JobHandler", "Listener", "Consumer", "Scheduler")):
+    if not name.endswith(("Service", "ServiceImpl", "Controller")) and (
+        any(a in clean_txt for a in ("@Scheduled", "@XxlJob", "@RabbitListener", "@KafkaListener", "@RocketMQMessageListener", "@JmsListener", "@SqsListener"))
+        or name.endswith(("Job", "JobHandler", "Listener", "Consumer", "Receiver", "Subscriber", "Scheduler", "Task"))
+    ):
         return "job", False
     if name.endswith(("Service", "ServiceImpl", "ServiceSupport", "Facade", "UseCase", "Port", "Api", "ApiImpl")):
         return "service", False
@@ -476,6 +488,12 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
 
     tokens = (set(_UPPER_IDENT_RE.findall(clean)) - {stem} - set(type_params)) | set(inherited_mappers)
     raw_w, raw_r, raw_l, annot_w_methods = _extract_jvm_sql_sinks(clean)
+    const_strings = extract_jvm_const_strings(clean, stem, kind)
+    m_data = extract_jvm_methods(
+        clean, kind, stem, mapper_vars, collab_vars, inherited_mappers,
+        _MP_ISERVICE_WRITE_CALL_RE, _MP_LAMBDA_WRITE_RE, _extract_jvm_sql_sinks,
+    )
+    ch_data = extract_jvm_channels(clean, stem, super_clause, m_data["methods"])
     fqcn = f"{pkg}.{stem}" if pkg else stem
     return {
         "stem": stem,
@@ -502,6 +520,19 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "rawSqlReadTables": sorted(raw_r),
         "rawSqlLockTables": sorted(raw_l),
         "annotWriteMethods": sorted(annot_w_methods),
+        "constStrings": const_strings,
+        "methods": m_data["methods"],
+        "functions": m_data["functions"],
+        "functionCalls": m_data["functionCalls"],
+        "methodMapperCalls": m_data["methodMapperCalls"],
+        "methodCollabCalls": m_data["methodCollabCalls"],
+        "methodRawWriteTables": m_data["methodRawWriteTables"],
+        "eventsPub": ch_data["eventsPub"],
+        "eventsSub": ch_data["eventsSub"],
+        "cachesRead": ch_data["cachesRead"],
+        "cachesEvict": ch_data["cachesEvict"],
+        "locks": ch_data["locks"],
+        "dlxForwards": ch_data["dlxForwards"],
         "tokens": tokens,
     }
 
@@ -638,9 +669,10 @@ def _analyze_python_regex_fallback(txt: str, rel: str, has_routes: bool = False)
     has_writes = bool(_PY_WRITE_RE.search(txt))
     return {
         "file": rel, "role": role, "tables": tables, "fields": fields[:60], "imports": imports,
-        "importedBindings": [], "functions": [], "functionCalls": {}, "usedNames": [],
+        "importedBindings": [], "functions": [], "methodSpans": [], "functionCalls": {}, "usedNames": [],
         "classes": [c[0] for c in classes], "hasWrites": has_writes, "hasReads": False,
         "writeSymbols": [], "readSymbols": [], "rawSqlWriteTables": [], "rawSqlReadTables": [],
+        "eventsPub": [], "eventsSub": [], "cachesRead": [], "cachesEvict": [], "locks": [],
         "endpoints": [], "parser": "heuristic",
     }
 
@@ -807,21 +839,9 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                         seen_fields.add(cf["name"])
                         fields.append(cf)
 
-    for top_node in tree.body:
-        if isinstance(top_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            functions.append(top_node.name)
-            f_used = sorted({n.id for n in ast.walk(top_node) if isinstance(n, ast.Name)})
-            function_calls[top_node.name] = f_used
-        elif isinstance(top_node, ast.ClassDef):
-            c_used = sorted({n.id for n in ast.walk(top_node) if isinstance(n, ast.Name)})
-            function_calls[top_node.name] = c_used
-            for c_item in top_node.body:
-                if isinstance(c_item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not c_item.name.startswith("__"):
-                    qfn = f"{top_node.name}.{c_item.name}"
-                    functions.append(qfn)
-                    m_used = sorted({n.id for n in ast.walk(c_item) if isinstance(n, ast.Name)})
-                    function_calls[c_item.name] = m_used
-                    function_calls[qfn] = m_used
+    py_ch = extract_python_channels_and_spans(tree, rel)
+    functions = [s["qualName"] for s in py_ch["methodSpans"]]
+    function_calls = py_ch["functionCalls"]
 
     # Pass 3: route decorators (FastAPI / Flask / Ninja) & Django path(...) + ORM & raw SQL read/write calls
     for node in ast.walk(tree):
@@ -919,7 +939,8 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         "fields": fields[:60],
         "imports": sorted(imports),
         "importedBindings": imported_bindings,
-        "functions": functions[:120],
+        "functions": functions[:160],
+        "methodSpans": py_ch["methodSpans"],
         "functionCalls": function_calls,
         "usedNames": sorted(used_names),
         "symbolModules": symbol_modules,
@@ -930,6 +951,11 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         "readSymbols": sorted(read_symbols),
         "rawSqlWriteTables": sorted(raw_sql_writes),
         "rawSqlReadTables": sorted(raw_sql_reads),
+        "eventsPub": py_ch["eventsPub"],
+        "eventsSub": py_ch["eventsSub"],
+        "cachesRead": py_ch["cachesRead"],
+        "cachesEvict": py_ch["cachesEvict"],
+        "locks": py_ch["locks"],
         "endpoints": endpoints,
         "parser": "ast",
     }
@@ -982,7 +1008,30 @@ def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> st
 def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool = False) -> dict[str, Any]:
     clean = strip_comments_preserve_strings(txt)
     imports: list[str] = []
-    for rx in (_TS_IMPORT_RE, _TS_DYN_IMPORT_RE):
+    imported_symbols: dict[str, set[str]] = collections.defaultdict(set)
+    for m in _TS_IMPORT_FROM_RE.finditer(clean):
+        clause, spec = m.group(1), m.group(2)
+        target = resolve_ts_import(rel, spec, known_files)
+        if target and target != rel:
+            imports.append(target)
+            cleaned_clause = re.sub(r"\btype\b", " ", clause).replace("{", " ").replace("}", " ")
+            for part in cleaned_clause.split(","):
+                p = part.strip()
+                if not p or p == "*":
+                    continue
+                if p.startswith("* as "):
+                    alias_nm = p[5:].strip()
+                    if alias_nm:
+                        imported_symbols[target].add(alias_nm)
+                elif " as " in p:
+                    orig, loc = [x.strip() for x in p.split(" as ", 1)]
+                    if orig:
+                        imported_symbols[target].add(orig)
+                    if loc:
+                        imported_symbols[target].add(loc)
+                elif re.fullmatch(r"[A-Za-z_$][\w$]*", p):
+                    imported_symbols[target].add(p)
+    for rx in (_TS_SIDE_EFFECT_IMPORT_RE, _TS_DYN_IMPORT_RE):
         for m in rx.finditer(clean):
             target = resolve_ts_import(rel, m.group(1), known_files)
             if target and target != rel:
@@ -1082,10 +1131,12 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "fe_api" if "/api/" in low_rel else
         "service" if rel.endswith(".service.ts") else "ts_module"
     )
+    ts_ch = extract_ts_methods_and_channels(clean)
     return {
         "file": rel,
         "role": role,
         "imports": sorted(set(imports)),
+        "importedSymbols": {k: sorted(v) for k, v in imported_symbols.items()},
         "tables": tables,
         "drizzleTables": drizzle_tables,
         "drizzleVarToTable": drizzle_var_to_table,
@@ -1098,6 +1149,13 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "storesDefined": stores_defined,
         "usedStoreHooks": used_store_hooks,
         "hasGenericStoreMutation": has_generic_store_mut,
+        "functions": ts_ch["functions"],
+        "methodSpans": ts_ch["methodSpans"],
+        "functionCalls": ts_ch["functionCalls"],
+        "eventsPub": ts_ch["eventsPub"],
+        "eventsSub": ts_ch["eventsSub"],
+        "cachesRead": ts_ch["cachesRead"],
+        "cachesEvict": ts_ch["cachesEvict"],
     }
 
 
@@ -1135,17 +1193,24 @@ def wire_jvm_and_xml_edges(
             node_info["fields"] = it["fields"]
         if it["mappings"]:
             node_info["mappings"] = it["mappings"]
+        if it.get("functions"):
+            node_info["functions"] = it["functions"]
+        if it.get("methods"):
+            node_info["methodSpans"] = it["methods"]
+        if it.get("functionCalls"):
+            node_info["functionCalls"] = it["functionCalls"]
         entity_Nodes[nid] = node_info
         for t in it.get("rawSqlWriteTables", ()):
-            add_edge(nid, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"SQL sink in {it['file']}")
+            add_edge(nid, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"SQL sink in {it['file']}", [f"table:{t}"])
         for t in it.get("rawSqlLockTables", ()):
             if t not in it.get("rawSqlWriteTables", ()):
-                add_edge(nid, f"db:table:{t}", "LOCKS_TABLE", "EXTRACTED", f"SQL sink lock in {it['file']}")
+                add_edge(nid, f"db:table:{t}", "LOCKS_TABLE", "EXTRACTED", f"SQL sink lock in {it['file']}", [f"table:{t}"])
         for t in it.get("rawSqlReadTables", ()):
-            add_edge(nid, f"db:table:{t}", "READS_TABLE", "EXTRACTED", f"SQL sink in {it['file']}")
+            add_edge(nid, f"db:table:{t}", "READS_TABLE", "EXTRACTED", f"SQL sink in {it['file']}", [f"table:{t}"])
 
     # Map XML writeSqlIds/lockSqlIds (+ @Update/@Insert/@Delete mapper methods) by mapper simple/fqcn
     xml_write_methods: dict[str, set[str]] = collections.defaultdict(set)
+    mapper_sql_write_tables: dict[str, dict[str, set[str]]] = collections.defaultdict(lambda: collections.defaultdict(set))
     for nid, it in meta_by_id.items():
         if it.get("annotWriteMethods"):
             xml_write_methods[nid].update(it["annotWriteMethods"])
@@ -1155,11 +1220,19 @@ def wire_jvm_and_xml_edges(
         ns = xi["namespace"]
         m_nid = by_fqcn.get(ns) or by_simple_unique.get(xi["mapperClass"])
         if m_nid:
-            add_edge(m_nid, xnode, "BINDS_XML", "EXTRACTED", ns)
+            add_edge(m_nid, xnode, "BINDS_XML", "EXTRACTED", ns, xi.get("sqlIds") or None)
             xml_write_methods[m_nid].update(xi.get("writeSqlIds", []))
             xml_write_methods[m_nid].update(xi.get("lockSqlIds", []))
+            for t, sids in xi.get("writeTables", {}).items():
+                if not known_tables or t in known_tables:
+                    for sid in sids:
+                        mapper_sql_write_tables[m_nid][sid].add(t)
+            for t, sids in xi.get("lockTables", {}).items():
+                if not known_tables or t in known_tables:
+                    for sid in sids:
+                        mapper_sql_write_tables[m_nid][sid].add(t)
         elif xi["mapperClass"]:
-            add_edge(f"be:class:{xi['mapperClass']}", xnode, "BINDS_XML", "INFERRED", ns)
+            add_edge(f"be:class:{xi['mapperClass']}", xnode, "BINDS_XML", "INFERRED", ns, xi.get("sqlIds") or None)
         for t, sids in xi.get("writeTables", {}).items():
             if t in known_tables:
                 add_edge(xnode, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}")
@@ -1319,10 +1392,43 @@ def wire_jvm_and_xml_edges(
             else:
                 rel_type = "DEPENDS_ON"
             ev_str = "import+symbol"
-            if rel_type == "DEPENDS_ON":
+            edge_syms: list[str] | None = [tok]
+            if rel_type in ("CALLS_REPO_WRITE", "CALLS_REPO"):
+                called_m = sorted(it["mapperCalls"].get(tok, ()))
+                edge_syms = called_m if called_m else [tok]
+            elif rel_type == "DEPENDS_ON":
                 called_c = sorted(it.get("collabCalls", {}).get(tok, ()))
                 if called_c:
                     ev_str = f"calls:{','.join(called_c[:12])}"
-            add_edge(nid, dst_id, rel_type, "EXTRACTED", ev_str)
+                    edge_syms = called_c
+            elif rel_type == "IMPLEMENTS":
+                edge_syms = None
+            add_edge(nid, dst_id, rel_type, "EXTRACTED", ev_str, edge_syms)
+
+        # Compute per-method database write table attribution (`methodWriteTables`)
+        mw_tables: dict[str, set[str]] = collections.defaultdict(set)
+        for mname, rtbls in (it.get("methodRawWriteTables") or {}).items():
+            mw_tables[mname].update(t for t in rtbls if not known_tables or t in known_tables)
+        for mname, mc_map in (it.get("methodMapperCalls") or {}).items():
+            for mtype, sql_ids in mc_map.items():
+                m_nid = visible.get(mtype) or by_simple_unique.get(mtype)
+                if not m_nid or m_nid not in meta_by_id:
+                    continue
+                m_dst = meta_by_id[m_nid]
+                m_ent = (
+                    m_dst.get("managedEntityNode")
+                    or visible.get(m_dst.get("managedEntity") or "")
+                    or by_simple_unique.get(m_dst.get("managedEntity") or "")
+                )
+                managed_t = entity_table.get(m_ent or "")
+                sql_t_map = mapper_sql_write_tables.get(m_nid, {})
+                w_sqls = xml_write_methods.get(m_nid, set())
+                for sid in sql_ids:
+                    if sid in sql_t_map:
+                        mw_tables[mname].update(sql_t_map[sid])
+                    elif managed_t and (sid.startswith(_ORM_WRITE_PREFIXES) or sid in w_sqls):
+                        mw_tables[mname].add(managed_t)
+        if mw_tables:
+            entity_Nodes[nid]["methodWriteTables"] = {mn: sorted(ts) for mn, ts in mw_tables.items() if ts}
 
     return entity_Nodes, table_xmls

@@ -22,6 +22,12 @@ from .query import run_writers_query
 from .scan import is_production_source
 
 _DIFF_FILE_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
+_DIFF_HUNK_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
+_HUNK_DIRECT_WRITE_RE = re.compile(
+    r"\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b"
+    r"|\.\s*(?:insert|update|delete|save|remove|upsert|execute)[A-Za-z0-9_]*\s*\(",
+    re.I,
+)
 _SQL_ALTER_ADD_COL_RE = re.compile(
     r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?[`\"']?([A-Za-z_][A-Za-z0-9_]*)[`\"']?\s+"
     r"ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[`\"']?([A-Za-z_][A-Za-z0-9_]*)[`\"']?\s+[A-Za-z]",
@@ -114,6 +120,7 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
                 "file": cur_file,
                 "added": [],
                 "removed": [],
+                "hunkRanges": [],
                 "isNew": False,
                 "isDeleted": False,
             })
@@ -121,7 +128,12 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
         if not cur_file:
             continue
         entry = deltas[cur_file]
-        if raw_ln.startswith("new file mode"):
+        hm = _DIFF_HUNK_RE.match(raw_ln)
+        if hm:
+            ns = int(hm.group(3))
+            nc = int(hm.group(4)) if hm.group(4) is not None else 1
+            entry["hunkRanges"].append((ns, max(ns, ns + nc - 1)))
+        elif raw_ln.startswith("new file mode"):
             entry["isNew"] = True
         elif raw_ln.startswith("deleted file mode"):
             entry["isDeleted"] = True
@@ -148,6 +160,7 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
                         "file": rel,
                         "added": read_text(fp).splitlines(),
                         "removed": [],
+                        "hunkRanges": [],
                         "isNew": True,
                         "isDeleted": False,
                     }
@@ -192,6 +205,22 @@ def _extract_added_sql_columns(root: Path, rel: str, delta: dict[str, Any]) -> d
                 if cl not in _SQL_CONSTRAINT_KEYWORDS and cl not in out[tbl]:
                     out[tbl].append(cl)
     return dict(out)
+
+
+def _touched_methods_for_entity(emeta: dict[str, Any], delta: dict[str, Any]) -> list[str]:
+    if delta.get("isNew") or delta.get("isDeleted"):
+        return []
+    spans = emeta.get("methodSpans") or ()
+    hranges = delta.get("hunkRanges") or ()
+    if not spans or not hranges:
+        return []
+    out: list[str] = []
+    for ms in spans:
+        sl, el = int(ms["startLine"]), int(ms["endLine"])
+        if any(sl <= he and el >= hs for hs, he in hranges):
+            if ms["name"] not in out:
+                out.append(ms["name"])
+    return out
 
 
 def _pretty_ent(ent: str) -> str:
@@ -534,8 +563,9 @@ def run_check_diff(
     # ------------------------------------------------------------------
     # Rule 5: BYPASS_WRITER_UNTOUCHED (Table write/state logic edited while true bypass writers on same table were untouched)
     # ------------------------------------------------------------------
-    # Map modified entities to tables they write
+    # Map modified entities to tables they write (scoped to modified methods when methodSpans + methodWriteTables exist)
     meaningful_changed_ents: dict[str, tuple[str, bool]] = {}  # ent_nid -> (rel, touches_state_or_lock)
+    ent_scoped_tables: dict[str, set[str]] = {}
     for rel, delta in deltas.items():
         if delta["isDeleted"]:
             continue
@@ -544,7 +574,18 @@ def run_check_diff(
         if not clean_hunk:
             continue
         touches_state = bool(_STATE_OR_LOCK_HUNK_RE.search(clean_hunk))
+        hunk_has_direct_write = bool(_HUNK_DIRECT_WRITE_RE.search(clean_hunk))
         for enid in file_to_ents.get(rel, ()):
+            emeta = nodes.get(enid) or {}
+            t_meths = _touched_methods_for_entity(emeta, delta)
+            mwt_map = emeta.get("methodWriteTables")
+            if t_meths and mwt_map is not None:
+                scoped = {t for m in t_meths for t in mwt_map.get(m, ())}
+                if scoped:
+                    ent_scoped_tables[enid] = scoped
+                elif not hunk_has_direct_write:
+                    # Pure read/helper method edited inside a service whose write methods were untouched -> skip noise
+                    continue
             meaningful_changed_ents[enid] = (rel, touches_state)
 
     if meaningful_changed_ents:
@@ -566,6 +607,9 @@ def run_check_diff(
             elif e["relation"] == "MANAGES_ENTITY" and e["target"] in mapper_to_tables:
                 mapper_to_tables[e["source"]].update(mapper_to_tables[e["target"]])
         for enid in meaningful_changed_ents:
+            if enid in ent_scoped_tables:
+                candidate_tables.update(ent_scoped_tables[enid])
+                continue
             if (nodes.get(enid) or {}).get("role") != "mapper":
                 for oe in out_edges.get(enid, ()):
                     if oe["target"].startswith("db:table:") and oe["relation"] in ("WRITES_TABLE", "LOCKS_TABLE", "MAPS_TABLE"):
@@ -581,7 +625,10 @@ def run_check_diff(
             if not wq.get("found"):
                 continue
             all_w_ents = {x["entity"] for x in (wq.get("normalWriters", []) + wq.get("bypassAndAsyncWriters", []))}
-            edited_writers = [enid for enid in meaningful_changed_ents if enid in all_w_ents]
+            edited_writers = [
+                enid for enid in meaningful_changed_ents
+                if enid in all_w_ents and (enid not in ent_scoped_tables or tbl in ent_scoped_tables[enid])
+            ]
             if not edited_writers:
                 continue
             src_rel, _ = meaningful_changed_ents[edited_writers[0]]
@@ -668,6 +715,75 @@ def run_check_diff(
                                 rel,
                                 ffile,
                                 f"Controller `{_pretty_ent(enid)}` (`{rel}`) modified route mapping(s), while coupled frontend caller `{ffile}` was untouched.",
+                            )
+
+            # ------------------------------------------------------------------
+            # Rule 7 & 8: EVENT_CONSUMER_UNTOUCHED & CACHE_CHANNEL_UNTOUCHED
+            # ------------------------------------------------------------------
+            t_meths = set(_touched_methods_for_entity(emeta, delta))
+            has_spans = bool(emeta.get("methodSpans")) and not delta.get("isNew")
+            for oe in out_edges.get(enid, ()):
+                ev_str = oe.get("evidence", "")
+                ev_meth = ev_str.rsplit("#", 1)[-1] if "#" in ev_str else ""
+                if has_spans and t_meths and ev_meth and ev_meth not in t_meths:
+                    continue
+                if has_spans and not t_meths and ev_meth:
+                    continue
+                tgt_v = oe["target"]
+                if oe["relation"] == "PUBLISHES_EVENT" and tgt_v.startswith("event:"):
+                    ekey = (nodes.get(tgt_v) or {}).get("channelKey") or tgt_v.split(":", 2)[-1]
+                    consumers = sorted({
+                        ie["source"] for ie in in_edges.get(tgt_v, ())
+                        if ie["relation"] == "HANDLES_EVENT" and ie["source"] != enid
+                    })
+                    if 1 <= len(consumers) <= 6:
+                        for cnid in consumers[:3]:
+                            cfile = (nodes.get(cnid) or {}).get("file", "")
+                            if cfile and cfile not in changed_set and is_production_source(cfile):
+                                emit(
+                                    "EVENT_CONSUMER_UNTOUCHED",
+                                    "MEDIUM",
+                                    rel,
+                                    cfile,
+                                    f"`{_pretty_ent(enid)}` (`{rel}`) modified publisher of event/MQ `{ekey}`, while async consumer `{_pretty_ent(cnid)}` (`{cfile}`) was untouched.",
+                                    {"eventChannel": ekey},
+                                )
+                elif oe["relation"] in ("CACHES_KEY", "EVICTS_KEY") and tgt_v.startswith("cache:"):
+                    ckey = tgt_v[6:]
+                    comp_rel = "EVICTS_KEY" if oe["relation"] == "CACHES_KEY" else "CACHES_KEY"
+                    peers = sorted({
+                        ie["source"] for ie in in_edges.get(tgt_v, ())
+                        if ie["relation"] in (comp_rel, "EVICTS_KEY") and ie["source"] != enid
+                    })
+                    if 1 <= len(peers) <= 4:
+                        for pnid in peers[:2]:
+                            pfile = (nodes.get(pnid) or {}).get("file", "")
+                            if pfile and pfile not in changed_set and is_production_source(pfile):
+                                emit(
+                                    "CACHE_CHANNEL_UNTOUCHED",
+                                    "MEDIUM",
+                                    rel,
+                                    pfile,
+                                    f"`{_pretty_ent(enid)}` (`{rel}`) modified cache logic on key `{ckey}`, while coupled cache reader/evictor `{_pretty_ent(pnid)}` (`{pfile}`) was untouched.",
+                                    {"cacheKey": ckey},
+                                )
+
+            # Also detect edits directly to a Spring Event payload class (`*Event`) whose `@EventListener` consumers were untouched
+            estem = enid.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+            ev_node_id = f"event:spring:{estem}"
+            if ev_node_id in nodes:
+                consumers = sorted({ie["source"] for ie in in_edges.get(ev_node_id, ()) if ie["relation"] == "HANDLES_EVENT"})
+                if 1 <= len(consumers) <= 6:
+                    for cnid in consumers[:3]:
+                        cfile = (nodes.get(cnid) or {}).get("file", "")
+                        if cfile and cfile not in changed_set and is_production_source(cfile):
+                            emit(
+                                "EVENT_CONSUMER_UNTOUCHED",
+                                "HIGH",
+                                rel,
+                                cfile,
+                                f"Event payload `{estem}` (`{rel}`) changed, while `@EventListener` consumer `{_pretty_ent(cnid)}` (`{cfile}`) was untouched.",
+                                {"eventChannel": estem},
                             )
 
     findings.sort(key=lambda f: (0 if f["severity"] == "HIGH" else 1, f["code"], f["editedFile"], f["missingFile"]))

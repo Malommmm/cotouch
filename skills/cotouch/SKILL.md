@@ -30,22 +30,22 @@ References: [profile-reference.md](../../references/profile-reference.md) ·
 
 Whenever you are **about to modify** a service, mapper/repository, database table, SQL migration, DTO/VO/schema, route, or frontend store—or when the user asks *"what else touches this?"* / *"who writes to this table or store?"*—run these directly on the bare repository (**0 setup files written to the workspace**):
 
-1. **Pre-edit coupled files & hidden writers (`brief`)**:
+1. **Pre-edit coupled files & hidden writers (`brief` — supports `Class#method` and `file:line` method-level slicing)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py brief --root <repo> <ClassOrFileOrTableOrStore>
+   python <plugin-root>/scripts/cotouch_cli.py brief --root <repo> <Class#method | path/to/file:line | ClassOrFileOrTableOrStore>
    python <plugin-root>/scripts/cotouch_cli.py brief --root <repo> --diff
    ```
-   Review `Must-Check Coupled Files` (paired interfaces, MyBatis `.xml` mappers, DTOs, and **pinned bypass writers** such as `@Scheduled` jobs, event listeners, back-office services, or route guards mutating the same table/store).
-2. **Targeted table/store writer or field-rename check (`query`)**:
+   Review `Must-Check Coupled Files` (paired interfaces, MyBatis `.xml` mappers, DTOs, **pinned bypass writers** such as `@Scheduled` jobs, MQ/event listeners, back-office services, or route guards, plus **Async Event/MQ, Cache & Distributed Lock channels**).
+2. **Targeted table/store/event/cache/lock writer or field-rename check (`query`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py query --root <repo> --writers <table_name_or_store_name>
+   python <plugin-root>/scripts/cotouch_cli.py query --root <repo> --writers <table | store | cache_key | event_or_mq_topic | lock_key>
    python <plugin-root>/scripts/cotouch_cli.py query --root <repo> --field <[TableOrClass.]field_name>
    ```
 3. **Post-edit cross-layer omission check (`check-diff` — run AFTER editing, before finishing)**:
    ```bash
    python <plugin-root>/scripts/cotouch_cli.py check-diff --root <repo>
    ```
-   Catches unbound MyBatis `Mapper -> .xml` methods, new `.sql` DDL / Entity fields missing from `<resultMap>` or Entities, new `Enum` states missing in `@Scheduled` jobs, and untouched same-table/store bypass writers.
+   Catches unbound MyBatis `Mapper -> .xml` methods, new `.sql` DDL / Entity fields missing from `<resultMap>` or Entities, new `Enum` states missing in `@Scheduled` jobs, method-scoped untouched same-table/store bypass writers, and untouched async Event/MQ consumers or Cache readers/evictors.
 4. **Optional zero-turn automatic hooks & interactive HTML explorer**:
    ```bash
    python <plugin-root>/scripts/cotouch_cli.py install-hooks --root <repo> --target all

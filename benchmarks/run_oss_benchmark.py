@@ -39,7 +39,7 @@ sys.path.insert(0, str(REPO_ROOT / "engine"))
 
 from cotouch import __version__  # noqa: E402
 from cotouch.brief import MAX_PINNED_BYPASS, compose_delivered_brief_tiers  # noqa: E402
-from cotouch.cache import cache_path  # noqa: E402
+from cotouch.cache import cache_path, file_records_cache_path  # noqa: E402
 from cotouch.cli import _ctx  # noqa: E402
 from cotouch.common import _git, read_text  # noqa: E402
 from cotouch.eval import DEFAULT_EVAL_EXTS, classify_role  # noqa: E402
@@ -554,6 +554,7 @@ def run_benchmark(
 
     # 1. Clean any prior scan cache so cold scan + warm cache hit are 100% reproducible
     cache_path(root).unlink(missing_ok=True)
+    file_records_cache_path(root).unlink(missing_ok=True)
 
     t0 = time.perf_counter()
     inv = scan(root, prof, sib, use_cache=True)
@@ -954,6 +955,10 @@ def run_benchmark(
             "feStoresExtracted": len(inv.get("feStores") or {}),
             "tablesExtracted": len(inv["tables"]),
             "mapperXmlsExtracted": len(inv["mapperXmls"]),
+            "methodSpansExtracted": sum(len(m.get("methodSpans") or ()) for m in inv["entityNodes"].values()),
+            "eventChannelsExtracted": sum(1 for k in inv["entityNodes"] if k.startswith("event:")),
+            "cacheChannelsExtracted": sum(1 for k in inv["entityNodes"] if k.startswith("cache:")),
+            "lockChannelsExtracted": sum(1 for k in inv["entityNodes"] if k.startswith("lock:")),
             "entityNodesExtracted": len(inv["entityNodes"]),
             "typedEdgesExtracted": len(inv["edges"]),
             "stateHotspotsDetected": len(inv["stateHotspots"]),
@@ -1055,7 +1060,7 @@ def main() -> int:
         )
     finally:
         if tmp_ctx is not None:
-            tmp_ctx.cleanup()
+            shutil.rmtree(tmp_ctx.name, onerror=lambda fn, p, _: (os.chmod(p, 0o666), fn(p)))
 
     rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.out:

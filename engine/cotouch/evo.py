@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,13 @@ from typing import Any
 from .common import _git, git_head, is_git_repo
 from .scan import is_production_source
 
-EVO_CACHE_FORMAT_VERSION = 1
+EVO_CACHE_FORMAT_VERSION = 2
+_HUNK_HDR_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(?:\s*(.*))?$")
+_FUNC_IN_HDR_RE = re.compile(
+    r"(?:\bdef\s+|\bfunction\s+|\bfunc\s+)([A-Za-z_]\w*)"
+    r"|([A-Za-z_]\w*)\s*\("
+    r"|(?:const|let|var)\s+([A-Za-z_]\w*)\s*="
+)
 _CODE_LIKE_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
     ".xml", ".sql", ".prisma",
@@ -24,6 +31,14 @@ def _evo_cache_path(root: Path) -> Path:
         return git_dir / "cotouch-evo-cache.json"
     key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / f"cotouch-evo-{key}.json"
+
+
+def _evo_method_cache_path(root: Path) -> Path:
+    git_dir = root / ".git"
+    if git_dir.is_dir():
+        return git_dir / "cotouch-evo-methods.json"
+    key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"cotouch-evo-m-{key}.json"
 
 
 def _is_evo_candidate(rel: str) -> bool:
@@ -57,7 +72,10 @@ def load_or_build_evo_index(
     use_cache: bool = True,
 ) -> dict[str, Any]:
     """Mine co-change counts from local Git history with HEAD-keyed cache; gracefully degrades on shallow clones."""
-    empty = {"available": False, "headSha": None, "commitsParsed": 0, "counts": {}, "co": {}}
+    empty = {
+        "available": False, "headSha": None, "commitsParsed": 0,
+        "counts": {}, "co": {}, "fileList": [], "commits": {},
+    }
     if not is_git_repo(root):
         return empty
     head_sha, _ = git_head(root)
@@ -80,6 +98,8 @@ def load_or_build_evo_index(
                     "commitsParsed": int(blob.get("commitsParsed", 0)),
                     "counts": blob.get("counts") or {},
                     "co": blob.get("co") or {},
+                    "fileList": blob.get("fileList") or [],
+                    "commits": blob.get("commits") or {},
                     "cacheHit": True,
                 }
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
@@ -95,11 +115,12 @@ def load_or_build_evo_index(
     commits_parsed = 0
     n_file: collections.Counter[str] = collections.Counter()
     co_raw: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    filtered_commits: list[tuple[str, list[str]]] = []
 
     cur_sha = ""
     cur_files: set[str] = set()
 
-    def _flush(fset: set[str]) -> None:
+    def _flush(sha_s: str, fset: set[str]) -> None:
         nonlocal commits_parsed
         if not fset:
             return
@@ -110,6 +131,7 @@ def load_or_build_evo_index(
             for x in ordered:
                 n_file[x] += 1
             if len(ordered) >= 2:
+                filtered_commits.append((sha_s[:12], ordered))
                 for x in ordered:
                     cx = co_raw[x]
                     for y in ordered:
@@ -119,7 +141,7 @@ def load_or_build_evo_index(
     for ln in proc.stdout.splitlines():
         if ln.startswith("@@"):
             if cur_sha:
-                _flush(cur_files)
+                _flush(cur_sha, cur_files)
             cur_sha = ln[2:].strip()
             cur_files = set()
         else:
@@ -127,16 +149,22 @@ def load_or_build_evo_index(
             if rel and _is_evo_candidate(rel):
                 cur_files.add(rel)
     if cur_sha:
-        _flush(cur_files)
+        _flush(cur_sha, cur_files)
 
     # Shallow clones (`git clone --depth 1`) do not have meaningful evolutionary history
     available = commits_parsed >= 5 and bool(co_raw)
     compact_co: dict[str, list[list[Any]]] = {}
+    file_list: list[str] = []
+    compact_commits: dict[str, list[int]] = {}
     if available:
         for src, ctr in co_raw.items():
             ns = max(1, n_file[src])
             top_items = sorted(ctr.items(), key=lambda kv: (-(kv[1] / (ns + 1.0)), -kv[1], kv[0]))[:top_partners_per_file]
             compact_co[src] = [[dst, cnt] for dst, cnt in top_items]
+        file_list = sorted(n_file.keys())
+        f_to_idx = {f: idx for idx, f in enumerate(file_list)}
+        for sha12, flst in filtered_commits:
+            compact_commits[sha12] = [f_to_idx[f] for f in flst if f in f_to_idx]
 
     counts_dict = dict(n_file) if available else {}
     if use_cache:
@@ -149,6 +177,8 @@ def load_or_build_evo_index(
             "commitsParsed": commits_parsed,
             "counts": counts_dict,
             "co": compact_co,
+            "fileList": file_list,
+            "commits": compact_commits,
         }
         try:
             cp.parent.mkdir(parents=True, exist_ok=True)
@@ -162,16 +192,160 @@ def load_or_build_evo_index(
         "commitsParsed": commits_parsed,
         "counts": counts_dict,
         "co": compact_co,
+        "fileList": file_list,
+        "commits": compact_commits,
         "cacheHit": False,
     }
+
+
+def _load_file_method_hunks(
+    root: Path,
+    head_sha: str,
+    seed_file: str,
+    max_file_commits: int = 200,
+) -> list[dict[str, Any]]:
+    """Mine per-commit hunk headers & line ranges for a single `seed_file` (~15–40ms cold, <1ms cached)."""
+    mcp = _evo_method_cache_path(root)
+    cache_blob: dict[str, Any] = {}
+    if mcp.is_file():
+        try:
+            raw = json.loads(mcp.read_text(encoding="utf-8"))
+            if raw.get("formatVersion") == EVO_CACHE_FORMAT_VERSION and raw.get("headSha") == head_sha:
+                cache_blob = raw.get("files") or {}
+                if seed_file in cache_blob:
+                    return cache_blob[seed_file]
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            cache_blob = {}
+
+    proc = _git(
+        root, "log", "--no-merges", "--no-renames", "-p", "-U0",
+        f"-n{max_file_commits}", "--format=@@COMMIT@@%H", "--", seed_file,
+    )
+    entries: list[dict[str, Any]] = []
+    if proc.returncode == 0 and proc.stdout:
+        cur_sha12 = ""
+        cur_syms: set[str] = set()
+        cur_ranges: list[list[int]] = []
+
+        def _flush_c() -> None:
+            if cur_sha12 and (cur_syms or cur_ranges):
+                entries.append({
+                    "sha": cur_sha12,
+                    "syms": sorted(cur_syms),
+                    "ranges": cur_ranges[:24],
+                })
+
+        for ln in proc.stdout.splitlines():
+            if ln.startswith("@@COMMIT@@"):
+                _flush_c()
+                cur_sha12 = ln[10:].strip()[:12]
+                cur_syms = set()
+                cur_ranges = []
+            elif ln.startswith("@@ "):
+                hm = _HUNK_HDR_RE.match(ln)
+                if hm:
+                    ns = int(hm.group(3))
+                    nc = int(hm.group(4)) if hm.group(4) is not None else 1
+                    cur_ranges.append([ns, max(ns, ns + nc - 1)])
+                    ctx = (hm.group(5) or "").strip()
+                    if ctx:
+                        for fm in _FUNC_IN_HDR_RE.finditer(ctx):
+                            fn_tok = fm.group(1) or fm.group(2) or fm.group(3) or ""
+                            if fn_tok and fn_tok not in ("if", "for", "while", "switch", "catch"):
+                                cur_syms.add(fn_tok)
+            elif (ln.startswith("+") and not ln.startswith("+++")) or (ln.startswith("-") and not ln.startswith("---")):
+                body_ln = ln[1:].strip()
+                if "(" in body_ln and any(
+                    k in body_ln for k in ("def ", "function ", "func ", "public ", "private ", "protected ", "async ")
+                ):
+                    for fm in _FUNC_IN_HDR_RE.finditer(body_ln):
+                        fn_tok = fm.group(1) or fm.group(2) or fm.group(3) or ""
+                        if fn_tok and fn_tok not in ("if", "for", "while", "switch", "catch", "return", "new"):
+                            cur_syms.add(fn_tok)
+        _flush_c()
+
+    cache_blob[seed_file] = entries
+    try:
+        mcp.parent.mkdir(parents=True, exist_ok=True)
+        mcp.write_text(
+            json.dumps({"formatVersion": EVO_CACHE_FORMAT_VERSION, "headSha": head_sha, "files": cache_blob}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+    except OSError:
+        pass
+    return entries
+
+
+def rank_method_evo_partners(
+    root: Path,
+    evo_idx: dict[str, Any],
+    seed_file: str,
+    method_name: str,
+    method_span: tuple[int, int] | None = None,
+    existing_only_root: Path | None = None,
+) -> list[tuple[str, float, int, int]]:
+    """Return method-scoped co-change partners `[(partner, conf, co_commits, method_commits)]` for `seed_file#method_name`."""
+    if not evo_idx or not evo_idx.get("available") or not method_name:
+        return []
+    head_sha = evo_idx.get("headSha") or ""
+    commits_map: dict[str, list[int]] = evo_idx.get("commits") or {}
+    file_list: list[str] = evo_idx.get("fileList") or []
+    if not head_sha or not commits_map or not file_list:
+        return []
+
+    short_meth = method_name.rsplit(".", 1)[-1]
+    hunks = _load_file_method_hunks(root, head_sha, seed_file)
+    if not hunks:
+        return []
+
+    n_meth = 0
+    co_ctr: collections.Counter[str] = collections.Counter()
+    for idx_commit, h_entry in enumerate(hunks):
+        sha12 = h_entry["sha"]
+        matched = short_meth in (h_entry.get("syms") or ())
+        # For the 12 most recent commits on this file, line spans remain closely aligned even when xdiff header showed class line
+        if not matched and method_span is not None and idx_commit < 12:
+            ms, me = method_span
+            for rs, re_ln in (h_entry.get("ranges") or ()):
+                if rs <= me and re_ln >= ms:
+                    matched = True
+                    break
+        if not matched:
+            continue
+        f_indices = commits_map.get(sha12)
+        if f_indices is None:
+            # Single-file commit on this method still increments denominator `n_meth`
+            n_meth += 1
+            continue
+        n_meth += 1
+        for fi in f_indices:
+            if 0 <= fi < len(file_list):
+                pf = file_list[fi]
+                if pf != seed_file:
+                    co_ctr[pf] += 1
+
+    if n_meth <= 0 or not co_ctr:
+        return []
+
+    out: list[tuple[str, float, int, int]] = []
+    for pf, cnt in co_ctr.items():
+        if existing_only_root is not None and not (existing_only_root / pf).is_file():
+            continue
+        conf = cnt / (n_meth + 1.0)
+        out.append((pf, round(conf, 4), cnt, n_meth))
+    out.sort(key=lambda item: (-item[1], -item[2], item[0]))
+    return out
 
 
 def rank_evo_partners(
     evo_idx: dict[str, Any] | None,
     seed_files: list[str],
     existing_only_root: Path | None = None,
+    root: Path | None = None,
+    seed_methods: dict[str, tuple[str, tuple[int, int] | None]] | None = None,
 ) -> list[tuple[str, float, int, int]]:
-    """Return `[(partner_file, smoothed_confidence, co_commits, seed_commits), ...]` for `seed_files`."""
+    """Return `[(partner_file, smoothed_confidence, co_commits, seed_commits), ...]` for `seed_files` (with optional method-hunk scoping)."""
     if not evo_idx or not evo_idx.get("available") or not seed_files:
         return []
     co_map = evo_idx.get("co") or {}
@@ -180,16 +354,34 @@ def rank_evo_partners(
 
     best: dict[str, tuple[float, int, int]] = {}
     for sf in seed_files:
+        meth_spec = (seed_methods or {}).get(sf)
+        used_method_hunks = False
+        if meth_spec and root is not None and meth_spec[0]:
+            m_partners = rank_method_evo_partners(
+                root, evo_idx, sf, meth_spec[0], method_span=meth_spec[1], existing_only_root=existing_only_root,
+            )
+            if m_partners:
+                used_method_hunks = True
+                for partner, m_conf, m_cnt, m_ns in m_partners:
+                    if partner in seed_set:
+                        continue
+                    # Prioritize method-scoped co-change confidence over file-wide noise
+                    boosted_conf = min(0.99, m_conf * 1.35)
+                    prev = best.get(partner)
+                    if prev is None or (boosted_conf, m_cnt) > (prev[0], prev[1]):
+                        best[partner] = (boosted_conf, m_cnt, m_ns)
+
         ns = int(counts.get(sf) or 0)
         if ns <= 0:
             continue
+        fallback_scale = 0.35 if used_method_hunks else 1.0
         for entry in co_map.get(sf, ()):
             partner, cnt = str(entry[0]), int(entry[1])
             if partner in seed_set:
                 continue
             if existing_only_root is not None and not (existing_only_root / partner).is_file():
                 continue
-            conf = cnt / (ns + 1.0)
+            conf = (cnt / (ns + 1.0)) * fallback_scale
             prev = best.get(partner)
             if prev is None or (conf, cnt) > (prev[0], prev[1]):
                 best[partner] = (conf, cnt, ns)

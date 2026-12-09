@@ -22,31 +22,31 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "cotouch_brief",
-        "description": "One-shot anti-omission briefing before editing: coupled touchpoints, normal & bypass table/store writers, rules, and radar.",
+        "description": "One-shot anti-omission briefing before editing (supports file, Class, Class#method, or file:line method-level slicing): coupled touchpoints, normal & bypass table/store writers, async Event/MQ & Cache/Lock channels, rules, and radar.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "root": {"type": "string", "description": "Repository root path (defaults to server --root or '.')"},
-                "targets": {"type": "array", "items": {"type": "string"}, "description": "Symbols, files, tables, or stores to brief on"},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "Symbols, Class#method, file:line, files, tables, or stores to brief on"},
                 "diff": {"type": "boolean", "description": "Auto-detect targets from git working tree diff"},
             },
         },
     },
     {
         "name": "cotouch_writers",
-        "description": "List every normal, scheduled-job, raw-SQL, or guard/interceptor bypass writer mutating a DB table or frontend store.",
+        "description": "List every normal, scheduled-job, raw-SQL, MQ/Event, Cache-evictor, or guard/interceptor bypass writer touching a DB table, frontend store, cache key, event/MQ topic, or distributed lock.",
         "inputSchema": {
             "type": "object",
             "required": ["target"],
             "properties": {
                 "root": {"type": "string", "description": "Repository root path"},
-                "target": {"type": "string", "description": "Table name, entity class, or frontend store ID/hook"},
+                "target": {"type": "string", "description": "Table name, entity class, frontend store ID/hook, cache key, event/MQ topic, or lock key"},
             },
         },
     },
     {
         "name": "cotouch_check_diff",
-        "description": "Post-edit cross-layer omission detector on git diff: catches unbound MyBatis Mapper->XML methods, unsynced SQL/Entity/<resultMap> columns, new enum values missing in @Scheduled jobs, and untouched same-table/store bypass writers.",
+        "description": "Post-edit cross-layer omission detector on git diff: catches unbound MyBatis Mapper->XML methods, unsynced SQL/Entity/<resultMap> columns, new enum values missing in @Scheduled jobs, untouched same-table/store bypass writers (method-scoped), and untouched async Event/MQ consumers or Cache readers/evictors.",
         "inputSchema": {
             "type": "object",
             "properties": {

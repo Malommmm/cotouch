@@ -1764,6 +1764,382 @@ class EngineTest(unittest.TestCase):
         claude_cfg = json.loads((repo / ".claude/settings.local.json").read_text(encoding="utf-8"))
         self.assertEqual(len(claude_cfg["hooks"]["PreToolUse"]), 1)
         self.assertEqual(len(claude_cfg["hooks"]["PostToolUse"]), 1)
+        self.assertTrue(ih2["ok"])
+
+    def test_phase2_method_level_slicing_and_line_resolution_across_stacks(self):
+        from cotouch.agent_hooks import run_pre_edit_hook
+        from cotouch.brief import build_brief
+        from cotouch.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "phase2_slice"
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        _w(repo / "db/V1__init.sql", "CREATE TABLE trade_orders (id BIGINT PRIMARY KEY, status VARCHAR(32));\n")
+        _w(repo / "src/main/java/acme/order/CreateOrderReqVO.java", "package acme.order;\npublic class CreateOrderReqVO { private Long skuId; }\n")
+        _w(repo / "src/main/java/acme/order/CancelOrderRespVO.java", "package acme.order;\npublic class CancelOrderRespVO { private String reason; }\n")
+        _w(repo / "src/main/java/acme/order/StockReleaseDao.java", (
+            "package acme.order;\npublic interface StockReleaseDao {\n  int releaseLockedStock(Long orderId);\n}\n"
+        ))
+        _w(repo / "src/main/resources/mapper/StockReleaseDao.xml", (
+            "<mapper namespace=\"acme.order.StockReleaseDao\">\n"
+            "  <update id=\"releaseLockedStock\">UPDATE trade_orders SET status = 'CANCELLED' WHERE id = #{orderId}</update>\n"
+            "</mapper>\n"
+        ))
+        _w(repo / "src/main/java/acme/order/OrderService.java", (
+            "package acme.order;\n"
+            "public interface OrderService {\n"
+            "  Long createOrder(CreateOrderReqVO req);\n"
+            "  CancelOrderRespVO cancelOrder(Long orderId);\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/order/OrderServiceImpl.java", (
+            "package acme.order;\n"
+            "public class OrderServiceImpl implements OrderService {\n"
+            "  private StockReleaseDao stockReleaseDao;\n"
+            "  public Long createOrder(CreateOrderReqVO req) {\n"
+            "    return 1L;\n"
+            "  }\n"
+            "  public CancelOrderRespVO cancelOrder(Long orderId) {\n"
+            "    stockReleaseDao.releaseLockedStock(orderId);\n"
+            "    return new CancelOrderRespVO();\n"
+            "  }\n"
+            "}\n"
+        ))
+        # Python Celery + TypeScript/Vue EventBus & WebStorage in same polyglot workspace
+        _w(repo / "worker/tasks.py", (
+            "from celery import shared_task\n"
+            "@shared_task\n"
+            "def send_cancel_receipt(order_id: int) -> None:\n"
+            "    pass\n"
+        ))
+        _w(repo / "worker/api.py", (
+            "from worker.tasks import send_cancel_receipt\n"
+            "def health_ping() -> str:\n"
+            "    return 'ok'\n"
+            "def trigger_cancel(order_id: int) -> None:\n"
+            "    send_cancel_receipt.delay(order_id)\n"
+        ))
+        _w(repo / "web/src/components/OrderToast.vue", (
+            "<script setup lang='ts'>\n"
+            "import { emitter } from '../bus';\n"
+            "function mountToast() {\n"
+            "  emitter.on('order:cancelled', () => {});\n"
+            "  const draft = localStorage.getItem('checkout_draft_v1');\n"
+            "}\n"
+            "</script>\n"
+        ))
+        _w(repo / "web/src/bus.ts", "export const emitter = { emit(k: string) {}, on(k: string, fn: any) {} };\n")
+        _w(repo / "web/src/views/OrderActions.vue", (
+            "<script setup lang='ts'>\n"
+            "import { emitter } from '../bus';\n"
+            "function handleCancelClick() {\n"
+            "  emitter.emit('order:cancelled');\n"
+            "  localStorage.removeItem('checkout_draft_v1');\n"
+            "}\n"
+            "</script>\n"
+        ))
+
+        inv = scan(repo, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. Java method slice by Class#method excludes unrelated CreateOrderReqVO from sibling method
+        br_cancel = build_brief(repo, prof, repo / "docs/cotouch", {}, ["OrderServiceImpl#cancelOrder"], cg)
+        self.assertEqual(br_cancel["methodSlices"][0]["method"], "cancelOrder")
+        must_ents = {x["entity"] for x in br_cancel["mustCheckTouchpoints"]}
+        self.assertIn("be:class:CancelOrderRespVO", must_ents)
+        self.assertIn("be:class:StockReleaseDao", must_ents)
+        self.assertNotIn("be:class:CreateOrderReqVO", must_ents)
+
+        # 2. Line-number target `file:8` resolves automatically to `OrderServiceImpl#cancelOrder`
+        br_line = build_brief(repo, prof, repo / "docs/cotouch", {}, ["src/main/java/acme/order/OrderServiceImpl.java:8"], cg)
+        self.assertEqual(br_line["methodSlices"][0]["method"], "cancelOrder")
+        self.assertIn("OrderServiceImpl#cancelOrder", br_line["markdown"])
+
+        # 3. PreToolUse hook auto-locates `old_string` line -> method slice & deduplicates per method (not whole file)
+        h_cancel = run_pre_edit_hook(
+            repo, prof, repo / "docs/cotouch", {}, cg,
+            payload={
+                "hook_event_name": "PreToolUse",
+                "session_id": "s-p2",
+                "tool_input": {
+                    "file_path": str(repo / "src/main/java/acme/order/OrderServiceImpl.java"),
+                    "old_string": "stockReleaseDao.releaseLockedStock(orderId);",
+                },
+            },
+        )
+        self.assertTrue(h_cancel["triggered"])
+        self.assertEqual(h_cancel["method"], "cancelOrder")
+        self.assertIn("OrderServiceImpl.java#cancelOrder", h_cancel["text"])
+
+        # Same method in same session -> deduplicated
+        h_dup = run_pre_edit_hook(
+            repo, prof, repo / "docs/cotouch", {}, cg,
+            payload={
+                "hook_event_name": "PreToolUse",
+                "session_id": "s-p2",
+                "tool_input": {
+                    "file_path": str(repo / "src/main/java/acme/order/OrderServiceImpl.java"),
+                    "old_string": "stockReleaseDao.releaseLockedStock(orderId);",
+                },
+            },
+        )
+        self.assertFalse(h_dup["triggered"])
+        self.assertEqual(h_dup["reason"], "deduplicated_in_session")
+
+        # 4. Python Celery `.delay()` <-> `@shared_task` & line slicing
+        br_py = build_brief(repo, prof, repo / "docs/cotouch", {}, ["worker/api.py:5"], cg)
+        self.assertEqual(br_py["methodSlices"][0]["method"], "trigger_cancel")
+        py_files = [x["file"] for x in br_py["mustCheckTouchpoints"]]
+        self.assertIn("worker/tasks.py", py_files)
+        br_ping = build_brief(repo, prof, repo / "docs/cotouch", {}, ["worker/api.py#health_ping"], cg)
+        self.assertNotIn("worker/tasks.py", [x["file"] for x in br_ping["mustCheckTouchpoints"]])
+
+        # 5. Vue EventBus & WebStorage invisible channel coupling
+        br_vue = build_brief(repo, prof, repo / "docs/cotouch", {}, ["web/src/views/OrderActions.vue#handleCancelClick"], cg)
+        vue_must = {x["file"]: x["reasons"] for x in br_vue["mustCheckTouchpoints"]}
+        self.assertIn("web/src/components/OrderToast.vue", vue_must)
+        joined_why = " | ".join(vue_must["web/src/components/OrderToast.vue"])
+        self.assertIn("order:cancelled", joined_why)
+        self.assertIn("checkout_draft_v1", joined_why)
+
+    def test_phase2_function_level_git_hunk_cochange_mining(self):
+        from cotouch.evo import load_or_build_evo_index, rank_evo_partners
+
+        repo = Path(self._tmp.name) / "phase2_evo"
+        _w(repo / "src/MegaLoanService.java", (
+            "package loan;\n"
+            "public class MegaLoanService {\n"
+            "  public int approveLoan(int score) {\n"
+            "    int base = 100;\n"
+            "    return score + base;\n"
+            "  }\n\n"
+            "  public int disburseFunds(int amount) {\n"
+            "    int fee = 5;\n"
+            "    return amount - fee;\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(repo / "src/LoanRiskPolicy.java", "package loan;\npublic class LoanRiskPolicy { int v = 0; }\n")
+        _w(repo / "src/TreasuryLedger.java", "package loan;\npublic class TreasuryLedger { int v = 0; }\n")
+        git(repo, "init", "-q")
+        git(repo, "config", "user.email", "test@example.com")
+        git(repo, "config", "user.name", "Tester")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "init")
+
+        # 3 commits touching ONLY approveLoan + LoanRiskPolicy
+        for step in range(1, 4):
+            _w(repo / "src/MegaLoanService.java", (
+                "package loan;\n"
+                "public class MegaLoanService {\n"
+                "  public int approveLoan(int score) {\n"
+                f"    int base = {100 + step};\n"
+                "    return score + base;\n"
+                "  }\n\n"
+                "  public int disburseFunds(int amount) {\n"
+                "    int fee = 5;\n"
+                "    return amount - fee;\n"
+                "  }\n"
+                "}\n"
+            ))
+            _w(repo / "src/LoanRiskPolicy.java", f"package loan;\npublic class LoanRiskPolicy {{ int v = {step}; }}\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", f"risk-{step}")
+
+        # 3 commits touching ONLY disburseFunds + TreasuryLedger
+        for step in range(1, 4):
+            _w(repo / "src/MegaLoanService.java", (
+                "package loan;\n"
+                "public class MegaLoanService {\n"
+                "  public int approveLoan(int score) {\n"
+                "    int base = 103;\n"
+                "    return score + base;\n"
+                "  }\n\n"
+                "  public int disburseFunds(int amount) {\n"
+                f"    int fee = {5 + step};\n"
+                "    return amount - fee;\n"
+                "  }\n"
+                "}\n"
+            ))
+            _w(repo / "src/TreasuryLedger.java", f"package loan;\npublic class TreasuryLedger {{ int v = {step}; }}\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", f"ledger-{step}")
+
+        evo_idx = load_or_build_evo_index(repo)
+        self.assertTrue(evo_idx["available"])
+
+        p_approve = rank_evo_partners(
+            evo_idx, ["src/MegaLoanService.java"], existing_only_root=repo, root=repo,
+            seed_methods={"src/MegaLoanService.java": ("approveLoan", (3, 6))},
+        )
+        p_disburse = rank_evo_partners(
+            evo_idx, ["src/MegaLoanService.java"], existing_only_root=repo, root=repo,
+            seed_methods={"src/MegaLoanService.java": ("disburseFunds", (8, 11))},
+        )
+        self.assertEqual(p_approve[0][0], "src/LoanRiskPolicy.java")
+        self.assertEqual(p_disburse[0][0], "src/TreasuryLedger.java")
+        self.assertTrue((repo / ".git/cotouch-evo-methods.json").is_file())
+
+    def test_phase2_invisible_channels_dlx_cache_lock_and_surgical_check_diff(self):
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.query import run_writers_query
+        from cotouch.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "phase2_channels"
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        _w(repo / "db/V1__init.sql", "CREATE TABLE billing_orders (id BIGINT PRIMARY KEY, status VARCHAR(32));\n")
+        _w(repo / "src/main/java/acme/bill/CacheConst.java", (
+            "package acme.bill;\n"
+            "public interface CacheConst {\n"
+            "  String BILL_USER_CACHE = \"bill_user_cache\";\n"
+            "  String ORDER_LOCK_KEY = \"lock:bill:order\";\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/MqQueueEnum.java", (
+            "package acme.bill;\n"
+            "public enum MqQueueEnum {\n"
+            "  QUEUE_ORDER_CANCEL(\"bill.direct\", \"bill.order.cancel\", \"bill.order.cancel\"),\n"
+            "  QUEUE_TTL_ORDER_CANCEL(\"bill.direct.ttl\", \"bill.order.cancel.ttl\", \"bill.order.cancel.ttl\");\n"
+            "  MqQueueEnum(String ex, String q, String rk) {}\n"
+            "  public String getExchange() { return \"\"; }\n"
+            "  public String getRouteKey() { return \"\"; }\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/OrderCancelledEvent.java", (
+            "package acme.bill;\npublic class OrderCancelledEvent { private final Long orderId; public OrderCancelledEvent(Long id) { this.orderId = id; } }\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/OrderAuditListener.java", (
+            "package acme.bill;\nimport org.springframework.context.event.EventListener;\n"
+            "public class OrderAuditListener {\n"
+            "  @EventListener\n"
+            "  public void onCancelled(OrderCancelledEvent ev) {}\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/OrderCancelMqSender.java", (
+            "package acme.bill;\n"
+            "public class OrderCancelMqSender {\n"
+            "  private Object amqpTemplate;\n"
+            "  public void sendDelay(Long id) {\n"
+            "    amqpTemplate.convertAndSend(MqQueueEnum.QUEUE_TTL_ORDER_CANCEL.getExchange(), MqQueueEnum.QUEUE_TTL_ORDER_CANCEL.getRouteKey(), id);\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/OrderCancelMqReceiver.java", (
+            "package acme.bill;\nimport org.springframework.amqp.rabbit.annotation.RabbitListener;\n"
+            "@RabbitListener(queues = \"bill.order.cancel\")\n"
+            "public class OrderCancelMqReceiver {\n"
+            "  public void handle(Long id) {}\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/BillingOrderMapper.java", (
+            "package acme.bill;\npublic interface BillingOrderMapper {\n"
+            "  String selectStatus(Long id);\n"
+            "  int updateOrderStatus(Long id, String status);\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/resources/mapper/BillingOrderMapper.xml", (
+            "<mapper namespace=\"acme.bill.BillingOrderMapper\">\n"
+            "  <select id=\"selectStatus\">SELECT status FROM billing_orders WHERE id = #{id}</select>\n"
+            "  <update id=\"updateOrderStatus\">UPDATE billing_orders SET status = #{status} WHERE id = #{id}</update>\n"
+            "</mapper>\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/OrderSweepJob.java", (
+            "package acme.bill;\nimport org.springframework.scheduling.annotation.Scheduled;\n"
+            "public class OrderSweepJob {\n"
+            "  private BillingOrderMapper mapper;\n"
+            "  private Object redissonClient;\n"
+            "  @Scheduled(fixedDelay = 60000)\n"
+            "  public void sweep() {\n"
+            "    redissonClient.getLock(CacheConst.ORDER_LOCK_KEY);\n"
+            "    mapper.updateOrderStatus(1L, \"EXPIRED\");\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/UserCacheEvictor.java", (
+            "package acme.bill;\nimport org.springframework.cache.annotation.CacheEvict;\n"
+            "public class UserCacheEvictor {\n"
+            "  @CacheEvict(cacheNames = \"bill_user_cache\", key = \"#userId\")\n"
+            "  public void evictUser(Long userId) {}\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/bill/BillingOrderServiceImpl.java", (
+            "package acme.bill;\nimport org.springframework.cache.annotation.Cacheable;\n"
+            "public class BillingOrderServiceImpl {\n"
+            "  private BillingOrderMapper mapper;\n"
+            "  private Object eventPublisher;\n"
+            "  private Object redissonClient;\n"
+            "  @Cacheable(cacheNames = CacheConst.BILL_USER_CACHE, key = \"#id\")\n"
+            "  public String queryStatusOnly(Long id) {\n"
+            "    return mapper.selectStatus(id);\n"
+            "  }\n"
+            "  public void cancelOrder(Long id) {\n"
+            "    redissonClient.getLock(CacheConst.ORDER_LOCK_KEY);\n"
+            "    mapper.updateOrderStatus(id, \"CANCELLED\");\n"
+            "    OrderCancelledEvent ev = new OrderCancelledEvent(id);\n"
+            "    eventPublisher.publishEvent(ev);\n"
+            "  }\n"
+            "}\n"
+        ))
+
+        git(repo, "init", "-q")
+        git(repo, "config", "user.email", "test@example.com")
+        git(repo, "config", "user.name", "Tester")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "init channels")
+
+        inv1 = scan(repo, prof, {}, use_cache=True)
+        cg1 = build_code_graph_payload(inv1)
+
+        # 1. RabbitMQ TTL queue enum resolves to base consumer queue `bill.order.cancel`
+        mq_w = run_writers_query(repo / "docs/cotouch", prof, "bill.order.cancel", cg1)
+        self.assertTrue(mq_w["found"])
+        self.assertEqual(mq_w["targetKind"], "event")
+        self.assertIn("be:class:OrderCancelMqSender", [x["entity"] for x in mq_w["producersOrEvictors"]])
+        self.assertIn("be:class:OrderCancelMqReceiver", [x["entity"] for x in mq_w["consumersOrReaders"]])
+
+        # 2. Constant `CacheConst.BILL_USER_CACHE` and literal `"bill_user_cache"` converge to `cache:bill_user_cache`
+        ck_w = run_writers_query(repo / "docs/cotouch", prof, "bill_user_cache", cg1)
+        self.assertTrue(ck_w["found"])
+        self.assertEqual(ck_w["targetKind"], "cache")
+        self.assertIn("be:class:BillingOrderServiceImpl", [x["entity"] for x in ck_w["consumersOrReaders"]])
+        self.assertIn("be:class:UserCacheEvictor", [x["entity"] for x in ck_w["producersOrEvictors"]])
+
+        # 3. Distributed lock `lock:bill:order` links competing lock holders
+        lk_w = run_writers_query(repo / "docs/cotouch", prof, "lock:bill:order", cg1)
+        self.assertTrue(lk_w["found"])
+        self.assertEqual(lk_w["targetKind"], "lock")
+        self.assertEqual(
+            sorted(x["entity"] for x in lk_w["producersOrEvictors"]),
+            ["be:class:BillingOrderServiceImpl", "be:class:OrderSweepJob"],
+        )
+
+        # 4. Surgical `check-diff`: editing ONLY `queryStatusOnly` does NOT trigger false `BYPASS_WRITER_UNTOUCHED`,
+        #    while it DOES remind about coupled `UserCacheEvictor` (`CACHE_CHANNEL_UNTOUCHED`)!
+        svc_file = repo / "src/main/java/acme/bill/BillingOrderServiceImpl.java"
+        orig_svc = svc_file.read_text(encoding="utf-8")
+        _w(svc_file, orig_svc.replace("return mapper.selectStatus(id);", "String s = mapper.selectStatus(id);\n    return s;"))
+        inv_read_edit = scan(repo, prof, {}, use_cache=True)
+        self.assertTrue(inv_read_edit["incrementalDelta"])
+        # Verify incremental delta cache produces 100% byte-identical graph to full uncached scan
+        inv_fresh = scan(repo, prof, {}, use_cache=False)
+        self.assertEqual(inv_read_edit["entityNodes"], inv_fresh["entityNodes"])
+        self.assertEqual(inv_read_edit["edges"], inv_fresh["edges"])
+
+        cd_read = run_check_diff(repo, prof, repo / "docs/cotouch", build_code_graph_payload(inv_read_edit))
+        read_codes = {f["code"] for f in cd_read["findings"]}
+        self.assertNotIn("BYPASS_WRITER_UNTOUCHED", read_codes)
+        self.assertNotIn("EVENT_CONSUMER_UNTOUCHED", read_codes)
+        self.assertIn("CACHE_CHANNEL_UNTOUCHED", read_codes)
+
+        # 5. Now edit `cancelOrder` (table write + event publish) -> triggers both `BYPASS_WRITER_UNTOUCHED` and `EVENT_CONSUMER_UNTOUCHED`!
+        _w(svc_file, orig_svc.replace("mapper.updateOrderStatus(id, \"CANCELLED\");", "mapper.updateOrderStatus(id, \"CLOSED_BY_USER\");"))
+        cd_write = run_check_diff(repo, prof, repo / "docs/cotouch", build_code_graph_payload(scan(repo, prof, {}, use_cache=True)))
+        write_codes = {f["code"] for f in cd_write["findings"]}
+        self.assertIn("BYPASS_WRITER_UNTOUCHED", write_codes)
+        self.assertIn("EVENT_CONSUMER_UNTOUCHED", write_codes)
+        br_slice = build_brief(repo, prof, repo / "docs/cotouch", {}, ["BillingOrderServiceImpl#cancelOrder"], build_code_graph_payload(inv_fresh))
+        self.assertIn("OrderAuditListener", br_slice["markdown"])
+        self.assertIn("lock:bill:order", br_slice["markdown"])
 
 
 if __name__ == "__main__":

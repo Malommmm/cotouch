@@ -103,14 +103,26 @@ def _entity_nodes(entity: str, idx: dict[str, set[str]]) -> list[str]:
     return []
 
 
+_VIRTUAL_NODE_PREFIXES = ("db:table:", "state:store:", "api:", "event:", "cache:", "lock:")
+_GENERIC_MODULE_STEMS = {
+    "index", "service", "services", "models", "model", "views", "view",
+    "schemas", "schema", "enums", "enum", "flows", "flow", "tasks", "task",
+    "hook", "hooks", "types", "utils", "form", "route", "routes", "router",
+    "controller", "controllers", "api", "store", "stores", "dao", "repo",
+    "repository", "config", "constants", "__init__",
+}
+
 _EDGE_TIER = {
     "IMPLEMENTS": 0, "<-IMPLEMENTS": 0, "BINDS_XML": 0, "<-BINDS_XML": 0,
     "MANAGES_ENTITY": 0, "<-MANAGES_ENTITY": 0, "DEPENDS_ON": 0, "<-DEPENDS_ON": 0,
     "FE_IMPORTS": 0, "<-FE_IMPORTS": 0, "RENDERS_VIEW": 0, "<-RENDERS_VIEW": 0,
     "MAPS_STORE": 0, "<-MAPS_STORE": 0,
     "CALLS_REPO_WRITE": 0, "<-CALLS_REPO_WRITE": 0, "CALLS_REPO": 0, "<-CALLS_REPO": 0,
+    "PUBLISHES_EVENT": 0, "<-PUBLISHES_EVENT": 0, "HANDLES_EVENT": 0, "<-HANDLES_EVENT": 0,
     "CONVERTS_TYPE": 1, "<-CONVERTS_TYPE": 1, "USES_CONVERT": 1, "<-USES_CONVERT": 1,
     "USES_ENTITY": 1, "<-USES_ENTITY": 1, "USES_CONTRACT": 1, "<-USES_CONTRACT": 1,
+    "CACHES_KEY": 1, "<-CACHES_KEY": 1, "EVICTS_KEY": 1, "<-EVICTS_KEY": 1,
+    "LOCKS_KEY": 1, "<-LOCKS_KEY": 1,
     "USES_CONSTANTS": 2, "<-USES_CONSTANTS": 2,
     "WRITES_TABLE": 1, "<-WRITES_TABLE": 1, "LOCKS_TABLE": 1, "<-LOCKS_TABLE": 1,
     "WRITES_STORE": 1, "<-WRITES_STORE": 1, "READS_STORE": 1, "<-READS_STORE": 1,
@@ -121,6 +133,8 @@ _PPR_EDGE_WEIGHT = {
     "IMPLEMENTS": 1.0, "BINDS_XML": 1.0, "RENDERS_VIEW": 0.95, "MAPS_STORE": 0.95,
     "MANAGES_ENTITY": 0.9, "MAPS_TABLE": 0.85,
     "CALLS_REPO_WRITE": 0.9, "CALLS_REPO": 0.8,
+    "PUBLISHES_EVENT": 0.9, "HANDLES_EVENT": 0.9,
+    "EVICTS_KEY": 0.85, "CACHES_KEY": 0.75, "LOCKS_KEY": 0.85,
     "WRITES_TABLE": 0.85, "LOCKS_TABLE": 0.85, "READS_TABLE": 0.6,
     "WRITES_STORE": 0.85, "READS_STORE": 0.65,
     "CALLS_HTTP": 0.8, "HANDLED_BY": 0.85,
@@ -177,6 +191,14 @@ def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
         return "reads or defines shared frontend store"
     if via in ("CALLS_HTTP", "<-CALLS_HTTP", "HANDLED_BY", "<-HANDLED_BY"):
         return "frontend-backend HTTP API endpoint"
+    if via in ("PUBLISHES_EVENT", "<-HANDLES_EVENT"):
+        return "async event / MQ subscriber"
+    if via in ("HANDLES_EVENT", "<-PUBLISHES_EVENT"):
+        return "async event / MQ publisher"
+    if via in ("CACHES_KEY", "<-CACHES_KEY", "EVICTS_KEY", "<-EVICTS_KEY"):
+        return "shares cache key (read / evict)"
+    if via in ("LOCKS_KEY", "<-LOCKS_KEY"):
+        return "competes on shared distributed lock"
     if via in ("RENDERS_VIEW", "<-RENDERS_VIEW"):
         return "route view component"
     if via in ("FE_IMPORTS", "<-FE_IMPORTS"):
@@ -196,9 +218,30 @@ def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
     return "coupled contract / call neighbor"
 
 
+def _domain_affinity_token(ent: str) -> str:
+    tail = ent
+    for pfx in ("be:class:", "be:py:", "be:ts:", "be:go:", "be:xml:"):
+        if tail.startswith(pfx):
+            tail = tail[len(pfx):]
+            break
+    else:
+        if tail.startswith("fe:"):
+            parts = tail.split(":", 2)
+            tail = parts[2] if len(parts) == 3 else tail
+    if "/" in tail:
+        segs = [s for s in tail.split("/") if s and s not in ("src", "app", "apps", "packages", "main", "java", "kotlin", "resources")]
+        if not segs:
+            return tail
+        last = segs[-1].rsplit(".", 1)[0] if "." in segs[-1] else segs[-1]
+        if last.lower() in _GENERIC_MODULE_STEMS and len(segs) >= 2:
+            return f"{segs[-2]}/{last}"
+        return last
+    return tail.rsplit(".", 1)[-1]
+
+
 def _common_prefix_len(a: str, b: str) -> int:
-    sa = a.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
-    sb = b.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+    sa = _domain_affinity_token(a)
+    sb = _domain_affinity_token(b)
     n = min(len(sa), len(sb))
     i = 0
     while i < n and sa[i] == sb[i]:
@@ -221,11 +264,16 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
         adj[t].add((s, "<-" + r))
         if e.get("symbols"):
             edge_symbols[(s, t)].update(e["symbols"])
-        if not s.startswith("api:") and not t.startswith("api:"):
+        if not s.startswith(("api:", "event:", "cache:", "lock:")) and not t.startswith(("api:", "event:", "cache:", "lock:")):
             deg[s] += 1
             deg[t] += 1
             out_deg[s] += 1
             in_deg[t] += 1
+        else:
+            if s.startswith(("api:", "event:", "cache:", "lock:")):
+                deg[s] += 1
+            if t.startswith(("api:", "event:", "cache:", "lock:")):
+                deg[t] += 1
         if r == "IMPLEMENTS":
             impls_of[t].add(s)
         elif r == "BINDS_XML":
@@ -283,32 +331,41 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
             for nb, rel in adj.get(cur, ()):
                 if nb in seen:
                     continue
-                # Function-level Python precision at Hop 1: filter both incoming callers and outgoing callees to the matched symbol
-                if d == 1 and target_symbol and cur in seeds:
-                    if rel == "<-DEPENDS_ON":
-                        syms = edge_symbols.get((nb, cur))
-                        if syms and "*" not in syms and target_symbol not in syms:
+                # Method/function-level precision at Hop 1 across JVM, Python, and TypeScript/Vue (including Hop-0 interface partners)
+                if d == 1 and target_symbol and (cur in seeds or seen[cur][0] == 0):
+                    cur_fn_map = (nodes.get(cur) or {}).get("functionCalls") or {}
+                    if rel.startswith("<-") and rel not in ("<-IMPLEMENTS", "<-BINDS_XML", "<-RENDERS_VIEW"):
+                        syms_in = edge_symbols.get((nb, cur))
+                        cur_short = cur.rsplit(":", 1)[-1].rsplit(".", 1)[-1].rsplit("/", 1)[-1]
+                        if syms_in and "*" not in syms_in and syms_in != {cur_short} and target_symbol not in syms_in:
                             continue
-                    elif rel == "DEPENDS_ON":
-                        fn_map = (nodes.get(cur) or {}).get("functionCalls") or {}
-                        fn_used = set(fn_map.get(target_symbol) or ())
+                    elif not rel.startswith("<-") and rel not in ("IMPLEMENTS", "BINDS_XML", "MAPS_TABLE", "MAPS_STORE", "MANAGES_ENTITY"):
+                        fn_used = set(cur_fn_map.get(target_symbol) or ())
                         syms_out = edge_symbols.get((cur, nb))
                         if fn_used and syms_out and "*" not in syms_out and not (fn_used & syms_out):
                             continue
                 # Monotonic program-slicing on generic code imports:
-                # 1) Never V-bounce (A -> common <- B)
+                # 1) Never V-bounce (A -> common <- B) except through domain entity/contract/fe_api modules with bounded fan-in
                 # 2) Never Lambda-bounce through orchestrators (A <- cli -> B)
-                # 3) Do not expand transitive DEPENDS_ON -> DEPENDS_ON utility chains (typed data/repo/HTTP/store edges still expand)
+                # 3) Do not expand transitive DEPENDS_ON -> DEPENDS_ON utility chains (typed data/repo/HTTP/store/event/cache edges still expand)
                 if d >= 2 and cur not in seeds:
-                    if cur_via.startswith(("DEPENDS_ON", "FE_IMPORTS", "USES_ENUM", "USES_CONSTANTS")):
+                    if cur_via.startswith((
+                        "DEPENDS_ON", "FE_IMPORTS", "USES_ENUM", "USES_CONSTANTS",
+                        "CACHES_KEY", "<-CACHES_KEY", "EVICTS_KEY", "<-EVICTS_KEY", "LOCKS_KEY", "<-LOCKS_KEY",
+                        "PUBLISHES_EVENT", "<-PUBLISHES_EVENT", "HANDLES_EVENT", "<-HANDLES_EVENT",
+                    )):
                         if rel in ("DEPENDS_ON", "FE_IMPORTS"):
-                            continue
+                            if not (cur_role in ("fe_api", "fe_store") and out_deg[cur] <= 10 and _common_prefix_len(seed_ref, nb) >= 4):
+                                continue
                         if rel in ("<-DEPENDS_ON", "<-FE_IMPORTS"):
-                            # Allow tight same-domain local helper co-changes (<=6 callers + >=4-char shared prefix), block global utils
-                            if not (in_deg[cur] <= 6 and _common_prefix_len(seed_ref, nb) >= 4):
+                            is_domain_contract = cur_role in ("entity", "vo", "fe_api", "fe_store") and in_deg[cur] <= 10
+                            if not ((in_deg[cur] <= 6 or is_domain_contract) and _common_prefix_len(seed_ref, nb) >= 4):
                                 continue
                     if cur_via.startswith(("<-DEPENDS_ON", "<-FE_IMPORTS")) and rel in ("DEPENDS_ON", "FE_IMPORTS"):
                         if not (out_deg[cur] <= 8 and _common_prefix_len(seed_ref, nb) >= 4):
+                            continue
+                    if rel in ("DEPENDS_ON", "FE_IMPORTS", "USES_CONSTANTS", "USES_CONTRACT") and in_deg[nb] > hub_cap * 2:
+                        if _common_prefix_len(seed_ref, nb) < 5:
                             continue
                 if d >= 2 and cur not in seeds and not cur.startswith("db:table:"):
                     if rel.startswith("<-") and in_deg[cur] > hub_cap:
@@ -336,9 +393,23 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                     if hrel in ("HANDLED_BY", "<-CALLS_HTTP") and ctrl not in seen:
                         add_with_partners(ctrl, d, hrel, nxt)
                         hop_added += 1
+            elif nb.startswith("event:"):
+                seen[nb] = (d, rel)
+                if deg[nb] <= 12:
+                    for peer, erel in adj.get(nb, ()):
+                        if erel in ("<-HANDLES_EVENT", "<-PUBLISHES_EVENT", "HANDLES_EVENT", "PUBLISHES_EVENT") and peer not in seen:
+                            add_with_partners(peer, d, erel, nxt)
+                            hop_added += 1
+            elif nb.startswith(("cache:", "lock:")):
+                seen[nb] = (d, rel)
+                if deg[nb] <= 10:
+                    for peer, crel in adj.get(nb, ()):
+                        if crel in ("<-CACHES_KEY", "<-EVICTS_KEY", "<-LOCKS_KEY", "CACHES_KEY", "EVICTS_KEY", "LOCKS_KEY") and peer not in seen:
+                            add_with_partners(peer, d, crel, nxt)
+                            hop_added += 1
             else:
                 add_with_partners(nb, d, rel, nxt)
-                if not nb.startswith("db:table:"):
+                if not nb.startswith(("db:table:", "state:store:")):
                     hop_added += 1
         frontier = nxt
     return seen
@@ -348,12 +419,17 @@ def _ensure_ppr_index(t_idx: dict[str, Any]) -> tuple[dict[str, dict[str, float]
     cached = t_idx.get("_pprCache")
     if cached is not None:
         return cached
+    nodes = t_idx.get("nodes") or {}
     w_adj: dict[str, dict[str, float]] = collections.defaultdict(dict)
     for e in t_idx.get("rawEdges", ()):
         s, t, r = e["source"], e["target"], e["relation"]
         if s == t:
             continue
         w = _PPR_EDGE_WEIGHT.get(r, 0.4)
+        if r in ("DEPENDS_ON", "FE_IMPORTS"):
+            t_role = (nodes.get(t) or {}).get("role", "")
+            if t_role in ("entity", "vo", "fe_api", "fe_store", "fe_view"):
+                w = 0.8
         if w_adj[s].get(t, 0.0) < w:
             w_adj[s][t] = w
         if w_adj[t].get(s, 0.0) < w:
@@ -385,6 +461,11 @@ def rank_typed_ppr(
     edge_symbols: dict[tuple[str, str], set[str]] = t_idx.get("edgeSymbols") or {}
     nodes = t_idx.get("nodes") or {}
     seed_set = set(valid_seeds)
+    slice_scope_set = seed_set | {
+        p_ent for s in valid_seeds
+        for p_ent, p_rel in (t_idx.get("partners") or {}).get(s, ())
+        if p_rel in ("IMPLEMENTS", "<-IMPLEMENTS")
+    }
 
     p: dict[str, float] = collections.defaultdict(float)
     r: dict[str, float] = collections.defaultdict(float)
@@ -411,13 +492,14 @@ def rank_typed_ppr(
         r[u] = 0.0
         spread = (1.0 - alpha) * ru
 
-        if target_symbol and u in seed_set:
+        if target_symbol and u in slice_scope_set:
             fn_map = (nodes.get(u) or {}).get("functionCalls") or {}
             fn_used = set(fn_map.get(target_symbol) or ())
+            u_short = u.rsplit(":", 1)[-1].rsplit(".", 1)[-1].rsplit("/", 1)[-1]
             allowed_nbs: list[tuple[str, float]] = []
             for v, w in w_adj[u].items():
                 syms_in = edge_symbols.get((v, u))
-                if syms_in and "*" not in syms_in and target_symbol not in syms_in:
+                if syms_in and "*" not in syms_in and syms_in != {u_short} and target_symbol not in syms_in:
                     continue
                 syms_out = edge_symbols.get((u, v))
                 if fn_used and syms_out and "*" not in syms_out and not (fn_used & syms_out):
@@ -455,6 +537,11 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
     ent_writes_tables: dict[str, set[str]] = collections.defaultdict(set)
     ent_maps_tables: dict[str, set[str]] = collections.defaultdict(set)
     ent_writes_stores: dict[str, set[str]] = collections.defaultdict(set)
+    ent_pub_events: dict[str, set[str]] = collections.defaultdict(set)
+    ent_sub_events: dict[str, set[str]] = collections.defaultdict(set)
+    ent_read_caches: dict[str, set[str]] = collections.defaultdict(set)
+    ent_evict_caches: dict[str, set[str]] = collections.defaultdict(set)
+    ent_locks: dict[str, set[str]] = collections.defaultdict(set)
     xml_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
     mapper_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
     raw_edges = t_idx.get("rawEdges", ())
@@ -472,6 +559,20 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
                 ent_maps_tables[s_e].add(tname)
         elif t_e.startswith("state:store:") and r_e == "WRITES_STORE":
             ent_writes_stores[s_e].add(t_e[12:])
+        elif t_e.startswith("event:"):
+            ek = (nodes.get(t_e) or {}).get("channelKey") or t_e.split(":", 2)[-1]
+            if r_e == "PUBLISHES_EVENT":
+                ent_pub_events[s_e].add(ek)
+            elif r_e == "HANDLES_EVENT":
+                ent_sub_events[s_e].add(ek)
+        elif t_e.startswith("cache:"):
+            ck = t_e[6:]
+            if r_e == "CACHES_KEY":
+                ent_read_caches[s_e].add(ck)
+            elif r_e == "EVICTS_KEY":
+                ent_evict_caches[s_e].add(ck)
+        elif t_e.startswith("lock:") and r_e == "LOCKS_KEY":
+            ent_locks[s_e].add(t_e[5:])
     for e in raw_edges:
         if e["relation"] == "BINDS_XML" and e["target"] in xml_write_tbls:
             mapper_write_tbls[e["source"]].update(xml_write_tbls[e["target"]])
@@ -488,6 +589,11 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
         "entWritesTables": ent_writes_tables,
         "entMapsTables": ent_maps_tables,
         "entWritesStores": ent_writes_stores,
+        "entPubEvents": ent_pub_events,
+        "entSubEvents": ent_sub_events,
+        "entReadCaches": ent_read_caches,
+        "entEvictCaches": ent_evict_caches,
+        "entLocks": ent_locks,
         "fileToPrimaryEnt": file_to_primary_ent,
     }
     t_idx["_tableStoreMaps"] = cached
@@ -548,7 +654,7 @@ def rank_coupled_files(
             if ent.startswith("state:store:"):
                 touched_stores.add(ent[12:])
                 continue
-            if ent.startswith("api:"):
+            if ent.startswith(("api:", "event:", "cache:", "lock:")):
                 continue
             fk = _file_key(ent)
             if fk and fk not in bfs_meta:
@@ -559,7 +665,7 @@ def rank_coupled_files(
         ppr_files = []
         ppr_meta = {}
         for ent, sc in ppr_ents:
-            if ent.startswith(("db:table:", "state:store:", "api:")):
+            if ent.startswith(_VIRTUAL_NODE_PREFIXES):
                 continue
             fk = _file_key(ent)
             if fk and fk not in ppr_meta:
@@ -597,6 +703,11 @@ def rank_coupled_files(
     ent_writes_tables = ts_maps["entWritesTables"]
     ent_maps_tables = ts_maps["entMapsTables"]
     ent_writes_stores = ts_maps["entWritesStores"]
+    ent_pub_events = ts_maps["entPubEvents"]
+    ent_sub_events = ts_maps["entSubEvents"]
+    ent_read_caches = ts_maps["entReadCaches"]
+    ent_evict_caches = ts_maps["entEvictCaches"]
+    ent_locks = ts_maps["entLocks"]
     file_to_primary_ent = ts_maps["fileToPrimaryEnt"]
 
     seed_partners = set(seeds)
@@ -606,10 +717,33 @@ def rank_coupled_files(
     seed_written_tables: set[str] = set()
     seed_mapped_tables: set[str] = set()
     seed_written_stores: set[str] = set()
+    seed_pub_events: set[str] = set()
+    seed_sub_events: set[str] = set()
+    seed_caches: set[str] = set()
+    seed_locks: set[str] = set()
     for sp in seed_partners:
-        seed_written_tables.update(ent_writes_tables.get(sp, ()))
+        if target_symbol and sp in seeds:
+            mw = ((nodes.get(sp) or {}).get("methodWriteTables") or {}).get(target_symbol)
+            if mw is not None:
+                seed_written_tables.update(mw)
+            else:
+                seed_written_tables.update(ent_writes_tables.get(sp, ()))
+            fn_used_sp = set(((nodes.get(sp) or {}).get("functionCalls") or {}).get(target_symbol) or ())
+            if fn_used_sp:
+                seed_pub_events.update(k for k in ent_pub_events.get(sp, ()) if k in fn_used_sp)
+                seed_sub_events.update(k for k in ent_sub_events.get(sp, ()) if k in fn_used_sp)
+                seed_caches.update(k for k in (ent_read_caches.get(sp, set()) | ent_evict_caches.get(sp, set())) if k in fn_used_sp)
+                seed_locks.update(k for k in ent_locks.get(sp, ()) if k in fn_used_sp)
+                continue
+        else:
+            seed_written_tables.update(ent_writes_tables.get(sp, ()))
         seed_mapped_tables.update(ent_maps_tables.get(sp, ()))
         seed_written_stores.update(ent_writes_stores.get(sp, ()))
+        seed_pub_events.update(ent_pub_events.get(sp, ()))
+        seed_sub_events.update(ent_sub_events.get(sp, ()))
+        seed_caches.update(ent_read_caches.get(sp, ()))
+        seed_caches.update(ent_evict_caches.get(sp, ()))
+        seed_locks.update(ent_locks.get(sp, ()))
     seed_focus_tables = seed_written_tables | seed_mapped_tables
 
     must_check: list[dict[str, Any]] = []
@@ -652,10 +786,26 @@ def rank_coupled_files(
             else:
                 reasons.append(f"mutates same store: {st_lbl}")
 
+        consumed_ev = sorted(ent_sub_events.get(ent_id, set()) & seed_pub_events)
+        published_ev = sorted(ent_pub_events.get(ent_id, set()) & seed_sub_events)
+        shared_ck = sorted((ent_read_caches.get(ent_id, set()) | ent_evict_caches.get(ent_id, set())) & seed_caches)
+        shared_lk = sorted(ent_locks.get(ent_id, set()) & seed_locks)
+        if consumed_ev:
+            reasons.append(f"consumes event/MQ channel: {', '.join(consumed_ev[:2])}")
+        elif published_ev:
+            reasons.append(f"publishes event/MQ channel: {', '.join(published_ev[:2])}")
+        if shared_ck:
+            reasons.append(f"shares cache key: {', '.join(shared_ck[:2])}")
+        if shared_lk:
+            reasons.append(f"competes on distributed lock: {', '.join(shared_lk[:2])}")
+
         if bm is not None:
             h_txt = humanize_edge_reason(bm[1], bm[2], role=role)
             redundant_tbl_phrase = bool(
-                shared_w_tbls and h_txt in ("writes same database table", "mutates shared mapper / repository")
+                (shared_w_tbls and h_txt in ("writes same database table", "mutates shared mapper / repository"))
+                or ((consumed_ev or published_ev) and h_txt.startswith("async event / MQ"))
+                or (shared_ck and h_txt == "shares cache key (read / evict)")
+                or (shared_lk and h_txt == "competes on shared distributed lock")
             )
             if h_txt not in reasons and not redundant_tbl_phrase:
                 reasons.append(h_txt)
@@ -725,6 +875,97 @@ def rank_coupled_files(
     }
 
 
+def resolve_code_target(
+    raw_target: str,
+    ents: list[str],
+    nodes_meta: dict[str, Any] | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Resolve `Class#method`, `file#method`, `file:line[-end]`, `Class:line`, or plain file/symbol into seeds + method slice."""
+    spec = raw_target.strip()
+    explicit_sym = ""
+    line_range: tuple[int, int] | None = None
+
+    if "#" in spec:
+        base_part, _, explicit_sym = spec.partition("#")
+        base_part = base_part.strip()
+        explicit_sym = explicit_sym.strip()
+    else:
+        m_ln = re.match(r"^(.+):(\d+)(?:-(\d+))?$", spec)
+        if m_ln and not re.match(r"^[A-Za-z]$", m_ln.group(1)):
+            base_part = m_ln.group(1).strip()
+            s_ln = int(m_ln.group(2))
+            e_ln = int(m_ln.group(3)) if m_ln.group(3) else s_ln
+            line_range = (min(s_ln, e_ln), max(s_ln, e_ln))
+        else:
+            base_part = spec
+
+    norm_rel = ""
+    if ("/" in base_part or "\\" in base_part or base_part.endswith((".java", ".kt", ".py", ".ts", ".tsx", ".js", ".jsx", ".vue", ".go", ".xml"))):
+        cand_p = Path(base_part)
+        if root is not None:
+            full_p = (root / cand_p) if not cand_p.is_absolute() else cand_p
+            if full_p.is_file():
+                try:
+                    norm_rel = full_p.resolve().relative_to(root.resolve()).as_posix()
+                except ValueError:
+                    norm_rel = cand_p.as_posix()
+        if not norm_rel:
+            norm_rel = base_part.replace("\\", "/").lstrip("./")
+
+    seeds: list[str] = []
+    matched_sym: str | None = None
+    if norm_rel and nodes_meta:
+        seeds = [nid for nid, m in nodes_meta.items() if (m or {}).get("file") == norm_rel]
+    if not seeds:
+        lookup_q = (f"{Path(norm_rel).stem}#{explicit_sym}" if (norm_rel and explicit_sym) else (Path(norm_rel).stem if norm_rel else (f"{base_part}#{explicit_sym}" if explicit_sym else base_part)))
+        seeds, matched_sym = _match_code_seeds(ents, lookup_q.lower(), nodes_meta)
+
+    matched_span: tuple[int, int] | None = None
+    if seeds and nodes_meta:
+        if line_range is not None:
+            ls, le = line_range
+            for s_nid in seeds:
+                for ms in (nodes_meta.get(s_nid) or {}).get("methodSpans", ()):
+                    if ms["startLine"] <= le and ms["endLine"] >= ls:
+                        matched_sym = ms["name"]
+                        matched_span = (int(ms["startLine"]), int(ms["endLine"]))
+                        break
+                if matched_sym:
+                    break
+        elif explicit_sym or matched_sym:
+            want = (explicit_sym or matched_sym or "").lower()
+            for s_nid in seeds:
+                for ms in (nodes_meta.get(s_nid) or {}).get("methodSpans", ()):
+                    q_low = str(ms.get("qualName") or ms["name"]).lower()
+                    n_low = str(ms["name"]).lower()
+                    if n_low == want or q_low == want or q_low.endswith("." + want):
+                        matched_sym = ms["name"]
+                        matched_span = (int(ms["startLine"]), int(ms["endLine"]))
+                        break
+                if matched_span:
+                    break
+            if not matched_sym and explicit_sym:
+                matched_sym = explicit_sym
+
+    seed_files: list[str] = []
+    if norm_rel and (root is None or (root / norm_rel).is_file()):
+        seed_files.append(norm_rel)
+    if nodes_meta:
+        for s_nid in seeds:
+            sf = (nodes_meta.get(s_nid) or {}).get("file", "")
+            if sf and sf not in seed_files:
+                seed_files.append(sf)
+
+    return {
+        "seeds": seeds,
+        "symbol": matched_sym,
+        "span": matched_span,
+        "files": seed_files,
+        "lineRange": line_range,
+    }
+
+
 def _match_code_seeds(ents: list[str], q: str, nodes_meta: dict[str, Any] | None = None) -> tuple[list[str], str | None]:
     # Support explicit `module#func` or `module.func` or bare `func_name` lookup
     mod_part, sym_part = "", ""
@@ -760,16 +1001,16 @@ def _match_code_seeds(ents: list[str], q: str, nodes_meta: dict[str, Any] | None
 
 
 def code_neighbors(cg: dict[str, Any], term: str, idx: dict[str, set[str]], depth: int = 2, limit: int = 60) -> dict[str, Any]:
-    q = term.strip().lower()
     t_idx = build_traversal_index(cg)
     nodes_meta = cg.get("nodes", {})
     ents = sorted(set(t_idx["adj"]) | set(nodes_meta))
-    seeds, matched_sym = _match_code_seeds(ents, q, nodes_meta)
+    resolved = resolve_code_target(term, ents, nodes_meta)
+    seeds, matched_sym = resolved["seeds"], resolved["symbol"]
     seen = expand_smart_bfs(t_idx, seeds, depth=depth, target_symbol=matched_sym)
     rows = []
     edge_syms = t_idx.get("edgeSymbols") or {}
     for order_idx, (ent, (d, rel)) in sorted(enumerate(seen.items()), key=lambda x: (x[1][1][0], x[0])):
-        if ent.startswith("api:") and d > 0:
+        if ent.startswith(("api:", "event:", "cache:", "lock:")) and d > 0:
             continue
         meta = nodes_meta.get(ent) or {}
         via_label = rel
@@ -780,12 +1021,14 @@ def code_neighbors(cg: dict[str, Any], term: str, idx: dict[str, set[str]], dept
         row: dict[str, Any] = {"entity": ent, "hop": d, "via": via_label, "coveredBy": _entity_nodes(ent, idx)}
         if d == 0 and matched_sym:
             row["matchedSymbol"] = matched_sym
+            if resolved.get("span"):
+                row["matchedSpan"] = list(resolved["span"])
         if meta.get("role"):
             row["role"] = meta["role"]
         if meta.get("file"):
             row["file"] = meta["file"]
         rows.append(row)
-    uncovered = [r["entity"] for r in rows if not r["coveredBy"] and not r["entity"].startswith("api:")]
+    uncovered = [r["entity"] for r in rows if not r["coveredBy"] and not r["entity"].startswith(("api:", "event:", "cache:", "lock:"))]
     out_res: dict[str, Any] = {
         "seeds": seeds,
         "reachable": len(rows),
@@ -795,6 +1038,8 @@ def code_neighbors(cg: dict[str, Any], term: str, idx: dict[str, set[str]], dept
     }
     if matched_sym:
         out_res["matchedSymbol"] = matched_sym
+    if resolved.get("span"):
+        out_res["matchedSpan"] = list(resolved["span"])
     return out_res
 
 
@@ -840,6 +1085,64 @@ def fold_writer_entries(
         elif idx not in folded_idxs:
             out.append(item)
     return out
+
+
+def _run_invisible_channel_writers_query(target: str, cg: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve `query --writers` against `event:*`, `cache:*`, or `lock:*` virtual channels when not a DB table or FE store."""
+    q = target.strip().lower()
+    nodes_meta = cg.get("nodes") or {}
+    edges = cg.get("edges") or []
+    for pfx in ("event:spring:", "event:mq:", "event:celery:", "event:signal:", "event:fe_bus:", "event:", "cache:", "lock:"):
+        if q.startswith(pfx):
+            q = q[len(pfx):]
+            break
+    if not q:
+        return None
+
+    virt_nodes = [n for n in nodes_meta if n.startswith(("event:", "cache:", "lock:"))]
+    exact = [
+        n for n in virt_nodes
+        if ((nodes_meta.get(n) or {}).get("channelKey", "").lower() == q)
+        or (n.split(":", 1)[-1].lower() == q)
+        or (n.rsplit(":", 1)[-1].lower() == q)
+    ]
+    matched = exact or [n for n in virt_nodes if q in n.lower()]
+    if not matched:
+        return None
+
+    m_set = set(matched)
+    kinds = {n.split(":", 1)[0] for n in matched}
+    target_kind = "event" if "event" in kinds else ("cache" if "cache" in kinds else "lock")
+    producers_or_evictors: list[dict[str, Any]] = []
+    consumers_or_cachers: list[dict[str, Any]] = []
+    for e in edges:
+        if e["target"] not in m_set:
+            continue
+        src = e["source"]
+        smeta = nodes_meta.get(src) or {}
+        row = {
+            "entity": src,
+            "role": smeta.get("role", "unknown"),
+            "file": smeta.get("file", ""),
+            "channel": f"{e['relation']} -> {e['target']}",
+            "evidence": e.get("evidence", ""),
+        }
+        if e["relation"] in ("PUBLISHES_EVENT", "EVICTS_KEY", "LOCKS_KEY"):
+            producers_or_evictors.append(row)
+        elif e["relation"] in ("HANDLES_EVENT", "CACHES_KEY"):
+            consumers_or_cachers.append(row)
+
+    return {
+        "mode": "writers",
+        "target": target,
+        "found": True,
+        "targetKind": target_kind,
+        "channels": sorted(matched),
+        "producersOrEvictors": producers_or_evictors,
+        "consumersOrReaders": consumers_or_cachers,
+        "normalWriters": producers_or_evictors,
+        "bypassAndAsyncWriters": [x for x in consumers_or_cachers if x.get("role") == "job"],
+    }
 
 
 def _run_store_writers_query(
@@ -957,8 +1260,11 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
             matched_stores.update(s for s in known_stores if q_store in s.lower())
         if matched_stores:
             return _run_store_writers_query(graph_dir, prof, target, matched_stores, cg)
+        ch_res = _run_invisible_channel_writers_query(target, cg)
+        if ch_res is not None:
+            return ch_res
         return {"mode": "writers", "target": target, "found": False, "tables": [], "stores": [],
-                "hint": "No matching database table, mapped entity, or frontend store found"}
+                "hint": "No matching database table, mapped entity, frontend store, cache key, event/MQ topic, or lock found"}
 
     t_nodes = {f"db:table:{t}" for t in matched_tables}
     idx = reverse_index(graph_dir, prof)
@@ -1252,7 +1558,7 @@ def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, 
         out: dict[str, Any] = {"mode": "god-nodes", "docHubs": ranked[:15]}
         if code_graph:
             deg = collections.Counter(e["target"] for e in code_graph["edges"]) + collections.Counter(e["source"] for e in code_graph["edges"])
-            out["codeHubs"] = [{"entity": n, "degree": c} for n, c in deg.most_common(40) if not n.startswith("api:")][:15]
+            out["codeHubs"] = [{"entity": n, "degree": c} for n, c in deg.most_common(40) if not n.startswith(("api:", "event:", "cache:", "lock:"))][:15]
         return out
     if drifts:
         items = [{"node": r, "title": i["title"], "status": i["status"], "driftTags": i["driftTags"]} for r, i in nodes.items()
@@ -1330,7 +1636,8 @@ def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, 
     res: dict[str, Any] = {"mode": "impact", "query": impact, "matchCount": len(ranked_hits), "docNodes": [h[1] for h in ranked_hits[:8]]}
     if cg_res is not None:
         res["codeGraph"] = cg_res
-        if ("." in (impact or "") or "#" in (impact or "")) and not (impact or "").strip().startswith("/"):
+        has_matched_fn = bool((cg_res.get("seeds") or []) and cg_res.get("matchedSymbol"))
+        if ("." in (impact or "") or ("#" in (impact or "") and not has_matched_fn)) and not (impact or "").strip().startswith("/"):
             res["fieldLineage"] = run_field_query(graph_dir, prof, impact or "", code_graph)
     else:
         res["codeGraph"] = {"note": "code graph unavailable; run `scan --write-code-graph` (or query --refresh-code-graph)"}

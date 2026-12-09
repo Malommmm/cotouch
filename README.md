@@ -68,9 +68,10 @@ Once installed, your agent automatically runs the underlying engine whenever you
 
 | What you want | What to say to your agent |
 | --- | --- |
-| **Day-1 zero-config blast radius** *(no setup files written)* | *"Use `cotouch` to check what tables, async jobs, stores, or frontend pages are coupled to `OrderService` before editing."* |
-| **Interactive visual map** | *"Use `cotouch` to export an interactive `graph.html` for this repo."* |
-| **Bootstrap a persistent project graph & CI gate** | *"Run `cotouch` on this project—check if a graph is worth building, draft the nodes, and set up a PR-safe watermark gate."* |
+| **Day-1 pre-edit blast radius** *(supports method-level `Class#method` / `file:line`)* | *"Use `cotouch` to check what tables, async jobs, MQ/cache channels, or frontend pages are coupled to `OrderService#cancelOrder` before editing."* |
+| **Post-edit omission check** *(0 LLM tokens)* | *"Run `cotouch check-diff` on my uncommitted changes to verify no Mapper XML, bypass job, cache evictor, or DTO was missed."* |
+| **Zero-turn automatic guardrails** | *"Run `cotouch install-hooks` so Claude Code / Git automatically checks hidden writers before &amp; after edits."* |
+| **Bootstrap a persistent project graph &amp; CI gate** | *"Run `cotouch` on this project—check if a graph is worth building, draft the nodes, and set up a PR-safe watermark gate."* |
 
 > **Default mode needs zero docs**: `brief` and `query --writers` work out of the box on any bare repo with zero files written. Optional persistent rule docs &amp; CI gates (`docs/cotouch/`) are available below for high-stakes payment/order modules.
 
@@ -85,19 +86,23 @@ Once installed, your agent automatically runs the underlying engine whenever you
 You can also install `cotouch` as a global CLI (`uv tool install git+https://github.com/Malommmm/cotouch.git`) or run it directly from a clone against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase:
 
 ```bash
-# One-shot Markdown guardrail brief (touchpoints + normal/bypass writers + rules + radar)
-python scripts/cotouch_cli.py brief  --root examples/demo-shop OrderService
+# One-shot Markdown guardrail brief (supports file, Class, Class#method, or file:line method slicing)
+python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#cancelOrder
 
-# Query table/store write channels, cross-layer field lineage, or structured rules
-python scripts/cotouch_cli.py query  --root examples/demo-shop --writers orders
-python scripts/cotouch_cli.py query  --root examples/demo-shop --field orders.total_cents
+# Post-edit cross-layer omission detector on git diff (+ optional zero-turn Claude Code & Git pre-commit hooks)
+python scripts/cotouch_cli.py check-diff --root examples/demo-shop
+python scripts/cotouch_cli.py install-hooks --root <your-repo> --target all
+
+# Query table / store / cache-key / event-MQ / lock write channels, or cross-layer field lineage
+python scripts/cotouch_cli.py query      --root examples/demo-shop --writers orders
+python scripts/cotouch_cli.py query      --root examples/demo-shop --field orders.total_cents
 
 # Enforce 100% denominator coverage & zero dead anchors in CI, or vendor into a repo
-python scripts/cotouch_cli.py verify --root examples/demo-shop --strict-100
-python scripts/cotouch_cli.py vendor --dest <your-repo>/scripts/cotouch_engine
+python scripts/cotouch_cli.py verify     --root examples/demo-shop --strict-100
+python scripts/cotouch_cli.py vendor     --dest <your-repo>/scripts/cotouch_engine
 
-# Optional: run as a thin 3-tool stdio MCP server (brief, writers, verify)
-python scripts/cotouch_cli.py mcp --root /path/to/your-project
+# Optional: run as a thin 4-tool stdio MCP server (brief, writers, check_diff, verify)
+python scripts/cotouch_cli.py mcp        --root /path/to/your-project
 ```
 
 What `docs/cotouch/` looks like when a project adopts **Lite** or **Full** mode:
@@ -141,18 +146,18 @@ When AI modifies a multi-layer project, most bugs don't happen inside the file y
 
 | Real-World Problem When AI Edits Code | Plain Search (`grep` / `rg`) | Generic AST Code Graphs *(e.g. `codebase-memory-mcp`)* | **`cotouch` (Zero-Config Mode)** |
 | --- | --- | --- | --- |
-| **Who else is mutating this DB table or frontend store?** *(cron jobs, listeners, raw SQL, route guards)* | ❌ Misses indirect callers &amp; mixes up log strings | ❌ **Cannot link code to DB tables** *(0 code→table links across all 6 tested repos)* | **✅ Lists every writer and separates normal business code from `@Scheduled` jobs, event listeners, raw SQL &amp; route-guard bypasses** |
-| **Does it catch non-`import` cross-layer files?** *(Java ↔ MyBatis `.xml`, Vue view ↔ Pinia store ↔ API)* | ❌ Hardly *(Java files never `import` `.xml` files)* | ❌ **Misses MyBatis `.xml` SQL** *(~0% hit rate)* | **✅ Bridges `.xml` SQL, custom `BaseMapperPlus<T,V>`, SQLAlchemy &amp; Pinia stores** *(catches >60% of coupled XMLs automatically)* |
-| **When AI only inspects ~10 files, how good is that Top-10 list?** | ⚠️ Only finds direct name matches; misses ~85% of cross-layer files | ⚠️ Native call traces catch ~11%–17%; uncapped 2-hop dumps **300–3,500 files** and blows up context | **✅ 2×–3× higher than `grep` / call-only trace**; on par (`±3%`) with `import graph + Git history` on plain imports while **leading at 20–38+ files** and **pinning same-table bypass jobs &amp; `.xml` mappers into the Top 10** *(`[bypass writer of same table: oms_order]`, `[writes same table: oms_order, pms_sku_stock]`)* |
-| **Can it catch code drifting away from product rules?** | ❌ No | ❌ Only sees current code, not what rules *should* be | **✅ Optional Markdown rule nodes + &lt;1s PR-safe JUnit / Pytest / Vitest CI gates** |
-| **Install &amp; runtime cost** | 0 dependencies | Binary / native grammar download + index DB | **✅ 0 third-party packages (pure Python stdlib), 100% offline, 0.03s–1s cached runs** |
+| **Who else is mutating this DB table or frontend store?** *(cron jobs, listeners, raw SQL, route guards)* | ❌ Misses indirect callers &amp; mixes up log strings | ❌ **Cannot link code to DB tables** *(0 code→table links across all 6 tested repos)* | **✅ Lists every writer and separates normal business code from `@Scheduled` jobs, MQ/event listeners, raw SQL &amp; route-guard bypasses** |
+| **Does it catch non-`import` invisible channels?** *(MyBatis `.xml`, RabbitMQ DLX / Kafka / Spring Events, Redis Cache &amp; Locks, Celery, FE EventBus)* | ❌ Hardly *(producers &amp; consumers rarely import each other)* | ❌ **Misses `.xml` SQL (~0%), MQ dead-letter queues &amp; cross-module Redis cache keys** | **✅ Bridges `.xml` SQL (>60% hit rate), `@EventListener`, RabbitMQ DLX/Kafka/RocketMQ, Celery `.delay()`, `@Cacheable`/`@CacheEvict`/Redis keys &amp; Redisson/`@Lock4j` locks** |
+| **Can it slice a 1,000-line service down to 1 edited method &amp; verify `git diff` after editing?** | ❌ File/text matches only | ⚠️ Call graph only; no post-edit cross-layer omission audit | **✅ `Class#method` &amp; `file:line` method slicing + function-level Git hunk co-change mining + `cotouch check-diff` post-edit omission detector** |
+| **When AI only inspects ~10 files, how good is that Top-10 list?** | ⚠️ Only finds direct name matches; misses ~85% of cross-layer files | ⚠️ Native call traces catch ~11%–17%; uncapped 2-hop dumps **300–3,500 files** and blows up context | **✅ 2×–3× higher than `grep` / call-only trace**; on par (`±2.5%`) with `import graph + Git history` on plain imports while **leading across Java &amp; Vue repos at 20–38+ files** and **pinning same-table bypass jobs &amp; `.xml` mappers into the Top 10** |
+| **Install &amp; runtime cost** | 0 dependencies | Binary / native grammar download + index DB | **✅ 0 third-party packages (pure Python stdlib), 100% offline, 0.11s–0.40s incremental warm runs (even on 7,331 files)** |
 
 ### Real Examples Caught Automatically (0 Config, 0 Docs Written)
 
-- **[`macrozheng/mall`](https://github.com/macrozheng/mall) *(60k+★ Java E-Commerce)***: Querying `oms_order` warns the AI that besides checkout &amp; Alipay callbacks, **`@Scheduled` cron job `OrderTimeOutCancelTask`** and **back-office admin `OmsOrderServiceImpl`** also directly mutate order rows.
-- **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) *(30k+★ Enterprise Monolith, 7,331 files)***: Warm scan finishes in **1.0s** across 40+ Maven modules and flags **`PayOrderExpireJob`**, **`PayOrderSyncJob`**, **`TradeOrderAutoCancelJob`**, and cross-subdomain **`AfterSaleServiceImpl`** on payment/trade tables.
-- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**: Resolves custom enterprise `BaseMapperPlus<Entity, Vo>` base interfaces automatically—separating peer writers (`SysLoginService`, `SysRegisterService`, and 4 folded `IAuthStrategy` implementations) from true async/batch listeners (`SysUserImportListener`, `UserLoginSuccessListener`) on `sys_user`, while linking `JeecgBoot`'s 174 backend tables and 11 Vue 3 Pinia stores in one monorepo pass.
-- **[`Netflix/dispatch`](https://github.com/Netflix/dispatch) *(Python FastAPI)* &amp; [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) *(Pure Vue 3 + Pinia)***: Extracts 290 FastAPI endpoints + SQLAlchemy `incident` / `project` table writers on `dispatch`, and 121 nested Vue Router pages + 6 Pinia global store write channels on `vue-pure-admin`.
+- **[`macrozheng/mall`](https://github.com/macrozheng/mall) *(60k+★ Java E-Commerce)***: Querying `oms_order` or slicing `OmsPortalOrderServiceImpl#cancelOrder` flags **`@Scheduled` cron job `OrderTimeOutCancelTask`**, **back-office admin `OmsOrderServiceImpl`**, and automatically traces `CancelOrderSender` (`QueueEnum.QUEUE_TTL_ORDER_CANCEL`) **across RabbitMQ Dead-Letter TTL forwarding** directly to **`@RabbitListener` consumer `CancelOrderReceiver`**.
+- **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) *(30k+★ Enterprise Monolith, 7,331 files)***: Incremental warm scan finishes in **0.40s** across 40+ Maven modules (25,756 method spans, 25 Event/MQ channels, 26 Cache channels, 4 Distributed Lock channels) and flags **`PayOrderExpireJob`**, **`PayOrderSyncJob`**, **`TradeOrderAutoCancelJob`**, and **`AfterSaleServiceImpl`** on payment/trade tables.
+- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**: Penetrates `BaseMapperPlus<Entity, Vo>`, connects `UserActionListener` ↔ `UserLoginSuccessListener` (`UserLoginSuccessEvent`) and cross-Maven-module `SysUserOnlineController` via shared Redis cache key **`online_tokens`**, and links `JeecgBoot`'s 174 backend tables, 52 Event/MQ/EventBus channels, 22 Cache channels, and 11 Vue 3 Pinia stores.
+- **[`Netflix/dispatch`](https://github.com/Netflix/dispatch) *(Python FastAPI)* &amp; [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) *(Pure Vue 3 + Pinia)***: Extracts 290 FastAPI endpoints, 29 async task/signal channels &amp; SQLAlchemy table writers on `dispatch`, plus 121 nested Vue Router pages, 10 `mitt` EventBus channels &amp; 6 Pinia store write channels on `vue-pure-admin`.
 
 > **Want the raw numbers and 1-command reproduction script?** Full historical commit-replay curves and raw JSON artifacts across all 6 repositories are in [`benchmarks/README.md`](benchmarks/README.md).
 

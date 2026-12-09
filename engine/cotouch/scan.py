@@ -27,6 +27,7 @@ from .cache import (
     try_load_git_fast_scan,
 )
 from .common import glob_match, read_text, walk_source
+from .channels import wire_invisible_channels
 from .contracts import (
     analyze_jvm_file,
     analyze_python_file,
@@ -1019,6 +1020,12 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 fmeta: dict[str, Any] = {"file": f"{alias}:{frel}", "role": "fe_view" if frel.endswith((".vue", ".tsx", ".jsx")) else ("fe_store" if ts_info.get("storesDefined") else "fe_module")}
                 if ts_info["fields"]:
                     fmeta["fields"] = ts_info["fields"]
+                if ts_info.get("functions"):
+                    fmeta["functions"] = ts_info["functions"]
+                if ts_info.get("methodSpans"):
+                    fmeta["methodSpans"] = ts_info["methodSpans"]
+                if ts_info.get("functionCalls"):
+                    fmeta["functionCalls"] = ts_info["functionCalls"]
                 fe_node_meta[fnode] = fmeta
         sib_inv[alias] = {"available": True, "files": frels, "routeKeys": keys, "routePaths": paths, "srcRoot": src_root}
 
@@ -1037,14 +1044,22 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             fe_stores.setdefault(sid, {"id": sid, "file": rel_ts, "node": tnid, "hook": st_def["hook"], "framework": st_def["framework"]})
 
     # ---- code graph edges
-    edges: list[dict[str, str]] = []
-    seen: set[tuple[str, str, str]] = set()
+    edges: list[dict[str, Any]] = []
+    seen: dict[tuple[str, str, str], dict[str, Any]] = {}
 
-    def add(src: str, dst: str, rel_type: str, conf: str, ev: str) -> None:
+    def add(src: str, dst: str, rel_type: str, conf: str, ev: str, symbols: list[str] | None = None) -> None:
         k = (src, dst, rel_type)
-        if k not in seen:
-            seen.add(k)
-            edges.append({"source": src, "target": dst, "relation": rel_type, "confidence": conf, "evidence": ev})
+        existing = seen.get(k)
+        if existing is None:
+            e_obj: dict[str, Any] = {"source": src, "target": dst, "relation": rel_type, "confidence": conf, "evidence": ev}
+            if symbols:
+                e_obj["symbols"] = sorted(set(symbols))
+            seen[k] = e_obj
+            edges.append(e_obj)
+        elif symbols:
+            merged = sorted(set(existing.get("symbols") or ()) | set(symbols))
+            if merged:
+                existing["symbols"] = merged
 
     for it in jvm_items:
         for t in itertools.chain(it.get("rawSqlWriteTables", ()), it.get("rawSqlReadTables", ()), it.get("rawSqlLockTables", ())):
@@ -1076,6 +1091,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             pmeta["fields"] = pinfo["fields"]
         if pinfo.get("functions"):
             pmeta["functions"] = pinfo["functions"]
+        if pinfo.get("methodSpans"):
+            pmeta["methodSpans"] = pinfo["methodSpans"]
         if pinfo.get("functionCalls"):
             pmeta["functionCalls"] = pinfo["functionCalls"]
         if pinfo.get("classes"):
@@ -1128,11 +1145,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 imported_nids.add(dst_nid)
                 uniq_syms = sorted(set(syms))
                 ev = f"symbols: {', '.join(uniq_syms[:8])}"
-                k = (pnid, dst_nid, "DEPENDS_ON")
-                if k not in seen:
-                    seen.add(k)
-                    edges.append({"source": pnid, "target": dst_nid, "relation": "DEPENDS_ON",
-                                  "confidence": "EXTRACTED", "evidence": ev, "symbols": uniq_syms})
+                add(pnid, dst_nid, "DEPENDS_ON", "EXTRACTED", ev, uniq_syms)
         else:
             for imp in pinfo["imports"]:
                 for mod_key, dst_nid in py_mod_map.items():
@@ -1162,6 +1175,12 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             tmeta: dict[str, Any] = {"file": rel, "role": tinfo["role"]}
             if tinfo["fields"]:
                 tmeta["fields"] = tinfo["fields"]
+            if tinfo.get("functions"):
+                tmeta["functions"] = tinfo["functions"]
+            if tinfo.get("methodSpans"):
+                tmeta["methodSpans"] = tinfo["methodSpans"]
+            if tinfo.get("functionCalls"):
+                tmeta["functionCalls"] = tinfo["functionCalls"]
             if tinfo["tables"]:
                 tmeta["table"] = tinfo["tables"][0]
                 ts_entity_tables[tnid] = tinfo["tables"]
@@ -1199,9 +1218,10 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 if dtbl and dtbl in known_tables:
                     add(tnid, f"db:table:{dtbl}", "READS_TABLE", "EXTRACTED", f"drizzle read({dvar}) in {rel}")
         for tnid, tinfo in ts_parsed:
+            imp_syms_map = tinfo.get("importedSymbols") or {}
             for imp_target in tinfo["imports"]:
                 dst_nid = f"be:ts:{imp_target}"
-                add(tnid, dst_nid, "DEPENDS_ON", "EXTRACTED", "import")
+                add(tnid, dst_nid, "DEPENDS_ON", "EXTRACTED", "import", imp_syms_map.get(imp_target))
                 if tinfo["hasRepoWrites"] and dst_nid in ts_entity_tables:
                     for t in ts_entity_tables[dst_nid]:
                         add(tnid, f"db:table:{t}", "WRITES_TABLE", "INFERRED", f"repo write in {tinfo['file']}")
@@ -1269,11 +1289,19 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     for fsrc, fdst in fe_imports:
         add(fsrc, fdst, "FE_IMPORTS", "EXTRACTED", "module import")
 
+    wire_invisible_channels(
+        jvm_items,
+        py_items,
+        list(itertools.chain(ts_parsed, sib_ts_parsed)),
+        entity_nodes,
+        add,
+    )
+
     deg_in: collections.Counter[str] = collections.Counter(e["target"] for e in edges)
     deg_out: collections.Counter[str] = collections.Counter(e["source"] for e in edges)
     god = sorted(
         ({"entity": n, "inDegree": deg_in[n], "outDegree": deg_out[n], "hubScore": deg_in[n] * 2 + deg_out[n]}
-         for n in set(deg_in) | set(deg_out) if not n.startswith("api:")),
+         for n in set(deg_in) | set(deg_out) if not n.startswith(("api:", "event:", "cache:", "lock:"))),
         key=lambda x: (-x["hubScore"], x["entity"]),
     )
     multi = sorted(({"table": t, "xmlCount": len(x), "xmlFiles": sorted(x)} for t, x in table_xmls.items() if len(x) >= 3),
