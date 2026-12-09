@@ -1,4 +1,4 @@
-"""Regression suite for the deep-graph engine (stdlib unittest; run: python tests/test_engine.py)."""
+"""Regression suite for the cotouch engine (stdlib unittest; run: python tests/test_engine.py)."""
 from __future__ import annotations
 
 import json
@@ -11,16 +11,16 @@ from pathlib import Path
 ENGINE = Path(__file__).resolve().parents[1] / "engine"
 sys.path.insert(0, str(ENGINE))
 
-from deep_graph import cli  # noqa: E402
-from deep_graph.assist import draft_nodes, fix_anchors, run_doctor  # noqa: E402
-from deep_graph.common import fingerprint, fp_walk  # noqa: E402
-from deep_graph.eval import run_eval  # noqa: E402
-from deep_graph.profile import ProfileError, load_profile, siblings  # noqa: E402
-from deep_graph.query import run_query  # noqa: E402
-from deep_graph.scan import apply_sql, parse_spring_controller, scan, write_code_graph, load_code_graph  # noqa: E402
-from deep_graph.triage import triage  # noqa: E402
-from deep_graph.verify import verify  # noqa: E402
-from deep_graph import watermark as wm  # noqa: E402
+from cotouch import cli  # noqa: E402
+from cotouch.assist import draft_nodes, fix_anchors, run_doctor  # noqa: E402
+from cotouch.common import fingerprint, fp_walk  # noqa: E402
+from cotouch.eval import run_eval  # noqa: E402
+from cotouch.profile import ProfileError, load_profile, siblings  # noqa: E402
+from cotouch.query import run_query  # noqa: E402
+from cotouch.scan import apply_sql, parse_spring_controller, scan, write_code_graph, load_code_graph  # noqa: E402
+from cotouch.triage import triage  # noqa: E402
+from cotouch.verify import verify  # noqa: E402
+from cotouch import watermark as wm  # noqa: E402
 
 CONTROLLER = """package demo;
 import org.springframework.web.bind.annotation.*;
@@ -89,17 +89,17 @@ def build_fixture(tmp: Path) -> Path:
     _w(root / "db/migration/V10__later.sql", "ALTER TABLE orders ADD COLUMN amount2 INT;\n")
     _w(root / "docs/contracts/order.md", "# order contract\n")
     _w(root / "formal/Order.tla", "---- MODULE Order ----\nInv_NoLost == TRUE\nNext == TRUE\n====\n")
-    _w(root / "tools/engine/deep_graph/__init__.py", "# vendored stand-in\n")
+    _w(root / "tools/engine/cotouch/__init__.py", "# vendored stand-in\n")
     web = tmp / "web"
     _w(web / "src/api/order.ts", "export const listOrders = () => request.get({ url: '/admin-api/orders/list' })\n")
     _w(web / "src/views/orders/Form.vue", "<template><div/></template>\n")
-    g = root / "docs/deep-graph"
+    g = root / "docs/cotouch"
     _w(g / "README.md", "# Graph\n- [[lineage/order]]\n- [[ledgers/pending-and-drift-ledger]]\n")
     _w(g / "lineage/order.md", LINEAGE)
     _w(g / "ledgers/pending-and-drift-ledger.md",
        "---\nid: ledger\nkind: ledger_index\ntitle: Ledger\nstatus: ACTIVE\nowners: [all]\ntruth_sources:\n  - docs/contracts/order.md\n---\n# Ledger\n")
     prof = {
-        "schemaVersion": 2, "projectName": "demo", "graphDir": "docs/deep-graph",
+        "schemaVersion": 2, "projectName": "demo", "graphDir": "docs/cotouch",
         "engineDir": "tools/engine", "gateFiles": [],
         "monitoredDirs": ["svc/src", "db"], "monitoredFiles": ["docs/contracts/order.md"],
         "siblingRepos": {"web": {"path": "../web", "readOnly": True, "srcBase": "src", "monitoredPrefixes": ["src/"]}},
@@ -119,7 +119,7 @@ def build_fixture(tmp: Path) -> Path:
 
 
 def ctx(root: Path, allow: bool = False):
-    g = root / "docs/deep-graph"
+    g = root / "docs/cotouch"
     prof = load_profile(root, g)
     sib = siblings(root, prof)
     return g, prof, sib
@@ -174,7 +174,7 @@ class EngineTest(unittest.TestCase):
         self.assertIn(("be:xml:mapper/OrderMapper.xml", "READS_TABLE", "db:table:orders"), rels)
 
     def test_dead_anchors_detected(self):
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-db:orders.amount` `@be-api:GET /orders/nope` `@tla-spec:Order.tla#Inv_Missing` `@be-java:OrderService#ghost`\n")
         joined = "\n".join(self.verify()["errors"])
         for code in ("DEAD_DB_COLUMN", "DEAD_API_ANCHOR", "DEAD_TLA_SYMBOL", "DEAD_JAVA_MEMBER"):
@@ -182,23 +182,23 @@ class EngineTest(unittest.TestCase):
 
     def test_member_in_comment_does_not_count(self):
         _w(self.root / "svc/src/main/java/demo/OrderService.java", SERVICE.replace("public void submit", "// ghostly\n    public void submit"))
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-java:OrderService#ghostly`\n")
         self.assertIn("DEAD_JAVA_MEMBER", "\n".join(self.verify()["errors"]))
 
     def test_ambiguous_requires_id_and_ledger_registration(self):
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         base = p.read_text(encoding="utf-8")
         _w(p, base + "- [AMBIGUOUS] discount rule? see [[ledgers/pending-and-drift-ledger]]\n")
         self.assertIn("AMBIGUOUS_WITHOUT_ID", "\n".join(self.verify()["errors"]))
         _w(p, base + "- [AMBIGUOUS:AMB-001 discount rule] see [[ledgers/pending-and-drift-ledger]]\n")
         self.assertIn("UNTRACKED_AMBIGUOUS_RULE", "\n".join(self.verify()["errors"]))
-        led = self.root / "docs/deep-graph/ledgers/pending-and-drift-ledger.md"
+        led = self.root / "docs/cotouch/ledgers/pending-and-drift-ledger.md"
         _w(led, led.read_text(encoding="utf-8") + "| AMB-001 | lineage/order | discount rule | PM | 2026-12-01 | 2026-12-15 |\n")
         self.assertTrue(self.verify()["ok"])
 
     def test_radar_missing_and_na_without_reason(self):
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         txt = p.read_text(encoding="utf-8").replace("- **② Locks**: `@be-java:OrderService#submit` uses optimistic version", "- **② Locks**: N/A")
         _w(p, txt)
         self.assertIn("RADAR_NA_WITHOUT_REASON", "\n".join(self.verify()["errors"]))
@@ -208,7 +208,7 @@ class EngineTest(unittest.TestCase):
         self.assertIn("RADAR_INCOMPLETE", "\n".join(self.verify()["errors"]))
 
     def test_uncovered_denominators(self):
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8").replace("`@be-api:POST /orders` / ", "").replace("`@tla-spec:Order.tla#Inv_NoLost`", "x"))
         joined = "\n".join(self.verify()["errors"])
         self.assertIn("UNCOVERED_ENDPOINT [POST /orders]", joined)
@@ -231,9 +231,9 @@ class EngineTest(unittest.TestCase):
         self.assertIn("EMPTY_DENOMINATOR [tables]", "\n".join(self.verify()["errors"]))
 
     def test_suppressions_apply_and_expire(self):
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-api:GET /orders/legacy`\n")
-        pp = self.root / "docs/deep-graph/_meta/project-profile.json"
+        pp = self.root / "docs/cotouch/_meta/project-profile.json"
         prof = json.loads(pp.read_text(encoding="utf-8"))
         prof["suppressions"] = [{"code": "DEAD_API_ANCHOR", "target": "lineage/*", "reason": "scanner gap", "owner": "me", "expires": "2999-01-01"}]
         _w(pp, json.dumps(prof))
@@ -271,10 +271,10 @@ class EngineTest(unittest.TestCase):
         git(self.root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "tweak")
         self.assertEqual(wm.status(self.root, prof, g, sib)["impactedGraphNodes"], [])
 
-        _w(self.root / "tools/engine/deep_graph/__init__.py", "# relaxed gate\n")
+        _w(self.root / "tools/engine/cotouch/__init__.py", "# relaxed gate\n")
         rej = wm.advance(self.root, prof, g, sib, {}, None, ok())
         self.assertEqual(rej["reason"], "GATE_CHANGED_REQUIRES_REPIN")
-        self.assertIn("tools/engine/deep_graph/__init__.py", rej["gateChangedFiles"])
+        self.assertIn("tools/engine/cotouch/__init__.py", rej["gateChangedFiles"])
         self.assertTrue(wm.advance(self.root, prof, g, sib, {}, "user approved engine upgrade", ok())["ok"])
         self.assertEqual(len(wm.load_state(g)["gateHistory"]), 2)
 
@@ -289,7 +289,7 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(wm.status(self.root, prof, g, sib)["checks"]["graphContent"])
 
     def test_fingerprint_vectors(self):
-        doc = json.loads((ENGINE / "deep_graph/fingerprint_vectors.json").read_text(encoding="utf-8"))
+        doc = json.loads((ENGINE / "cotouch/fingerprint_vectors.json").read_text(encoding="utf-8"))
         for case in doc["cases"]:
             with tempfile.TemporaryDirectory() as tmp:
                 r = Path(tmp)
@@ -322,7 +322,7 @@ class EngineTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- hygiene
     def test_profile_required_and_no_project_hardcoding(self):
-        (self.root / "docs/deep-graph/_meta/project-profile.json").unlink()
+        (self.root / "docs/cotouch/_meta/project-profile.json").unlink()
         with self.assertRaises(ProfileError):
             ctx(self.root)
         repo_root = ENGINE.parent
@@ -349,10 +349,10 @@ class EngineTest(unittest.TestCase):
         dest = Path(self._tmp.name) / "vend"
         self.assertEqual(cli.main(["vendor", "--dest", str(dest)]), 0)
         man = json.loads((dest / "VENDORED.json").read_text(encoding="utf-8"))
-        self.assertIn("deep_graph/verify.py", man["files"])
-        self.assertIn("deep_graph/contracts.py", man["files"])
-        self.assertIn("deep_graph/eval.py", man["files"])
-        self.assertTrue((dest / "deep_graph/graph_template.html").is_file())
+        self.assertIn("cotouch/verify.py", man["files"])
+        self.assertIn("cotouch/contracts.py", man["files"])
+        self.assertIn("cotouch/eval.py", man["files"])
+        self.assertTrue((dest / "cotouch/graph_template.html").is_file())
 
     def test_stage2_contracts_rw_writers_field_and_bridging(self):
         j = self.root / "svc/src/main/java/demo"
@@ -435,7 +435,7 @@ class EngineTest(unittest.TestCase):
 
     def test_eval_temporal_split_roles_and_governance(self):
         import shutil
-        g = self.root / "docs/deep-graph"
+        g = self.root / "docs/cotouch"
         saved_graph = Path(self._tmp.name) / "saved_graph"
         shutil.move(str(g), str(saved_graph))
 
@@ -512,16 +512,16 @@ class EngineTest(unittest.TestCase):
         self.assertIn("/orders/item", {e["path"] for e in inv3["endpoints"]})
 
     def test_dead_anchor_fuzzy_suggestions(self):
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-java:OrderServic` `@be-db:orders.remrk`\n")
         joined = "\n".join(self.verify()["errors"])
         self.assertIn("OrderService", joined)
         self.assertIn("remark", joined)
 
     def test_fix_anchors_git_rename_and_density_advice(self):
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         _w(p, p.read_text(encoding="utf-8") + "- `@be-db:orders` `@be-db:orders.id` `@be-db:orders.remark` `@be-db:orders.amount2`\n")
-        prof_p = self.root / "docs/deep-graph/_meta/project-profile.json"
+        prof_p = self.root / "docs/cotouch/_meta/project-profile.json"
         raw_prof = json.loads(prof_p.read_text(encoding="utf-8"))
         raw_prof["anchorDensityWarn"] = 0.2
         _w(prof_p, json.dumps(raw_prof, indent=2))
@@ -600,10 +600,10 @@ class EngineTest(unittest.TestCase):
             "CREATE TABLE invoices (id BIGINT, total_cents INT, status VARCHAR(16));\n"
         ))
 
-        doc = run_doctor(py_root, py_root / "docs/deep-graph", [])
+        doc = run_doctor(py_root, py_root / "docs/cotouch", [])
         self.assertEqual(doc["recommendedPreset"], "fastapi")
         self.assertEqual(cli.main(["init", "--root", str(py_root), "--preset", "auto", "--dry-run"]), 0)
-        self.assertFalse((py_root / "docs/deep-graph").exists())
+        self.assertFalse((py_root / "docs/cotouch").exists())
         self.assertEqual(cli.main(["init", "--root", str(py_root), "--preset", "auto"]), 0)
 
         g, prof, sib = ctx(py_root)
@@ -656,7 +656,7 @@ class EngineTest(unittest.TestCase):
             "}\n"
         ))
 
-        doc = run_doctor(ts_root, ts_root / "docs/deep-graph", [])
+        doc = run_doctor(ts_root, ts_root / "docs/cotouch", [])
         self.assertEqual(doc["recommendedPreset"], "nestjs")
         self.assertEqual(cli.main(["init", "--root", str(ts_root), "--preset", "auto"]), 0)
         g, prof, sib = ctx(ts_root)
@@ -694,7 +694,7 @@ class EngineTest(unittest.TestCase):
                       {(e["source"], e["relation"], e["target"]) for e in ginv["edges"]})
 
         # Structured rule rows + query --rule + ack quality enforcement
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         base_md = p.read_text(encoding="utf-8")
         valid_rules = (
             "\n## Rules\n"
@@ -751,10 +751,10 @@ class EngineTest(unittest.TestCase):
 
     def test_v241_crlf_frontmatter_prisma_map_plugins_and_demo_shop(self):
         import re
-        from deep_graph import __version__
+        from cotouch import __version__
 
         # 1. Windows CRLF (\r\n) Markdown nodes must parse frontmatter cleanly
-        p = self.root / "docs/deep-graph/lineage/order.md"
+        p = self.root / "docs/cotouch/lineage/order.md"
         lf_bytes = p.read_bytes().replace(b"\r\n", b"\n")
         p.write_bytes(lf_bytes.replace(b"\n", b"\r\n"))
         res_crlf = self.verify()
@@ -816,34 +816,39 @@ class EngineTest(unittest.TestCase):
         for mrel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json"):
             mdata = json.loads((repo_root / mrel).read_text(encoding="utf-8"))
             self.assertEqual(mdata["version"], __version__, mrel)
-        for srel in ("SKILL.md", "skills/deep-graph/SKILL.md"):
+        for srel in ("SKILL.md", "skills/cotouch/SKILL.md"):
             sp = repo_root / srel
             stxt = sp.read_text(encoding="utf-8")
             for link in re.findall(r"\]\(([^)#]+)\)", stxt):
                 if not link.startswith(("http://", "https://")):
                     self.assertTrue((sp.parent / link).is_file(), f"broken link '{link}' in {srel}")
 
-        # 5. Legacy docs/domain-graph fallback & git mv birth commit preservation
-        from deep_graph.eval import detect_graph_birth
+        # 5. Legacy docs/domain-graph & docs/deep-graph fallback & git mv birth commit preservation
+        from cotouch.eval import detect_graph_birth
         leg = Path(self._tmp.name) / "legacy_rename"
         _w(leg / ("docs/dom" + "ain-graph/README.md"), "# Legacy Graph\n")
         _w(leg / ("docs/dom" + "ain-graph/_meta/project-profile.json"),
            json.dumps({"schemaVersion": 2, "graphDir": "docs/dom" + "ain-graph"}))
         self.assertEqual(cli.main(["fingerprint", "--root", str(leg)]), 0)
+        leg_dg = Path(self._tmp.name) / "legacy_dg"
+        _w(leg_dg / ("docs/de" + "ep-graph/README.md"), "# Legacy Deep Graph\n")
+        _w(leg_dg / ("docs/de" + "ep-graph/_meta/project-profile.json"),
+           json.dumps({"schemaVersion": 2, "graphDir": "docs/de" + "ep-graph"}))
+        self.assertEqual(cli.main(["fingerprint", "--root", str(leg_dg)]), 0)
         git(leg, "init", "-q")
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "birth")
         birth_sha = subprocess.run(["git", "-C", str(leg), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-        git(leg, "mv", "docs/dom" + "ain-graph", "docs/deep-graph")
-        _w(leg / "docs/deep-graph/_meta/project-profile.json", json.dumps({"schemaVersion": 2, "graphDir": "docs/deep-graph"}))
+        git(leg, "mv", "docs/dom" + "ain-graph", "docs/cotouch")
+        _w(leg / "docs/cotouch/_meta/project-profile.json", json.dumps({"schemaVersion": 2, "graphDir": "docs/cotouch"}))
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
-        git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "rename to deep-graph")
-        detected = detect_graph_birth(leg, leg / "docs/deep-graph", None)
+        git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "rename to cotouch")
+        detected = detect_graph_birth(leg, leg / "docs/cotouch", None)
         self.assertEqual(detected["commit"], birth_sha)
 
     # ---------------------------------------------------------------- v2.6.0
     def test_v260_vue_standalone_frontend_routes_stores_writers_and_verify(self):
-        from deep_graph.assist import run_doctor
+        from cotouch.assist import run_doctor
 
         fe = Path(self._tmp.name) / "vue_standalone"
         _w(fe / "src/stores/cart.ts", (
@@ -897,7 +902,7 @@ class EngineTest(unittest.TestCase):
             "];\n"
         ))
 
-        doc = run_doctor(fe, fe / "docs/deep-graph")
+        doc = run_doctor(fe, fe / "docs/cotouch")
         self.assertEqual(doc["recommendedPreset"], "vue")
         self.assertEqual(doc["signals"]["feRoutes"], 2)
         self.assertEqual(doc["signals"]["feStores"], 1)
@@ -941,7 +946,7 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(any("DEAD_FE_STORE" in e for e in bad_res["errors"]))
 
     def test_v260_nextjs_fullstack_drizzle_zod_and_route_handlers(self):
-        from deep_graph.assist import run_doctor
+        from cotouch.assist import run_doctor
 
         nx = Path(self._tmp.name) / "nextjs_app"
         _w(nx / "next.config.mjs", "export default {};\n")
@@ -985,7 +990,7 @@ class EngineTest(unittest.TestCase):
             "}\n"
         ))
 
-        doc = run_doctor(nx, nx / "docs/deep-graph")
+        doc = run_doctor(nx, nx / "docs/cotouch")
         self.assertEqual(doc["recommendedPreset"], "nextjs")
         self.assertEqual(cli.main(["init", "--root", str(nx), "--preset", "nextjs"]), 0)
         ng, nprof, nsib = ctx(nx)
@@ -1108,7 +1113,7 @@ class EngineTest(unittest.TestCase):
         with redirect_stdout(buf_md):
             self.assertEqual(cli.main(["brief", "--root", str(bare), "--diff"]), 0)
         md_text = buf_md.getvalue()
-        self.assertIn("deep-graph Guardrail Brief (zero-doc", md_text)
+        self.assertIn("cotouch Guardrail Brief (zero-doc", md_text)
         self.assertIn("recovery_job.py", md_text)
 
         html_out = Path(self._tmp.name) / "zero_doc_graph.html"
@@ -1120,13 +1125,13 @@ class EngineTest(unittest.TestCase):
         self.assertGreater(exp_res["nodeCount"], 0)
         self.assertTrue(html_out.is_file())
 
-        # Crucial guarantee: Zero-Doc mode never creates docs/deep-graph inside a bare repository
-        self.assertFalse((bare / "docs/deep-graph").exists())
+        # Crucial guarantee: Zero-Doc mode never creates docs/cotouch inside a bare repository
+        self.assertFalse((bare / "docs/cotouch").exists())
 
     def test_v260_structural_watermark_mode_pr_safe_and_native_gates(self):
         import os
 
-        p_path = self.root / "docs/deep-graph/_meta/project-profile.json"
+        p_path = self.root / "docs/cotouch/_meta/project-profile.json"
         raw_p = json.loads(p_path.read_text(encoding="utf-8"))
         raw_p["watermarkMode"] = "structural"
         _w(p_path, json.dumps(raw_p, indent=2) + "\n")
@@ -1151,12 +1156,12 @@ class EngineTest(unittest.TestCase):
 
         # Pytest and Node/Vitest native gates both pass on internal edit in structural mode
         import shutil
-        env_copy = dict(os.environ, DEEP_GRAPH_ROOT=str(self.root))
-        gate_py = ENGINE.parent / "gates/pytest/test_deep_graph_gate.py"
+        env_copy = dict(os.environ, COTOUCH_ROOT=str(self.root))
+        gate_py = ENGINE.parent / "gates/pytest/test_cotouch_gate.py"
         py_proc = subprocess.run([sys.executable, str(gate_py)], env=env_copy, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(py_proc.returncode, 0, py_proc.stderr)
         if shutil.which("node"):
-            gate_mjs = ENGINE.parent / "gates/vitest/deepGraphGate.mjs"
+            gate_mjs = ENGINE.parent / "gates/vitest/cotouchGate.mjs"
             node_proc = subprocess.run(["node", "--test", str(gate_mjs)], env=env_copy, capture_output=True, text=True, encoding="utf-8", errors="replace")
             self.assertEqual(node_proc.returncode, 0, node_proc.stderr)
 
@@ -1175,7 +1180,7 @@ class EngineTest(unittest.TestCase):
 
     def test_adversarial_probe_jdbc_textblock_self_doctor_py_fn_and_mcp(self):
         import io
-        from deep_graph.mcp_server import serve_stdio
+        from cotouch.mcp_server import serve_stdio
 
         # 1. Adversarial Java probe: JdbcTemplate text block + @Update annotation + BaseMapper + @Scheduled + log trap
         probe = Path(self._tmp.name) / "probe"
@@ -1236,45 +1241,45 @@ class EngineTest(unittest.TestCase):
             "}\n"
         ))
 
-        pprof = load_profile(probe, probe / "docs/deep-graph", required=False)
+        pprof = load_profile(probe, probe / "docs/cotouch", required=False)
         pinv = scan(probe, pprof, {}, use_cache=False)
         pcg = {"nodes": pinv["entityNodes"], "edges": pinv["edges"], "tables": {k: sorted(v) for k, v in pinv["tables"].items()}}
 
-        w_ledger = run_query(probe / "docs/deep-graph", pprof, writers="pay_ledger", code_graph=pcg)
+        w_ledger = run_query(probe / "docs/cotouch", pprof, writers="pay_ledger", code_graph=pcg)
         self.assertTrue(w_ledger["found"])
         self.assertIn("be:class:PayService", [x["entity"] for x in w_ledger["normalWriters"]])
         self.assertIn("be:class:PayAdminController", w_ledger["entryControllers"])
 
-        w_summary = run_query(probe / "docs/deep-graph", pprof, writers="pay_summary", code_graph=pcg)
+        w_summary = run_query(probe / "docs/cotouch", pprof, writers="pay_summary", code_graph=pcg)
         self.assertTrue(w_summary["found"])
         self.assertIn("be:class:PayService", [x["entity"] for x in w_summary["normalWriters"]])
 
-        w_trap = run_query(probe / "docs/deep-graph", pprof, writers="audit_log", code_graph=pcg)
+        w_trap = run_query(probe / "docs/cotouch", pprof, writers="audit_log", code_graph=pcg)
         self.assertFalse(w_trap["found"])
 
-        # 2. Running doctor on deep-graph's own repo must exclude examples/demo-shop & tests/
+        # 2. Running doctor on cotouch's own repo must exclude examples/demo-shop & tests/
         repo_root = ENGINE.parent
-        self_doc = run_doctor(repo_root, repo_root / "docs/deep-graph")
+        self_doc = run_doctor(repo_root, repo_root / "docs/cotouch")
         self.assertEqual(self_doc["detectedStacks"], ["python"])
         self.assertEqual(self_doc["signals"]["endpoints"], 0)
         self.assertEqual(self_doc["signals"]["tables"], 0)
         self.assertEqual(self_doc["recommendedPreset"], "generic")
 
         # 3. Python function-level impact slicing does not explode to 100% of engine modules
-        self_prof = load_profile(repo_root, repo_root / "docs/deep-graph", required=False)
+        self_prof = load_profile(repo_root, repo_root / "docs/cotouch", required=False)
         self_inv = scan(repo_root, self_prof, {}, use_cache=False)
         self_cg = {"nodes": self_inv["entityNodes"], "edges": self_inv["edges"], "tables": {}}
-        fn_q = run_query(repo_root / "docs/deep-graph", self_prof, impact="parse_rule_rows", code_graph=self_cg)
+        fn_q = run_query(repo_root / "docs/cotouch", self_prof, impact="parse_rule_rows", code_graph=self_cg)
         self.assertEqual(fn_q["codeGraph"]["matchedSymbol"], "parse_rule_rows")
         hop1_ents = [n["entity"] for n in fn_q["codeGraph"]["neighbors"] if n["hop"] == 1]
-        self.assertEqual(hop1_ents, ["be:py:engine/deep_graph/query.py"])
+        self.assertEqual(hop1_ents, ["be:py:engine/cotouch/query.py"])
 
         # 4. Opt-in thin 3-tool MCP stdio server & brief JSON schemaVersion=1
         reqs = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "deep_graph_writers", "arguments": {"root": str(probe), "target": "pay_ledger"}}},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "deep_graph_brief", "arguments": {"root": str(probe), "targets": ["PayService"]}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "cotouch_writers", "arguments": {"root": str(probe), "target": "pay_ledger"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "cotouch_brief", "arguments": {"root": str(probe), "targets": ["PayService"]}}},
         ]
         in_buf = io.BytesIO(("\n".join(json.dumps(r) for r in reqs) + "\n").encode("utf-8"))
         out_buf = io.BytesIO()
@@ -1334,20 +1339,20 @@ class EngineTest(unittest.TestCase):
             "}\n"
         ))
 
-        pprof = load_profile(probe2, probe2 / "docs/deep-graph", required=False)
+        pprof = load_profile(probe2, probe2 / "docs/cotouch", required=False)
         pinv = scan(probe2, pprof, {}, use_cache=False)
         pcg = {"nodes": pinv["entityNodes"], "edges": pinv["edges"], "tables": {k: sorted(v) for k, v in pinv["tables"].items()}}
 
         for tbl in ("stock", "stock_log", "warehouse_slot"):
-            wq = run_query(probe2 / "docs/deep-graph", pprof, writers=tbl, code_graph=pcg)
+            wq = run_query(probe2 / "docs/cotouch", pprof, writers=tbl, code_graph=pcg)
             self.assertTrue(wq["found"], tbl)
             self.assertIn("be:class:InventoryService", [x["entity"] for x in wq["normalWriters"]])
 
         for non_write_tbl in ("ghost_table", "audit_trail", "price_book", "coupon_tpl"):
-            wq = run_query(probe2 / "docs/deep-graph", pprof, writers=non_write_tbl, code_graph=pcg)
+            wq = run_query(probe2 / "docs/cotouch", pprof, writers=non_write_tbl, code_graph=pcg)
             self.assertEqual(len(wq.get("normalWriters", [])) + len(wq.get("bypassAndAsyncWriters", [])), 0, non_write_tbl)
 
-        w_coupon = run_query(probe2 / "docs/deep-graph", pprof, writers="coupon", code_graph=pcg)
+        w_coupon = run_query(probe2 / "docs/cotouch", pprof, writers="coupon", code_graph=pcg)
         self.assertTrue(w_coupon["found"])
         self.assertIn("be:class:CouponExpireJob", [x["entity"] for x in w_coupon["bypassAndAsyncWriters"]])
 
@@ -1369,8 +1374,8 @@ class EngineTest(unittest.TestCase):
         self.assertLess(ranked.index("ZzzOrderMapper.java"), ranked.index("AaaGlobalResult.java"))
 
     def test_v280_transitive_mapper_ppr_evo_rrf_and_tiered_brief(self):
-        from deep_graph.brief import build_brief
-        from deep_graph.scan import build_code_graph_payload
+        from cotouch.brief import build_brief
+        from cotouch.scan import build_code_graph_payload
 
         repo = Path(self._tmp.name) / "v280_app"
         _w(repo / "src/main/java/acme/common/BaseMapperPlus.java", (
@@ -1464,19 +1469,19 @@ class EngineTest(unittest.TestCase):
             git(repo, "add", "-A")
             git(repo, "commit", "-m", f"feat-cochange-{h_idx}")
 
-        prof = load_profile(repo, repo / "docs/deep-graph", required=False)
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
         inv = scan(repo, prof, {}, use_cache=False)
         cg = build_code_graph_payload(inv)
 
         # 1. Transitive 2-param BaseMapperPlus<V, T> + ServiceImpl<ItemMapper, ItemDO> inherited updateById
-        wq = run_query(repo / "docs/deep-graph", prof, writers="inv_item", code_graph=cg)
+        wq = run_query(repo / "docs/cotouch", prof, writers="inv_item", code_graph=cg)
         self.assertTrue(wq["found"])
         self.assertIn("be:class:ItemServiceImpl", [x["entity"] for x in wq["normalWriters"]])
         self.assertIn("be:class:ItemArchiveJob", [x["entity"] for x in wq["bypassAndAsyncWriters"]])
         self.assertIn("be:class:ItemController", wq["entryControllers"])
 
         # 2. Tiered RRF brief reaches 3-hop ItemDO/ItemMapper AND surfaces Git co-changed AuditHook with explicit reason
-        br = build_brief(repo, prof, repo / "docs/deep-graph", {}, ["ItemController"], cg)
+        br = build_brief(repo, prof, repo / "docs/cotouch", {}, ["ItemController"], cg)
         self.assertTrue(br["evolutionaryHistory"]["available"])
         all_files = {x["file"] for x in br["coupledTouchpoints"]}
         self.assertIn("src/main/java/acme/item/ItemDO.java", all_files)
@@ -1486,7 +1491,7 @@ class EngineTest(unittest.TestCase):
         self.assertIn("## Must-Check Coupled Files", br["markdown"])
 
         # 3. Brief on ItemServiceImpl pins @Scheduled ItemArchiveJob into Must-Check with human table reason, and keeps ItemExample out of Must-Check
-        br_svc = build_brief(repo, prof, repo / "docs/deep-graph", {}, ["ItemServiceImpl"], cg)
+        br_svc = build_brief(repo, prof, repo / "docs/cotouch", {}, ["ItemServiceImpl"], cg)
         must_files = [x["file"] for x in br_svc["mustCheckTouchpoints"]]
         self.assertIn("src/main/java/acme/item/ItemArchiveJob.java", must_files)
         self.assertNotIn("src/main/java/acme/item/model/ItemExample.java", must_files)
@@ -1494,7 +1499,7 @@ class EngineTest(unittest.TestCase):
         self.assertIn("bypass writer of same table: inv_item", job_item["reasons"])
 
         # 4. Sweep-Mode triggers on high-fan-in SharedStatusEnum (>=20 dependents)
-        br_sweep = build_brief(repo, prof, repo / "docs/deep-graph", {}, ["SharedStatusEnum"], cg)
+        br_sweep = build_brief(repo, prof, repo / "docs/cotouch", {}, ["SharedStatusEnum"], cg)
         self.assertTrue(br_sweep["sweepMode"]["triggered"])
         self.assertGreaterEqual(br_sweep["sweepMode"]["maxInDegree"], 20)
         self.assertIn("Sweep-Mode Advisory", br_sweep["markdown"])

@@ -1,12 +1,16 @@
 #!/usr/bin/env sh
-# Optional opt-in deep-graph pre-commit hook (0 LLM tokens).
+# Optional opt-in cotouch pre-commit hook (0 LLM tokens).
 # Enable manually: cp hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 set -eu
 
 ROOT="$(git rev-parse --show-toplevel)"
-GRAPH_DIR="${DEEP_GRAPH_DIR:-docs/deep-graph}"
-if [ ! -f "$ROOT/$GRAPH_DIR/_meta/project-profile.json" ] && [ -f "$ROOT/docs/domain-graph/_meta/project-profile.json" ]; then
-  GRAPH_DIR="docs/domain-graph"
+GRAPH_DIR="${COTOUCH_DIR:-${DEEP_GRAPH_DIR:-docs/cotouch}}"
+if [ ! -f "$ROOT/$GRAPH_DIR/_meta/project-profile.json" ]; then
+  if [ -f "$ROOT/docs/deep-graph/_meta/project-profile.json" ]; then
+    GRAPH_DIR="docs/deep-graph"
+  elif [ -f "$ROOT/docs/domain-graph/_meta/project-profile.json" ]; then
+    GRAPH_DIR="docs/domain-graph"
+  fi
 fi
 PROFILE="$ROOT/$GRAPH_DIR/_meta/project-profile.json"
 
@@ -21,10 +25,10 @@ elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1
   PY="python"
 fi
 
-if command -v deep-graph >/dev/null 2>&1; then
-  echo "[deep-graph] Checking T0/T1/T2 triage & watermark alignment..."
-  deep-graph triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
-  deep-graph sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned
+if command -v cotouch >/dev/null 2>&1; then
+  echo "[cotouch] Checking T0/T1/T2 triage & watermark alignment..."
+  cotouch triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
+  cotouch sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned
   exit 0
 fi
 
@@ -33,18 +37,21 @@ if [ -z "$PY" ]; then
 fi
 
 ENGINE_DIR="$("$PY" -c "import json, sys; print((json.load(open(sys.argv[1], encoding='utf-8')).get('engineDir') or '').strip('/'))" "$PROFILE" 2>/dev/null || true)"
-PKG="deep_graph"
-if [ -n "$ENGINE_DIR" ] && [ -f "$ROOT/$ENGINE_DIR/deep_graph/cli.py" ]; then
+PKG="cotouch"
+if [ -n "$ENGINE_DIR" ] && [ -f "$ROOT/$ENGINE_DIR/cotouch/cli.py" ]; then
   export PYTHONPATH="$ROOT/$ENGINE_DIR:${PYTHONPATH:-}"
+elif [ -n "$ENGINE_DIR" ] && [ -f "$ROOT/$ENGINE_DIR/deep_graph/cli.py" ]; then
+  export PYTHONPATH="$ROOT/$ENGINE_DIR:${PYTHONPATH:-}"
+  PKG="deep_graph"
 elif [ -n "$ENGINE_DIR" ] && [ -f "$ROOT/$ENGINE_DIR/domain_graph/cli.py" ]; then
   export PYTHONPATH="$ROOT/$ENGINE_DIR:${PYTHONPATH:-}"
   PKG="domain_graph"
-elif [ -f "$ROOT/scripts/deep_graph_engine/deep_graph/cli.py" ]; then
-  export PYTHONPATH="$ROOT/scripts/deep_graph_engine:${PYTHONPATH:-}"
+elif [ -f "$ROOT/scripts/cotouch_engine/cotouch/cli.py" ]; then
+  export PYTHONPATH="$ROOT/scripts/cotouch_engine:${PYTHONPATH:-}"
 else
   exit 0
 fi
 
-echo "[deep-graph] Checking T0/T1/T2 triage & watermark alignment..."
+echo "[cotouch] Checking T0/T1/T2 triage & watermark alignment..."
 "$PY" -m "$PKG" triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
 "$PY" -m "$PKG" sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned

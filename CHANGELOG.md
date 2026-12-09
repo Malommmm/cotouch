@@ -2,7 +2,7 @@
 
 ## 2.8.0 — 2026-12-09
 
-类型化局部 Push PageRank + Git 演化耦合 RRF 分层排序、多级泛型 `BaseMapperPlus` 继承链推导，以及 6 仓库 × 3 大技术栈（Java / Python FastAPI / 纯前端 Vue3+Pinia）跨栈盲测：
+品牌与包名统一收敛为 **`cotouch`**（GitHub 仓库、PyPI 包名、CLI 主命令、Python 包 `engine/cotouch/` 与 Skill 名称四者完全统一，同时保留 `deep-graph` / `domain-graph` CLI 别名与 `docs/deep-graph/` 旧目录无感回退），以及类型化局部 Push PageRank + Git 演化耦合 RRF 分层排序、多级泛型 `BaseMapperPlus` 继承链推导与 6 仓库 × 3 大技术栈跨栈盲测：
 
 - **三信号 RRF 融合排序与 `brief` 双层可解释输出（`query.py` + `evo.py` + `brief.py`）**：
   - 新增零依赖 **类型化局部 Push 个性化 PageRank（`rank_typed_ppr`，Andersen–Chung–Lang 算法）**：以边类型权重与节点度数阻尼替代原 2 跳 BFS 硬截断，毫秒级穿透 3+ 跳跨层契约链路，同时通过相对概率底线防止连通图长尾噪音膨胀。

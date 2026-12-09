@@ -1,5 +1,5 @@
 ---
-name: deep-graph
+name: cotouch
 description: >-
   Zero-setup pre-edit impact analysis and table/store write-channel check for
   multi-layer codebases (Spring/MyBatis/MyBatis-Plus, FastAPI/SQLAlchemy,
@@ -10,13 +10,13 @@ description: >-
   bypasses. Optional advanced tier: contract-drift docs and <1s CI gates.
 ---
 
-# deep-graph
+# cotouch
 
-Zero-dependency impact & write-channel guardrail for multi-layer repositories (`engine/deep_graph/`).
+Zero-dependency impact & write-channel guardrail for multi-layer repositories (`engine/cotouch/`).
 
 ```bash
 # CLI entry point relative to this skill folder (never hardcode absolute paths):
-python <skill>/scripts/deep_graph_cli.py <brief|query|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .]
+python <skill>/scripts/cotouch_cli.py <brief|query|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .]
 ```
 
 References: [profile-reference.md](references/profile-reference.md) ·
@@ -32,37 +32,37 @@ Whenever you are **about to modify** a service, mapper/repository, database tabl
 
 1. **Pre-edit coupled files & hidden writers (`brief`)**:
    ```bash
-   python <skill>/scripts/deep_graph_cli.py brief --root <repo> <ClassOrFileOrTableOrStore>
+   python <skill>/scripts/cotouch_cli.py brief --root <repo> <ClassOrFileOrTableOrStore>
    # Or inspect current uncommitted worktree changes automatically:
-   python <skill>/scripts/deep_graph_cli.py brief --root <repo> --diff
+   python <skill>/scripts/cotouch_cli.py brief --root <repo> --diff
    ```
    Review `Must-Check Coupled Files` (paired interfaces, MyBatis `.xml` mappers, DTOs, and **pinned bypass writers** such as `@Scheduled` jobs, event listeners, back-office services, or route guards mutating the same table/store).
 2. **Targeted table/store writer or field-rename check (`query`)**:
    ```bash
    # List every normal writer + @Scheduled / listener / raw-SQL / route-guard bypass writer:
-   python <skill>/scripts/deep_graph_cli.py query --root <repo> --writers <table_name_or_store_name>
+   python <skill>/scripts/cotouch_cli.py query --root <repo> --writers <table_name_or_store_name>
 
    # Trace a column or field rename across DB DDL <-> Entity <-> Mapper XML <-> Convert <-> DTO/Frontend:
-   python <skill>/scripts/deep_graph_cli.py query --root <repo> --field <[TableOrClass.]field_name>
+   python <skill>/scripts/cotouch_cli.py query --root <repo> --field <[TableOrClass.]field_name>
    ```
 3. **Interactive visual HTML explorer (`export`)**:
    ```bash
-   python <skill>/scripts/deep_graph_cli.py export --root <repo> --out <scratch>/graph.html
+   python <skill>/scripts/cotouch_cli.py export --root <repo> --out <scratch>/graph.html
    ```
 
 ---
 
-## 1. Mode Routing (Only When `docs/deep-graph/` Exists or User Asks for Persistent Governance)
+## 1. Mode Routing (Only When `docs/cotouch/` Exists or User Asks for Persistent Governance)
 
 | Condition | Action |
 | --- | --- |
-| Normal coding, bug fixing, refactoring, or repo has **no** `docs/deep-graph/` | Stay in **Section 0 (Zero-Setup `brief` / `query`)** — do NOT scaffold `docs/deep-graph/` unless asked |
-| Repo has no `docs/deep-graph/` and user explicitly asks to build a domain graph / CI gate | Run `doctor` first (`SKIP_OR_README_ONLY` / `LITE` / `FULL`), confirm with user, then **Mode A** |
-| Repo has `docs/deep-graph/` AND a project-specific skill under `.agents/skills/` | Follow the project-specific skill; use this skill only for `vendor` upgrades |
-| Repo has `docs/deep-graph/` with version mismatch or missing `project-profile.json` | **Mode C** (migration / repair) |
-| Repo has active `docs/deep-graph/` and no project-specific skill | **Mode B** (living contract & watermark maintenance) |
+| Normal coding, bug fixing, refactoring, or repo has **no** `docs/cotouch/` | Stay in **Section 0 (Zero-Setup `brief` / `query`)** — do NOT scaffold `docs/cotouch/` unless asked |
+| Repo has no `docs/cotouch/` and user explicitly asks to build a domain graph / CI gate | Run `doctor` first (`SKIP_OR_README_ONLY` / `LITE` / `FULL`), confirm with user, then **Mode A** |
+| Repo has `docs/cotouch/` AND a project-specific skill under `.agents/skills/` | Follow the project-specific skill; use this skill only for `vendor` upgrades |
+| Repo has `docs/cotouch/` with version mismatch or missing `project-profile.json` | **Mode C** (migration / repair) |
+| Repo has active `docs/cotouch/` and no project-specific skill | **Mode B** (living contract & watermark maintenance) |
 
-When a repo vendors the engine (`python scripts/docs/sync_deep_graph.py ...`), **never edit the vendored engine by hand**; upgrade only via `vendor --dest <engineDir>` + `sync --advance-watermark --repin-gate "<approver + reason>"`.
+When a repo vendors the engine (`python scripts/docs/sync_cotouch.py ...`), **never edit the vendored engine by hand**; upgrade only via `vendor --dest <engineDir>` + `sync --advance-watermark --repin-gate "<approver + reason>"`.
 
 ## 1. Mode A：新建
 
@@ -83,7 +83,7 @@ When a repo vendors the engine (`python scripts/docs/sync_deep_graph.py ...`), *
    - **T1**：读受影响节点，只核对这些节点列出的雷达行。
    - **T2**（命中 `t2Globs`、TLA 锚点节点、状态机热点、兄弟仓契约）：全量雷达清单 + TLA+ 状态机形式化校验（把全部写入通道/旁路送进 `.tla` 的 `Next` 并跑通 `tlc2.TLC` 0 违例；如已安装 `tla-state-audit` 技能则自动加载）+ 前端回执。
 2. **查爆炸半径、写入通道、字段血缘与一键交底单**：
-   - `brief [<类|文件|表|Store> | --diff]`：一条命令合并 `triage` + 耦合触点 + 表/Store 正常与旁路写入方 + 命中 `RULE-*` + 雷达清单，直接输出高信噪比 Markdown 防漏改交底单（有无 `docs/deep-graph/` 均可运行）。
+   - `brief [<类|文件|表|Store> | --diff]`：一条命令合并 `triage` + 耦合触点 + 表/Store 正常与旁路写入方 + 命中 `RULE-*` + 雷达清单，直接输出高信噪比 Markdown 防漏改交底单（有无 `docs/cotouch/` 均可运行）。
    - `query --impact <类|VO|DO|表|Store|端点|路由|文件>`：同时看 `docNodes` 与 `codeGraph`。
    - `query --writers <表|实体|前端Store>`：机械导出改写目标数据库表（XML/ORM/定时任务）或前端全局 Store（Pinia/Zustand/Redux 常规组件 vs 路由守卫/拦截器异步写点）的全部写入通道。
    - `query --field <[表或类.]字段名>`：跨数据库列、`DO/Entity`、`ReqVO/RespVO/DTO`、`Convert`、Mapper XML 与文档节点追踪字段血缘。

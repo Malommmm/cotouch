@@ -1,4 +1,4 @@
-package tools.deepgraph;
+package tools.cotouch;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,12 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Portable zero-process JUnit 5 watermark gate for deep-graph (Fingerprint Spec v1).
+ * Portable zero-process JUnit 5 watermark gate for cotouch (Fingerprint Spec v1).
  *
  * <p>Copy into your server/test module, adjust package declaration if needed, and ensure
- * {@code docs/deep-graph/_meta/project-profile.json} exists (or set {@code -Ddeep.graph.dir=...}).</p>
+ * {@code docs/cotouch/_meta/project-profile.json} exists (or set {@code -Dcotouch.dir=...}).</p>
  */
-class DeepGraphGateTest {
+class CotouchGateTest {
 
     private static final Set<String> PRUNE_DIRS = Set.of("target", "node_modules", "__pycache__");
     private static final Set<String> GRAPH_GENERATED = Set.of(
@@ -44,7 +44,7 @@ class DeepGraphGateTest {
     private static final Set<String> DEFAULT_MONITORED_EXTS = Set.of(
             ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql",
             ".yaml", ".yml", ".json", ".md", ".docx", ".properties", ".prisma");
-    private static final Comparator<String> CODE_POINT_ORDER = DeepGraphGateTest::compareCodePoints;
+    private static final Comparator<String> CODE_POINT_ORDER = CotouchGateTest::compareCodePoints;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
@@ -115,7 +115,7 @@ class DeepGraphGateTest {
         String mode = prof.has("watermarkMode") ? prof.get("watermarkMode").asText("strict-tree") : "strict-tree";
         if ("structural".equals(mode)) {
             assertEquals("structural", textOrNull(state.get("watermarkMode")),
-                    "Watermark mode switched to structural; run deep-graph sync --advance-watermark once");
+                    "Watermark mode switched to structural; run cotouch sync --advance-watermark once");
             Set<String> structExts = prof.has("structuralExtensions")
                     ? toLowerSet(prof.get("structuralExtensions"))
                     : Set.of(".sql", ".prisma", ".tla", ".bpmn", ".docx");
@@ -126,10 +126,10 @@ class DeepGraphGateTest {
                 }
             }
             assertEquals(prim.get("contractFilesFingerprint").asText(), fingerprint(root, contractMon),
-                    "Contract/DDL/spec files drifted from structural watermark; run deep-graph sync --advance-watermark");
+                    "Contract/DDL/spec files drifted from structural watermark; run cotouch sync --advance-watermark");
         } else {
             assertEquals(prim.get("monitoredTreeFingerprint").asText(), fingerprint(root, monitored),
-                    "Monitored source tree drifted from deep-graph watermark; run deep-graph sync --advance-watermark");
+                    "Monitored source tree drifted from cotouch watermark; run cotouch sync --advance-watermark");
         }
         assertEquals(state.get("graphContentFingerprint").asText(), fingerprint(root, graphFiles),
                 "Graph content modified after watermark advance; re-run verify --strict-100 and sync --advance-watermark");
@@ -138,21 +138,29 @@ class DeepGraphGateTest {
     }
 
     private static String graphDirRel() {
-        String envDir = System.getenv("DEEP_GRAPH_DIR");
+        String envDir = System.getenv("COTOUCH_DIR");
+        if (envDir == null || envDir.isBlank()) {
+            envDir = System.getenv("DEEP_GRAPH_DIR");
+        }
         if (envDir == null || envDir.isBlank()) {
             envDir = System.getenv("DOMAIN_GRAPH_DIR");
         }
-        String raw = System.getProperty("deep.graph.dir",
-                System.getProperty("domain.graph.dir", envDir != null && !envDir.isBlank() ? envDir : "docs/deep-graph"));
+        String raw = System.getProperty("cotouch.dir",
+                System.getProperty("deep.graph.dir",
+                        System.getProperty("domain.graph.dir", envDir != null && !envDir.isBlank() ? envDir : "docs/cotouch")));
         return raw.replace('\\', '/').replaceAll("^/+|/+$", "");
     }
 
     private static Path resolveRepoRootOrNull() {
-        String envRoot = System.getenv("DEEP_GRAPH_ROOT");
+        String envRoot = System.getenv("COTOUCH_ROOT");
+        if (envRoot == null || envRoot.isBlank()) {
+            envRoot = System.getenv("DEEP_GRAPH_ROOT");
+        }
         if (envRoot == null || envRoot.isBlank()) {
             envRoot = System.getenv("DOMAIN_GRAPH_ROOT");
         }
-        String propRoot = System.getProperty("deep.graph.root", System.getProperty("domain.graph.root", envRoot));
+        String propRoot = System.getProperty("cotouch.root",
+                System.getProperty("deep.graph.root", System.getProperty("domain.graph.root", envRoot)));
         if (propRoot != null && !propRoot.isBlank()) {
             return Path.of(propRoot).toAbsolutePath().normalize();
         }
@@ -174,7 +182,7 @@ class DeepGraphGateTest {
             if (Files.isRegularFile(profPath)) {
                 String engineDir = textOrNull(readJson(profPath).get("engineDir"));
                 if (engineDir != null && !engineDir.isBlank()) {
-                    for (String pkg : List.of("deep_graph", "domain_graph")) {
+                    for (String pkg : List.of("cotouch", "deep_graph", "domain_graph")) {
                         Path v = repoRoot.resolve(trimSlashes(engineDir)).resolve(pkg + "/fingerprint_vectors.json");
                         if (Files.isRegularFile(v)) {
                             return v;
@@ -185,7 +193,7 @@ class DeepGraphGateTest {
         }
         Path cur = Path.of("").toAbsolutePath().normalize();
         while (cur != null) {
-            Path cand = cur.resolve("engine/deep_graph/fingerprint_vectors.json");
+            Path cand = cur.resolve("engine/cotouch/fingerprint_vectors.json");
             if (Files.isRegularFile(cand)) {
                 return cand;
             }

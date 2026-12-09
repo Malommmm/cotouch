@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/Malommmm/deep-graph/main/schemas/project-profile.schema.json",
-  "title": "deep-graph project-profile.json",
+  "$id": "https://raw.githubusercontent.com/Malommmm/cotouch/main/schemas/project-profile.schema.json",
+  "title": "cotouch project-profile.json",
   "type": "object",
   "required": ["schemaVersion", "graphDir"],
   "properties": {

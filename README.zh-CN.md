@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.svg" width="96" height="96" alt="deep-graph logo"/>
+  <img src="assets/logo.svg" width="96" height="96" alt="cotouch logo"/>
 </p>
 
-<h1 align="center">deep-graph</h1>
+<h1 align="center">cotouch</h1>
 
 <p align="center">
   <b>大幅降低 AI 改多层代码库时“改一处、漏三处”的跨层漏改回归。</b>
@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Malommmm/deep-graph/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/deep-graph/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
+  <a href="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache-2.0"/></a>
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
@@ -25,13 +25,13 @@
 
 AI 编程智能体非常擅长修改你指给它的那一个文件，却极易漏掉**纯 `grep` 搜不到的隐式耦合触点**：在路由守卫或请求拦截器里被暗中重置的 Pinia/Zustand 全局 Store、前后端 `ReqVO`/Zod/TS 接口改名漏同步的字段、读写同一张表的另一份 MyBatis XML 或 Prisma/Drizzle 查询、绕过主流程直接改状态列的定时补偿任务，以及早已偏离产品决策的契约漂移。
 
-`deep-graph` 为 AI 编程提供普通调用图与 `grep` 给不出的四项关键上下文：
+`cotouch` 为 AI 编程提供普通调用图与 `grep` 给不出的四项关键上下文：
 1. **表与全局状态的全量写入/旁路通道审计（`query --writers`）** — 精准分离常规业务写入方与**旁路暗门**（`@Scheduled` 定时任务、`JdbcTemplate` / 原生 SQL 执行点、管理端纠错接口、前端路由守卫与拦截器），且不会被普通日志字符串里的 SQL 关键词误导。
 2. **一屏看清的改前必查清单（`brief`）** — **零配置秒扫任意裸仓库**（不向工作区写任何文件）：自动把写同一张表/同一个 Store 的定时任务与后台旁路置顶进 **Top-10 必查清单**（同时自动排掉 `*Example` 等生成代码噪音），附带人话关联理由，并在修改高扇入公共枚举/接口时提示切换全量引用搜索。
-3. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/deep-graph/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合团队并行提 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
+3. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/cotouch/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合团队并行提 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
 
 <p align="center">
-  <img src="assets/brief-mall-output.svg" width="940" alt="macrozheng/mall 仓库上运行 deep-graph brief OmsPortalOrderServiceImpl 的真实零配置输出"/>
+  <img src="assets/brief-mall-output.svg" width="940" alt="macrozheng/mall 仓库上运行 cotouch brief OmsPortalOrderServiceImpl 的真实零配置输出"/>
 </p>
 
 ---
@@ -40,19 +40,19 @@ AI 编程智能体非常擅长修改你指给它的那一个文件，却极易�
 
 无需 `pip install` 第三方包、无需数据库、无需 API Key，**更不需要背任何命令行参数**（仅需系统自带的 Python 3.10+ 标准库与 `git`）。
 
-### 1. 一行命令把 `deep-graph` 装进你的 AI 编程工具
+### 1. 一行命令把 `cotouch` 装进你的 AI 编程工具
 
 任选你正在使用的工具：
 
 ```bash
 # 通用一行安装（通过 skills.sh 支持 Claude Code / Codex / Cursor / Antigravity / Gemini CLI）
-npx skills add Malommmm/deep-graph
+npx skills add Malommmm/cotouch
 
 # 或直接通过 Git 克隆（无需 Node.js）：
-git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph          # Claude Code
-git clone https://github.com/Malommmm/deep-graph.git ~/.agents/skills/deep-graph          # Codex / Cursor
-git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph  # Google Antigravity
-gemini extensions install https://github.com/Malommmm/deep-graph.git                      # Gemini CLI
+git clone https://github.com/Malommmm/cotouch.git ~/.claude/skills/cotouch          # Claude Code
+git clone https://github.com/Malommmm/cotouch.git ~/.agents/skills/cotouch          # Codex / Cursor
+git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch  # Google Antigravity
+gemini extensions install https://github.com/Malommmm/cotouch.git                      # Gemini CLI
 ```
 
 ### 2. 直接用自然语言对 AI 说话即可
@@ -61,41 +61,41 @@ gemini extensions install https://github.com/Malommmm/deep-graph.git            
 
 | 你的场景 | 直接对 AI 说的话 |
 | --- | --- |
-| **日常改代码前防漏改** *（零配置，不写任何文档）* | *“改 `OrderService`（或 `useCartStore`）之前，先用 `deep-graph` 查一下关联了哪些表、旁路任务和前端页面。”* |
-| **一键看交互式血缘图** | *“用 `deep-graph` 给当前项目导出一份交互式 `graph.html` 血缘图。”* |
-| **为项目建长期图谱与 CI 门禁** | *“用 `deep-graph` 评估当前项目是否值得建图，帮我初始化图谱草稿并接入团队 PR 零冲突门禁。”* |
+| **日常改代码前防漏改** *（零配置，不写任何文档）* | *“改 `OrderService`（或 `useCartStore`）之前，先用 `cotouch` 查一下关联了哪些表、旁路任务和前端页面。”* |
+| **一键看交互式血缘图** | *“用 `cotouch` 给当前项目导出一份交互式 `graph.html` 血缘图。”* |
+| **为项目建长期图谱与 CI 门禁** | *“用 `cotouch` 评估当前项目是否值得建图，帮我初始化图谱草稿并接入团队 PR 零冲突门禁。”* |
 
 > **两层渐进式产品定位（默认零维护起步，核心域按需升档）**：
-> - **第一层：Level-0 零文档防漏改护栏（推荐默认入口 · 零维护成本）** — 在任意裸仓库直接用 `brief`、`query --writers` 或 `deep-graph mcp`，无需编写或维护任何 Markdown 文档。
-> - **第二层：Level-1/2 活契约与水位门禁治理（进阶层 · 面向支付/订单/工作流等核心高危域）** — 按需维护 `docs/deep-graph/*.md`（Lite 模式仅 6–15 个核心节点，Full 模式 100% 分母覆盖）+ PR 零冲突 `"structural"` JUnit/Pytest/Vitest 门禁 + `@tla-spec` 并发不变量锚点。
+> - **第一层：Level-0 零文档防漏改护栏（推荐默认入口 · 零维护成本）** — 在任意裸仓库直接用 `brief`、`query --writers` 或 `cotouch mcp`，无需编写或维护任何 Markdown 文档。
+> - **第二层：Level-1/2 活契约与水位门禁治理（进阶层 · 面向支付/订单/工作流等核心高危域）** — 按需维护 `docs/cotouch/*.md`（Lite 模式仅 6–15 个核心节点，Full 模式 100% 分母覆盖）+ PR 零冲突 `"structural"` JUnit/Pytest/Vitest 门禁 + `@tla-spec` 并发不变量锚点。
 
 <details>
 <summary><b>高级选项：独立 CLI 命令与 10 秒本地示例（Skill 底层实际调用的命令）</b></summary>
 
 <br/>
 
-如果你希望在终端或 CI 流水线中直接运行，可通过 `uv tool install git+https://github.com/Malommmm/deep-graph.git` 安装全局命令，或直接对仓库自带的 [`examples/demo-shop/`](examples/demo-shop/) 示例试跑：
+如果你希望在终端或 CI 流水线中直接运行，可通过 `uv tool install git+https://github.com/Malommmm/cotouch.git` 安装全局命令，或直接对仓库自带的 [`examples/demo-shop/`](examples/demo-shop/) 示例试跑：
 
 ```bash
 # 一键生成 Markdown 防漏改交底单（耦合触点 + 常规/旁路写点 + 业务规则 + 雷达）
-python scripts/deep_graph_cli.py brief  --root examples/demo-shop OrderService
+python scripts/cotouch_cli.py brief  --root examples/demo-shop OrderService
 
 # 查询数据库表/前端 Store 写入通道或跨层字段血缘
-python scripts/deep_graph_cli.py query  --root examples/demo-shop --writers orders
-python scripts/deep_graph_cli.py query  --root examples/demo-shop --field orders.total_cents
+python scripts/cotouch_cli.py query  --root examples/demo-shop --writers orders
+python scripts/cotouch_cli.py query  --root examples/demo-shop --field orders.total_cents
 
 # CI 严格校验 100% 覆盖率与零死链，或将引擎 vendor 进业务仓固定门禁版本
-python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
-python scripts/deep_graph_cli.py vendor --dest <your-repo>/scripts/deep_graph_engine
+python scripts/cotouch_cli.py verify --root examples/demo-shop --strict-100
+python scripts/cotouch_cli.py vendor --dest <your-repo>/scripts/cotouch_engine
 
 # 可选：以极薄 3 工具 stdio MCP 服务运行（仅暴露 brief / writers / verify，供 MCP 客户端发现）
-python scripts/deep_graph_cli.py mcp --root /path/to/your-project
+python scripts/cotouch_cli.py mcp --root /path/to/your-project
 ```
 
-项目启用 **Lite / Full** 模式后生成的 `docs/deep-graph/` 结构（兼容 Obsidian 直接打开）：
+项目启用 **Lite / Full** 模式后生成的 `docs/cotouch/` 结构（兼容 Obsidian 直接打开）：
 
 ```text
-docs/deep-graph/
+docs/cotouch/
 ├── README.md                      # 入口索引（100% 节点经 [[wikilinks]] 可达）
 ├── _meta/
 │   ├── project-profile.json       # 技术栈预设、覆盖率规则、watermarkMode 与雷达配置
@@ -114,7 +114,7 @@ docs/deep-graph/
 
 ## 适用哪些类型的项目？
 
-`deep-graph` 会自动探测工程形态（`preset: "auto"`），原生支持以下 **4 类软件项目**（从纯前端到多仓全栈）：
+`cotouch` 会自动探测工程形态（`preset: "auto"`），原生支持以下 **4 类软件项目**（从纯前端到多仓全栈）：
 
 | 项目类型 | 支持的主流技术栈（`auto` 预设） | 实证与成熟度分级 | 核心帮你防住哪些漏改与隐性 Bug |
 | --- | --- | :---: | --- |
@@ -127,11 +127,11 @@ docs/deep-graph/
 
 ---
 
-## 为什么选 `deep-graph`？（6 个知名开源项目实测出的核心优势）
+## 为什么选 `cotouch`？（6 个知名开源项目实测出的核心优势）
 
 AI 改多层业务项目时，真正出线上事故的往往不是你让它改的那个文件，而是**暗地里读写同一份数据的其他入口**。直接看它和普通全局搜索、通用语法树代码图工具的核心区别：
 
-| AI 改代码时最常踩的坑 | 只用 `grep` / `rg` 全局搜 | 通用语法树代码图 *(如 `codebase-memory-mcp`)* | **`deep-graph`（零配置即刻模式）** |
+| AI 改代码时最常踩的坑 | 只用 `grep` / `rg` 全局搜 | 通用语法树代码图 *(如 `codebase-memory-mcp`)* | **`cotouch`（零配置即刻模式）** |
 | --- | --- | --- | --- |
 | **谁还在暗中改同一张表或全局 Store？**<br/>*（定时任务、事件监听、后台接口、原生 SQL、路由守卫）* | ❌ 搜不到间接写入口，还会把日志文案误当成 SQL | ❌ **连不上数据库表** *(6 个开源仓实测代码→表连接数全为 `0`)* | **✅ 一键列出全部改表/改 Store 入口，并自动拆开“常规业务”与“定时任务/监听器/原生SQL/路由守卫旁路”** |
 | **没有 `import` 关系的跨层文件能抓到吗？**<br/>*（Java ↔ MyBatis `.xml`、前端页面 ↔ Pinia ↔ 接口）* | ❌ 几乎抓不到 *(Java 从不 `import` `.xml` 文件)* | ❌ **抓不到 `.xml` SQL** *(命中率近乎 0)* | **✅ 自动打通 `.xml` SQL、自定义 `BaseMapperPlus<T,V>`、ORM 与前端 Store** *(超 6 成联动 XML 直接命中)* |
@@ -165,8 +165,8 @@ AI 改多层业务项目时，真正出线上事故的往往不是你让它改�
 
 ## 与同类工具的互补关系及致谢
 
-- **与 LSP / [Serena](https://github.com/oraios/serena) 及 [Graphify](https://github.com/Graphify-Labs/graphify) 互补使用**：精确符号重命名与编译器级跳转用 Serena / LSP；接手陌生多模态项目全貌理解用 Graphify（~40 种语言 Tree-sitter 聚类）；而在**动手改业务代码、表结构、DTO 或全局 Store 之前**，用零依赖的 `deep-graph` 查清**同表/同 Store 旁路写入方、MyBatis `.xml` 跨层联动与业务契约漂移**。
-- **开源致谢**：感谢 **[Graphify](https://github.com/Graphify-Labs/graphify)** *（本地确定性图谱与零 CDN HTML 可视化灵感；`deep-graph` 为纯 Python 标准库独立实现）*、**[TLA+ (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *（表写入通道桥接并发状态机校验）*、**[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *（CLI 优先的多智能体 Skill 封装）*、**[Obsidian](https://obsidian.md/)** 与 **[Andrej Karpathy 的 LLM 编程准则](https://x.com/karpathy/status/2015883857489522876)**。
+- **与 LSP / [Serena](https://github.com/oraios/serena) 及 [Graphify](https://github.com/Graphify-Labs/graphify) 互补使用**：精确符号重命名与编译器级跳转用 Serena / LSP；接手陌生多模态项目全貌理解用 Graphify（~40 种语言 Tree-sitter 聚类）；而在**动手改业务代码、表结构、DTO 或全局 Store 之前**，用零依赖的 `cotouch` 查清**同表/同 Store 旁路写入方、MyBatis `.xml` 跨层联动与业务契约漂移**。
+- **开源致谢**：感谢 **[Graphify](https://github.com/Graphify-Labs/graphify)** *（本地确定性图谱与零 CDN HTML 可视化灵感；`cotouch` 为纯 Python 标准库独立实现）*、**[TLA+ (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *（表写入通道桥接并发状态机校验）*、**[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *（CLI 优先的多智能体 Skill 封装）*、**[Obsidian](https://obsidian.md/)** 与 **[Andrej Karpathy 的 LLM 编程准则](https://x.com/karpathy/status/2015883857489522876)**。
 
 ---
 

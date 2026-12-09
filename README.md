@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.svg" width="96" height="96" alt="deep-graph logo"/>
+  <img src="assets/logo.svg" width="96" height="96" alt="cotouch logo"/>
 </p>
 
-<h1 align="center">deep-graph</h1>
+<h1 align="center">cotouch</h1>
 
 <p align="center">
   <b>Cut "fix one place, forget three" omissions when AI edits multi-layer codebases.</b>
@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Malommmm/deep-graph/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/deep-graph/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
+  <a href="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache-2.0"/></a>
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
@@ -25,13 +25,13 @@
 
 AI coding agents are fast at editing the file you point them to—and notoriously prone to missing the **coupled touchpoints** that don't show up in a simple `grep`: a Pinia/Zustand store mutated silently inside a route guard, a `ReqVO`/Zod/TS field rename across frontend and backend layers, a second MyBatis XML or Drizzle/Prisma query touching the same table, an async recovery job bypassing a locked state column, or code that silently drifted from confirmed product decisions.
 
-`deep-graph` gives coding agents the cross-layer context that call graphs and `grep` miss:
+`cotouch` gives coding agents the cross-layer context that call graphs and `grep` miss:
 1. **Table & Store Write-Channel Audit (`query --writers`)** — separates normal service/component writers from **bypass channels** (`@Scheduled` jobs, `JdbcTemplate` / raw SQL sinks, admin recovery endpoints, and frontend route guards / HTTP interceptors) without getting fooled by SQL words inside log strings.
 2. **One-Screen Pre-Edit Checklist (`brief`)** — runs in &lt;1s on **any bare repository** (zero files written): pins hidden same-table/store bypass writers and paired MyBatis `.xml` / DTO files into a **Must-Check Top-10** list with plain-English reasons (while demoting generated `*Example` boilerplate), and warns when a high-fan-in shared symbol needs a repo-wide reference sweep.
-3. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/deep-graph/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside native **JUnit 5**, **Pytest**, and **Node/Vitest** checks that don't conflict across parallel team PRs.
+3. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/cotouch/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside native **JUnit 5**, **Pytest**, and **Node/Vitest** checks that don't conflict across parallel team PRs.
 
 <p align="center">
-  <img src="assets/brief-mall-output.svg" width="940" alt="Actual zero-config deep-graph brief output on macrozheng/mall OmsPortalOrderServiceImpl"/>
+  <img src="assets/brief-mall-output.svg" width="940" alt="Actual zero-config cotouch brief output on macrozheng/mall OmsPortalOrderServiceImpl"/>
 </p>
 
 ---
@@ -40,19 +40,19 @@ AI coding agents are fast at editing the file you point them to—and notoriousl
 
 No `pip install`, no database, no API keys, and **no CLI flags to memorize**—only Python 3.10+ (stdlib) and `git`.
 
-### 1. Add the `deep-graph` Skill to your AI coding agent
+### 1. Add the `cotouch` Skill to your AI coding agent
 
 Pick the tool you use:
 
 ```bash
 # Universal 1-liner via skills.sh (Claude Code, Codex, Cursor, Windsurf, Antigravity, Gemini CLI)
-npx skills add Malommmm/deep-graph
+npx skills add Malommmm/cotouch
 
 # Or direct Git clone (no Node.js required):
-git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph          # Claude Code
-git clone https://github.com/Malommmm/deep-graph.git ~/.agents/skills/deep-graph          # Codex / Cursor
-git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph  # Google Antigravity
-gemini extensions install https://github.com/Malommmm/deep-graph.git                      # Gemini CLI
+git clone https://github.com/Malommmm/cotouch.git ~/.claude/skills/cotouch          # Claude Code
+git clone https://github.com/Malommmm/cotouch.git ~/.agents/skills/cotouch          # Codex / Cursor
+git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch  # Google Antigravity
+gemini extensions install https://github.com/Malommmm/cotouch.git                      # Gemini CLI
 ```
 
 ### 2. Talk to your agent in plain language
@@ -61,41 +61,41 @@ Once installed, your agent automatically runs the underlying engine whenever you
 
 | What you want | What to say to your agent |
 | --- | --- |
-| **Day-1 zero-config blast radius** *(no setup files written)* | *"Use `deep-graph` to check what tables, async jobs, stores, or frontend pages are coupled to `OrderService` before editing."* |
-| **Interactive visual map** | *"Use `deep-graph` to export an interactive `graph.html` for this repo."* |
-| **Bootstrap a persistent project graph & CI gate** | *"Run `deep-graph` on this project—check if a graph is worth building, draft the nodes, and set up a PR-safe watermark gate."* |
+| **Day-1 zero-config blast radius** *(no setup files written)* | *"Use `cotouch` to check what tables, async jobs, stores, or frontend pages are coupled to `OrderService` before editing."* |
+| **Interactive visual map** | *"Use `cotouch` to export an interactive `graph.html` for this repo."* |
+| **Bootstrap a persistent project graph & CI gate** | *"Run `cotouch` on this project—check if a graph is worth building, draft the nodes, and set up a PR-safe watermark gate."* |
 
 > **Two Adoption Tiers (Start at Level 0, Upgrade Only Where Needed)**:
-> - **Level 0 — Zero-Doc Guardrail *(Recommended Entry Point, 0 Maintenance)***: Use `brief`, `query --writers`, and `deep-graph mcp` directly on any bare repository. Zero Markdown files to maintain.
-> - **Level 1/2 — Living Contract &amp; CI Watermark Governance *(Advanced / High-Stakes Modules)***: Curate `docs/deep-graph/*.md` (`6–15` core nodes in Lite Mode, full denominator coverage in Full Mode) + PR-safe `"structural"` JUnit/Pytest/Vitest gates + `@tla-spec` anchors for payment, order, or state-machine domains where silent contract drift is unacceptable.
+> - **Level 0 — Zero-Doc Guardrail *(Recommended Entry Point, 0 Maintenance)***: Use `brief`, `query --writers`, and `cotouch mcp` directly on any bare repository. Zero Markdown files to maintain.
+> - **Level 1/2 — Living Contract &amp; CI Watermark Governance *(Advanced / High-Stakes Modules)***: Curate `docs/cotouch/*.md` (`6–15` core nodes in Lite Mode, full denominator coverage in Full Mode) + PR-safe `"structural"` JUnit/Pytest/Vitest gates + `@tla-spec` anchors for payment, order, or state-machine domains where silent contract drift is unacceptable.
 
 <details>
 <summary><b>Optional: Standalone CLI &amp; 10-Second Local Demo (what the Skill runs under the hood)</b></summary>
 
 <br/>
 
-You can also install `deep-graph` as a global CLI (`uv tool install git+https://github.com/Malommmm/deep-graph.git`) or run it directly from a clone against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase:
+You can also install `cotouch` as a global CLI (`uv tool install git+https://github.com/Malommmm/cotouch.git`) or run it directly from a clone against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase:
 
 ```bash
 # One-shot Markdown guardrail brief (touchpoints + normal/bypass writers + rules + radar)
-python scripts/deep_graph_cli.py brief  --root examples/demo-shop OrderService
+python scripts/cotouch_cli.py brief  --root examples/demo-shop OrderService
 
 # Query table/store write channels, cross-layer field lineage, or structured rules
-python scripts/deep_graph_cli.py query  --root examples/demo-shop --writers orders
-python scripts/deep_graph_cli.py query  --root examples/demo-shop --field orders.total_cents
+python scripts/cotouch_cli.py query  --root examples/demo-shop --writers orders
+python scripts/cotouch_cli.py query  --root examples/demo-shop --field orders.total_cents
 
 # Enforce 100% denominator coverage & zero dead anchors in CI, or vendor into a repo
-python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
-python scripts/deep_graph_cli.py vendor --dest <your-repo>/scripts/deep_graph_engine
+python scripts/cotouch_cli.py verify --root examples/demo-shop --strict-100
+python scripts/cotouch_cli.py vendor --dest <your-repo>/scripts/cotouch_engine
 
 # Optional: run as a thin 3-tool stdio MCP server (brief, writers, verify)
-python scripts/deep_graph_cli.py mcp --root /path/to/your-project
+python scripts/cotouch_cli.py mcp --root /path/to/your-project
 ```
 
-What `docs/deep-graph/` looks like when a project adopts **Lite** or **Full** mode:
+What `docs/cotouch/` looks like when a project adopts **Lite** or **Full** mode:
 
 ```text
-docs/deep-graph/
+docs/cotouch/
 ├── README.md                      # Entry index (100% of nodes reachable via [[wikilinks]])
 ├── _meta/
 │   ├── project-profile.json       # Stack preset, coverage rules, watermarkMode & radar items
@@ -114,9 +114,9 @@ docs/deep-graph/
 
 ## Supported Project Types
 
-`deep-graph` auto-detects your architecture (`preset: "auto"`) and adapts its lineage graph, Blast-Radius Radar, and native CI gate to **4 project shapes**:
+`cotouch` auto-detects your architecture (`preset: "auto"`) and adapts its lineage graph, Blast-Radius Radar, and native CI gate to **4 project shapes**:
 
-| Project Type | Supported Stacks (`auto` Preset) | Evidence &amp; Maturity | What `deep-graph` Catches for You |
+| Project Type | Supported Stacks (`auto` Preset) | Evidence &amp; Maturity | What `cotouch` Catches for You |
 | --- | --- | :---: | --- |
 | **Java / Kotlin Enterprise Backends** | **Spring MVC + MyBatis / MyBatis-Plus / JPA**<br/>*(XML mappers, custom `BaseMapperPlus`, `JdbcTemplate`, Flyway/DDL)* | **Production**<br/>*(4 public OSS benchmarks)* | Endpoint topology, `.xml` + ORM + raw SQL `READS` / `WRITES` / `LOCKS` separation, `@Scheduled` / listener / back-office bypass writers, and `DB ↔ Entity ↔ Convert ↔ DTO` field lineage. |
 | **Python Backends &amp; Pure Vue 3 Frontends** | **Python** *(FastAPI / Flask / Django + SQLAlchemy via stdlib `ast`)*<br/>**Vue 3 + Vite** *(Vue Router, Pinia, TypeScript)* | **Validated Beta**<br/>*(benchmarked on `Netflix/dispatch` &amp; `vue-pure-admin`)* | FastAPI route &amp; SQLAlchemy table write channels; nested Vue Router → view lineage and Pinia store **normal component writers vs. route-guard / interceptor mutators**. |
@@ -127,11 +127,11 @@ docs/deep-graph/
 
 ---
 
-## Why `deep-graph`? (Real Advantages Tested on 6 Open-Source Projects)
+## Why `cotouch`? (Real Advantages Tested on 6 Open-Source Projects)
 
-When AI modifies a multi-layer project, most bugs don't happen inside the file you asked it to edit—they happen in the **hidden places touching the same data**. Here is how `deep-graph` compares to plain text search and generic AST code-graph tools:
+When AI modifies a multi-layer project, most bugs don't happen inside the file you asked it to edit—they happen in the **hidden places touching the same data**. Here is how `cotouch` compares to plain text search and generic AST code-graph tools:
 
-| Real-World Problem When AI Edits Code | Plain Search (`grep` / `rg`) | Generic AST Code Graphs *(e.g. `codebase-memory-mcp`)* | **`deep-graph` (Zero-Config Mode)** |
+| Real-World Problem When AI Edits Code | Plain Search (`grep` / `rg`) | Generic AST Code Graphs *(e.g. `codebase-memory-mcp`)* | **`cotouch` (Zero-Config Mode)** |
 | --- | --- | --- | --- |
 | **Who else is mutating this DB table or frontend store?** *(cron jobs, listeners, raw SQL, route guards)* | ❌ Misses indirect callers &amp; mixes up log strings | ❌ **Cannot link code to DB tables** *(0 code→table links across all 6 tested repos)* | **✅ Lists every writer and separates normal business code from `@Scheduled` jobs, event listeners, raw SQL &amp; route-guard bypasses** |
 | **Does it catch non-`import` cross-layer files?** *(Java ↔ MyBatis `.xml`, Vue view ↔ Pinia store ↔ API)* | ❌ Hardly *(Java files never `import` `.xml` files)* | ❌ **Misses MyBatis `.xml` SQL** *(~0% hit rate)* | **✅ Bridges `.xml` SQL, custom `BaseMapperPlus<T,V>`, SQLAlchemy &amp; Pinia stores** *(catches >60% of coupled XMLs automatically)* |
@@ -163,10 +163,10 @@ When AI modifies a multi-layer project, most bugs don't happen inside the file y
 
 ---
 
-## How `deep-graph` Relates to Other Tools &amp; Inspirations
+## How `cotouch` Relates to Other Tools &amp; Inspirations
 
-- **Complementary to LSP / [Serena](https://github.com/oraios/serena) &amp; [Graphify](https://github.com/Graphify-Labs/graphify)**: Use LSP tools for compiler-exact symbol renaming and Graphify for broad ~40-language multimodal codebase onboarding. Use `deep-graph` right before editing data-touching code when you need **table/store write channels, `@Scheduled` / listener bypass detection, MyBatis `.xml` &amp; DTO field lineage, or optional CI contract gates** with zero runtime dependencies.
-- **Acknowledgments**: Inspired by **[Graphify](https://github.com/Graphify-Labs/graphify)** *(deterministic local graphs over vector stores &amp; zero-CDN HTML explorer; `deep-graph` is an independent clean-room Python stdlib implementation)*, **[TLA+ (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *(feeding extracted table write/bypass channels into formal state-machine `Next` specs)*, **[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *(CLI-first multi-agent Skill packaging)*, **[Obsidian](https://obsidian.md/)** *(plain `[[wikilink]]` Markdown)*, and **[Andrej Karpathy's LLM Coding Guidelines](https://x.com/karpathy/status/2015883857489522876)**.
+- **Complementary to LSP / [Serena](https://github.com/oraios/serena) &amp; [Graphify](https://github.com/Graphify-Labs/graphify)**: Use LSP tools for compiler-exact symbol renaming and Graphify for broad ~40-language multimodal codebase onboarding. Use `cotouch` right before editing data-touching code when you need **table/store write channels, `@Scheduled` / listener bypass detection, MyBatis `.xml` &amp; DTO field lineage, or optional CI contract gates** with zero runtime dependencies.
+- **Acknowledgments**: Inspired by **[Graphify](https://github.com/Graphify-Labs/graphify)** *(deterministic local graphs over vector stores &amp; zero-CDN HTML explorer; `cotouch` is an independent clean-room Python stdlib implementation)*, **[TLA+ (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *(feeding extracted table write/bypass channels into formal state-machine `Next` specs)*, **[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *(CLI-first multi-agent Skill packaging)*, **[Obsidian](https://obsidian.md/)** *(plain `[[wikilink]]` Markdown)*, and **[Andrej Karpathy's LLM Coding Guidelines](https://x.com/karpathy/status/2015883857489522876)**.
 
 ---
 
@@ -179,12 +179,12 @@ When AI modifies a multi-layer project, most bugs don't happen inside the file y
 
 ## Repository Layout
 
-- `engine/deep_graph/` — Pure-stdlib Python engine (vendorable via `deep-graph vendor --dest <dir>`).
+- `engine/cotouch/` — Pure-stdlib Python engine (vendorable via `cotouch vendor --dest <dir>`).
 - `benchmarks/` — Reproducible multi-stack benchmark runner (`run_oss_benchmark.py`) and JSON results across 6 public repos (`mall`, `ruoyi-vue-pro`, `RuoYi-Vue-Plus`, `JeecgBoot`, Netflix `dispatch`, `vue-pure-admin`).
 - `examples/demo-shop/` — Runnable synthetic showcase (Spring + MyBatis + Flyway SQL + TLA+ + 100% verified domain graph).
-- `gates/` — Zero-dependency native watermark gates (`junit/DeepGraphGateTest.java`, `pytest/test_deep_graph_gate.py`, `vitest/deepGraphGate.mjs`), verified against shared `fingerprint_vectors.json`.
+- `gates/` — Zero-dependency native watermark gates (`junit/CotouchGateTest.java`, `pytest/test_cotouch_gate.py`, `vitest/cotouchGate.mjs`), verified against shared `fingerprint_vectors.json`.
 - `hooks/pre-commit` — Optional 0-token Git pre-commit check (`triage` + `sync --status --require-aligned`).
-- `SKILL.md`, `skills/deep-graph/SKILL.md` & `references/` — Agent Skill workflow, [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
+- `SKILL.md`, `skills/cotouch/SKILL.md` & `references/` — Agent Skill workflow, [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
 - `plugin.json`, `.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json` — Root plugin manifests across AI coding assistants.
 - `schemas/` — JSON Schemas for `project-profile.json` and `graph-state.json`.
 - `tests/` — Stdlib `unittest` regression & 4-stack E2E suite (`python tests/test_engine.py -v`).

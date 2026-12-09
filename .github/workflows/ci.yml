@@ -28,18 +28,19 @@ jobs:
       - name: Run Python engine & multi-stack regression suite
         run: python tests/test_engine.py -v
       - name: Run portable Pytest/unittest native gate & golden vectors
-        run: python gates/pytest/test_deep_graph_gate.py -v
+        run: python gates/pytest/test_cotouch_gate.py -v
       - name: Run portable Node/Vitest native gate & cross-language vector parity
-        run: node --test gates/vitest/deepGraphGate.mjs
+        run: node --test gates/vitest/cotouchGate.mjs
       - name: Dogfood synthetic demo-shop showcase
         run: |
-          python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
-          python scripts/deep_graph_cli.py brief --root examples/demo-shop OrderService
-          python scripts/deep_graph_cli.py query --root examples/demo-shop --writers orders
-          python scripts/deep_graph_cli.py query --root examples/demo-shop --field orders.total_cents
-          python scripts/deep_graph_cli.py query --root examples/demo-shop --rule RULE-ORD-01
+          python scripts/cotouch_cli.py verify --root examples/demo-shop --strict-100
+          python scripts/cotouch_cli.py brief --root examples/demo-shop OrderService
+          python scripts/cotouch_cli.py query --root examples/demo-shop --writers orders
+          python scripts/cotouch_cli.py query --root examples/demo-shop --field orders.total_cents
+          python scripts/cotouch_cli.py query --root examples/demo-shop --rule RULE-ORD-01
       - name: Verify editable package install & CLI entry point
         run: |
           python -m pip install --upgrade pip setuptools
           python -m pip install -e .
+          cotouch --version
           deep-graph --version

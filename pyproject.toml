@@ -3,7 +3,7 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "deepgraph-ai"
+name = "cotouch"
 version = "2.8.0"
 description = "Zero-setup pre-edit impact analysis and table/store write-channel check (Spring/MyBatis, FastAPI, Vue/Pinia) for AI coding agents."
 readme = "README.md"
@@ -25,17 +25,18 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Malommmm/deep-graph"
-Repository = "https://github.com/Malommmm/deep-graph"
-Issues = "https://github.com/Malommmm/deep-graph/issues"
+Homepage = "https://github.com/Malommmm/cotouch"
+Repository = "https://github.com/Malommmm/cotouch"
+Issues = "https://github.com/Malommmm/cotouch/issues"
 
 [project.scripts]
-deep-graph = "deep_graph.cli:main"
-domain-graph = "deep_graph.cli:main"
+cotouch = "cotouch.cli:main"
+deep-graph = "cotouch.cli:main"
+domain-graph = "cotouch.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "engine"}
-packages = ["deep_graph"]
+packages = ["cotouch"]
 
 [tool.setuptools.package-data]
-deep_graph = ["*.html", "*.json"]
+cotouch = ["*.html", "*.json"]

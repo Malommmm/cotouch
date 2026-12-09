@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible multi-stack public OSS benchmark for deep-graph (Benchmark Schema v3).
+"""Reproducible multi-stack public OSS benchmark for cotouch (Benchmark Schema v3).
 
 Evaluates 6 public repositories across 3 ecosystems (Java Spring/MyBatis, Python FastAPI/SQLAlchemy, Pure Vue 3/Pinia/TS):
   - Primary & prior Java repos: `ruoyi-vue-pro`, `mall`, `ruoyi-vue-plus`
@@ -10,9 +10,9 @@ Methodological guarantees (Schema v3):
    truncated to `ordered[:k]` (`maxPredictedFiles <= k` on both sides).
 2. Strict separation of Static vs History-Augmented signals:
    - Static-only comparison (0 Git history): `untyped_import_2hop_connectivity`, `codebase_memory_mcp_native_calls_2hop`,
-     `codebase_memory_mcp_2hop_connectivity`, and `deep_graph_static` (`RRF(Typed-PPR, Smart-BFS)`).
+     `codebase_memory_mcp_2hop_connectivity`, and `cotouch_static` (`RRF(Typed-PPR, Smart-BFS)`).
    - Past-history-augmented comparison (chronological online temporal split; strictly commits older than test commit):
-     `import_2hop_plus_evo` vs `deep_graph_hybrid` (`RRF(Past-Git-Evo, Typed-PPR, Smart-BFS)`).
+     `import_2hop_plus_evo` vs `cotouch_hybrid` (`RRF(Past-Git-Evo, Typed-PPR, Smart-BFS)`).
 3. Tangled-commit stratification (Herzig & Zeller, MSR 2013): reports both overall `2..25`-file commit metrics and
    focused `2..10`-file logical co-change metrics alongside `11..25`-file sweeping commits.
 4. Both native `trace_path(mode="calls")` semantics AND full exported structural graph evaluation for `codebase-memory-mcp`.
@@ -37,15 +37,15 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "engine"))
 
-from deep_graph import __version__  # noqa: E402
-from deep_graph.cache import cache_path  # noqa: E402
-from deep_graph.cli import _ctx  # noqa: E402
-from deep_graph.common import _git, read_text  # noqa: E402
-from deep_graph.eval import DEFAULT_EVAL_EXTS, classify_role  # noqa: E402
-from deep_graph.evo import build_online_evo_rankings, rrf_fuse  # noqa: E402
-from deep_graph.query import build_traversal_index, expand_smart_bfs, rank_coupled_files, run_writers_query  # noqa: E402
-from deep_graph.scan import build_code_graph_payload, is_production_source, scan  # noqa: E402
-from deep_graph.watermark import is_monitored_path  # noqa: E402
+from cotouch import __version__  # noqa: E402
+from cotouch.cache import cache_path  # noqa: E402
+from cotouch.cli import _ctx  # noqa: E402
+from cotouch.common import _git, read_text  # noqa: E402
+from cotouch.eval import DEFAULT_EVAL_EXTS, classify_role  # noqa: E402
+from cotouch.evo import build_online_evo_rankings, rrf_fuse  # noqa: E402
+from cotouch.query import build_traversal_index, expand_smart_bfs, rank_coupled_files, run_writers_query  # noqa: E402
+from cotouch.scan import build_code_graph_payload, is_production_source, scan  # noqa: E402
+from cotouch.watermark import is_monitored_path  # noqa: E402
 
 BUDGET_KS = (10, 20, 38, 71)
 
@@ -339,7 +339,7 @@ def extract_codebase_memory_graph(
         rpc("initialize", {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "deep-graph-benchmark", "version": __version__},
+            "clientInfo": {"name": "cotouch-benchmark", "version": __version__},
         })
         rpc("notifications/initialized", notify=True)
 
@@ -544,7 +544,7 @@ def run_benchmark(
     cbm_pythonpath: str = "",
     cbm_mode: str = "auto",
 ) -> dict[str, Any]:
-    ns = argparse.Namespace(root=str(root), graph_dir="docs/deep-graph", repo=[])
+    ns = argparse.Namespace(root=str(root), graph_dir="docs/cotouch", repo=[])
     _, gdir, prof, sib = _ctx(ns, required=False)
 
     head_proc = _git(root, "log", "-n", "1", "--format=%H|%cI|%s")
@@ -716,10 +716,10 @@ def run_benchmark(
             if cbm_meta is not None:
                 ranked_inst["codebase_memory_mcp_native_calls_2hop"][key] = sc["cbm_native_calls"]
                 ranked_inst["codebase_memory_mcp_2hop_connectivity"][key] = sc["cbm_conn"]
-            ranked_inst["deep_graph_v27_bfs_only"][key] = sc["dg_bfs_v27"]
-            ranked_inst["deep_graph_static"][key] = sc["dg_static"]
+            ranked_inst["cotouch_v27_bfs_only"][key] = sc["dg_bfs_v27"]
+            ranked_inst["cotouch_static"][key] = sc["dg_static"]
             ranked_inst["import_2hop_plus_evo"][key] = imp_plus_evo
-            ranked_inst["deep_graph_hybrid"][key] = dg_hyb_order
+            ranked_inst["cotouch_hybrid"][key] = dg_hyb_order
 
             natural_inst["same_dir"][key] = sc["same_dir"]
             natural_inst["exact_grep_rg"][key] = sc["exact_grep_rg"]
@@ -727,17 +727,17 @@ def run_benchmark(
             natural_inst["untyped_import_2hop_uncapped"][key] = set(sc["imp_conn"])
             if cbm_meta is not None:
                 natural_inst["codebase_memory_mcp_2hop_uncapped"][key] = set(sc["cbm_conn"])
-            natural_inst["deep_graph_static_tiered"][key] = sc["dg_static_tiered"]
-            natural_inst["deep_graph_hybrid_tiered"][key] = dg_hyb_tiered
+            natural_inst["cotouch_static_tiered"][key] = sc["dg_static_tiered"]
+            natural_inst["cotouch_hybrid_tiered"][key] = dg_hyb_tiered
 
     # 9. Symmetric Top-k Curve (`k = 10, 20, 38, 71`) across ALL commits AND stratified by focused (2..10) vs sweeping (11..25)
     ranked_names = [
         "untyped_import_2hop_connectivity",
         *(["codebase_memory_mcp_native_calls_2hop", "codebase_memory_mcp_2hop_connectivity"] if cbm_meta is not None else []),
-        "deep_graph_v27_bfs_only",
-        "deep_graph_static",
+        "cotouch_v27_bfs_only",
+        "cotouch_static",
         "import_2hop_plus_evo",
-        "deep_graph_hybrid",
+        "cotouch_hybrid",
     ]
 
     def _compute_curve(sub_commits: list[tuple[str, str, list[str]]]) -> dict[str, dict[str, Any]]:
@@ -767,11 +767,11 @@ def run_benchmark(
             natural_inst[f"codebase_memory_mcp_2hop_conn_at_{snap_k}"] = {
                 ik: set(ranked_inst["codebase_memory_mcp_2hop_connectivity"][ik][:snap_k]) for ik in all_keys
             }
-        natural_inst[f"deep_graph_static_at_{snap_k}"] = {
-            ik: set(ranked_inst["deep_graph_static"][ik][:snap_k]) for ik in all_keys
+        natural_inst[f"cotouch_static_at_{snap_k}"] = {
+            ik: set(ranked_inst["cotouch_static"][ik][:snap_k]) for ik in all_keys
         }
-        natural_inst[f"deep_graph_hybrid_at_{snap_k}"] = {
-            ik: set(ranked_inst["deep_graph_hybrid"][ik][:snap_k]) for ik in all_keys
+        natural_inst[f"cotouch_hybrid_at_{snap_k}"] = {
+            ik: set(ranked_inst["cotouch_hybrid"][ik][:snap_k]) for ik in all_keys
         }
 
     role_totals: collections.Counter[str] = collections.Counter()
@@ -794,8 +794,8 @@ def run_benchmark(
         "exact_grep_rg",
         "untyped_import_2hop_conn_at_38",
         *(["codebase_memory_mcp_2hop_conn_at_38"] if cbm_meta is not None else []),
-        "deep_graph_static_at_38",
-        "deep_graph_hybrid_at_38",
+        "cotouch_static_at_38",
+        "cotouch_hybrid_at_38",
     ]
     for role, tot in sorted(role_totals.items(), key=lambda kv: -kv[1]):
         role_recall_table[role] = {
@@ -888,8 +888,8 @@ def run_benchmark(
             "maxFilesPerCommit": max_files,
             "budgetCurveKs": list(BUDGET_KS),
             "antiLeakage": (
-                "Static predictors (`deep_graph_static`, `untyped_import_2hop_connectivity`, `codebase_memory_mcp_*`) use 0 Git history. "
-                "History-fused predictors (`deep_graph_hybrid`, `import_2hop_plus_evo`) use strictly chronological online replay "
+                "Static predictors (`cotouch_static`, `untyped_import_2hop_connectivity`, `codebase_memory_mcp_*`) use 0 Git history. "
+                "History-fused predictors (`cotouch_hybrid`, `import_2hop_plus_evo`) use strictly chronological online replay "
                 "where each test commit only sees commits strictly older than itself."
             ),
         },
@@ -916,7 +916,7 @@ def run_benchmark(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Reproducible multi-stack OSS benchmark for deep-graph")
+    ap = argparse.ArgumentParser(description="Reproducible multi-stack OSS benchmark for cotouch")
     ap.add_argument("--preset", choices=sorted(PRESET_REPOS.keys()), default="")
     ap.add_argument("--clone-url", default="https://github.com/YunaiV/ruoyi-vue-pro.git")
     ap.add_argument("--repo-dir", default="", help="reuse an existing local checkout instead of temp cloning")

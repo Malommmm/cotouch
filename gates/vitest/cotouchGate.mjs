@@ -1,7 +1,7 @@
 /**
- * Portable zero-dependency Node.js / Vitest watermark gate for deep-graph (Fingerprint Spec v1).
+ * Portable zero-dependency Node.js / Vitest watermark gate for cotouch (Fingerprint Spec v1).
  *
- * Runs standalone with Node 18+ (`node --test gates/vitest/deepGraphGate.mjs`)
+ * Runs standalone with Node 18+ (`node --test gates/vitest/cotouchGate.mjs`)
  * or imported inside a Vitest / Jest suite.
  */
 import assert from "node:assert/strict";
@@ -96,11 +96,11 @@ export function fingerprint(rootDir, rels) {
 
 test("Fingerprint Spec v1 matches shared golden vectors (Python <-> Java <-> Node parity)", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const cand = path.resolve(here, "../../engine/deep_graph/fingerprint_vectors.json");
+  const cand = path.resolve(here, "../../engine/cotouch/fingerprint_vectors.json");
   if (!fs.existsSync(cand)) return;
   const doc = JSON.parse(fs.readFileSync(cand, "utf8"));
   for (const c of doc.cases) {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dg-vec-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ct-vec-"));
     try {
       for (const [rel, content] of Object.entries(c.files)) {
         const target = path.join(tmp, rel);
@@ -117,10 +117,19 @@ test("Fingerprint Spec v1 matches shared golden vectors (Python <-> Java <-> Nod
   }
 });
 
-test("Live workspace three-watermark verification (when DEEP_GRAPH_ROOT is set)", () => {
-  const graphRel = (process.env.DEEP_GRAPH_DIR || process.env.DOMAIN_GRAPH_DIR || "docs/deep-graph").replace(/^\/+|\/+$/g, "");
-  const rawRoot = process.env.DEEP_GRAPH_ROOT || process.env.DOMAIN_GRAPH_ROOT;
+test("Live workspace three-watermark verification (when COTOUCH_ROOT is set)", () => {
+  const explicitDir = process.env.COTOUCH_DIR || process.env.DEEP_GRAPH_DIR || process.env.DOMAIN_GRAPH_DIR;
+  let graphRel = (explicitDir || "docs/cotouch").replace(/^\/+|\/+$/g, "");
+  const rawRoot = process.env.COTOUCH_ROOT || process.env.DEEP_GRAPH_ROOT || process.env.DOMAIN_GRAPH_ROOT;
   const rootDir = rawRoot ? path.resolve(rawRoot) : null;
+  if (rootDir && !explicitDir && !fs.existsSync(path.join(rootDir, graphRel, "_meta/graph-state.json"))) {
+    for (const legacy of ["docs/deep-graph", "docs/domain-graph"]) {
+      if (fs.existsSync(path.join(rootDir, legacy, "_meta/graph-state.json"))) {
+        graphRel = legacy;
+        break;
+      }
+    }
+  }
   if (!rootDir || !fs.existsSync(path.join(rootDir, graphRel, "_meta/graph-state.json"))) return;
 
   const gdir = path.join(rootDir, graphRel);

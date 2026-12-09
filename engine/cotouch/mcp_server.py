@@ -1,7 +1,7 @@
 """Opt-in thin 3-tool MCP stdio server (pure Python stdlib, JSON-RPC 2.0 over stdio).
 
-Default `deep-graph` Skill mode pays 0 resident MCP tokens. Users or MCP registries that want
-native MCP discovery can mount `deep-graph mcp` (exposes only 3 compact tools: brief, writers, verify).
+Default `cotouch` Skill mode pays 0 resident MCP tokens. Users or MCP registries that want
+native MCP discovery can mount `cotouch mcp` (exposes only 3 compact tools: brief, writers, verify).
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
-        "name": "deep_graph_brief",
+        "name": "cotouch_brief",
         "description": "One-shot anti-omission briefing before editing: coupled touchpoints, normal & bypass table/store writers, rules, and radar.",
         "inputSchema": {
             "type": "object",
@@ -32,7 +32,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "deep_graph_writers",
+        "name": "cotouch_writers",
         "description": "List every normal, scheduled-job, raw-SQL, or guard/interceptor bypass writer mutating a DB table or frontend store.",
         "inputSchema": {
             "type": "object",
@@ -44,7 +44,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "deep_graph_verify",
+        "name": "cotouch_verify",
         "description": "Run strict 100% denominator coverage, dead-anchor, and optional watermark alignment verification.",
         "inputSchema": {
             "type": "object",
@@ -57,7 +57,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_graph_dir: str = "docs/deep-graph") -> dict[str, Any] | None:
+def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_graph_dir: str = "docs/cotouch") -> dict[str, Any] | None:
     from .cli import _ctx, _get_code_graph, _verify_out
     from .watermark import status
 
@@ -79,7 +79,7 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
         return ok({
             "protocolVersion": req_proto if isinstance(req_proto, str) else MCP_PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "deep-graph", "version": __version__},
+            "serverInfo": {"name": "cotouch", "version": __version__},
         })
     if method == "ping":
         return ok({})
@@ -90,12 +90,12 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
         targs = params.get("arguments") or {}
         ns = argparse.Namespace(root=targs.get("root") or default_root, graph_dir=default_graph_dir, repo=[])
         try:
-            if name == "deep_graph_brief":
+            if name in ("cotouch_brief", "deep_graph_brief"):
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
                 cg = _get_code_graph(r_p, g_p, prof, sib)
                 res = build_brief(r_p, prof, g_p, sib, targets=list(targs.get("targets") or []), cg=cg, use_diff=bool(targs.get("diff", False)))
                 return ok({"content": [{"type": "text", "text": res["markdown"]}], "isError": False})
-            if name == "deep_graph_writers":
+            if name in ("cotouch_writers", "deep_graph_writers"):
                 tgt = str(targs.get("target") or "").strip()
                 if not tgt:
                     return ok({"content": [{"type": "text", "text": "Missing required argument: target"}], "isError": True})
@@ -103,7 +103,7 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                 cg = _get_code_graph(r_p, g_p, prof, sib)
                 wres = run_writers_query(g_p, prof, tgt, cg)
                 return ok({"content": [{"type": "text", "text": json.dumps(wres, ensure_ascii=False, indent=2)}], "isError": False})
-            if name == "deep_graph_verify":
+            if name in ("cotouch_verify", "deep_graph_verify"):
                 r_p, g_p, prof, sib = _ctx(ns, required=True)
                 inv = scan(r_p, prof, sib)
                 vres = verify(r_p, prof, g_p, sib, stage="strict", inv=inv)
@@ -116,11 +116,11 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                 return ok({"content": [{"type": "text", "text": json.dumps(out_v, ensure_ascii=False, indent=2)}], "isError": not out_v["ok"]})
             return err_rpc(-32601, f"Unknown tool: {name}")
         except Exception as ex:
-            return ok({"content": [{"type": "text", "text": f"deep-graph error: {ex}"}], "isError": True})
+            return ok({"content": [{"type": "text", "text": f"cotouch error: {ex}"}], "isError": True})
     return err_rpc(-32601, f"Method not found: {method}")
 
 
-def serve_stdio(default_root: str = ".", default_graph_dir: str = "docs/deep-graph",
+def serve_stdio(default_root: str = ".", default_graph_dir: str = "docs/cotouch",
                 in_stream: BinaryIO | None = None, out_stream: BinaryIO | None = None) -> int:
     inp = in_stream or sys.stdin.buffer
     out = out_stream or sys.stdout.buffer

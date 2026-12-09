@@ -21,9 +21,9 @@ _SCAN_EXTS = {
 def cache_path(root: Path) -> Path:
     git_dir = root / ".git"
     if git_dir.is_dir():
-        return git_dir / "deep-graph-scan-cache.json"
+        return git_dir / "cotouch-scan-cache.json"
     key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"deep-graph-scan-{key}.json"
+    return Path(tempfile.gettempdir()) / f"cotouch-scan-{key}.json"
 
 
 def _profile_scan_digest(prof: dict[str, Any]) -> str:

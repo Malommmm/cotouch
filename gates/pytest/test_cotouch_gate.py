@@ -1,7 +1,7 @@
-"""Portable zero-dependency Pytest / unittest watermark gate for deep-graph (Fingerprint Spec v1).
+"""Portable zero-dependency Pytest / unittest watermark gate for cotouch (Fingerprint Spec v1).
 
 Drop into your project's `tests/` directory (or run directly). Independently recomputes
-all three deep-graph watermarks without importing the vendored engine, and verifies
+all three cotouch watermarks without importing the vendored engine, and verifies
 `fingerprint_vectors.json` cross-language parity.
 """
 from __future__ import annotations
@@ -83,24 +83,34 @@ def verify_vectors_file(vectors_path: Path) -> int:
     return count
 
 
-class DeepGraphNativeGateTest(unittest.TestCase):
+class CotouchNativeGateTest(unittest.TestCase):
     def test_golden_vectors_if_present(self) -> None:
         here = Path(__file__).resolve()
         for parent in [here.parent] + list(here.parents):
-            cand = parent / "engine/deep_graph/fingerprint_vectors.json"
+            cand = parent / "engine/cotouch/fingerprint_vectors.json"
             if cand.is_file():
                 self.assertGreaterEqual(verify_vectors_file(cand), 2)
                 return
 
     def test_live_workspace_watermarks_if_configured(self) -> None:
-        graph_rel = (os.environ.get("DEEP_GRAPH_DIR") or os.environ.get("DOMAIN_GRAPH_DIR") or "docs/deep-graph").strip("/")
-        root_env = os.environ.get("DEEP_GRAPH_ROOT") or os.environ.get("DOMAIN_GRAPH_ROOT") or ""
+        explicit_dir = os.environ.get("COTOUCH_DIR") or os.environ.get("DEEP_GRAPH_DIR") or os.environ.get("DOMAIN_GRAPH_DIR")
+        graph_rel = (explicit_dir or "docs/cotouch").strip("/")
+        root_env = os.environ.get("COTOUCH_ROOT") or os.environ.get("DEEP_GRAPH_ROOT") or os.environ.get("DOMAIN_GRAPH_ROOT") or ""
         root = Path(root_env).resolve() if root_env else None
         if root is None:
             cur = Path.cwd().resolve()
             for p in [cur] + list(cur.parents):
-                if (p / graph_rel / "_meta/project-profile.json").is_file():
-                    root = p
+                for cand_rel in ([graph_rel] if explicit_dir else ["docs/cotouch", "docs/deep-graph", "docs/domain-graph"]):
+                    if (p / cand_rel / "_meta/project-profile.json").is_file():
+                        root = p
+                        graph_rel = cand_rel
+                        break
+                if root is not None:
+                    break
+        elif not explicit_dir and not (root / graph_rel / "_meta/graph-state.json").is_file():
+            for cand_rel in ("docs/deep-graph", "docs/domain-graph"):
+                if (root / cand_rel / "_meta/graph-state.json").is_file():
+                    graph_rel = cand_rel
                     break
         if root is None or not (root / graph_rel / "_meta/graph-state.json").is_file():
             return

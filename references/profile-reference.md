@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | `schemaVersion` | 2 | 高于引擎支持版本时报 `PROFILE_TOO_NEW` |
 | `projectName` | "" | 用于 graph.html 标题 |
-| `graphDir` | `docs/deep-graph` | 图谱目录（自动从监控树豁免） |
+| `graphDir` | `docs/cotouch` | 图谱目录（自动从监控树豁免） |
 | `engineDir` | null | vendored 引擎目录；其 `*.py/*.html/*.json` 计入门禁指纹并自动豁免 |
 | `gateFiles` | [] | 薄封装、原生门禁测试等；计入门禁指纹并自动豁免 |
 | `monitoredDirs` / `monitoredFiles` / `monitoredExtensions` | — | 监控树范围。**不要放进度/待办这类状态文档**，否则水位频繁失效 |
@@ -72,7 +72,7 @@
    - **monitored**：`monitoredDirs` 下扩展名命中且未豁免的文件 ∪ 存在的 `monitoredFiles`；豁免 = `exemptPrefixes` + `graphDir/` + `engineDir/` + `gateFiles`。
    - **graphContent**：`graphDir` 下 `.md/.json`，排除 `_meta/graph-state.json`、`_meta/code-graph.json`、`_meta/scan-cache.json`。
    - **gate**：`engineDir` 下 `.py/.html/.json` ∪ 存在的 `gateFiles`。
-6. 一致性：`engine/deep_graph/fingerprint_vectors.json` 是共享测试向量，原生门禁必须跑通。
+6. 一致性：`engine/cotouch/fingerprint_vectors.json` 是共享测试向量，原生门禁必须跑通。
 
 ## 4. `graph-state.json`（schema 2）
 

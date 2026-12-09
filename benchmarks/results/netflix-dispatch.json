@@ -39,7 +39,7 @@
       38,
       71
     ],
-    "antiLeakage": "Static predictors (`deep_graph_static`, `untyped_import_2hop_connectivity`, `codebase_memory_mcp_*`) use 0 Git history. History-fused predictors (`deep_graph_hybrid`, `import_2hop_plus_evo`) use strictly chronological online replay where each test commit only sees commits strictly older than itself."
+    "antiLeakage": "Static predictors (`cotouch_static`, `untyped_import_2hop_connectivity`, `codebase_memory_mcp_*`) use 0 Git history. History-fused predictors (`cotouch_hybrid`, `import_2hop_plus_evo`) use strictly chronological online replay where each test commit only sees commits strictly older than itself."
   },
   "budgetCurveAtK": {
     "k=10": {
@@ -79,7 +79,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.191,
         "commitMacroRecall": 0.2584,
         "medianRecall": 0.069,
@@ -91,7 +91,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.1927,
         "commitMacroRecall": 0.2455,
         "medianRecall": 0.0667,
@@ -115,7 +115,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.276,
         "commitMacroRecall": 0.3791,
         "medianRecall": 0.1667,
@@ -165,7 +165,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.2541,
         "commitMacroRecall": 0.3472,
         "medianRecall": 0.1333,
@@ -177,7 +177,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.3119,
         "commitMacroRecall": 0.4005,
         "medianRecall": 0.2143,
@@ -201,7 +201,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.3923,
         "commitMacroRecall": 0.5087,
         "medianRecall": 0.3333,
@@ -251,7 +251,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.2876,
         "commitMacroRecall": 0.3926,
         "medianRecall": 0.1667,
@@ -263,7 +263,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.4103,
         "commitMacroRecall": 0.5233,
         "medianRecall": 0.3333,
@@ -287,7 +287,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.5,
         "commitMacroRecall": 0.6229,
         "medianRecall": 0.5,
@@ -337,7 +337,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.3061,
         "commitMacroRecall": 0.4168,
         "medianRecall": 0.1875,
@@ -349,7 +349,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.5003,
         "commitMacroRecall": 0.6155,
         "medianRecall": 0.5,
@@ -373,7 +373,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.5999,
         "commitMacroRecall": 0.7181,
         "medianRecall": 0.6,
@@ -425,7 +425,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.2314,
         "commitMacroRecall": 0.2754,
         "medianRecall": 0.0,
@@ -437,7 +437,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.2229,
         "commitMacroRecall": 0.2582,
         "medianRecall": 0.0,
@@ -461,7 +461,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.3331,
         "commitMacroRecall": 0.4038,
         "medianRecall": 0.25,
@@ -511,7 +511,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.311,
         "commitMacroRecall": 0.371,
         "medianRecall": 0.2,
@@ -523,7 +523,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.3618,
         "commitMacroRecall": 0.4216,
         "medianRecall": 0.2857,
@@ -547,7 +547,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.4593,
         "commitMacroRecall": 0.537,
         "medianRecall": 0.4,
@@ -597,7 +597,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.3521,
         "commitMacroRecall": 0.4196,
         "medianRecall": 0.25,
@@ -609,7 +609,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.4681,
         "commitMacroRecall": 0.5487,
         "medianRecall": 0.4,
@@ -633,7 +633,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.5724,
         "commitMacroRecall": 0.653,
         "medianRecall": 0.5714,
@@ -683,7 +683,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.3735,
         "commitMacroRecall": 0.4451,
         "medianRecall": 0.25,
@@ -695,7 +695,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.559,
         "commitMacroRecall": 0.6412,
         "medianRecall": 0.5,
@@ -719,7 +719,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.6753,
         "commitMacroRecall": 0.7484,
         "medianRecall": 0.75,
@@ -771,7 +771,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.0976,
         "commitMacroRecall": 0.0994,
         "medianRecall": 0.0714,
@@ -783,7 +783,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.123,
         "commitMacroRecall": 0.1268,
         "medianRecall": 0.0833,
@@ -807,7 +807,7 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.1439,
         "commitMacroRecall": 0.1486,
         "medianRecall": 0.125,
@@ -857,7 +857,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.1226,
         "commitMacroRecall": 0.1247,
         "medianRecall": 0.0833,
@@ -869,7 +869,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.1965,
         "commitMacroRecall": 0.2039,
         "medianRecall": 0.1716,
@@ -893,7 +893,7 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.2374,
         "commitMacroRecall": 0.2444,
         "medianRecall": 0.2,
@@ -943,7 +943,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.1386,
         "commitMacroRecall": 0.1404,
         "medianRecall": 0.1,
@@ -955,7 +955,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.2767,
         "commitMacroRecall": 0.2854,
         "medianRecall": 0.2308,
@@ -979,7 +979,7 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.3325,
         "commitMacroRecall": 0.3412,
         "medianRecall": 0.2727,
@@ -1029,7 +1029,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_v27_bfs_only": {
+      "cotouch_v27_bfs_only": {
         "meanRecall": 0.1505,
         "commitMacroRecall": 0.1525,
         "medianRecall": 0.1,
@@ -1041,7 +1041,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_static": {
+      "cotouch_static": {
         "meanRecall": 0.3645,
         "commitMacroRecall": 0.3754,
         "medianRecall": 0.3,
@@ -1065,7 +1065,7 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_hybrid": {
+      "cotouch_hybrid": {
         "meanRecall": 0.4258,
         "commitMacroRecall": 0.4351,
         "medianRecall": 0.3846,
@@ -1140,7 +1140,7 @@
       "p90PredictedFiles": 435.0,
       "maxPredictedFiles": 496
     },
-    "deep_graph_static_tiered": {
+    "cotouch_static_tiered": {
       "meanRecall": 0.3737,
       "commitMacroRecall": 0.4861,
       "medianRecall": 0.2857,
@@ -1152,7 +1152,7 @@
       "p90PredictedFiles": 38.0,
       "maxPredictedFiles": 38
     },
-    "deep_graph_hybrid_tiered": {
+    "cotouch_hybrid_tiered": {
       "meanRecall": 0.4577,
       "commitMacroRecall": 0.5849,
       "medianRecall": 0.3846,
@@ -1188,7 +1188,7 @@
       "p90PredictedFiles": 10.0,
       "maxPredictedFiles": 10
     },
-    "deep_graph_static_at_10": {
+    "cotouch_static_at_10": {
       "meanRecall": 0.1927,
       "commitMacroRecall": 0.2455,
       "medianRecall": 0.0667,
@@ -1200,7 +1200,7 @@
       "p90PredictedFiles": 10.0,
       "maxPredictedFiles": 10
     },
-    "deep_graph_hybrid_at_10": {
+    "cotouch_hybrid_at_10": {
       "meanRecall": 0.276,
       "commitMacroRecall": 0.3791,
       "medianRecall": 0.1667,
@@ -1236,7 +1236,7 @@
       "p90PredictedFiles": 38.0,
       "maxPredictedFiles": 38
     },
-    "deep_graph_static_at_38": {
+    "cotouch_static_at_38": {
       "meanRecall": 0.4103,
       "commitMacroRecall": 0.5233,
       "medianRecall": 0.3333,
@@ -1248,7 +1248,7 @@
       "p90PredictedFiles": 38.0,
       "maxPredictedFiles": 38
     },
-    "deep_graph_hybrid_at_38": {
+    "cotouch_hybrid_at_38": {
       "meanRecall": 0.5,
       "commitMacroRecall": 0.6229,
       "medianRecall": 0.5,
@@ -1268,8 +1268,8 @@
         "exact_grep_rg": 0.0912,
         "untyped_import_2hop_conn_at_38": 0.3403,
         "codebase_memory_mcp_2hop_conn_at_38": 0.3058,
-        "deep_graph_static_at_38": 0.3463,
-        "deep_graph_hybrid_at_38": 0.4192
+        "cotouch_static_at_38": 0.3463,
+        "cotouch_hybrid_at_38": 0.4192
       }
     },
     "Other": {
@@ -1278,8 +1278,8 @@
         "exact_grep_rg": 0.2178,
         "untyped_import_2hop_conn_at_38": 0.2499,
         "codebase_memory_mcp_2hop_conn_at_38": 0.2515,
-        "deep_graph_static_at_38": 0.2561,
-        "deep_graph_hybrid_at_38": 0.3142
+        "cotouch_static_at_38": 0.2561,
+        "cotouch_hybrid_at_38": 0.3142
       }
     },
     "Service": {
@@ -1288,8 +1288,8 @@
         "exact_grep_rg": 0.3871,
         "untyped_import_2hop_conn_at_38": 0.415,
         "codebase_memory_mcp_2hop_conn_at_38": 0.355,
-        "deep_graph_static_at_38": 0.363,
-        "deep_graph_hybrid_at_38": 0.449
+        "cotouch_static_at_38": 0.363,
+        "cotouch_hybrid_at_38": 0.449
       }
     },
     "DO/Entity": {
@@ -1298,8 +1298,8 @@
         "exact_grep_rg": 0.2992,
         "untyped_import_2hop_conn_at_38": 0.3049,
         "codebase_memory_mcp_2hop_conn_at_38": 0.3371,
-        "deep_graph_static_at_38": 0.2396,
-        "deep_graph_hybrid_at_38": 0.358
+        "cotouch_static_at_38": 0.2396,
+        "cotouch_hybrid_at_38": 0.358
       }
     },
     "Controller": {
@@ -1308,8 +1308,8 @@
         "exact_grep_rg": 0.4347,
         "untyped_import_2hop_conn_at_38": 0.3239,
         "codebase_memory_mcp_2hop_conn_at_38": 0.3125,
-        "deep_graph_static_at_38": 0.3409,
-        "deep_graph_hybrid_at_38": 0.4205
+        "cotouch_static_at_38": 0.3409,
+        "cotouch_hybrid_at_38": 0.4205
       }
     },
     "Enum": {
@@ -1318,8 +1318,8 @@
         "exact_grep_rg": 0.0742,
         "untyped_import_2hop_conn_at_38": 0.3008,
         "codebase_memory_mcp_2hop_conn_at_38": 0.3242,
-        "deep_graph_static_at_38": 0.3047,
-        "deep_graph_hybrid_at_38": 0.3203
+        "cotouch_static_at_38": 0.3047,
+        "cotouch_hybrid_at_38": 0.3203
       }
     },
     "FrontendRouter": {
@@ -1328,8 +1328,8 @@
         "exact_grep_rg": 0.2101,
         "untyped_import_2hop_conn_at_38": 0.2521,
         "codebase_memory_mcp_2hop_conn_at_38": 0.0168,
-        "deep_graph_static_at_38": 0.3109,
-        "deep_graph_hybrid_at_38": 0.3613
+        "cotouch_static_at_38": 0.3109,
+        "cotouch_hybrid_at_38": 0.3613
       }
     }
   },

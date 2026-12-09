@@ -286,7 +286,7 @@ def _pretty_entity_name(ent: str) -> str:
 
 def render_brief_markdown(d: dict[str, Any]) -> str:
     lines: list[str] = [
-        f"# deep-graph Guardrail Brief ({d['mode']} | Tier: {d['tier']})",
+        f"# cotouch Guardrail Brief ({d['mode']} | Tier: {d['tier']})",
         f"- **Targets**: {', '.join(f'`{t}`' for t in d['targets']) or '_(working tree clean)_'}",
     ]
     hotspots = [f"`{r['file']}` ({'; '.join(r['reasons'])})" for r in d.get("triageFiles", []) if r.get("tier") == "T2"]

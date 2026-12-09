@@ -21,9 +21,9 @@ _CODE_LIKE_EXTS = {
 def _evo_cache_path(root: Path) -> Path:
     git_dir = root / ".git"
     if git_dir.is_dir():
-        return git_dir / "deep-graph-evo-cache.json"
+        return git_dir / "cotouch-evo-cache.json"
     key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"deep-graph-evo-{key}.json"
+    return Path(tempfile.gettempdir()) / f"cotouch-evo-{key}.json"
 
 
 def _is_evo_candidate(rel: str) -> bool:
