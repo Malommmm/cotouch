@@ -5,9 +5,9 @@
 <h1 align="center">deep-graph</h1>
 
 <p align="center">
-  <b>Stop "fix one place, forget three" regressions when AI edits multi-layer codebases.</b>
+  <b>Cut "fix one place, forget three" omissions when AI edits multi-layer codebases.</b>
   <br/>
-  Find every table &amp; store writer (including scheduled jobs, raw SQL &amp; route-guard bypasses), trace cross-layer field renames, catch contract-vs-code drift, and enforce alignment in &lt;1s native CI—with zero dependencies.
+  Find every table &amp; store writer (including scheduled jobs, raw SQL &amp; route-guard bypasses), rank coupled touchpoints via typed graph + Git co-change fusion, and optionally enforce contract alignment in &lt;1s native CI—with zero dependencies.
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@ AI coding agents are fast at editing the file you point them to—and notoriousl
 
 `deep-graph` gives coding agents the cross-layer context that call graphs and `grep` miss:
 1. **Table & Store Write-Channel Audit (`query --writers`)** — separates normal service/component writers from **bypass channels** (`@Scheduled` jobs, `JdbcTemplate` / raw SQL sinks, admin recovery endpoints, and frontend route guards / HTTP interceptors) without getting fooled by SQL words inside log strings.
-2. **One-Page Pre-Edit Briefing (`brief`)** — works in seconds on **any bare repository** (zero setup files written): lists coupled touchpoints, shared table/store writers, cross-layer `DB ↔ Entity ↔ DTO/Zod ↔ Frontend` field mappings, and risk triggers.
+2. **Tiered Pre-Edit Briefing (`brief`)** — works in seconds on **any bare repository** (zero setup files written): fuses typed Personalized PageRank, hard data-contract edges, and local Git co-change history (`RRF`) into **Must-Check (Top 10)** + **Extended** tiers with explicit reasons, plus **Sweep-Mode advisories** when editing high-fan-in shared symbols.
 3. **Contract vs. Code Drift Tracking (`docs/deep-graph/*.md`)** — optional Obsidian-compatible Markdown nodes that keep confirmed product rules separate from current code reality, flagging `[CONTRACT_DRIFT]` and unresolved `[AMBIGUOUS:AMB-xxx]` questions instead of letting agents guess.
 4. **&lt;1s PR-Safe Native CI Gates** — zero-process **JUnit 5**, **Pytest**, and **Node/Vitest** checks (`"structural"` mode locks only contract surfaces so parallel team PRs don't conflict; optional `@tla-spec` anchors guard TLA+ concurrency invariants).
 
@@ -69,7 +69,9 @@ Once installed, your agent automatically runs the underlying engine whenever you
 | **Interactive visual map** | *"Use `deep-graph` to export an interactive `graph.html` for this repo."* |
 | **Bootstrap a persistent project graph & CI gate** | *"Run `deep-graph` on this project—check if a graph is worth building, draft the nodes, and set up a PR-safe watermark gate."* |
 
-> **Built-in `doctor` guard**: Your agent won't force heavy docs onto small apps. On `<5k LOC` repos it stays in **Zero-Doc Mode**; on medium apps (`5k–25k LOC`) it recommends **Lite Mode** (`6–15` core nodes); on large/multi-repo systems (`25k+ LOC`) it scaffolds **Full Mode** (`docs/deep-graph/` + native JUnit / Vitest / Pytest watermark gate, with PR-safe `"structural"` mode for teams).
+> **Two Adoption Tiers (Start at Level 0, Upgrade Only Where Needed)**:
+> - **Level 0 — Zero-Doc Guardrail *(Recommended Entry Point, 0 Maintenance)***: Use `brief`, `query --writers`, and `deep-graph mcp` directly on any bare repository. Zero Markdown files to maintain.
+> - **Level 1/2 — Living Contract &amp; CI Watermark Governance *(Advanced / High-Stakes Modules)***: Curate `docs/deep-graph/*.md` (`6–15` core nodes in Lite Mode, full denominator coverage in Full Mode) + PR-safe `"structural"` JUnit/Pytest/Vitest gates + `@tla-spec` anchors for payment, order, or state-machine domains where silent contract drift is unacceptable.
 
 <details>
 <summary><b>Optional: Standalone CLI &amp; 10-Second Local Demo (what the Skill runs under the hood)</b></summary>
@@ -118,32 +120,34 @@ docs/deep-graph/
 
 `deep-graph` auto-detects your architecture (`preset: "auto"`) and adapts its lineage graph, Blast-Radius Radar, and native CI gate to **4 project shapes**:
 
-| Project Type | Supported Stacks (`auto` Preset) | What `deep-graph` Catches for You |
-| --- | --- | --- |
-| **Pure Frontend SPAs** | **Vue 3 / React / Vite**<br/>*(Vue Router, React Router, Pinia, Zustand, Redux Toolkit, Axios/Fetch, TypeScript)* | Page route → view rendering lineage, **normal component writers vs. route-guard / HTTP-interceptor store mutators** (`query --writers useCartStore`), form/DTO TS field lineage, external API consumption map, 8-item Frontend Radar & zero-dependency Node/Vitest gate. |
-| **Full-Stack Web Apps** | **Next.js (App &amp; Pages Router) / Nuxt**<br/>*(Route Handlers, `server/api`, Prisma, Drizzle, Zod, Zustand/Pinia)* | End-to-end single-repo lineage from `page.tsx / pages/*.vue → client fetch → app/api route.ts → Prisma/Drizzle READS/WRITES_TABLE → Zod/TS schemas`. |
-| **Backend Services &amp; APIs** | **Java / Kotlin** *(Spring MVC + MyBatis / JPA)* · **Python** *(FastAPI / Flask / Django via stdlib `ast`)* · **Node.js** *(NestJS / Express / Hono)* · **Go** *(Gin / Chi / `net/http`)* | Route &amp; controller topology, statement-level `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE` separation, scheduled-job &amp; admin-bypass table writers (bridged to TLA+ invariants), and `DB column ↔ Entity ↔ Convert ↔ DTO` field lineage. |
-| **Monorepos &amp; Multi-Repo Systems** | **Same-repo Monorepos** *(`apps/web` + `apps/api`, `packages/*`)* &amp; **Split Repos** *(backend + read-only `-web` / `-admin` sibling repos)* | Cross-package `@/` alias resolution, gateway-prefix stripping to stitch frontend `CALLS_HTTP` directly onto backend endpoints and DB tables, and PR-safe `"structural"` watermarks so parallel team branches don't conflict. |
+| Project Type | Supported Stacks (`auto` Preset) | Evidence &amp; Maturity | What `deep-graph` Catches for You |
+| --- | --- | :---: | --- |
+| **Backend Services &amp; APIs** | **Java / Kotlin** *(Spring MVC + MyBatis / MyBatis-Plus / JPA)*<br/>**Python** *(FastAPI / Flask / Django via stdlib `ast`)*<br/>**Node.js** *(NestJS / Express / Hono)* · **Go** *(Gin / Chi)* | **Java &amp; Python: Production** *(5 OSS benchmarks)*<br/>**NestJS &amp; Go: Beta** *(E2E tested)* | Route &amp; controller topology, transitive custom `BaseMapperPlus` / `ServiceImpl` &amp; raw SQL `READS` / `WRITES` / `LOCKS` separation, `@Scheduled` &amp; listener bypass writers, and `DB ↔ Entity ↔ Convert ↔ DTO` field lineage. |
+| **Pure Frontend SPAs** | **Vue 3 / React / Vite**<br/>*(Vue Router, React Router, Pinia, Zustand, Redux Toolkit, TypeScript)* | **Vue 3 + Pinia: Production** *(2 OSS benchmarks)*<br/>**React / Zustand / Redux: Beta** *(E2E tested)* | Page route → view rendering lineage, **normal component writers vs. route-guard / HTTP-interceptor store mutators** (`query --writers useCartStore`), TS form/DTO field lineage, and zero-dependency Node/Vitest gate. |
+| **Full-Stack Web Apps** | **Next.js (App &amp; Pages Router) / Nuxt**<br/>*(Route Handlers, `server/api`, Prisma, Drizzle, Zod)* | **Beta** *(E2E regression suite tested)* | End-to-end single-repo lineage from `page.tsx / pages/*.vue → client fetch → app/api route.ts → Prisma/Drizzle READS/WRITES_TABLE → Zod/TS schemas`. |
+| **Monorepos &amp; Multi-Repo Systems** | **Same-repo Monorepos** *(`jeecg-boot` + `jeecgboot-vue3`, `apps/*`)* &amp; **Split Repos** *(backend + read-only `-web` sibling)* | **Production** *(benchmarked on `JeecgBoot` &amp; `dispatch`)* | Cross-package `@/` alias resolution, gateway-prefix stripping to stitch frontend `CALLS_HTTP` onto backend endpoints and DB tables, and PR-safe `"structural"` watermarks. |
 
 > **When NOT to use it**: Pure algorithm scripts, tiny stateless CLI utilities, or non-code office folders (standalone financial Excel accounting, HR policies, or PMO schedules).
 
 ---
 
-## Reproducible Multi-Repo Benchmark ([`benchmarks/README.md`](benchmarks/README.md))
+## Reproducible 6-Repo, 3-Stack Benchmark ([`benchmarks/README.md`](benchmarks/README.md))
 
-Instead of unverifiable numbers on private code, [`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) evaluates **100% Zero-Doc Mode** (`0` hand-written Markdown files) across **3 public enterprise repositories**—including **2 untouched blind holdout repos** (`macrozheng/mall` and `dromara/RuoYi-Vue-Plus`, run with `0` lines of engine logic modified) and head-to-head against the 50k-star [`codebase-memory-mcp` (`v0.12.1`)](https://github.com/DeusData/codebase-memory-mcp) Tree-sitter graph engine.
+[`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) evaluates **100% Zero-Doc Mode** across **6 public repositories spanning 3 ecosystems**—including **3 post-freeze blind holdouts** ([`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot), [`Netflix/dispatch`](https://github.com/Netflix/dispatch), and [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin), evaluated after freezing `engine/` with zero subsequent logic edits) and head-to-head against [`codebase-memory-mcp` (`v0.12.1`)](https://github.com/DeusData/codebase-memory-mcp).
 
-All ranked predictors are **symmetrically truncated to `ordered[:k]` (`<= k` files on both sides)**, with baselines ranked by Adamic-Adar multi-path connectivity (not alphabetical):
+Every predictor is **symmetrically truncated to `ordered[:k]` (`<= k` files on both sides)**. Static predictors (`0` Git history) are separated from leak-free past-commit-fused (`Hybrid`) predictors:
 
-| Repository *(Pinned Commit)* | Predictor *(symmetric cap `<= k`)* | `k = 10` *(Recall / F1)* | `k = 20` *(Recall / F1)* | `k = 38` *(Recall / F1)* | `k = 71` *(Recall / F1)* | `MapperXML` (`@38`) |
-| --- | --- | :---: | :---: | :---: | :---: | :---: |
-| **[`macrozheng/mall`](https://github.com/macrozheng/mall)**<br/>*(Blind Holdout · 625 files · 104 XMLs · `0.04s` warm)* | `untyped_import_2hop` *(connectivity)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph` (Zero-Doc)** | 34.56% / 0.2865<br/>30.75% / 0.2374<br/>**41.52% / 0.3513** | 41.18% / 0.2686<br/>40.90% / 0.2057<br/>**48.72% / 0.3205** | 46.58% / 0.2543<br/>49.62% / 0.1628<br/>**55.53% / 0.3080** | 49.69% / 0.2487<br/>**58.34%** / 0.1241<br/>57.44% / **0.3041** | 0.00%<br/>0.29%<br/>**55.71%** |
-| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**<br/>*(Primary · 7,331 files · 443 tables · `1.31s` warm)* | `untyped_import_2hop` *(connectivity)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph` (Zero-Doc)** | 24.90% / 0.2295<br/>21.10% / 0.1910<br/>**26.69% / 0.2468** | 35.33% / 0.2248<br/>29.58% / 0.1805<br/>**36.18% / 0.2393** | **45.44%** / 0.1990<br/>37.93% / 0.1487<br/>44.29% / **0.2217** | **52.37%** / 0.1620<br/>48.36% / 0.1154<br/>48.43% / **0.2183** | 0.00%<br/>0.00%<br/>**40.32%** |
-| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**<br/>*(Blind Holdout · 731 files · `0.11s` warm)* | `untyped_import_2hop` *(connectivity)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph` (Zero-Doc)** | **31.59%** / 0.2380<br/>30.54% / 0.2155<br/>30.91% / **0.2521** | **43.55%** / 0.2362<br/>40.68% / 0.1901<br/>39.27% / **0.2431** | **54.74%** / 0.2216<br/>53.39% / 0.1645<br/>45.88% / **0.2357** | **63.61%** / 0.1987<br/>62.66% / 0.1455<br/>49.73% / **0.2355** | — |
+| Public Repository *(Stack · Split · Warm Cache)* | `cbm 0.12.1` Native / Graph *(Static `R@10 / R@38`)* | `import_2hop` + AA *(Static `R@10 / R@38`)* | **`deep-graph` Static** *(`0` History `R@10 / R@38`)* | **`deep-graph` Hybrid** *(+Past Git `R@10 / R@38 / R@71`)* | Focused (`2..10`f) `R@10` |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**<br/>*(Java+Vue3 · **Blind Holdout** · `0.25s`)* | 16.5% / 28.9% *(native)*<br/>29.8% / **47.9%** *(graph)* | 29.2% / 39.6% | **30.7% / 45.2%** | **33.5% / 47.4% / 56.0%** | **45.4%** |
+| **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)**<br/>*(Vue 3 + Pinia TS · **Blind Holdout** · `0.03s`)* | 11.8% / 24.2% *(native)*<br/>22.1% / 41.3% *(graph)* | **32.3%** / 51.1% | 31.4% / **54.4%** | **37.0% / 59.2% / 68.4%** | **44.5%** |
+| **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)**<br/>*(Python FastAPI · **Blind Holdout** · `0.07s`)* | 17.2% / 28.1% *(native)*<br/>**22.2%** / 39.9% *(graph)* | 21.6% / **41.6%** | 19.3% / 41.0% | **27.6% / 50.0% / 60.0%** | **33.3%** |
+| **[`macrozheng/mall`](https://github.com/macrozheng/mall)**<br/>*(Java + 104 MyBatis XMLs · `0.04s`)* | 14.4% / 23.7% *(native)*<br/>30.8% / 49.6% *(graph)* | 34.6% / 46.6% | **42.6% / 62.8%** | **44.6% / 66.5% / 74.5%** | **61.0%** |
+| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**<br/>*(Java 7,331 files · 443 tables · `1.01s`)* | 11.0% / 18.7% *(native)*<br/>21.1% / 37.9% *(graph)* | 24.9% / 45.4% | **27.6% / 50.4%** | **32.4% / 57.4% / 69.6%** | **41.0%** |
+| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**<br/>*(Java Custom `BaseMapperPlus` · `0.10s`)* | 15.9% / 32.1% *(native)*<br/>30.6% / 53.4% *(graph)* | 31.6% / 54.7% | **33.3% / 55.9%** | **40.0% / 61.0% / 70.8%** | **53.4%** |
 
-- **Highest `F1@k` across all 3 repositories and all 4 budgets (`k = 10, 20, 38, 71`)**: Uncapped 2-hop `codebase-memory-mcp` dumps a median of **`3,500` files** on `ruoyi-vue-pro` (`F1 = 0.0138`) and **`344` files** on `mall` (`F1 = 0.0671`), while `exact_grep_rg` achieves only `13.19%`–`16.83%` recall.
-- **Unique table write-channel & bypass discovery (`0` edges in `codebase-memory-mcp`)**: `codebase-memory-mcp 0.12.1` extracts **`0` edges** between Java/XML code and database `Table` nodes. With zero config, `deep-graph query --writers` finds `@Scheduled` `OrderTimeOutCancelTask` & admin `OmsOrderServiceImpl` on `oms_order` in `mall`, plus `PayOrderExpireJob` / `PayOrderSyncJob` and `TradeOrderAutoCancelJob` on `ruoyi-vue-pro`.
-- **Reproduce in one command**: see [`benchmarks/README.md`](benchmarks/README.md) and raw JSON reports in [`benchmarks/results/`](benchmarks/results/ruoyi-vue-pro.json).
+- **Unique write-channel &amp; bypass discovery (`0` code→table edges in `codebase-memory-mcp` across all 6 repos)**: `deep-graph` resolves custom transitive `BaseMapperPlus<T, V>` mappers (`UserLoginSuccessListener` &amp; `WorkflowSideEffectListener` on `sys_user` in `RuoYi-Vue-Plus`), `@Scheduled` jobs (`OrderTimeOutCancelTask` in `mall`, `PayOrderExpireJob` in `ruoyi-vue-pro`), SQLAlchemy table writers (`incident`, `project` in `Netflix/dispatch`), and Pinia store mutators (`vue-pure-admin` &amp; `JeecgBoot`).
+- **Transparent competitor setup**: Reports both `codebase-memory-mcp`'s native `trace_path(mode="calls")` projection and Adamic-Adar over its full exported structural graph (`mode="full"` on $\le 2\text{k}$-file repos; `mode="fast"` on 7.3k-file `ruoyi-vue-pro` where `full` exceeded 135s). Full details and 1-command reproduction in [`benchmarks/README.md`](benchmarks/README.md).
 
 ---
 

@@ -5,7 +5,8 @@ from pathlib import Path
 from typing import Any
 
 from .common import git_changed, git_head, git_untracked
-from .query import code_neighbors, load_graph, run_query, run_writers_query
+from .evo import load_or_build_evo_index, rank_evo_partners
+from .query import _match_code_seeds, build_traversal_index, code_neighbors, load_graph, rank_coupled_files, run_query, run_writers_query
 from .triage import triage
 from .watermark import reverse_index
 
@@ -49,32 +50,66 @@ def build_brief(
     g = load_graph(graph_dir, prof)
     has_docs = any(k != "README.md" for k in g["nodes"])
 
-    coupled: dict[str, dict[str, Any]] = {}
+    coupled_must: dict[str, dict[str, Any]] = {}
+    coupled_ext: dict[str, dict[str, Any]] = {}
     touched_tables: set[str] = set()
     touched_stores: set[str] = set()
     doc_hits: dict[str, dict[str, Any]] = {}
 
+    t_idx = build_traversal_index(cg)
+    nodes_meta = cg.get("nodes", {})
+    all_ents = sorted(set(t_idx["adj"]) | set(nodes_meta))
+    evo_idx = load_or_build_evo_index(root)
+
+    all_matched_seeds: list[str] = []
+    all_seed_files: set[str] = set(file_candidates)
+    matched_sym_first: str | None = None
+
     for tgt in resolved_targets[:12]:
-        term = Path(tgt).stem if ("/" in tgt or "\\" in tgt) and (root / tgt).is_file() else tgt
+        is_path_tgt = ("/" in tgt or "\\" in tgt) and (root / tgt).is_file()
+        if is_path_tgt:
+            all_seed_files.add(Path(tgt).as_posix())
+        term = Path(tgt).stem if is_path_tgt else tgt
         if len(term.strip()) < 3:
             continue
         qres = run_query(graph_dir, prof, impact=term, code_graph=cg, depth=depth)
         for dn in qres.get("docNodes", []):
             doc_hits.setdefault(dn["node"], dn)
-        cgr = qres.get("codeGraph") or code_neighbors(cg, term, idx, depth=depth)
-        for nb in cgr.get("neighbors", []):
-            ent = nb["entity"]
-            if ent.startswith("db:table:"):
-                touched_tables.add(ent[9:])
-            elif ent.startswith("state:store:"):
-                touched_stores.add(ent[12:])
-            else:
-                coupled.setdefault(ent, nb)
 
-    # Also inspect direct table/store edges of coupled hop-0/hop-1 nodes
-    seed_ents = {e for e, nb in coupled.items() if nb.get("hop", 9) <= 1}
+        seeds, msym = _match_code_seeds(all_ents, term.strip().lower(), nodes_meta)
+        if msym and matched_sym_first is None:
+            matched_sym_first = msym
+        for s in seeds:
+            if s not in all_matched_seeds:
+                all_matched_seeds.append(s)
+            sf = (nodes_meta.get(s) or {}).get("file")
+            if sf:
+                all_seed_files.add(sf)
+
+    evo_partners = rank_evo_partners(evo_idx, sorted(all_seed_files), existing_only_root=root)
+    ranked_bundle = rank_coupled_files(
+        t_idx,
+        all_matched_seeds,
+        seed_files=all_seed_files,
+        evo_partners=evo_partners,
+        target_symbol=matched_sym_first if len(resolved_targets) == 1 else None,
+        must_limit=10,
+        extended_limit=20,
+    )
+    touched_tables.update(ranked_bundle["touchedTables"])
+    touched_stores.update(ranked_bundle["touchedStores"])
+    for item in ranked_bundle["mustCheck"]:
+        coupled_must.setdefault(item["file"], item)
+    for item in ranked_bundle["extended"]:
+        if item["file"] not in coupled_must:
+            coupled_ext.setdefault(item["file"], item)
+
+    # Also inspect direct table/store edges of seed & must-check hop<=1 nodes
+    seed_and_hop1 = set(all_matched_seeds) | {
+        item["entity"] for item in coupled_must.values() if item.get("hop", 9) <= 1
+    }
     for edge in cg.get("edges", []):
-        if edge["source"] in seed_ents:
+        if edge["source"] in seed_and_hop1:
             if edge["target"].startswith("db:table:"):
                 touched_tables.add(edge["target"][9:])
             elif edge["target"].startswith("state:store:"):
@@ -94,6 +129,8 @@ def build_brief(
             radars.append((nrel, rln))
         tla_specs.update(dn.get("tlaSpecs", []))
 
+    must_list = list(coupled_must.values())[:10]
+    ext_list = list(coupled_ext.values())[:20]
     data = {
         "schemaVersion": 1,
         "ok": True,
@@ -101,7 +138,14 @@ def build_brief(
         "targets": resolved_targets,
         "tier": tr["tier"],
         "triageFiles": tr.get("files", []),
-        "coupledTouchpoints": list(coupled.values())[:30],
+        "sweepMode": ranked_bundle["sweepMode"],
+        "evolutionaryHistory": {
+            "available": bool(evo_idx.get("available", False)),
+            "commitsParsed": int(evo_idx.get("commitsParsed", 0)),
+        },
+        "mustCheckTouchpoints": must_list,
+        "extendedTouchpoints": ext_list,
+        "coupledTouchpoints": (must_list + ext_list)[:30],
         "tableWriteChannels": [w for w in table_writers if w.get("found")],
         "storeWriteChannels": [w for w in store_writers if w.get("found")],
         "docNodes": list(doc_hits.values())[:8],
@@ -123,14 +167,27 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         lines.append(f"- **High-Risk Triggers**: {', '.join(hotspots[:6])}")
     if d.get("tlaSpecs"):
         lines.append(f"- **TLA+ Safety Invariants**: {', '.join(f'`{t}`' for t in d['tlaSpecs'])}")
+    sweep = d.get("sweepMode") or {}
+    if sweep.get("triggered"):
+        hubs = ", ".join(f"`{h['entity']}` (in-degree {h['inDegree']})" for h in sweep.get("hubEntities", [])[:4])
+        lines.append(f"- **Sweep-Mode Advisory**: {hubs} — {sweep.get('guidance', '')}")
 
-    tps = d.get("coupledTouchpoints", [])
-    if tps:
-        lines.append("\n## Coupled Code & Contract Touchpoints")
-        for nb in tps[:18]:
+    must_tps = d.get("mustCheckTouchpoints", [])
+    ext_tps = d.get("extendedTouchpoints", [])
+    if must_tps:
+        lines.append("\n## Must-Check Coupled Files (Top Priority)")
+        for nb in must_tps:
             loc = f" (`{nb['file']}`)" if nb.get("file") else ""
             role = f" [{nb['role']}]" if nb.get("role") else ""
-            lines.append(f"- [hop {nb['hop']} via `{nb['via']}`] `{nb['entity']}`{role}{loc}")
+            why = "; ".join(nb.get("reasons") or [f"hop {nb['hop']} via `{nb['via']}`"])
+            lines.append(f"- [{why}] `{nb['entity']}`{role}{loc}")
+    if ext_tps:
+        lines.append("\n## Extended Neighborhood (Worth Scanning)")
+        for nb in ext_tps[:12]:
+            loc = f" (`{nb['file']}`)" if nb.get("file") else ""
+            role = f" [{nb['role']}]" if nb.get("role") else ""
+            why = "; ".join(nb.get("reasons") or [f"hop {nb['hop']} via `{nb['via']}`"])
+            lines.append(f"- [{why}] `{nb['entity']}`{role}{loc}")
 
     tws = d.get("tableWriteChannels", [])
     if tws:

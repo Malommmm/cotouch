@@ -5,9 +5,9 @@
 <h1 align="center">deep-graph</h1>
 
 <p align="center">
-  <b>终结 AI 改多层代码库时“改一处、漏三处”的跨层漏改回归。</b>
+  <b>大幅降低 AI 改多层代码库时“改一处、漏三处”的跨层漏改回归。</b>
   <br/>
-  零依赖揪出数据库表与全局 Store 的全部改写入口（含定时任务、原生 SQL 与路由守卫旁路）、追踪跨层字段改名、拦截需求契约与代码漂移，并在 &lt;1s 原生 CI 中守住底线。
+  零依赖揪出数据库表与全局 Store 的全部改写入口（含定时任务、原生 SQL 与路由守卫旁路）、融合类型化图传播与 Git 历史演化排序关联触点，并支持按需开启 &lt;1s 原生 CI 契约门禁。
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@ AI 编程智能体非常擅长修改你指给它的那一个文件，却极易�
 
 `deep-graph` 为 AI 编程提供普通调用图与 `grep` 给不出的四项关键上下文：
 1. **表与全局状态的全量写入/旁路通道审计（`query --writers`）** — 精准分离常规业务写入方与**旁路暗门**（`@Scheduled` 定时任务、`JdbcTemplate` / 原生 SQL 执行点、管理端纠错接口、前端路由守卫与拦截器），且不会被普通日志字符串里的 SQL 关键词误导。
-2. **一页式改前防漏改交底单（`brief`）** — **零配置直跑任意裸仓库**（不向工作区写文件）：一页汇总耦合代码触点、同表/同 Store 其他写入方、`数据库列 ↔ Entity ↔ DTO/Zod ↔ 前端` 跨层字段映射与高危触发项。
+2. **分层可解释的改前防漏改交底单（`brief`）** — **零配置直跑任意裸仓库**（不写工作区文件）：将类型化局部 Push PageRank、强数据契约边与本地 Git 历史共改信号通过 `RRF` 免训练融合，分层输出 **必查层（Must-Check Top 10，附具体关联原因）** 与 **扩展雷达层（Extended）**，并在命中高入度公共符号时自动触发**扫荡模式（Sweep-Mode）**预警。
 3. **需求契约 vs 代码现状漂移追踪（`docs/deep-graph/*.md`）** — 按需建立兼容 Obsidian 的纯 Markdown 业务节点，把已确认的业务规则与当前代码现实分开记录，主动暴露 `[CONTRACT_DRIFT]` 与 `[AMBIGUOUS:AMB-xxx]` 待确认清单，防止 AI 把历史 Bug 当成业务规则。
 4. **&lt;1s 团队 PR 零冲突原生 CI 门禁** — 提供零外部进程的 **JUnit 5**、**Pytest**、**Node/Vitest** 原生测试（`"structural"` 模式仅锁定接口/表/字段/Store 契约表面，多人并行提 PR 零合并冲突；可选挂载 `@tla-spec` 守护并发状态机不变量）。
 
@@ -69,7 +69,9 @@ gemini extensions install https://github.com/Malommmm/deep-graph.git
 | **一键看交互式血缘图** | *“用 `deep-graph` 给当前项目导出一份交互式 `graph.html` 血缘图。”* |
 | **为项目建长期图谱与 CI 门禁** | *“用 `deep-graph` 评估当前项目是否值得建图，帮我初始化图谱草稿并接入团队 PR 零冲突门禁。”* |
 
-> **内置 `doctor` 过度设计护栏**：AI 不会盲目给小项目塞重文档。`<5k` 行项目自动保持 **零文档模式**；中型项目（`5k–25k` 行）推荐 **Lite 模式**（仅维护 6–15 个核心流转/状态节点）；大型或多仓系统（`25k+` 行）才启用 **Full 模式**（`docs/deep-graph/` + JUnit / Vitest / Pytest 原生门禁，多人并行分支默认推荐 `"structural"` 零冲突水位）。
+> **两层渐进式产品定位（默认零维护起步，核心域按需升档）**：
+> - **第一层：Level-0 零文档防漏改护栏（推荐默认入口 · 零维护成本）** — 在任意裸仓库直接用 `brief`、`query --writers` 或 `deep-graph mcp`，无需编写或维护任何 Markdown 文档。
+> - **第二层：Level-1/2 活契约与水位门禁治理（进阶层 · 面向支付/订单/工作流等核心高危域）** — 按需维护 `docs/deep-graph/*.md`（Lite 模式仅 6–15 个核心节点，Full 模式 100% 分母覆盖）+ PR 零冲突 `"structural"` JUnit/Pytest/Vitest 门禁 + `@tla-spec` 并发不变量锚点。
 
 <details>
 <summary><b>高级选项：独立 CLI 命令与 10 秒本地示例（Skill 底层实际调用的命令）</b></summary>
@@ -118,32 +120,34 @@ docs/deep-graph/
 
 `deep-graph` 会自动探测工程形态（`preset: "auto"`），原生支持以下 **4 类软件项目**（从纯前端到多仓全栈）：
 
-| 项目类型 | 支持的主流技术栈（自动识别预设） | 核心帮你防住哪些漏改与隐性 Bug |
-| --- | --- | --- |
-| **纯前端独立工程**<br/>*(Standalone Frontend)* | **Vue 3 / React / Vite**<br/>*(Vue Router、React Router、Pinia、Zustand、Redux Toolkit、Axios/Fetch、TS)* | 页面路由 → 视图组件渲染链、全局 Store **常规组件写点 vs 路由守卫/拦截器异步写点分离**（如查 `useCartStore` 被谁偷偷改了）、前端表单与 TS 接口字段血缘、外部 API 调用地图、8 项前端专属漏改雷达 + Node/Vitest 零依赖门禁 |
-| **现代全栈前端应用**<br/>*(Full-Stack Web)* | **Next.js（App &amp; Pages Router）/ Nuxt**<br/>*(Route Handlers、`server/api`、Prisma、Drizzle、Zod、Zustand/Pinia)* | 单仓自动贯通 `页面路由 → 组件请求 → app/api 服务端路由 → Prisma/Drizzle 表读写分离 → Zod/TS 契约字段` 全链路 |
-| **后端微服务与单体**<br/>*(Backend Services)* | **Java / Kotlin** *(Spring MVC + MyBatis / JPA)* · **Python** *(FastAPI / Flask / Django 标准库 AST)* · **Node.js** *(NestJS / Express / Hono)* · **Go** *(Gin / Chi / `net/http`)* | 接口拓扑、语句级 `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE` 读写锁分离、定时任务与管理端旁路写点机械导出（桥接 TLA+ 并发状态机）、`数据库列 ↔ Entity ↔ Convert ↔ DTO` 跨层字段血缘 |
-| **同仓 Monorepo 与前后端分仓系统**<br/>*(Monorepo &amp; Multi-Repo)* | **同仓多包** *(`apps/web` + `apps/api`、`packages/*`)* 或 **跨仓分离** *(后端主仓 + 只读 `-web` / `-admin` 前端兄弟仓)* | 跨子包 `@/` 路径别名解析、网关前缀剥离将前端 `CALLS_HTTP` 直连后端接口与底层数据库表；多人并行提 PR 支持 `"structural"` 契约表面水位零冲突 |
+| 项目类型 | 支持的主流技术栈（`auto` 预设） | 实证与成熟度分级 | 核心帮你防住哪些漏改与隐性 Bug |
+| --- | --- | :---: | --- |
+| **后端微服务与单体**<br/>*(Backend Services)* | **Java / Kotlin** *(Spring MVC + MyBatis / MyBatis-Plus / JPA)*<br/>**Python** *(FastAPI / Flask / Django 标准库 AST)*<br/>**Node.js** *(NestJS / Express)* · **Go** *(Gin / Chi)* | **Java &amp; Python：生产级** *(5 套公开大仓评测)*<br/>**NestJS &amp; Go：Beta** *(E2E 回归覆盖)* | 接口拓扑、多级自定义泛型 `BaseMapperPlus` / `ServiceImpl` 与原生 SQL `READS` / `WRITES` / `LOCKS` 分离、`@Scheduled` 与事件监听器旁路写点导出、`表列 ↔ Entity ↔ Convert ↔ DTO` 字段血缘 |
+| **纯前端独立工程**<br/>*(Standalone Frontend)* | **Vue 3 / React / Vite**<br/>*(Vue Router、React Router、Pinia、Zustand、Redux Toolkit、TS)* | **Vue 3 + Pinia：生产级** *(2 套公开仓评测)*<br/>**React / Zustand / Redux：Beta** *(E2E 覆盖)* | 页面路由 → 视图渲染链、全局 Store **常规组件写点 vs 路由守卫/拦截器异步写点分离**、前端表单与 TS 接口字段血缘 + Node/Vitest 零依赖门禁 |
+| **现代全栈前端应用**<br/>*(Full-Stack Web)* | **Next.js（App &amp; Pages Router）/ Nuxt**<br/>*(Route Handlers、`server/api`、Prisma、Drizzle、Zod)* | **Beta** *(E2E 回归测试覆盖)* | 单仓贯通 `页面路由 → 组件请求 → app/api 服务端路由 → Prisma/Drizzle 表读写分离 → Zod/TS 契约字段` |
+| **同仓 Monorepo 与分仓系统**<br/>*(Monorepo &amp; Multi-Repo)* | **同仓多包** *(`jeecg-boot` + `jeecgboot-vue3`、`apps/*`)* 或 **跨仓分离** *(后端主仓 + 只读 `-web` 兄弟仓)* | **生产级** *(`JeecgBoot` 与 `dispatch` 实测)* | 跨子包 `@/` 路径别名解析、网关前缀剥离将前端 `CALLS_HTTP` 直连后端接口与底层数据库表；多人并行提 PR 支持 `"structural"` 水位零冲突 |
 
 > **不适用场景**：一次性算法脚本、极简无状态 CLI 小工具，或纯非代码办公文档目录（独立财务 Excel 核算台账、行政规章制度、纯项目管理排期表）。
 
 ---
 
-## 公开多仓库可复现评测（[`benchmarks/README.md`](benchmarks/README.md)）
+## 公开 6 仓库 × 3 大技术栈可复现评测（[`benchmarks/README.md`](benchmarks/README.md)）
 
-拒绝无法复现的“私有跑分”与不对称截断——[`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) 在 **3 个公开企业级仓库**（含 **2 个引擎逻辑零改动的纯盲测仓库** `macrozheng/mall` 与 `dromara/RuoYi-Vue-Plus`）上，以 **100% 零文档模式**与 5 万星 Tree-sitter 代码图引擎 [`codebase-memory-mcp` (`v0.12.1`)](https://github.com/DeusData/codebase-memory-mcp) 及连接度排序 Import 图同场回放历史多文件提交。
+[`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) 在横跨 **Java、Python FastAPI、纯前端 Vue 3 + Pinia** 的 **6 个公开仓库**上评估 **100% 零文档模式**——其中 [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)、[`Netflix/dispatch`](https://github.com/Netflix/dispatch) 与 [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) 为**锁定 `engine/` 源码哈希后一行未改的全新跨栈纯盲测仓**，并与 [`codebase-memory-mcp` (`v0.12.1`)](https://github.com/DeusData/codebase-memory-mcp) 同场对比。
 
-所有方法均按各自排序**对称截断至前 `k` 个文件（双边硬上限 `<= k`）**，基线采用 Adamic-Adar 多路径连接度排序（绝不按字母序随机截断）：
+所有排序方法均**双边对称截断至 `ordered[:k]`（硬上限 `<= k`）**，并严格区分**纯静态信号（`0` Git 历史）**与**严格过去时历史融合信号（`Hybrid`，在线时间切分零未来泄漏）**：
 
-| 公开仓库 *(固定 Commit)* | 预测方法 *(双边对称截断 `<= k`)* | `k = 10` *(召回 / F1)* | `k = 20` *(召回 / F1)* | `k = 38` *(召回 / F1)* | `k = 71` *(召回 / F1)* | `MapperXML` (`@38`) |
-| --- | --- | :---: | :---: | :---: | :---: | :---: |
-| **[`macrozheng/mall`](https://github.com/macrozheng/mall)**<br/>*(纯盲测 · 625 文件 · 104 XML · 热缓存 `0.04s`)* | `untyped_import_2hop` *(连接度)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph`（零文档）** | 34.56% / 0.2865<br/>30.75% / 0.2374<br/>**41.52% / 0.3513** | 41.18% / 0.2686<br/>40.90% / 0.2057<br/>**48.72% / 0.3205** | 46.58% / 0.2543<br/>49.62% / 0.1628<br/>**55.53% / 0.3080** | 49.69% / 0.2487<br/>**58.34%** / 0.1241<br/>57.44% / **0.3041** | 0.00%<br/>0.29%<br/>**55.71%** |
-| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**<br/>*(主评测 · 7,331 文件 · 443 表 · 热缓存 `1.31s`)* | `untyped_import_2hop` *(连接度)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph`（零文档）** | 24.90% / 0.2295<br/>21.10% / 0.1910<br/>**26.69% / 0.2468** | 35.33% / 0.2248<br/>29.58% / 0.1805<br/>**36.18% / 0.2393** | **45.44%** / 0.1990<br/>37.93% / 0.1487<br/>44.29% / **0.2217** | **52.37%** / 0.1620<br/>48.36% / 0.1154<br/>48.43% / **0.2183** | 0.00%<br/>0.00%<br/>**40.32%** |
-| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**<br/>*(纯盲测 · 731 文件 · 热缓存 `0.11s`)* | `untyped_import_2hop` *(连接度)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph`（零文档）** | **31.59%** / 0.2380<br/>30.54% / 0.2155<br/>30.91% / **0.2521** | **43.55%** / 0.2362<br/>40.68% / 0.1901<br/>39.27% / **0.2431** | **54.74%** / 0.2216<br/>53.39% / 0.1645<br/>45.88% / **0.2357** | **63.61%** / 0.1987<br/>62.66% / 0.1455<br/>49.73% / **0.2355** | — |
+| 公开仓库 *(技术栈 · 分组 · 热缓存耗时)* | `cbm 0.12.1` 原生调用链 / 导出全图 *(纯静态 `R@10 / R@38`)* | `import_2hop` + AA *(纯静态 `R@10 / R@38`)* | **`deep-graph` 纯静态** *(`0` 历史 `R@10 / R@38`)* | **`deep-graph` 融合** *(+过去Git `R@10 / R@38 / R@71`)* | 聚焦提交 (`2..10`f) `R@10` |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**<br/>*(Java+Vue3 · **纯盲测** · `0.25s`)* | 16.5% / 28.9% *(原生)*<br/>29.8% / **47.9%** *(全图)* | 29.2% / 39.6% | **30.7% / 45.2%** | **33.5% / 47.4% / 56.0%** | **45.4%** |
+| **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)**<br/>*(纯前端 Vue3+Pinia · **纯盲测** · `0.03s`)* | 11.8% / 24.2% *(原生)*<br/>22.1% / 41.3% *(全图)* | **32.3%** / 51.1% | 31.4% / **54.4%** | **37.0% / 59.2% / 68.4%** | **44.5%** |
+| **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)**<br/>*(Python FastAPI · **纯盲测** · `0.07s`)* | 17.2% / 28.1% *(原生)*<br/>**22.2%** / 39.9% *(全图)* | 21.6% / **41.6%** | 19.3% / 41.0% | **27.6% / 50.0% / 60.0%** | **33.3%** |
+| **[`macrozheng/mall`](https://github.com/macrozheng/mall)**<br/>*(Java + 104 个 MyBatis XML · `0.04s`)* | 14.4% / 23.7% *(原生)*<br/>30.8% / 49.6% *(全图)* | 34.6% / 46.6% | **42.6% / 62.8%** | **44.6% / 66.5% / 74.5%** | **61.0%** |
+| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**<br/>*(Java 7,331 文件 · 443 表 · `1.01s`)* | 11.0% / 18.7% *(原生)*<br/>21.1% / 37.9% *(全图)* | 24.9% / 45.4% | **27.6% / 50.4%** | **32.4% / 57.4% / 69.6%** | **41.0%** |
+| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**<br/>*(Java 自定义 `BaseMapperPlus` · `0.10s`)* | 15.9% / 32.1% *(原生)*<br/>30.6% / 53.4% *(全图)* | 31.6% / 54.7% | **33.3% / 55.9%** | **40.0% / 61.0% / 70.8%** | **53.4%** |
 
-- **3 个仓库 × 4 档预算（`k = 10, 20, 38, 71`）F1 全线第一**：`codebase-memory-mcp` 不加预算截断时在 `ruoyi-vue-pro` 上 2 跳中位数吐出 **`3,500` 个文件**（`F1 = 0.0138`），在 `mall` 上吐出 **`344` 个文件**（`F1 = 0.0671`）；`rg` 精确类名搜索平均召回仅 `13.19%`–`16.83%`。
-- **独有的表级写入与旁路通道识别（`codebase-memory-mcp` 代码到表连接数为 `0`）**：`codebase-memory-mcp 0.12.1` 的 `WRITES` 边仅跟踪类成员变量赋值，与数据库 `Table` 节点连接数为 **`0`**；`deep-graph` 在纯盲测仓 `mall` 上零配置识别出 `oms_order` 的 `@Scheduled` 定时关单任务 **`OrderTimeOutCancelTask`** 与后台管理写入口 **`OmsOrderServiceImpl`**，在 `ruoyi-vue-pro` 上自动识别出 `PayOrderExpireJob` / `PayOrderSyncJob` 与 `TradeOrderAutoCancelJob` 等旁路写点。
-- **一条命令完整复现**：详见 [`benchmarks/README.md`](benchmarks/README.md) 及 [`benchmarks/results/`](benchmarks/results/ruoyi-vue-pro.json) 下的三份原始评测产物。
+- **独有的跨栈写入与旁路通道识别（`codebase-memory-mcp` 在全部 6 个仓库中代码→表连接数均为 `0`）**：自动穿透多级自定义泛型基类 `BaseMapperPlus<T, V>`（在 `RuoYi-Vue-Plus` 的 `sys_user` 表分离出 `UserLoginSuccessListener`、`WorkflowSideEffectListener` 等 10 条异步/策略旁路）、`@Scheduled` 定时任务（`mall` 的 `OrderTimeOutCancelTask`、`ruoyi-vue-pro` 的 `PayOrderExpireJob`）、Python SQLAlchemy 表写通道（`Netflix/dispatch` 的 `incident` / `project`）以及前端 Pinia 全局 Store 写通道（`vue-pure-admin` 与 `JeecgBoot`）。
+- **透明的竞品对比前提**：同时报告了 `codebase-memory-mcp` 原生 `trace_path(mode="calls")` 双向 2 跳调用链结果与导出完整 Tree-sitter 结构图的 Adamic-Adar 排序结果（$\le 2\text{k}$ 文件仓库跑 `mode="full"`；7.3k 文件 `ruoyi-vue-pro` 因 `full` 模式超 135s 采用 `mode="fast"`）。完整分层数据与一键复现命令见 [`benchmarks/README.md`](benchmarks/README.md)。
 
 ---
 

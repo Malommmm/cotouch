@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import _git, anchor_regex, glob_match, is_git_repo, read_text
-from .query import _common_prefix_len, _entity_nodes, build_traversal_index, expand_smart_bfs
+from .query import _common_prefix_len, _entity_nodes, build_traversal_index, expand_smart_bfs, rank_coupled_files
 from .scan import is_production_source, scan
 from .verify import expand_slugs
 from .watermark import STATE_REL, _SQL_TABLE_TOUCH, impacted_nodes, is_monitored_path, load_state, reverse_index
@@ -38,32 +38,40 @@ def _parse_iso(ts: str | None) -> datetime.datetime | None:
 
 def classify_role(rel: str) -> str:
     low = rel.lower()
+    padded = f"/{low}"
     if low.endswith(".xml"):
         return "MapperXML"
     if low.endswith(".sql"):
         return "MigrationSQL"
     if low.endswith((".vue", ".tsx", ".jsx")):
         return "FrontendView"
+    if low.endswith((".ts", ".js")):
+        if any(seg in padded for seg in ("/store/", "/stores/")):
+            return "FrontendStore"
+        if any(seg in padded for seg in ("/router/", "/routes/")):
+            return "FrontendRouter"
+        if "/api/" in padded:
+            return "FrontendAPI"
     stem = Path(rel).stem
     if stem.endswith(("ReqVO", "ReqDTO", "Request")):
         return "ReqVO"
     if stem.endswith(("RespVO", "RespDTO", "Response")):
         return "RespVO"
-    if stem.endswith(("VO", "DTO", "Dto", "Schema", "Payload")):
+    if stem.endswith(("VO", "Vo", "DTO", "Dto", "Bo", "BO", "Param", "Schema", "Payload")) or "/schemas/" in padded or stem in ("schemas", "schema"):
         return "VO/DTO"
-    if stem.endswith(("DO", "Entity", "Model", "PO")) or any(seg in f"/{low}" for seg in ("/dal/dataobject/", "/entity/", "/models/")):
+    if stem.endswith(("DO", "Entity", "Model", "PO")) or any(seg in padded for seg in ("/dal/dataobject/", "/entity/", "/models/")) or stem in ("models", "model"):
         return "DO/Entity"
     if stem.endswith(("Convert", "Converter", "Assembler")):
         return "Convert"
-    if stem.endswith(("Enum", "Enums")):
+    if stem.endswith(("Enum", "Enums")) or stem in ("enums",):
         return "Enum"
-    if stem.endswith(("Controller", "Router", "Handler")):
+    if stem.endswith(("Controller", "Router", "Handler")) or any(seg in padded for seg in ("/routers/", "/endpoints/", "/controllers/")) or stem in ("views", "router", "routes", "endpoints"):
         return "Controller"
-    if stem.endswith(("ServiceImpl", "Service", "ServiceSupport", "UseCase", "Facade", "Port", "Api", "ApiImpl")):
+    if stem.endswith(("ServiceImpl", "Service", "ServiceSupport", "UseCase", "Facade", "Port", "Api", "ApiImpl")) or "/services/" in padded or stem in ("service", "services", "flows"):
         return "Service"
-    if stem.endswith(("Mapper", "Repository", "Dao", "Repo")):
+    if stem.endswith(("Mapper", "Repository", "Dao", "Repo")) or any(seg in padded for seg in ("/crud/", "/repositories/")) or stem in ("crud", "repository", "repositories"):
         return "Mapper"
-    if stem.endswith(("Job", "Listener", "Consumer", "Scheduler")):
+    if stem.endswith(("Job", "Task", "Receiver", "Listener", "Consumer", "Scheduler")) or stem in ("tasks", "jobs"):
         return "Job/Listener"
     return "Other"
 
@@ -168,7 +176,9 @@ def _code_reach(seed_file: str, root: Path, file_to_ents: dict[str, set[str]],
     if not starts:
         return set(), {}
     seen = expand_smart_bfs(t_idx, starts, depth=depth)
-    files = {ent_to_file[e] for e in seen if e in ent_to_file and ent_to_file[e] != seed_file}
+    ranked = rank_coupled_files(t_idx, starts, seed_files={seed_file})
+    files = {x["file"] for x in (ranked["mustCheck"] + ranked["extended"]) if x.get("file") and x["file"] != seed_file}
+    files |= {ent_to_file[e] for e in seen if e in ent_to_file and ent_to_file[e] != seed_file}
     return files, seen
 
 

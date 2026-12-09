@@ -44,11 +44,18 @@ def _discover_monitored_dirs(root: Path) -> list[str]:
             "script", "scripts", "sql",
         ):
             continue
-        if (c / "src").is_dir():
-            mon.append(f"{c.name}/src")
+        if (c / "__init__.py").is_file():
+            mon.append(c.name)
+        for leaf1 in ("src", "app", "pages", "server"):
+            if (c / leaf1).is_dir():
+                mon.append(f"{c.name}/{leaf1}")
         for sub in sorted(c.iterdir()):
-            if not sub.is_dir() or sub.name.startswith(".") or sub.name in ("node_modules", "target", "dist", "build", "src", "test", "tests"):
+            if not sub.is_dir() or sub.name.startswith(".") or sub.name in (
+                "node_modules", "target", "dist", "build", "src", "app", "pages", "server", "test", "tests",
+            ):
                 continue
+            if c.name in ("backend", "server", "api", "apps", "packages") and (sub / "__init__.py").is_file():
+                mon.append(f"{c.name}/{sub.name}")
             for leaf in ("src", "app", "pages", "server"):
                 if (sub / leaf).is_dir():
                     mon.append(f"{c.name}/{sub.name}/{leaf}")

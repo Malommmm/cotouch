@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.8.0 — 2026-12-09
+
+类型化局部 Push PageRank + Git 演化耦合 RRF 分层排序、多级泛型 `BaseMapperPlus` 继承链推导，以及 6 仓库 × 3 大技术栈（Java / Python FastAPI / 纯前端 Vue3+Pinia）跨栈盲测：
+
+- **三信号 RRF 融合排序与 `brief` 双层可解释输出（`query.py` + `evo.py` + `brief.py`）**：
+  - 新增零依赖 **类型化局部 Push 个性化 PageRank（`rank_typed_ppr`，Andersen–Chung–Lang 算法）**：以边类型权重与节点度数阻尼替代原 2 跳 BFS 硬截断，毫秒级穿透 3+ 跳跨层契约链路，同时通过相对概率底线防止连通图长尾噪音膨胀。
+  - 新增零依赖 **本地 Git 历史演化耦合挖掘（`evo.py`）**：单次 `git log --no-merges --no-renames` 提取 ROSE/TARMAQ 平滑共改置信度并按 `HEAD` 增量缓存至 `.git/`，自动过滤 `>30` 文件的混杂扫荡式提交（Herzig & Zeller），在浅克隆或无历史新文件上自动无缝降级为纯静态图模式。
+  - `brief` 升级为 **必查层（`mustCheckTouchpoints` Top 10，附具体图路径与历史共改次数说明）** + **扩展雷达层（`extendedTouchpoints`）** + **高入度符号扫荡模式预警（`sweepMode`，`inDegree >= 20` 时提示走全量符号引用搜索）**，保持 `schemaVersion: 1` 向下兼容。
+- **多级自定义泛型 Mapper 基类与 `ServiceImpl<M, T>` 继承链推导（`contracts.py`）**：
+  - 自动沿接口泛型参数继承链（最多 4 跳，如 `SysOssMapper extends BaseMapperPlus<SysOss, SysOssVo>` → `MpjBaseMapper<T>` → `BaseMapper<T>`）及外部 Starter 基类推导 `MANAGES_ENTITY` 与 `READS_TABLE`，并识别 `extends ServiceImpl<FooMapper, FooEntity>` 继承的隐式 `baseMapper` / `IService` 写方法（`save`、`updateById`、`removeById`、`lambdaUpdate`），打通 `RuoYi-Vue-Plus` 与 `JeecgBoot` 等企业自定义封装的表级写入与旁路通道。
+- **公开 6 仓库 × 3 大技术栈对称 `@k` 盲测套件（`benchmarks/`，`benchmarkSchemaVersion: 3`）**：
+  - 在冻结 `engine/` 逻辑代码后，新增 **3 个跨技术栈纯盲测仓库**：`jeecgboot/JeecgBoot`（Java + Vue 3 Monorepo）、`Netflix/dispatch`（Python FastAPI + SQLAlchemy）与 `pure-admin/vue-pure-admin`（纯前端 Vue 3 + Pinia + TypeScript），连同 `mall`、`ruoyi-vue-pro`、`RuoYi-Vue-Plus` 形成 6 仓公开基准。
+  - 严格分离纯静态对比与在线过去时历史融合对比，新增 `2..10` 文件聚焦提交与 `11..25` 文件扫荡提交分层统计，并同时评测 `codebase-memory-mcp 0.12.1` 原生 `trace_path(mode="calls")` 调用链与完整导出结构图。
+  - README 明确划分为 **Level-0 零文档即刻护栏** 与 **Level-1/2 活契约与水位门禁治理** 两层定位，并为所有支持技术栈标注实测成熟度分级（`Production` vs `Beta`）。
+
 ## 2.7.0 — 2026-12-09
 
 可选零依赖 MCP 服务端、多仓库对称 `@k` 盲测基准（同场对标 `codebase-memory-mcp`）与企业级原生 SQL / 函数级切片加固：

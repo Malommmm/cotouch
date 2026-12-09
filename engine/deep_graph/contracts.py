@@ -12,7 +12,7 @@ _JVM_PKG_RE = re.compile(r"^\s*package\s+([A-Za-z_][\w.]*)\s*;", re.M)
 _JVM_IMPORT_ALL_RE = re.compile(r"^\s*import\s+(static\s+)?([A-Za-z_][\w.*]*)\s*;", re.M)
 _JVM_DECL_RE = re.compile(
     r"\b(class|interface|enum|record)\s+([A-Za-z_]\w*)"
-    r"(?:\s*<[^{;]*?>)?"
+    r"(?:\s*<([^{;]*?)>)?"
     r"(?:\s*\(([^)]*)\))?"
     r"(?:\s+extends\s+([^{;]+?))?"
     r"(?:\s+implements\s+([^{;]+?))?\s*\{"
@@ -31,10 +31,18 @@ _MAPSTRUCT_MAPPING_RE = re.compile(
     r'@Mapping\s*\((?=[^)]*\bsource\s*=\s*"([\w.]+)")(?=[^)]*\btarget\s*=\s*"([\w.]+)")[^)]*\)'
 )
 _MANAGED_ENTITY_RE = re.compile(
-    r"\b(?:BaseMapperX?|MPJBaseMapper|JpaRepository|CrudRepository|PagingAndSortingRepository|MongoRepository)"
+    r"\b(?:BaseMapperX?|MPJBaseMapper|MpjBaseMapper|JpaRepository|CrudRepository|PagingAndSortingRepository|MongoRepository)"
     r"\s*<\s*([A-Za-z_]\w*)"
 )
-_MAPPER_VAR_RE = re.compile(r"\b([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\s+([a-zA-Z_]\w*)\b")
+_MAPPER_VAR_RE = re.compile(
+    r"\b([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\s+([a-zA-Z_]\w*)\b"
+    r"|\b(?:val|var)\s+([a-zA-Z_]\w*)\s*:\s*([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\b"
+)
+_MP_ISERVICE_WRITE_CALL_RE = re.compile(
+    r"(?:(?:\bthis|\bsuper)\s*\.\s*|(?:^|[;{}()\n]|return|&&|\|\||!)\s*)"
+    r"(save|saveBatch|saveOrUpdate|saveOrUpdateBatch|updateById|updateBatchById|removeById|removeByIds|removeByMap)\s*\("
+)
+_MP_LAMBDA_WRITE_RE = re.compile(r"\b(?:lambdaUpdate|ktUpdate)\s*\([^;{}]*?\.\s*(update|remove)\s*\(")
 _JVM_SQL_SINK_VAR_RE = re.compile(
     r"\b(?:NamedParameterJdbcTemplate|JdbcTemplate|JdbcOperations|JdbcClient|EntityManager|SqlSession|SqlSessionTemplate|DSLContext|Connection|PreparedStatement)\s+([a-zA-Z_]\w*)\b"
 )
@@ -154,7 +162,7 @@ def classify_jvm_role(name: str, kind: str, clean_txt: str, rel: str, is_control
     low_rel = f"/{rel.lower()}"
     if _TABLE_NAME_RE.search(clean_txt) or "@Entity" in clean_txt or name.endswith(("DO", "PO", "Entity")) or "/dataobject/" in low_rel:
         return "entity", False
-    if name.endswith(("ReqVO", "RespVO", "VO", "DTO", "Dto", "Request", "Response", "Payload")) or "/vo/" in low_rel or "/dto/" in low_rel:
+    if name.endswith(("ReqVO", "RespVO", "VO", "Vo", "DTO", "Dto", "Bo", "BO", "Param", "Request", "Response", "Payload")) or "/vo/" in low_rel or "/dto/" in low_rel or "/bo/" in low_rel:
         return "vo", False
     if "@Mapper" in clean_txt and ("mapstruct" in clean_txt or name.endswith(("Convert", "Converter", "Assembler"))):
         return "convert", False
@@ -292,6 +300,66 @@ def _extract_jvm_sql_sinks(clean: str) -> tuple[set[str], set[str], set[str], se
     return write_tables, read_tables, lock_tables, annot_write_methods
 
 
+def _split_top_level_generics(inner: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
+    for ch in inner:
+        if ch == "<":
+            depth += 1
+            cur.append(ch)
+        elif ch == ">":
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        parts.append("".join(cur).strip())
+    return [p for p in parts if p]
+
+
+def _parse_type_params(raw_tp: str | None) -> list[str]:
+    if not raw_tp:
+        return []
+    out: list[str] = []
+    for p in _split_top_level_generics(raw_tp):
+        m = re.match(r"([A-Za-z_]\w*)", p)
+        if m:
+            out.append(m.group(1))
+    return out
+
+
+def _parse_super_generics(super_clause: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    i, n = 0, len(super_clause)
+    while i < n:
+        lt = super_clause.find("<", i)
+        if lt < 0:
+            break
+        prefix = super_clause[i:lt].strip()
+        tm = re.search(r"([A-Za-z_][\w.]*)\s*$", prefix)
+        depth = 1
+        j = lt + 1
+        while j < n and depth > 0:
+            if super_clause[j] == "<":
+                depth += 1
+            elif super_clause[j] == ">":
+                depth -= 1
+            j += 1
+        if tm and depth == 0:
+            sup_simple = tm.group(1).rsplit(".", 1)[-1]
+            args: list[str] = []
+            for raw_arg in _split_top_level_generics(super_clause[lt + 1:j - 1]):
+                am = re.match(r"(?:\?\s+(?:extends|super)\s+)?([A-Za-z_][\w.]*)", raw_arg)
+                args.append(am.group(1).rsplit(".", 1)[-1] if am else "")
+            out[sup_simple] = args
+        i = max(lt + 1, j)
+    return out
+
+
 def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False) -> dict[str, Any]:
     clean = strip_comments_preserve_strings(txt)
     pm = _JVM_PKG_RE.search(clean)
@@ -314,22 +382,41 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
 
     kind = "class"
     decl_name = stem
+    type_params_raw: str | None = None
     record_params: str | None = None
     ext_str, imp_str = "", ""
     for dm in _JVM_DECL_RE.finditer(clean):
-        k, nm, rparams, ext_p, imp_p = dm.group(1), dm.group(2), dm.group(3), dm.group(4) or "", dm.group(5) or ""
+        k, nm, tparams_p, rparams, ext_p, imp_p = (
+            dm.group(1), dm.group(2), dm.group(3), dm.group(4), dm.group(5) or "", dm.group(6) or ""
+        )
         if nm == stem or decl_name == stem:
-            kind, decl_name, record_params, ext_str, imp_str = k, nm, rparams, ext_p, imp_p
+            kind, decl_name, type_params_raw, record_params, ext_str, imp_str = k, nm, tparams_p, rparams, ext_p, imp_p
             if nm == stem:
                 break
 
     role, is_constants = classify_jvm_role(stem, kind, clean, rel, is_controller)
+    type_params = _parse_type_params(type_params_raw)
     super_clause = f"{ext_str} {imp_str}"
+    super_generics = _parse_super_generics(super_clause)
     managed_m = _MANAGED_ENTITY_RE.search(super_clause)
-    managed_entity = managed_m.group(1) if managed_m else None
-    super_types = {t for t in _UPPER_IDENT_RE.findall(super_clause) if t not in _IGNORE_SUPERTYPES and t != stem}
+    raw_managed = managed_m.group(1) if managed_m else None
+    managed_param_idx: int | None = None
+    managed_entity: str | None = None
+    if raw_managed:
+        if raw_managed in type_params:
+            managed_param_idx = type_params.index(raw_managed)
+        else:
+            managed_entity = raw_managed
+    super_types = {
+        t for t in _UPPER_IDENT_RE.findall(super_clause)
+        if t not in _IGNORE_SUPERTYPES and t != stem and t not in type_params
+    }
     if managed_entity:
         super_types.discard(managed_entity)
+    for g_args in super_generics.values():
+        for ga in g_args:
+            if ga:
+                super_types.discard(ga)
 
     tm = _TABLE_NAME_RE.search(clean)
     explicit_table = (tm.group(1) or tm.group(2)).lower() if tm else None
@@ -343,15 +430,30 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
 
     mapper_vars: dict[str, str] = {}
     for mv in _MAPPER_VAR_RE.finditer(clean):
-        mtype, mvar = mv.group(1), mv.group(2)
-        if mtype != stem:
+        mtype = mv.group(1) or mv.group(4)
+        mvar = mv.group(2) or mv.group(3)
+        if mtype and mvar and mtype != stem:
             mapper_vars[mvar] = mtype
+    inherited_mappers: list[str] = []
+    for g_args in super_generics.values():
+        for ga in g_args:
+            if ga and ga not in type_params and ga != stem and ga.endswith(("Mapper", "Repository", "Dao", "Repo")):
+                inherited_mappers.append(ga)
+                mapper_vars.setdefault("baseMapper", ga)
+                mapper_vars.setdefault("repository", ga)
     mapper_calls: dict[str, set[str]] = collections.defaultdict(set)
     for mvar, mtype in mapper_vars.items():
         for meth in re.findall(rf"\b{re.escape(mvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(", clean):
             mapper_calls[mtype].add(meth)
+    if inherited_mappers:
+        inh_writes = set(_MP_ISERVICE_WRITE_CALL_RE.findall(clean))
+        if _MP_LAMBDA_WRITE_RE.search(clean):
+            inh_writes.add("update")
+        if inh_writes:
+            for im in inherited_mappers:
+                mapper_calls[im].update(inh_writes)
 
-    tokens = set(_UPPER_IDENT_RE.findall(clean)) - {stem}
+    tokens = (set(_UPPER_IDENT_RE.findall(clean)) - {stem} - set(type_params)) | set(inherited_mappers)
     raw_w, raw_r, raw_l, annot_w_methods = _extract_jvm_sql_sinks(clean)
     fqcn = f"{pkg}.{stem}" if pkg else stem
     return {
@@ -362,6 +464,9 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "kind": kind,
         "role": role,
         "isConstants": is_constants,
+        "typeParams": type_params,
+        "superGenerics": super_generics,
+        "managedEntityParamIdx": managed_param_idx,
         "explicitImports": explicit_imports,
         "wildcardPkgs": wildcard_pkgs,
         "staticImportClasses": sorted(static_import_classes),
@@ -1066,23 +1171,77 @@ def wire_jvm_and_xml_edges(
         entity_Nodes[nid]["table"] = tname
         add_edge(nid, f"db:table:{tname}", "MAPS_TABLE", conf, it["file"])
 
+    # Precompute visible symbol scope per JVM class/interface
+    visible_by_nid: dict[str, dict[str, str]] = {}
+    for nid, it in meta_by_id.items():
+        if it["isConstants"]:
+            continue
+        vis: dict[str, str] = {}
+        if not it["pkg"]:
+            vis.update(by_simple_unique)
+        for wp in it["wildcardPkgs"]:
+            vis.update(by_pkg.get(wp, {}))
+        vis.update(by_pkg.get(it["pkg"], {}))
+        for simp, imp_fqcn in it["explicitImports"].items():
+            if imp_fqcn in by_fqcn:
+                vis[simp] = by_fqcn[imp_fqcn]
+            else:
+                outer = imp_fqcn.rsplit(".", 1)[0]
+                if outer in by_fqcn:
+                    vis[outer.rsplit(".", 1)[-1]] = by_fqcn[outer]
+        visible_by_nid[nid] = vis
+
+    # Propagate managedEntity transitively across custom enterprise base Mapper/Repository interfaces (e.g. BaseMapperPlus<T, V>)
+    managed_param_map: dict[str, int] = {
+        nid: it["managedEntityParamIdx"]
+        for nid, it in meta_by_id.items()
+        if it.get("managedEntityParamIdx") is not None
+    }
+    for _ in range(4):
+        progressed = False
+        for nid, it in meta_by_id.items():
+            if it.get("managedEntity") or nid in managed_param_map:
+                continue
+            vis = visible_by_nid.get(nid, {})
+            tparams = it.get("typeParams") or []
+            for sup_name, g_args in (it.get("superGenerics") or {}).items():
+                sup_nid = vis.get(sup_name) or by_simple_unique.get(sup_name)
+                p_idx = managed_param_map.get(sup_nid or "")
+                if p_idx is not None and p_idx < len(g_args):
+                    arg_sym = g_args[p_idx]
+                    if arg_sym in tparams:
+                        managed_param_map[nid] = tparams.index(arg_sym)
+                        progressed = True
+                    elif arg_sym:
+                        it["managedEntity"] = arg_sym
+                        progressed = True
+                    break
+        if not progressed:
+            break
+
+    # Fallback for custom Mapper/Repository base interfaces imported from external starter JARs
+    for nid, it in meta_by_id.items():
+        if it["role"] == "mapper" and it["kind"] == "interface" and not it.get("managedEntity"):
+            vis = visible_by_nid.get(nid, {})
+            tparams_set = set(it.get("typeParams") or ())
+            for g_args in (it.get("superGenerics") or {}).values():
+                matched_ent = next(
+                    (
+                        ga for ga in g_args
+                        if ga and ga not in tparams_set
+                        and ((vis.get(ga) or by_simple_unique.get(ga)) in entity_table)
+                    ),
+                    None,
+                )
+                if matched_ent:
+                    it["managedEntity"] = matched_ent
+                    break
+
     # Resolve class -> class dependencies using package + imports
     for nid, it in meta_by_id.items():
         if it["isConstants"]:
             continue
-        visible: dict[str, str] = {}
-        if not it["pkg"]:
-            visible.update(by_simple_unique)
-        for wp in it["wildcardPkgs"]:
-            visible.update(by_pkg.get(wp, {}))
-        visible.update(by_pkg.get(it["pkg"], {}))
-        for simp, imp_fqcn in it["explicitImports"].items():
-            if imp_fqcn in by_fqcn:
-                visible[simp] = by_fqcn[imp_fqcn]
-            else:
-                outer = imp_fqcn.rsplit(".", 1)[0]
-                if outer in by_fqcn:
-                    visible[outer.rsplit(".", 1)[-1]] = by_fqcn[outer]
+        visible = visible_by_nid[nid]
 
         # Mapper<DO> generic binding (+ XML-less BaseMapper / JpaRepository READS_TABLE binding)
         if it["managedEntity"]:

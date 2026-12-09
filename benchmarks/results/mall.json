@@ -1,7 +1,8 @@
 {
-  "benchmarkSchemaVersion": 2,
-  "engineVersion": "2.7.0",
-  "evaluationSplit": "untouched-blind-holdout",
+  "benchmarkSchemaVersion": 3,
+  "engineVersion": "2.8.0",
+  "evaluationSplit": "development-benchmark",
+  "stack": "java-spring-mybatis-xml",
   "mode": "zero-doc (0 hand-written Markdown files; 100% automated stdlib extraction)",
   "repository": {
     "name": "mall",
@@ -10,6 +11,8 @@
     "headSubject": "支付订单金额改为从数据库订单表中获取",
     "monitoredProductionFiles": 625,
     "endpointsExtracted": 246,
+    "feRoutesExtracted": 0,
+    "feStoresExtracted": 0,
     "tablesExtracted": 76,
     "mapperXmlsExtracted": 104,
     "entityNodesExtracted": 623,
@@ -17,12 +20,15 @@
     "stateHotspotsDetected": 0
   },
   "latencySeconds": {
-    "coldFullScanAndCacheWrite": 1.339,
-    "warmIncrementalCacheHit": 0.041,
-    "warmCacheHitVerified": true
+    "coldFullScanAndCacheWrite": 1.399,
+    "warmIncrementalCacheHit": 0.042,
+    "warmCacheHitVerified": true,
+    "onlineGitHistoryReplay": 0.107
   },
   "evaluationProtocol": {
     "commitsEvaluated": 138,
+    "focusedCommits_2_to_10_files": 113,
+    "sweepingCommits_11_to_25_files": 25,
     "seedInstances": 886,
     "uniqueSeedFiles": 393,
     "minFilesPerCommit": 2,
@@ -33,24 +39,13 @@
       38,
       71
     ],
-    "baselineRanking": "Adamic-Adar hub-penalized 2-hop multi-path connectivity (Hop 1 -> Hop 2); symmetric hard truncation ordered[:k] on every method",
-    "antiLeakage": "Zero-Doc Mode uses 0 human-written graph documents; no historical commit information is fed into scan()"
+    "antiLeakage": "Static predictors (`deep_graph_static`, `untyped_import_2hop_connectivity`, `codebase_memory_mcp_*`) use 0 Git history. History-fused predictors (`deep_graph_hybrid`, `import_2hop_plus_evo`) use strictly chronological online replay where each test commit only sees commits strictly older than itself."
   },
   "budgetCurveAtK": {
     "k=10": {
-      "untyped_import_2hop_alpha": {
-        "meanRecall": 0.2895,
-        "medianRecall": 0.2,
-        "meanPrecision": 0.2147,
-        "f1FromMeans": 0.2466,
-        "atLeastOneHitRate": 0.7212,
-        "emptyPredictionRate": 0.1309,
-        "medianPredictedFiles": 10.0,
-        "p90PredictedFiles": 10.0,
-        "maxPredictedFiles": 10
-      },
       "untyped_import_2hop_connectivity": {
         "meanRecall": 0.3456,
+        "commitMacroRecall": 0.4479,
         "medianRecall": 0.2632,
         "meanPrecision": 0.2446,
         "f1FromMeans": 0.2865,
@@ -60,8 +55,21 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.1438,
+        "commitMacroRecall": 0.1851,
+        "medianRecall": 0.0833,
+        "meanPrecision": 0.1218,
+        "f1FromMeans": 0.1319,
+        "atLeastOneHitRate": 0.5824,
+        "emptyPredictionRate": 0.1975,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
       "codebase_memory_mcp_2hop_connectivity": {
         "meanRecall": 0.3075,
+        "commitMacroRecall": 0.4016,
         "medianRecall": 0.2,
         "meanPrecision": 0.1933,
         "f1FromMeans": 0.2374,
@@ -71,32 +79,59 @@
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       },
-      "deep_graph_zero_doc_2hop": {
-        "meanRecall": 0.4152,
-        "medianRecall": 0.3417,
-        "meanPrecision": 0.3044,
-        "f1FromMeans": 0.3513,
-        "atLeastOneHitRate": 0.8612,
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.4125,
+        "commitMacroRecall": 0.5175,
+        "medianRecall": 0.3333,
+        "meanPrecision": 0.3046,
+        "f1FromMeans": 0.3504,
+        "atLeastOneHitRate": 0.8589,
         "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.4255,
+        "commitMacroRecall": 0.5338,
+        "medianRecall": 0.3571,
+        "meanPrecision": 0.279,
+        "f1FromMeans": 0.337,
+        "atLeastOneHitRate": 0.8589,
+        "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.4135,
+        "commitMacroRecall": 0.5371,
+        "medianRecall": 0.3333,
+        "meanPrecision": 0.2842,
+        "f1FromMeans": 0.3369,
+        "atLeastOneHitRate": 0.8375,
+        "emptyPredictionRate": 0.0756,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.4458,
+        "commitMacroRecall": 0.5598,
+        "medianRecall": 0.3636,
+        "meanPrecision": 0.2929,
+        "f1FromMeans": 0.3535,
+        "atLeastOneHitRate": 0.877,
+        "emptyPredictionRate": 0.0192,
         "medianPredictedFiles": 10.0,
         "p90PredictedFiles": 10.0,
         "maxPredictedFiles": 10
       }
     },
     "k=20": {
-      "untyped_import_2hop_alpha": {
-        "meanRecall": 0.3634,
-        "medianRecall": 0.3077,
-        "meanPrecision": 0.1846,
-        "f1FromMeans": 0.2448,
-        "atLeastOneHitRate": 0.7822,
-        "emptyPredictionRate": 0.1309,
-        "medianPredictedFiles": 20.0,
-        "p90PredictedFiles": 20.0,
-        "maxPredictedFiles": 20
-      },
       "untyped_import_2hop_connectivity": {
         "meanRecall": 0.4118,
+        "commitMacroRecall": 0.5164,
         "medianRecall": 0.3571,
         "meanPrecision": 0.1993,
         "f1FromMeans": 0.2686,
@@ -106,8 +141,21 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.1981,
+        "commitMacroRecall": 0.2487,
+        "medianRecall": 0.1333,
+        "meanPrecision": 0.1039,
+        "f1FromMeans": 0.1363,
+        "atLeastOneHitRate": 0.6377,
+        "emptyPredictionRate": 0.1975,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
       "codebase_memory_mcp_2hop_connectivity": {
         "meanRecall": 0.409,
+        "commitMacroRecall": 0.5197,
         "medianRecall": 0.3333,
         "meanPrecision": 0.1374,
         "f1FromMeans": 0.2057,
@@ -117,32 +165,59 @@
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       },
-      "deep_graph_zero_doc_2hop": {
-        "meanRecall": 0.4872,
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.4835,
+        "commitMacroRecall": 0.5744,
         "medianRecall": 0.4286,
-        "meanPrecision": 0.2387,
-        "f1FromMeans": 0.3205,
-        "atLeastOneHitRate": 0.8804,
+        "meanPrecision": 0.2391,
+        "f1FromMeans": 0.32,
+        "atLeastOneHitRate": 0.877,
         "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.5286,
+        "commitMacroRecall": 0.6272,
+        "medianRecall": 0.4737,
+        "meanPrecision": 0.1905,
+        "f1FromMeans": 0.2801,
+        "atLeastOneHitRate": 0.8883,
+        "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.4873,
+        "commitMacroRecall": 0.6117,
+        "medianRecall": 0.4167,
+        "meanPrecision": 0.2247,
+        "f1FromMeans": 0.3076,
+        "atLeastOneHitRate": 0.8713,
+        "emptyPredictionRate": 0.0756,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.5627,
+        "commitMacroRecall": 0.67,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.2022,
+        "f1FromMeans": 0.2975,
+        "atLeastOneHitRate": 0.9244,
+        "emptyPredictionRate": 0.0192,
         "medianPredictedFiles": 20.0,
         "p90PredictedFiles": 20.0,
         "maxPredictedFiles": 20
       }
     },
     "k=38": {
-      "untyped_import_2hop_alpha": {
-        "meanRecall": 0.4281,
-        "medianRecall": 0.3846,
-        "meanPrecision": 0.1696,
-        "f1FromMeans": 0.243,
-        "atLeastOneHitRate": 0.8093,
-        "emptyPredictionRate": 0.1309,
-        "medianPredictedFiles": 27.0,
-        "p90PredictedFiles": 38.0,
-        "maxPredictedFiles": 38
-      },
       "untyped_import_2hop_connectivity": {
         "meanRecall": 0.4658,
+        "commitMacroRecall": 0.5749,
         "medianRecall": 0.4167,
         "meanPrecision": 0.1749,
         "f1FromMeans": 0.2543,
@@ -152,8 +227,21 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.2373,
+        "commitMacroRecall": 0.287,
+        "medianRecall": 0.1667,
+        "meanPrecision": 0.0901,
+        "f1FromMeans": 0.1306,
+        "atLeastOneHitRate": 0.6704,
+        "emptyPredictionRate": 0.1975,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
       "codebase_memory_mcp_2hop_connectivity": {
         "meanRecall": 0.4962,
+        "commitMacroRecall": 0.6073,
         "medianRecall": 0.4725,
         "meanPrecision": 0.0974,
         "f1FromMeans": 0.1628,
@@ -163,32 +251,59 @@
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       },
-      "deep_graph_zero_doc_2hop": {
-        "meanRecall": 0.5553,
-        "medianRecall": 0.5359,
-        "meanPrecision": 0.2131,
-        "f1FromMeans": 0.308,
-        "atLeastOneHitRate": 0.8939,
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.5512,
+        "commitMacroRecall": 0.6381,
+        "medianRecall": 0.5333,
+        "meanPrecision": 0.2134,
+        "f1FromMeans": 0.3076,
+        "atLeastOneHitRate": 0.8905,
         "emptyPredictionRate": 0.0271,
         "medianPredictedFiles": 28.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.6276,
+        "commitMacroRecall": 0.7082,
+        "medianRecall": 0.6667,
+        "meanPrecision": 0.1291,
+        "f1FromMeans": 0.2142,
+        "atLeastOneHitRate": 0.921,
+        "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.5349,
+        "commitMacroRecall": 0.6556,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.1926,
+        "f1FromMeans": 0.2833,
+        "atLeastOneHitRate": 0.8804,
+        "emptyPredictionRate": 0.0756,
+        "medianPredictedFiles": 32.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.6647,
+        "commitMacroRecall": 0.7547,
+        "medianRecall": 0.7273,
+        "meanPrecision": 0.1364,
+        "f1FromMeans": 0.2263,
+        "atLeastOneHitRate": 0.9436,
+        "emptyPredictionRate": 0.0192,
+        "medianPredictedFiles": 38.0,
         "p90PredictedFiles": 38.0,
         "maxPredictedFiles": 38
       }
     },
     "k=71": {
-      "untyped_import_2hop_alpha": {
-        "meanRecall": 0.4936,
-        "medianRecall": 0.5,
-        "meanPrecision": 0.1655,
-        "f1FromMeans": 0.2478,
-        "atLeastOneHitRate": 0.8273,
-        "emptyPredictionRate": 0.1309,
-        "medianPredictedFiles": 27.0,
-        "p90PredictedFiles": 71.0,
-        "maxPredictedFiles": 71
-      },
       "untyped_import_2hop_connectivity": {
         "meanRecall": 0.4969,
+        "commitMacroRecall": 0.6061,
         "medianRecall": 0.5,
         "meanPrecision": 0.1658,
         "f1FromMeans": 0.2487,
@@ -198,8 +313,21 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.2711,
+        "commitMacroRecall": 0.3282,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.0794,
+        "f1FromMeans": 0.1229,
+        "atLeastOneHitRate": 0.6953,
+        "emptyPredictionRate": 0.1975,
+        "medianPredictedFiles": 52.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
       "codebase_memory_mcp_2hop_connectivity": {
         "meanRecall": 0.5834,
+        "commitMacroRecall": 0.6873,
         "medianRecall": 0.6154,
         "meanPrecision": 0.0694,
         "f1FromMeans": 0.1241,
@@ -209,15 +337,744 @@
         "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       },
-      "deep_graph_zero_doc_2hop": {
-        "meanRecall": 0.5744,
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.5706,
+        "commitMacroRecall": 0.6583,
         "medianRecall": 0.6,
-        "meanPrecision": 0.2068,
-        "f1FromMeans": 0.3041,
-        "atLeastOneHitRate": 0.9041,
+        "meanPrecision": 0.2072,
+        "f1FromMeans": 0.304,
+        "atLeastOneHitRate": 0.9007,
         "emptyPredictionRate": 0.0271,
         "medianPredictedFiles": 28.0,
         "p90PredictedFiles": 62.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.7207,
+        "commitMacroRecall": 0.7785,
+        "medianRecall": 0.8,
+        "meanPrecision": 0.0843,
+        "f1FromMeans": 0.151,
+        "atLeastOneHitRate": 0.9368,
+        "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.5696,
+        "commitMacroRecall": 0.6918,
+        "medianRecall": 0.6,
+        "meanPrecision": 0.1804,
+        "f1FromMeans": 0.274,
+        "atLeastOneHitRate": 0.8916,
+        "emptyPredictionRate": 0.0756,
+        "medianPredictedFiles": 32.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.745,
+        "commitMacroRecall": 0.8094,
+        "medianRecall": 0.8333,
+        "meanPrecision": 0.0868,
+        "f1FromMeans": 0.1555,
+        "atLeastOneHitRate": 0.9571,
+        "emptyPredictionRate": 0.0192,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      }
+    }
+  },
+  "focusedCommitsCurveAtK": {
+    "k=10": {
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.4857,
+        "commitMacroRecall": 0.5075,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.2304,
+        "f1FromMeans": 0.3126,
+        "atLeastOneHitRate": 0.744,
+        "emptyPredictionRate": 0.1069,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.1912,
+        "commitMacroRecall": 0.2076,
+        "medianRecall": 0.1429,
+        "meanPrecision": 0.1007,
+        "f1FromMeans": 0.1319,
+        "atLeastOneHitRate": 0.5383,
+        "emptyPredictionRate": 0.1653,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.4379,
+        "commitMacroRecall": 0.457,
+        "medianRecall": 0.4,
+        "meanPrecision": 0.1839,
+        "f1FromMeans": 0.259,
+        "atLeastOneHitRate": 0.746,
+        "emptyPredictionRate": 0.0746,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.5575,
+        "commitMacroRecall": 0.5779,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.2697,
+        "f1FromMeans": 0.3636,
+        "atLeastOneHitRate": 0.8145,
+        "emptyPredictionRate": 0.0383,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.5794,
+        "commitMacroRecall": 0.597,
+        "medianRecall": 0.6,
+        "meanPrecision": 0.2417,
+        "f1FromMeans": 0.3411,
+        "atLeastOneHitRate": 0.8226,
+        "emptyPredictionRate": 0.0383,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.5881,
+        "commitMacroRecall": 0.6111,
+        "medianRecall": 0.625,
+        "meanPrecision": 0.2699,
+        "f1FromMeans": 0.37,
+        "atLeastOneHitRate": 0.8387,
+        "emptyPredictionRate": 0.0585,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.6101,
+        "commitMacroRecall": 0.6275,
+        "medianRecall": 0.6667,
+        "meanPrecision": 0.2552,
+        "f1FromMeans": 0.3599,
+        "atLeastOneHitRate": 0.8427,
+        "emptyPredictionRate": 0.0282,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      }
+    },
+    "k=20": {
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.5567,
+        "commitMacroRecall": 0.5785,
+        "medianRecall": 0.6,
+        "meanPrecision": 0.1809,
+        "f1FromMeans": 0.2731,
+        "atLeastOneHitRate": 0.7863,
+        "emptyPredictionRate": 0.1069,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.2526,
+        "commitMacroRecall": 0.2752,
+        "medianRecall": 0.1667,
+        "meanPrecision": 0.0851,
+        "f1FromMeans": 0.1273,
+        "atLeastOneHitRate": 0.5968,
+        "emptyPredictionRate": 0.1653,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.564,
+        "commitMacroRecall": 0.5862,
+        "medianRecall": 0.6,
+        "meanPrecision": 0.1194,
+        "f1FromMeans": 0.1971,
+        "atLeastOneHitRate": 0.8246,
+        "emptyPredictionRate": 0.0746,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.6172,
+        "commitMacroRecall": 0.6281,
+        "medianRecall": 0.6667,
+        "meanPrecision": 0.2052,
+        "f1FromMeans": 0.308,
+        "atLeastOneHitRate": 0.8306,
+        "emptyPredictionRate": 0.0383,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.6684,
+        "commitMacroRecall": 0.6833,
+        "medianRecall": 0.8,
+        "meanPrecision": 0.1407,
+        "f1FromMeans": 0.2325,
+        "atLeastOneHitRate": 0.8548,
+        "emptyPredictionRate": 0.0383,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.6615,
+        "commitMacroRecall": 0.6861,
+        "medianRecall": 0.7321,
+        "meanPrecision": 0.1996,
+        "f1FromMeans": 0.3066,
+        "atLeastOneHitRate": 0.869,
+        "emptyPredictionRate": 0.0585,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.7179,
+        "commitMacroRecall": 0.7326,
+        "medianRecall": 0.8571,
+        "meanPrecision": 0.152,
+        "f1FromMeans": 0.2509,
+        "atLeastOneHitRate": 0.8891,
+        "emptyPredictionRate": 0.0282,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      }
+    },
+    "k=38": {
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.6187,
+        "commitMacroRecall": 0.6411,
+        "medianRecall": 0.6667,
+        "meanPrecision": 0.1583,
+        "f1FromMeans": 0.252,
+        "atLeastOneHitRate": 0.8327,
+        "emptyPredictionRate": 0.1069,
+        "medianPredictedFiles": 32.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.2861,
+        "commitMacroRecall": 0.3121,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.074,
+        "f1FromMeans": 0.1176,
+        "atLeastOneHitRate": 0.6371,
+        "emptyPredictionRate": 0.1653,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.6495,
+        "commitMacroRecall": 0.6745,
+        "medianRecall": 0.6667,
+        "meanPrecision": 0.0764,
+        "f1FromMeans": 0.1367,
+        "atLeastOneHitRate": 0.8669,
+        "emptyPredictionRate": 0.0746,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.6746,
+        "commitMacroRecall": 0.688,
+        "medianRecall": 0.8333,
+        "meanPrecision": 0.1813,
+        "f1FromMeans": 0.2858,
+        "atLeastOneHitRate": 0.8488,
+        "emptyPredictionRate": 0.0383,
+        "medianPredictedFiles": 27.5,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.7423,
+        "commitMacroRecall": 0.7533,
+        "medianRecall": 1.0,
+        "meanPrecision": 0.0835,
+        "f1FromMeans": 0.15,
+        "atLeastOneHitRate": 0.8911,
+        "emptyPredictionRate": 0.0383,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.7055,
+        "commitMacroRecall": 0.7289,
+        "medianRecall": 0.8333,
+        "meanPrecision": 0.167,
+        "f1FromMeans": 0.2701,
+        "atLeastOneHitRate": 0.881,
+        "emptyPredictionRate": 0.0585,
+        "medianPredictedFiles": 35.5,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.7921,
+        "commitMacroRecall": 0.8054,
+        "medianRecall": 1.0,
+        "meanPrecision": 0.0895,
+        "f1FromMeans": 0.1608,
+        "atLeastOneHitRate": 0.9133,
+        "emptyPredictionRate": 0.0282,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      }
+    },
+    "k=71": {
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.6444,
+        "commitMacroRecall": 0.672,
+        "medianRecall": 0.7143,
+        "meanPrecision": 0.1486,
+        "f1FromMeans": 0.2415,
+        "atLeastOneHitRate": 0.8468,
+        "emptyPredictionRate": 0.1069,
+        "medianPredictedFiles": 32.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.3234,
+        "commitMacroRecall": 0.3563,
+        "medianRecall": 0.2857,
+        "meanPrecision": 0.0688,
+        "f1FromMeans": 0.1134,
+        "atLeastOneHitRate": 0.6774,
+        "emptyPredictionRate": 0.1653,
+        "medianPredictedFiles": 52.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.7323,
+        "commitMacroRecall": 0.7526,
+        "medianRecall": 0.8333,
+        "meanPrecision": 0.053,
+        "f1FromMeans": 0.0988,
+        "atLeastOneHitRate": 0.8931,
+        "emptyPredictionRate": 0.0746,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.6904,
+        "commitMacroRecall": 0.7076,
+        "medianRecall": 0.8571,
+        "meanPrecision": 0.1766,
+        "f1FromMeans": 0.2812,
+        "atLeastOneHitRate": 0.8629,
+        "emptyPredictionRate": 0.0383,
+        "medianPredictedFiles": 27.5,
+        "p90PredictedFiles": 62.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.8155,
+        "commitMacroRecall": 0.8142,
+        "medianRecall": 1.0,
+        "meanPrecision": 0.0502,
+        "f1FromMeans": 0.0946,
+        "atLeastOneHitRate": 0.9133,
+        "emptyPredictionRate": 0.0383,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.7357,
+        "commitMacroRecall": 0.7656,
+        "medianRecall": 0.8571,
+        "meanPrecision": 0.1542,
+        "f1FromMeans": 0.2549,
+        "atLeastOneHitRate": 0.8972,
+        "emptyPredictionRate": 0.0585,
+        "medianPredictedFiles": 35.5,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.8493,
+        "commitMacroRecall": 0.8491,
+        "medianRecall": 1.0,
+        "meanPrecision": 0.0524,
+        "f1FromMeans": 0.0987,
+        "atLeastOneHitRate": 0.9335,
+        "emptyPredictionRate": 0.0282,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      }
+    }
+  },
+  "sweepingCommitsCurveAtK": {
+    "k=10": {
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.1674,
+        "commitMacroRecall": 0.1786,
+        "medianRecall": 0.1538,
+        "meanPrecision": 0.2626,
+        "f1FromMeans": 0.2044,
+        "atLeastOneHitRate": 0.7538,
+        "emptyPredictionRate": 0.1615,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.0835,
+        "commitMacroRecall": 0.0833,
+        "medianRecall": 0.0769,
+        "meanPrecision": 0.1486,
+        "f1FromMeans": 0.1069,
+        "atLeastOneHitRate": 0.6385,
+        "emptyPredictionRate": 0.2385,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.1416,
+        "commitMacroRecall": 0.1513,
+        "medianRecall": 0.1304,
+        "meanPrecision": 0.2054,
+        "f1FromMeans": 0.1676,
+        "atLeastOneHitRate": 0.7538,
+        "emptyPredictionRate": 0.1487,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.2281,
+        "commitMacroRecall": 0.2444,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.349,
+        "f1FromMeans": 0.2758,
+        "atLeastOneHitRate": 0.9154,
+        "emptyPredictionRate": 0.0128,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.2299,
+        "commitMacroRecall": 0.2483,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.3264,
+        "f1FromMeans": 0.2698,
+        "atLeastOneHitRate": 0.9051,
+        "emptyPredictionRate": 0.0128,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.1913,
+        "commitMacroRecall": 0.2025,
+        "medianRecall": 0.1818,
+        "meanPrecision": 0.3025,
+        "f1FromMeans": 0.2344,
+        "atLeastOneHitRate": 0.8359,
+        "emptyPredictionRate": 0.0974,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.237,
+        "commitMacroRecall": 0.2537,
+        "medianRecall": 0.2143,
+        "meanPrecision": 0.3408,
+        "f1FromMeans": 0.2796,
+        "atLeastOneHitRate": 0.9205,
+        "emptyPredictionRate": 0.0077,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      }
+    },
+    "k=20": {
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.2275,
+        "commitMacroRecall": 0.2361,
+        "medianRecall": 0.2223,
+        "meanPrecision": 0.2227,
+        "f1FromMeans": 0.225,
+        "atLeastOneHitRate": 0.7846,
+        "emptyPredictionRate": 0.1615,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.1289,
+        "commitMacroRecall": 0.1287,
+        "medianRecall": 0.0909,
+        "meanPrecision": 0.1278,
+        "f1FromMeans": 0.1284,
+        "atLeastOneHitRate": 0.6897,
+        "emptyPredictionRate": 0.2385,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.2117,
+        "commitMacroRecall": 0.2188,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.1603,
+        "f1FromMeans": 0.1825,
+        "atLeastOneHitRate": 0.8256,
+        "emptyPredictionRate": 0.1487,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.3135,
+        "commitMacroRecall": 0.3317,
+        "medianRecall": 0.3,
+        "meanPrecision": 0.2822,
+        "f1FromMeans": 0.297,
+        "atLeastOneHitRate": 0.9359,
+        "emptyPredictionRate": 0.0128,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.3509,
+        "commitMacroRecall": 0.3734,
+        "medianRecall": 0.3571,
+        "meanPrecision": 0.2538,
+        "f1FromMeans": 0.2946,
+        "atLeastOneHitRate": 0.9308,
+        "emptyPredictionRate": 0.0128,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.2657,
+        "commitMacroRecall": 0.2755,
+        "medianRecall": 0.25,
+        "meanPrecision": 0.2567,
+        "f1FromMeans": 0.2611,
+        "atLeastOneHitRate": 0.8744,
+        "emptyPredictionRate": 0.0974,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.3652,
+        "commitMacroRecall": 0.3869,
+        "medianRecall": 0.3604,
+        "meanPrecision": 0.266,
+        "f1FromMeans": 0.3078,
+        "atLeastOneHitRate": 0.9692,
+        "emptyPredictionRate": 0.0077,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      }
+    },
+    "k=38": {
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.2714,
+        "commitMacroRecall": 0.2757,
+        "medianRecall": 0.2727,
+        "meanPrecision": 0.1961,
+        "f1FromMeans": 0.2277,
+        "atLeastOneHitRate": 0.8051,
+        "emptyPredictionRate": 0.1615,
+        "medianPredictedFiles": 24.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.1754,
+        "commitMacroRecall": 0.1732,
+        "medianRecall": 0.1333,
+        "meanPrecision": 0.1105,
+        "f1FromMeans": 0.1356,
+        "atLeastOneHitRate": 0.7128,
+        "emptyPredictionRate": 0.2385,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.3013,
+        "commitMacroRecall": 0.3035,
+        "medianRecall": 0.3022,
+        "meanPrecision": 0.124,
+        "f1FromMeans": 0.1757,
+        "atLeastOneHitRate": 0.841,
+        "emptyPredictionRate": 0.1487,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.3943,
+        "commitMacroRecall": 0.4125,
+        "medianRecall": 0.3846,
+        "meanPrecision": 0.2542,
+        "f1FromMeans": 0.3091,
+        "atLeastOneHitRate": 0.9436,
+        "emptyPredictionRate": 0.0128,
+        "medianPredictedFiles": 30.5,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.4817,
+        "commitMacroRecall": 0.5044,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.1872,
+        "f1FromMeans": 0.2697,
+        "atLeastOneHitRate": 0.959,
+        "emptyPredictionRate": 0.0128,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.318,
+        "commitMacroRecall": 0.3242,
+        "medianRecall": 0.3258,
+        "meanPrecision": 0.2252,
+        "f1FromMeans": 0.2637,
+        "atLeastOneHitRate": 0.8795,
+        "emptyPredictionRate": 0.0974,
+        "medianPredictedFiles": 29.5,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.5027,
+        "commitMacroRecall": 0.5254,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.196,
+        "f1FromMeans": 0.2821,
+        "atLeastOneHitRate": 0.9821,
+        "emptyPredictionRate": 0.0077,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      }
+    },
+    "k=71": {
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.3094,
+        "commitMacroRecall": 0.308,
+        "medianRecall": 0.3077,
+        "meanPrecision": 0.1877,
+        "f1FromMeans": 0.2337,
+        "atLeastOneHitRate": 0.8051,
+        "emptyPredictionRate": 0.1615,
+        "medianPredictedFiles": 24.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "codebase_memory_mcp_native_calls_2hop": {
+        "meanRecall": 0.2046,
+        "commitMacroRecall": 0.2008,
+        "medianRecall": 0.1667,
+        "meanPrecision": 0.093,
+        "f1FromMeans": 0.1279,
+        "atLeastOneHitRate": 0.7179,
+        "emptyPredictionRate": 0.2385,
+        "medianPredictedFiles": 52.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.394,
+        "commitMacroRecall": 0.3919,
+        "medianRecall": 0.4,
+        "meanPrecision": 0.0904,
+        "f1FromMeans": 0.1471,
+        "atLeastOneHitRate": 0.8487,
+        "emptyPredictionRate": 0.1487,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_v27_bfs_only": {
+        "meanRecall": 0.4182,
+        "commitMacroRecall": 0.4358,
+        "medianRecall": 0.4,
+        "meanPrecision": 0.2461,
+        "f1FromMeans": 0.3098,
+        "atLeastOneHitRate": 0.9487,
+        "emptyPredictionRate": 0.0128,
+        "medianPredictedFiles": 30.5,
+        "p90PredictedFiles": 59.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_static": {
+        "meanRecall": 0.6001,
+        "commitMacroRecall": 0.617,
+        "medianRecall": 0.6429,
+        "meanPrecision": 0.1277,
+        "f1FromMeans": 0.2106,
+        "atLeastOneHitRate": 0.9667,
+        "emptyPredictionRate": 0.0128,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "import_2hop_plus_evo": {
+        "meanRecall": 0.3583,
+        "commitMacroRecall": 0.3582,
+        "medianRecall": 0.3636,
+        "meanPrecision": 0.2138,
+        "f1FromMeans": 0.2678,
+        "atLeastOneHitRate": 0.8846,
+        "emptyPredictionRate": 0.0974,
+        "medianPredictedFiles": 29.5,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_hybrid": {
+        "meanRecall": 0.6123,
+        "commitMacroRecall": 0.6295,
+        "medianRecall": 0.6742,
+        "meanPrecision": 0.1306,
+        "f1FromMeans": 0.2152,
+        "atLeastOneHitRate": 0.9872,
+        "emptyPredictionRate": 0.0077,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
         "maxPredictedFiles": 71
       }
     }
@@ -225,6 +1082,7 @@
   "predictors": {
     "same_dir": {
       "meanRecall": 0.1764,
+      "commitMacroRecall": 0.1829,
       "medianRecall": 0.1,
       "meanPrecision": 0.1024,
       "f1FromMeans": 0.1296,
@@ -236,17 +1094,19 @@
     },
     "exact_grep_rg": {
       "meanRecall": 0.1683,
+      "commitMacroRecall": 0.2224,
       "medianRecall": 0.0526,
       "meanPrecision": 0.3546,
       "f1FromMeans": 0.2283,
       "atLeastOneHitRate": 0.5102,
-      "emptyPredictionRate": 0.4142,
+      "emptyPredictionRate": 0.4131,
       "medianPredictedFiles": 2.0,
       "p90PredictedFiles": 5.0,
       "maxPredictedFiles": 50
     },
     "domain_stem_fd": {
       "meanRecall": 0.2386,
+      "commitMacroRecall": 0.3139,
       "medianRecall": 0.125,
       "meanPrecision": 0.3391,
       "f1FromMeans": 0.2801,
@@ -258,6 +1118,7 @@
     },
     "untyped_import_2hop_uncapped": {
       "meanRecall": 0.5021,
+      "commitMacroRecall": 0.6085,
       "medianRecall": 0.5,
       "meanPrecision": 0.1647,
       "f1FromMeans": 0.248,
@@ -269,6 +1130,7 @@
     },
     "codebase_memory_mcp_2hop_uncapped": {
       "meanRecall": 0.7211,
+      "commitMacroRecall": 0.7672,
       "medianRecall": 0.8333,
       "meanPrecision": 0.0352,
       "f1FromMeans": 0.0671,
@@ -278,8 +1140,81 @@
       "p90PredictedFiles": 435.0,
       "maxPredictedFiles": 478
     },
+    "deep_graph_static_tiered": {
+      "meanRecall": 0.5734,
+      "commitMacroRecall": 0.6612,
+      "medianRecall": 0.6,
+      "meanPrecision": 0.188,
+      "f1FromMeans": 0.2831,
+      "atLeastOneHitRate": 0.8984,
+      "emptyPredictionRate": 0.0271,
+      "medianPredictedFiles": 30.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "deep_graph_hybrid_tiered": {
+      "meanRecall": 0.5986,
+      "commitMacroRecall": 0.6974,
+      "medianRecall": 0.6202,
+      "meanPrecision": 0.1928,
+      "f1FromMeans": 0.2916,
+      "atLeastOneHitRate": 0.9244,
+      "emptyPredictionRate": 0.0271,
+      "medianPredictedFiles": 31.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "untyped_import_2hop_conn_at_10": {
+      "meanRecall": 0.3456,
+      "commitMacroRecall": 0.4479,
+      "medianRecall": 0.2632,
+      "meanPrecision": 0.2446,
+      "f1FromMeans": 0.2865,
+      "atLeastOneHitRate": 0.7483,
+      "emptyPredictionRate": 0.1309,
+      "medianPredictedFiles": 10.0,
+      "p90PredictedFiles": 10.0,
+      "maxPredictedFiles": 10
+    },
+    "codebase_memory_mcp_2hop_conn_at_10": {
+      "meanRecall": 0.3075,
+      "commitMacroRecall": 0.4016,
+      "medianRecall": 0.2,
+      "meanPrecision": 0.1933,
+      "f1FromMeans": 0.2374,
+      "atLeastOneHitRate": 0.7494,
+      "emptyPredictionRate": 0.1072,
+      "medianPredictedFiles": 10.0,
+      "p90PredictedFiles": 10.0,
+      "maxPredictedFiles": 10
+    },
+    "deep_graph_static_at_10": {
+      "meanRecall": 0.4255,
+      "commitMacroRecall": 0.5338,
+      "medianRecall": 0.3571,
+      "meanPrecision": 0.279,
+      "f1FromMeans": 0.337,
+      "atLeastOneHitRate": 0.8589,
+      "emptyPredictionRate": 0.0271,
+      "medianPredictedFiles": 10.0,
+      "p90PredictedFiles": 10.0,
+      "maxPredictedFiles": 10
+    },
+    "deep_graph_hybrid_at_10": {
+      "meanRecall": 0.4458,
+      "commitMacroRecall": 0.5598,
+      "medianRecall": 0.3636,
+      "meanPrecision": 0.2929,
+      "f1FromMeans": 0.3535,
+      "atLeastOneHitRate": 0.877,
+      "emptyPredictionRate": 0.0192,
+      "medianPredictedFiles": 10.0,
+      "p90PredictedFiles": 10.0,
+      "maxPredictedFiles": 10
+    },
     "untyped_import_2hop_conn_at_38": {
       "meanRecall": 0.4658,
+      "commitMacroRecall": 0.5749,
       "medianRecall": 0.4167,
       "meanPrecision": 0.1749,
       "f1FromMeans": 0.2543,
@@ -291,6 +1226,7 @@
     },
     "codebase_memory_mcp_2hop_conn_at_38": {
       "meanRecall": 0.4962,
+      "commitMacroRecall": 0.6073,
       "medianRecall": 0.4725,
       "meanPrecision": 0.0974,
       "f1FromMeans": 0.1628,
@@ -300,126 +1236,110 @@
       "p90PredictedFiles": 38.0,
       "maxPredictedFiles": 38
     },
-    "deep_graph_zero_doc_2hop_at_38": {
-      "meanRecall": 0.5553,
-      "medianRecall": 0.5359,
-      "meanPrecision": 0.2131,
-      "f1FromMeans": 0.308,
-      "atLeastOneHitRate": 0.8939,
+    "deep_graph_static_at_38": {
+      "meanRecall": 0.6276,
+      "commitMacroRecall": 0.7082,
+      "medianRecall": 0.6667,
+      "meanPrecision": 0.1291,
+      "f1FromMeans": 0.2142,
+      "atLeastOneHitRate": 0.921,
       "emptyPredictionRate": 0.0271,
-      "medianPredictedFiles": 28.0,
+      "medianPredictedFiles": 38.0,
       "p90PredictedFiles": 38.0,
       "maxPredictedFiles": 38
     },
-    "deep_graph_zero_doc_2hop": {
-      "meanRecall": 0.5757,
-      "medianRecall": 0.6,
-      "meanPrecision": 0.2062,
-      "f1FromMeans": 0.3036,
-      "atLeastOneHitRate": 0.9041,
-      "emptyPredictionRate": 0.0271,
-      "medianPredictedFiles": 28.0,
-      "p90PredictedFiles": 62.0,
-      "maxPredictedFiles": 94
+    "deep_graph_hybrid_at_38": {
+      "meanRecall": 0.6647,
+      "commitMacroRecall": 0.7547,
+      "medianRecall": 0.7273,
+      "meanPrecision": 0.1364,
+      "f1FromMeans": 0.2263,
+      "atLeastOneHitRate": 0.9436,
+      "emptyPredictionRate": 0.0192,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
     }
   },
   "recallByTargetRole": {
     "Service": {
       "instances": 2691,
       "recallByPredictor": {
-        "same_dir": 0.1695,
         "exact_grep_rg": 0.1646,
-        "domain_stem_fd": 0.2074,
-        "untyped_import_2hop_uncapped": 0.4467,
-        "codebase_memory_mcp_2hop_uncapped": 0.8532,
         "untyped_import_2hop_conn_at_38": 0.4103,
         "codebase_memory_mcp_2hop_conn_at_38": 0.4801,
-        "deep_graph_zero_doc_2hop_at_38": 0.4849,
-        "deep_graph_zero_doc_2hop": 0.5017
+        "deep_graph_static_at_38": 0.5403,
+        "deep_graph_hybrid_at_38": 0.5689
       }
     },
     "Other": {
-      "instances": 2185,
+      "instances": 1861,
       "recallByPredictor": {
-        "same_dir": 0.2073,
-        "exact_grep_rg": 0.0316,
-        "domain_stem_fd": 0.0769,
-        "untyped_import_2hop_uncapped": 0.4311,
-        "codebase_memory_mcp_2hop_uncapped": 0.6545,
-        "untyped_import_2hop_conn_at_38": 0.3922,
-        "codebase_memory_mcp_2hop_conn_at_38": 0.3808,
-        "deep_graph_zero_doc_2hop_at_38": 0.4375,
-        "deep_graph_zero_doc_2hop": 0.4677
+        "exact_grep_rg": 0.0328,
+        "untyped_import_2hop_conn_at_38": 0.3745,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3616,
+        "deep_graph_static_at_38": 0.5094,
+        "deep_graph_hybrid_at_38": 0.5266
       }
     },
     "Controller": {
       "instances": 1368,
       "recallByPredictor": {
-        "same_dir": 0.201,
         "exact_grep_rg": 0.144,
-        "domain_stem_fd": 0.182,
-        "untyped_import_2hop_uncapped": 0.6009,
-        "codebase_memory_mcp_2hop_uncapped": 0.8728,
         "untyped_import_2hop_conn_at_38": 0.4642,
         "codebase_memory_mcp_2hop_conn_at_38": 0.5175,
-        "deep_graph_zero_doc_2hop_at_38": 0.3377,
-        "deep_graph_zero_doc_2hop": 0.3618
+        "deep_graph_static_at_38": 0.4825,
+        "deep_graph_hybrid_at_38": 0.5402
       }
     },
     "MapperXML": {
       "instances": 1034,
       "recallByPredictor": {
-        "same_dir": 0.087,
         "exact_grep_rg": 0.148,
-        "domain_stem_fd": 0.1818,
-        "untyped_import_2hop_uncapped": 0.0,
-        "codebase_memory_mcp_2hop_uncapped": 0.0164,
         "untyped_import_2hop_conn_at_38": 0.0,
         "codebase_memory_mcp_2hop_conn_at_38": 0.0029,
-        "deep_graph_zero_doc_2hop_at_38": 0.5571,
-        "deep_graph_zero_doc_2hop": 0.5861
+        "deep_graph_static_at_38": 0.6006,
+        "deep_graph_hybrid_at_38": 0.617
       }
     },
     "Mapper": {
       "instances": 966,
       "recallByPredictor": {
-        "same_dir": 0.3023,
         "exact_grep_rg": 0.0921,
-        "domain_stem_fd": 0.1377,
-        "untyped_import_2hop_uncapped": 0.3416,
-        "codebase_memory_mcp_2hop_uncapped": 0.7112,
         "untyped_import_2hop_conn_at_38": 0.3199,
         "codebase_memory_mcp_2hop_conn_at_38": 0.3551,
-        "deep_graph_zero_doc_2hop_at_38": 0.4079,
-        "deep_graph_zero_doc_2hop": 0.4182
+        "deep_graph_static_at_38": 0.4762,
+        "deep_graph_hybrid_at_38": 0.4917
       }
     },
     "VO/DTO": {
-      "instances": 12,
+      "instances": 273,
       "recallByPredictor": {
-        "same_dir": 0.0,
-        "exact_grep_rg": 0.1667,
-        "domain_stem_fd": 0.0,
-        "untyped_import_2hop_uncapped": 0.3333,
-        "codebase_memory_mcp_2hop_uncapped": 0.6667,
-        "untyped_import_2hop_conn_at_38": 0.3333,
-        "codebase_memory_mcp_2hop_conn_at_38": 0.3333,
-        "deep_graph_zero_doc_2hop_at_38": 0.4167,
-        "deep_graph_zero_doc_2hop": 0.4167
+        "exact_grep_rg": 0.0183,
+        "untyped_import_2hop_conn_at_38": 0.5568,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.5385,
+        "deep_graph_static_at_38": 0.674,
+        "deep_graph_hybrid_at_38": 0.696
+      }
+    },
+    "Job/Listener": {
+      "instances": 63,
+      "recallByPredictor": {
+        "exact_grep_rg": 0.0794,
+        "untyped_import_2hop_conn_at_38": 0.1905,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.254,
+        "deep_graph_static_at_38": 0.2698,
+        "deep_graph_hybrid_at_38": 0.4603
       }
     },
     "Enum": {
       "instances": 12,
       "recallByPredictor": {
-        "same_dir": 0.0,
         "exact_grep_rg": 0.0,
-        "domain_stem_fd": 0.0,
-        "untyped_import_2hop_uncapped": 0.5,
-        "codebase_memory_mcp_2hop_uncapped": 1.0,
         "untyped_import_2hop_conn_at_38": 0.3333,
         "codebase_memory_mcp_2hop_conn_at_38": 0.6667,
-        "deep_graph_zero_doc_2hop_at_38": 0.3333,
-        "deep_graph_zero_doc_2hop": 0.3333
+        "deep_graph_static_at_38": 0.3333,
+        "deep_graph_hybrid_at_38": 0.4167
       }
     }
   },
@@ -438,7 +1358,7 @@
           "entity": "be:class:OmsOrderServiceImpl",
           "role": "service",
           "file": "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
-          "channel": "CALLS_REPO_WRITE -> be:class:OmsOrderDao"
+          "channel": "CALLS_REPO_WRITE -> be:class:OmsOrderMapper"
         },
         {
           "entity": "be:class:OrderTimeOutCancelTask",
@@ -526,10 +1446,12 @@
       ]
     }
   },
+  "storeWriteChannelAudits": {},
   "externalCompetitor": {
     "tool": "codebase-memory-mcp 0.12.1",
     "indexMode": "full",
-    "indexSeconds": 3.78,
+    "indexModeNote": "mode='fast' skips quadratic TF-IDF SIMILAR_TO doc similarity on >2,000-file repos (full mode exceeded 135s on ruoyi-vue-pro) while building the complete Tree-sitter structural graph; both native call-trace (`trace_path(mode='calls')` projection) and full structural graph Adamic-Adar rankings are reported.",
+    "indexSeconds": 5.2,
     "monitoredCrossFileStructuralEdges": 19817,
     "structuralEdgeBreakdown": {
       "USAGE": 14037,

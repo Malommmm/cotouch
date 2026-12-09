@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import collections
+import math
 import re
 from pathlib import Path
 from typing import Any
 
 from .common import WIKILINK_RE, anchor_regex, parse_frontmatter, read_text
 from .contracts import camel_to_snake, snake_to_camel
+from .evo import rrf_fuse
 from .verify import parse_rule_rows
 from .watermark import reverse_index
 
@@ -99,6 +101,19 @@ _EDGE_TIER = {
     "CALLS_HTTP": 1, "<-CALLS_HTTP": 1,
 }
 
+_PPR_EDGE_WEIGHT = {
+    "IMPLEMENTS": 1.0, "BINDS_XML": 1.0, "RENDERS_VIEW": 0.95, "MAPS_STORE": 0.95,
+    "MANAGES_ENTITY": 0.9, "MAPS_TABLE": 0.85,
+    "CALLS_REPO_WRITE": 0.9, "CALLS_REPO": 0.8,
+    "WRITES_TABLE": 0.85, "LOCKS_TABLE": 0.85, "READS_TABLE": 0.6,
+    "WRITES_STORE": 0.85, "READS_STORE": 0.65,
+    "CALLS_HTTP": 0.8, "HANDLED_BY": 0.85,
+    "USES_CONTRACT": 0.8, "USES_ENTITY": 0.8,
+    "USES_CONVERT": 0.75, "CONVERTS_TYPE": 0.75,
+    "DEPENDS_ON": 0.6, "FE_IMPORTS": 0.65,
+    "USES_ENUM": 0.3, "USES_CONSTANTS": 0.2,
+}
+
 
 def _common_prefix_len(a: str, b: str) -> int:
     sa = a.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
@@ -147,7 +162,7 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
                 partners[iface].add((im, "<-IMPLEMENTS"))
                 partners[im].add((iface, "IMPLEMENTS"))
     return {"adj": adj, "deg": deg, "inDeg": in_deg, "outDeg": out_deg, "partners": partners,
-            "nodes": cg.get("nodes", {}), "edgeSymbols": edge_symbols}
+            "nodes": cg.get("nodes", {}), "edgeSymbols": edge_symbols, "rawEdges": cg.get("edges", [])}
 
 
 def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
@@ -247,6 +262,269 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
     return seen
 
 
+def _ensure_ppr_index(t_idx: dict[str, Any]) -> tuple[dict[str, dict[str, float]], dict[str, float], dict[str, int]]:
+    cached = t_idx.get("_pprCache")
+    if cached is not None:
+        return cached
+    w_adj: dict[str, dict[str, float]] = collections.defaultdict(dict)
+    for e in t_idx.get("rawEdges", ()):
+        s, t, r = e["source"], e["target"], e["relation"]
+        if s == t:
+            continue
+        w = _PPR_EDGE_WEIGHT.get(r, 0.4)
+        if w_adj[s].get(t, 0.0) < w:
+            w_adj[s][t] = w
+        if w_adj[t].get(s, 0.0) < w:
+            w_adj[t][s] = w
+    w_deg = {u: sum(nbs.values()) for u, nbs in w_adj.items()}
+    n_deg = {u: len(nbs) for u, nbs in w_adj.items()}
+    res = (w_adj, w_deg, n_deg)
+    t_idx["_pprCache"] = res
+    return res
+
+
+def rank_typed_ppr(
+    t_idx: dict[str, Any],
+    seeds: list[str],
+    alpha: float = 0.25,
+    eps: float = 1e-5,
+    beta: float = 0.5,
+    max_pushes: int = 180_000,
+    target_symbol: str | None = None,
+) -> list[tuple[str, float]]:
+    """Andersen-Chung-Lang local-push Personalized PageRank over typed code/contract/table edges."""
+    if not seeds:
+        return []
+    w_adj, w_deg, n_deg = _ensure_ppr_index(t_idx)
+    valid_seeds = [s for s in seeds if s in w_adj]
+    if not valid_seeds:
+        return []
+
+    edge_symbols: dict[tuple[str, str], set[str]] = t_idx.get("edgeSymbols") or {}
+    nodes = t_idx.get("nodes") or {}
+    seed_set = set(valid_seeds)
+
+    p: dict[str, float] = collections.defaultdict(float)
+    r: dict[str, float] = collections.defaultdict(float)
+    q: collections.deque[str] = collections.deque()
+    in_q: set[str] = set()
+    init_mass = 1.0 / len(valid_seeds)
+    for s in valid_seeds:
+        r[s] += init_mass
+        if s not in in_q:
+            q.append(s)
+            in_q.add(s)
+
+    pushes = 0
+    while q and pushes < max_pushes:
+        u = q.popleft()
+        in_q.discard(u)
+        ru = r[u]
+        du = w_deg.get(u, 0.0)
+        ndu = max(1, n_deg.get(u, 1))
+        if du <= 0.0 or ru < eps * ndu:
+            continue
+        pushes += 1
+        p[u] += alpha * ru
+        r[u] = 0.0
+        spread = (1.0 - alpha) * ru
+
+        if target_symbol and u in seed_set:
+            fn_map = (nodes.get(u) or {}).get("functionCalls") or {}
+            fn_used = set(fn_map.get(target_symbol) or ())
+            allowed_nbs: list[tuple[str, float]] = []
+            for v, w in w_adj[u].items():
+                syms_in = edge_symbols.get((v, u))
+                if syms_in and "*" not in syms_in and target_symbol not in syms_in:
+                    continue
+                syms_out = edge_symbols.get((u, v))
+                if fn_used and syms_out and "*" not in syms_out and not (fn_used & syms_out):
+                    continue
+                allowed_nbs.append((v, w))
+            eff_du = sum(w for _, w in allowed_nbs) or du
+            for v, w in allowed_nbs:
+                r[v] += spread * w / eff_du
+                if v not in in_q and r[v] >= eps * max(1, n_deg.get(v, 1)):
+                    q.append(v)
+                    in_q.add(v)
+        else:
+            inv_du = spread / du
+            for v, w in w_adj[u].items():
+                r[v] += inv_du * w
+                if v not in in_q and r[v] >= eps * max(1, n_deg.get(v, 1)):
+                    q.append(v)
+                    in_q.add(v)
+
+    scored: list[tuple[str, float]] = []
+    for ent, mass in p.items():
+        if ent in seed_set or mass <= 0.0:
+            continue
+        norm = mass / (max(1, n_deg.get(ent, 1)) ** beta)
+        scored.append((ent, norm))
+    scored.sort(key=lambda kv: (-kv[1], kv[0]))
+    return scored
+
+
+def rank_coupled_files(
+    t_idx: dict[str, Any],
+    seeds: list[str],
+    seed_files: set[str] | None = None,
+    evo_partners: list[tuple[str, float, int, int]] | None = None,
+    allowed_files: set[str] | None = None,
+    target_symbol: str | None = None,
+    must_limit: int = 10,
+    extended_limit: int = 28,
+) -> dict[str, Any]:
+    """Fuse Smart-BFS hard contracts, Typed Local-Push PPR, and optional Git evolutionary coupling via RRF."""
+    nodes = t_idx.get("nodes") or {}
+    in_deg = t_idx.get("inDeg") or {}
+    excl_files = set(seed_files or ())
+    for s in seeds:
+        sf = (nodes.get(s) or {}).get("file")
+        if sf:
+            excl_files.add(sf)
+
+    def _file_key(ent: str) -> str:
+        meta = nodes.get(ent) or {}
+        f = meta.get("file", "")
+        if not f and ent.startswith("fe:"):
+            f = ent
+        if not f or f in excl_files:
+            return ""
+        if allowed_files is not None and f not in allowed_files:
+            return ""
+        return f
+
+    bfs_seen = expand_smart_bfs(t_idx, seeds, depth=2, target_symbol=target_symbol)
+    touched_tables: set[str] = set()
+    touched_stores: set[str] = set()
+    bfs_files: list[str] = []
+    bfs_meta: dict[str, tuple[str, int, str]] = {}
+    for ent, (d, rel) in bfs_seen.items():
+        if ent.startswith("db:table:"):
+            touched_tables.add(ent[9:])
+            continue
+        if ent.startswith("state:store:"):
+            touched_stores.add(ent[12:])
+            continue
+        if ent.startswith("api:"):
+            continue
+        fk = _file_key(ent)
+        if fk and fk not in bfs_meta:
+            bfs_meta[fk] = (ent, d, rel)
+            bfs_files.append(fk)
+
+    ppr_ents = rank_typed_ppr(t_idx, seeds, target_symbol=target_symbol)
+    ppr_files: list[str] = []
+    ppr_meta: dict[str, tuple[str, float]] = {}
+    for ent, sc in ppr_ents:
+        if ent.startswith(("db:table:", "state:store:", "api:")):
+            continue
+        fk = _file_key(ent)
+        if fk and fk not in ppr_meta:
+            ppr_meta[fk] = (ent, sc)
+            ppr_files.append(fk)
+    top_ppr_score = ppr_meta[ppr_files[0]][1] if ppr_files else 0.0
+
+    static_pairs = rrf_fuse([ppr_files, bfs_files], weights=[1.0, 1.0])
+    static_ranked = [f for f, _ in static_pairs]
+
+    evo_files: list[str] = []
+    evo_meta: dict[str, tuple[float, int, int]] = {}
+    for pf, conf, cnt, ns in (evo_partners or ()):
+        if pf in excl_files or (allowed_files is not None and pf not in allowed_files):
+            continue
+        if pf not in evo_meta:
+            evo_meta[pf] = (conf, cnt, ns)
+            evo_files.append(pf)
+
+    if evo_files:
+        hybrid_pairs = rrf_fuse([evo_files, ppr_files, bfs_files], weights=[1.0, 1.0, 1.0])
+    else:
+        hybrid_pairs = static_pairs
+    hybrid_ranked = [f for f, _ in hybrid_pairs]
+
+    file_to_primary_ent: dict[str, str] = {}
+    for ent, meta in nodes.items():
+        f = meta.get("file", "")
+        if f and f not in file_to_primary_ent:
+            file_to_primary_ent[f] = ent
+
+    must_check: list[dict[str, Any]] = []
+    extended: list[dict[str, Any]] = []
+    for f, rrf_sc in hybrid_pairs:
+        bm = bfs_meta.get(f)
+        pm = ppr_meta.get(f)
+        em = evo_meta.get(f)
+
+        # Require >=2 co-changes if candidate has zero static graph support (prevents 1-off tangled commit noise in brief)
+        if bm is None and pm is None and (em is None or em[1] < 2):
+            continue
+
+        ent_id = (bm[0] if bm else (pm[0] if pm else file_to_primary_ent.get(f, f"file:{f}")))
+        role = (nodes.get(ent_id) or {}).get("role", "")
+        hop = bm[1] if bm else (3 if pm else None)
+        via = bm[2] if bm else ("PPR-3hop" if pm else "GIT_HISTORY")
+
+        reasons: list[str] = []
+        if bm:
+            reasons.append(f"hop {bm[1]} via `{bm[2]}`")
+        elif pm:
+            reasons.append("3+ hop typed contract/call proximity")
+        if em and em[1] >= 2:
+            reasons.append(f"co-changed in {em[1]}/{em[2]} past commits")
+
+        item: dict[str, Any] = {
+            "entity": ent_id,
+            "file": f,
+            "role": role,
+            "hop": hop if hop is not None else 2,
+            "via": via,
+            "rrfScore": round(rrf_sc, 5),
+            "reasons": reasons,
+        }
+        if em:
+            item["coChangedCommits"] = em[1]
+            item["seedTotalCommits"] = em[2]
+
+        if len(must_check) < must_limit:
+            must_check.append(item)
+        elif len(extended) < extended_limit:
+            strong_enough = (
+                bm is not None
+                or (em is not None and em[1] >= 2)
+                or (pm is not None and top_ppr_score > 0 and pm[1] >= 0.08 * top_ppr_score)
+            )
+            if strong_enough:
+                extended.append(item)
+
+    sweep_hubs = [
+        {"entity": s, "inDegree": int(in_deg.get(s, 0)), "file": (nodes.get(s) or {}).get("file", "")}
+        for s in seeds
+        if int(in_deg.get(s, 0)) >= 20
+    ]
+    max_in_deg = max((int(in_deg.get(s, 0)) for s in seeds), default=0)
+
+    return {
+        "staticRankedFiles": static_ranked,
+        "hybridRankedFiles": hybrid_ranked,
+        "mustCheck": must_check,
+        "extended": extended,
+        "touchedTables": touched_tables,
+        "touchedStores": touched_stores,
+        "sweepMode": {
+            "triggered": bool(sweep_hubs),
+            "maxInDegree": max_in_deg,
+            "hubEntities": sweep_hubs,
+            "guidance": (
+                "High-fan-in shared symbol/contract detected (>=20 direct dependents). "
+                "If changing a method signature, enum value, or field name, run exhaustive symbol reference search (`rg -w`) instead of relying only on top-K ranking."
+                if sweep_hubs else ""
+            ),
+        },
+    }
+
+
 def _match_code_seeds(ents: list[str], q: str, nodes_meta: dict[str, Any] | None = None) -> tuple[list[str], str | None]:
     # Support explicit `module#func` or `module.func` or bare `func_name` lookup
     mod_part, sym_part = "", ""
@@ -290,7 +568,7 @@ def code_neighbors(cg: dict[str, Any], term: str, idx: dict[str, set[str]], dept
     seen = expand_smart_bfs(t_idx, seeds, depth=depth, target_symbol=matched_sym)
     rows = []
     edge_syms = t_idx.get("edgeSymbols") or {}
-    for ent, (d, rel) in sorted(seen.items(), key=lambda x: (x[1][0], x[0])):
+    for order_idx, (ent, (d, rel)) in sorted(enumerate(seen.items()), key=lambda x: (x[1][1][0], x[0])):
         if ent.startswith("api:") and d > 0:
             continue
         meta = nodes_meta.get(ent) or {}

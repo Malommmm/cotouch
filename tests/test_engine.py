@@ -328,10 +328,15 @@ class EngineTest(unittest.TestCase):
         repo_root = ENGINE.parent
         banned_everywhere = ("ky" + "gl", "lin" + "99", "jet" + "brains", "tok" + "less")
         banned_outside_benchmarks = ("yu" + "dao", "io" + "coder")
+        banned_in_engine = ("yu" + "dao", "io" + "coder", "jee" + "cg", "macro" + "zheng", "dro" + "mara", "pure-" + "admin")
         for fp in repo_root.rglob("*"):
             rel_parts = fp.relative_to(repo_root).parts
             if not fp.is_file() or ".git" in rel_parts or "__pycache__" in rel_parts:
                 continue
+            if rel_parts and rel_parts[0] in ("engine", "gates", "schemas", "skills"):
+                low_eng = fp.read_text(encoding="utf-8", errors="ignore").lower()
+                for b_eng in banned_in_engine:
+                    self.assertNotIn(b_eng, low_eng, f"benchmark target token '{b_eng}' leaked into {fp}")
             if fp.suffix.lower() in (".py", ".md", ".json", ".toml", ".html", ".java", ".mjs", ".yml"):
                 low = fp.read_text(encoding="utf-8").lower()
                 for word in banned_everywhere:
@@ -1362,6 +1367,124 @@ class EngineTest(unittest.TestCase):
         ranked = bench_mod.rank_weighted_2hop_connectivity(file_adj, file_deg, "OrderService.java")
         self.assertEqual(ranked[:2], ["ZzzOrderMapper.java", "ZzzOrderConvert.java"])
         self.assertLess(ranked.index("ZzzOrderMapper.java"), ranked.index("AaaGlobalResult.java"))
+
+    def test_v280_transitive_mapper_ppr_evo_rrf_and_tiered_brief(self):
+        from deep_graph.brief import build_brief
+        from deep_graph.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "v280_app"
+        _w(repo / "src/main/java/acme/common/BaseMapperPlus.java", (
+            "package acme.common;\n"
+            "import com.baomidou.mybatisplus.core.mapper.BaseMapper;\n"
+            "public interface BaseMapperPlus<V, T> extends BaseMapper<T> {}\n"
+        ))
+        _w(repo / "src/main/java/acme/item/ItemDO.java", (
+            "package acme.item;\n"
+            "import com.baomidou.mybatisplus.annotation.TableName;\n"
+            "@TableName(\"inv_item\")\n"
+            "public class ItemDO { private Long id; }\n"
+        ))
+        _w(repo / "src/main/java/acme/item/ItemVo.java", (
+            "package acme.item;\n"
+            "public class ItemVo { private Long id; }\n"
+        ))
+        _w(repo / "src/main/java/acme/item/ItemMapper.java", (
+            "package acme.item;\n"
+            "import acme.common.BaseMapperPlus;\n"
+            "import org.apache.ibatis.annotations.Mapper;\n"
+            "@Mapper\n"
+            "public interface ItemMapper extends BaseMapperPlus<ItemVo, ItemDO> {}\n"
+        ))
+        _w(repo / "src/main/java/acme/item/ItemServiceImpl.java", (
+            "package acme.item;\n"
+            "import org.springframework.stereotype.Service;\n"
+            "@Service\n"
+            "public class ItemServiceImpl extends ServiceImpl<ItemMapper, ItemDO> {\n"
+            "  public void archive(ItemDO item) { this.updateById(item); }\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/item/ItemController.java", (
+            "package acme.item;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/items\")\n"
+            "public class ItemController {\n"
+            "  private final ItemServiceImpl svc = null;\n"
+            "  @PostMapping(\"/archive\")\n"
+            "  public void archive() { svc.archive(null); }\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/item/ItemArchiveJob.java", (
+            "package acme.item;\n"
+            "import org.springframework.scheduling.annotation.Scheduled;\n"
+            "public class ItemArchiveJob {\n"
+            "  private final ItemServiceImpl svc = null;\n"
+            "  @Scheduled(cron = \"0 0 * * * *\")\n"
+            "  public void run() { svc.archive(null); }\n"
+            "}\n"
+        ))
+        _w(repo / "src/main/java/acme/audit/AuditHook.java", (
+            "package acme.audit;\n"
+            "public class AuditHook { public void ping() {} }\n"
+        ))
+        # High fan-in shared enum (>=20 callers) to trigger Sweep-Mode advisory
+        _w(repo / "src/main/java/acme/common/SharedStatusEnum.java", (
+            "package acme.common;\n"
+            "public enum SharedStatusEnum { ACTIVE, ARCHIVED }\n"
+        ))
+        for idx in range(21):
+            _w(repo / f"src/main/java/acme/consumers/Consumer{idx}.java", (
+                "package acme.consumers;\n"
+                "import acme.common.SharedStatusEnum;\n"
+                f"public class Consumer{idx} {{ SharedStatusEnum s = SharedStatusEnum.ACTIVE; }}\n"
+            ))
+
+        git(repo, "init")
+        git(repo, "config", "user.email", "t@example.com")
+        git(repo, "config", "user.name", "tester")
+        # Create >=5 commits and co-change ItemController.java + AuditHook.java twice
+        for c_idx in range(3):
+            _w(repo / "src/main/java/acme/item/ItemVo.java", f"package acme.item;\npublic class ItemVo {{ int v = {c_idx}; }}\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", f"chore-{c_idx}")
+        for h_idx in range(2):
+            _w(repo / "src/main/java/acme/item/ItemController.java", (
+                "package acme.item;\n"
+                "import org.springframework.web.bind.annotation.*;\n"
+                "@RestController\n@RequestMapping(\"/items\")\n"
+                f"public class ItemController {{ private final ItemServiceImpl svc = null; int r = {h_idx}; "
+                "@PostMapping(\"/archive\") public void archive() { svc.archive(null); } }\n"
+            ))
+            _w(repo / "src/main/java/acme/audit/AuditHook.java", f"package acme.audit;\npublic class AuditHook {{ int r = {h_idx}; }}\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", f"feat-cochange-{h_idx}")
+
+        prof = load_profile(repo, repo / "docs/deep-graph", required=False)
+        inv = scan(repo, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. Transitive 2-param BaseMapperPlus<V, T> + ServiceImpl<ItemMapper, ItemDO> inherited updateById
+        wq = run_query(repo / "docs/deep-graph", prof, writers="inv_item", code_graph=cg)
+        self.assertTrue(wq["found"])
+        self.assertIn("be:class:ItemServiceImpl", [x["entity"] for x in wq["normalWriters"]])
+        self.assertIn("be:class:ItemArchiveJob", [x["entity"] for x in wq["bypassAndAsyncWriters"]])
+        self.assertIn("be:class:ItemController", wq["entryControllers"])
+
+        # 2. Tiered RRF brief reaches 3-hop ItemDO/ItemMapper AND surfaces Git co-changed AuditHook with explicit reason
+        br = build_brief(repo, prof, repo / "docs/deep-graph", {}, ["ItemController"], cg)
+        self.assertTrue(br["evolutionaryHistory"]["available"])
+        all_files = {x["file"] for x in br["coupledTouchpoints"]}
+        self.assertIn("src/main/java/acme/item/ItemDO.java", all_files)
+        self.assertIn("src/main/java/acme/audit/AuditHook.java", all_files)
+        audit_entry = next(x for x in br["coupledTouchpoints"] if x["file"].endswith("AuditHook.java"))
+        self.assertTrue(any("past commits" in r for r in audit_entry["reasons"]))
+        self.assertIn("## Must-Check Coupled Files", br["markdown"])
+
+        # 3. Sweep-Mode triggers on high-fan-in SharedStatusEnum (>=20 dependents)
+        br_sweep = build_brief(repo, prof, repo / "docs/deep-graph", {}, ["SharedStatusEnum"], cg)
+        self.assertTrue(br_sweep["sweepMode"]["triggered"])
+        self.assertGreaterEqual(br_sweep["sweepMode"]["maxInDegree"], 20)
+        self.assertIn("Sweep-Mode Advisory", br_sweep["markdown"])
 
 
 if __name__ == "__main__":
