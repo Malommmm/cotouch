@@ -45,17 +45,14 @@ AI 编程智能体非常擅长修改你指给它的那一个文件，却极易�
 任选你正在使用的工具：
 
 ```bash
-# Claude Code
-git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph
+# 通用一行安装（通过 skills.sh 支持 Claude Code / Codex / Cursor / Antigravity / Gemini CLI）
+npx skills add Malommmm/deep-graph
 
-# Codex / Cursor / 通用 .agents
-git clone https://github.com/Malommmm/deep-graph.git ~/.agents/skills/deep-graph
-
-# Google Antigravity
-git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph
-
-# Gemini CLI
-gemini extensions install https://github.com/Malommmm/deep-graph.git
+# 或直接通过 Git 克隆（无需 Node.js）：
+git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph          # Claude Code
+git clone https://github.com/Malommmm/deep-graph.git ~/.agents/skills/deep-graph          # Codex / Cursor
+git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph  # Google Antigravity
+gemini extensions install https://github.com/Malommmm/deep-graph.git                      # Gemini CLI
 ```
 
 ### 2. 直接用自然语言对 AI 说话即可

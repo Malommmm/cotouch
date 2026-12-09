@@ -45,17 +45,14 @@ No `pip install`, no database, no API keys, and **no CLI flags to memorize**—o
 Pick the tool you use:
 
 ```bash
-# Claude Code
-git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph
+# Universal 1-liner via skills.sh (Claude Code, Codex, Cursor, Windsurf, Antigravity, Gemini CLI)
+npx skills add Malommmm/deep-graph
 
-# Codex / Cursor / Universal .agents
-git clone https://github.com/Malommmm/deep-graph.git ~/.agents/skills/deep-graph
-
-# Google Antigravity
-git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph
-
-# Gemini CLI
-gemini extensions install https://github.com/Malommmm/deep-graph.git
+# Or direct Git clone (no Node.js required):
+git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph          # Claude Code
+git clone https://github.com/Malommmm/deep-graph.git ~/.agents/skills/deep-graph          # Codex / Cursor
+git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph  # Google Antigravity
+gemini extensions install https://github.com/Malommmm/deep-graph.git                      # Gemini CLI
 ```
 
 ### 2. Talk to your agent in plain language
