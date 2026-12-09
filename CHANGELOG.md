@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.7.0 — 2026-12-09
+
+可选零依赖 MCP 服务端、多仓库对称 `@k` 盲测基准（同场对标 `codebase-memory-mcp`）与企业级原生 SQL / 函数级切片加固：
+
+- **可选薄 MCP 服务端与稳定 JSON 契约（`mcp_server.py` + `brief.py` + `cli.py`）**：
+  - 新增 `deep-graph mcp` 零依赖 stdio JSON-RPC 服务端（暴露 `deep_graph_brief`、`deep_graph_writers`、`deep_graph_verify` 三个核心工具），并为 `brief --format json` 提供稳定的 `schemaVersion: 1` 输出契约。
+  - 启动时强制将 `stdout`/`stderr` 重配为 UTF-8，彻底消除中文 Windows 默认 GBK 管道下的字符乱码；`doctor` 与生产代码扫描默认排除 `examples/`、`fixtures/`、`samples/`、`benchmarks/`、`gates/` 与测试目录。
+- **公开三仓库对称 `@k` 盲测套件与 `codebase-memory-mcp` 同场评测（`benchmarks/`）**：
+  - 升级 `benchmarks/run_oss_benchmark.py` 至 `benchmarkSchemaVersion: 2`：消除字母序与单边预算不对称，对所有图预测方法采用双边对称前 `k` 截断（`k = 10, 20, 38, 71`），基线使用 Adamic-Adar 多路径连接度排序；修复全新克隆仓库上的冷/热增量缓存计时流程（显式校验 `warmCacheHitVerified: true`）。
+  - 在不改动一行 `engine/` 逻辑的前提下，新增对纯盲测仓库 `macrozheng/mall`（625 生产文件、104 个 MyBatis XML）与 `dromara/RuoYi-Vue-Plus`（731 生产文件）及主评测仓 `YunaiV/ruoyi-vue-pro`（7,331 生产文件）的完整评测，并支持 `--with-codebase-memory` 通过 MCP stdio 直接拉起真实的 `codebase-memory-mcp v0.12.1` 同场对比。
+- **执行点原生 SQL 写表识别、Python 函数级切片与多模块增强（`contracts.py` + `query.py` + `eval.py`）**：
+  - 支持 `JdbcTemplate` / `NamedParameterJdbcTemplate`（含常量引用与 Java 15+ `"""` 文本块）、`EntityManager.createNativeQuery`（含字符串拼接）、`@Select/@Update/@Insert/@Delete/@Query` 注解及 Python `execute(text(...))` 原生 SQL 读写表提取，严格忽略未执行常量与日志字符串。
+  - Python 标准库 `ast` 支持函数级符号调用切片（在依赖边上标注命中的具体符号并阻断无关 V/Λ 型扩散）；Java 多模块仓支持二级 Maven/Gradle 子模块自动发现、无 XML `BaseMapper<DO>` 默认 `READS_TABLE` 绑定、`import static`（`USES_CONSTANTS`）阻尼建模与 `eval --no-renames` 克隆提速。
+
 ## 2.6.0 — 2026-12-09
 
 前端与全栈一等公民适配、Level-0 零文档即刻模式、团队 PR 零冲突 `structural` 水位、Python 标准库 `ast` 精准解析与 `brief` 一键防漏改交底单：

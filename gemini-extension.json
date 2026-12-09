@@ -1,6 +1,6 @@
 {
   "name": "deep-graph",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "Zero-dependency full-stack domain & code lineage graph, Blast-Radius Radar, three-fingerprint watermark gate, and TLA+ invariant bridge.",
   "contextFileName": "SKILL.md"
 }

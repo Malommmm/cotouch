@@ -129,21 +129,21 @@ docs/deep-graph/
 
 ---
 
-## 公开可复现评测（[`YunaiV/ruoyi-vue-pro`](benchmarks/README.md)）
+## 公开多仓库可复现评测（[`benchmarks/README.md`](benchmarks/README.md)）
 
-拒绝无法复现的“私有闭源跑分”——[`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) 在公开 30k+ 星开源企业仓库 [`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)（固定提交 `8a508568ae57`，`7,331` 个生产文件、约 67.9 万行代码、`3,619` 个接口、`443` 张表）上，以 **100% 零文档模式**（`0` 篇人工 Markdown，热缓存扫描 **`0.92s`**）回放最近 **300 个真实多文件提交（`2,100` 个种子实例）**，同口径横向对比 5 种基线：
+拒绝无法复现的“私有跑分”与不对称截断——[`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) 在 **3 个公开企业级仓库**（含 **2 个引擎逻辑零改动的纯盲测仓库** `macrozheng/mall` 与 `dromara/RuoYi-Vue-Plus`）上，以 **100% 零文档模式**与 5 万星 Tree-sitter 代码图引擎 [`codebase-memory-mcp` (`v0.12.1`)](https://github.com/DeusData/codebase-memory-mcp) 及连接度排序 Import 图同场回放历史多文件提交。
 
-| 预测器 *(同一批 300 个提交 / 2,100 个种子)* | 平均召回率 | 中位数召回率 | F1 | 至少命中 1 个关联文件率 | 推荐文件数中位数 (p90) |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| **`same_dir`** *(同目录邻居)* | 9.67% | 0.00% | 0.1439 | 45.67% | 2.0 (8.0) |
-| **`exact_grep_rg`** *(`rg \b<类名>\b` 全仓搜索)* | 13.19% | 4.55% | 0.1809 | 50.29% | 2.0 (14.0) |
-| **`untyped_import_2hop_uncapped`** *(无阻尼 2 跳全量 Import 图)* | 67.39% | 71.43% | 0.0964 | 94.71% | **699.0 (2,291.0)** *(撑爆上下文)* |
-| **`untyped_import_2hop_budget38`** *(同 38 文件预算的通用 Import 图)* | 35.94% | 30.00% | 0.1617 | 83.62% | 38.0 (38.0) |
-| **`deep-graph`（零文档 2 跳数据契约 + 表血缘图）** | **49.08%** | **47.06%** | **0.2185** | **90.38%** | **38.0 (71.0)** |
+所有方法均按各自排序**对称截断至前 `k` 个文件（双边硬上限 `<= k`）**，基线采用 Adamic-Adar 多路径连接度排序（绝不按字母序随机截断）：
 
-- **跨介质盲区穿透**：对 `MapperXML`（`.xml`）联动修改，纯 Java Import 图即使塞入 2,291 个文件召回率依然是 **0.00%**，而 `deep-graph` 零文档模式自动达到 **42.22%**（`ReqVO` 召回为 `rg` 的 **24.9 倍**，`RespVO` 为 `rg` 的 **18.8 倍**）。
-- **零配置揪出定时任务与跨子域旁路写点**：无需任何配置，`query --writers` 自动在 `ruoyi-vue-pro` 中分离出 `pay_order` 的 8 个常规服务与 **2 个定时旁路任务**（`PayOrderExpireJob`、`PayOrderSyncJob`），以及 `trade_order` 的跨子域售后写入方 `AfterSaleServiceImpl` 与 **3 个定时旁路任务**（`TradeOrderAutoCancelJob` / `AutoReceiveJob` / `AutoCommentJob`）。
-- **任何人一条命令即可复现**：详见 [`benchmarks/README.md`](benchmarks/README.md) 与原始结果 [`benchmarks/results/ruoyi-vue-pro.json`](benchmarks/results/ruoyi-vue-pro.json)（在此基础上按需补充核心业务节点后，样本外召回率可进一步提升至 ~57%–66%）。
+| 公开仓库 *(固定 Commit)* | 预测方法 *(双边对称截断 `<= k`)* | `k = 10` *(召回 / F1)* | `k = 20` *(召回 / F1)* | `k = 38` *(召回 / F1)* | `k = 71` *(召回 / F1)* | `MapperXML` (`@38`) |
+| --- | --- | :---: | :---: | :---: | :---: | :---: |
+| **[`macrozheng/mall`](https://github.com/macrozheng/mall)**<br/>*(纯盲测 · 625 文件 · 104 XML · 热缓存 `0.04s`)* | `untyped_import_2hop` *(连接度)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph`（零文档）** | 34.56% / 0.2865<br/>30.75% / 0.2374<br/>**41.52% / 0.3513** | 41.18% / 0.2686<br/>40.90% / 0.2057<br/>**48.72% / 0.3205** | 46.58% / 0.2543<br/>49.62% / 0.1628<br/>**55.53% / 0.3080** | 49.69% / 0.2487<br/>**58.34%** / 0.1241<br/>57.44% / **0.3041** | 0.00%<br/>0.29%<br/>**55.71%** |
+| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**<br/>*(主评测 · 7,331 文件 · 443 表 · 热缓存 `1.31s`)* | `untyped_import_2hop` *(连接度)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph`（零文档）** | 24.90% / 0.2295<br/>21.10% / 0.1910<br/>**26.69% / 0.2468** | 35.33% / 0.2248<br/>29.58% / 0.1805<br/>**36.18% / 0.2393** | **45.44%** / 0.1990<br/>37.93% / 0.1487<br/>44.29% / **0.2217** | **52.37%** / 0.1620<br/>48.36% / 0.1154<br/>48.43% / **0.2183** | 0.00%<br/>0.00%<br/>**40.32%** |
+| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**<br/>*(纯盲测 · 731 文件 · 热缓存 `0.11s`)* | `untyped_import_2hop` *(连接度)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph`（零文档）** | **31.59%** / 0.2380<br/>30.54% / 0.2155<br/>30.91% / **0.2521** | **43.55%** / 0.2362<br/>40.68% / 0.1901<br/>39.27% / **0.2431** | **54.74%** / 0.2216<br/>53.39% / 0.1645<br/>45.88% / **0.2357** | **63.61%** / 0.1987<br/>62.66% / 0.1455<br/>49.73% / **0.2355** | — |
+
+- **3 个仓库 × 4 档预算（`k = 10, 20, 38, 71`）F1 全线第一**：`codebase-memory-mcp` 不加预算截断时在 `ruoyi-vue-pro` 上 2 跳中位数吐出 **`3,500` 个文件**（`F1 = 0.0138`），在 `mall` 上吐出 **`344` 个文件**（`F1 = 0.0671`）；`rg` 精确类名搜索平均召回仅 `13.19%`–`16.83%`。
+- **独有的表级写入与旁路通道识别（`codebase-memory-mcp` 代码到表连接数为 `0`）**：`codebase-memory-mcp 0.12.1` 的 `WRITES` 边仅跟踪类成员变量赋值，与数据库 `Table` 节点连接数为 **`0`**；`deep-graph` 在纯盲测仓 `mall` 上零配置识别出 `oms_order` 的 `@Scheduled` 定时关单任务 **`OrderTimeOutCancelTask`** 与后台管理写入口 **`OmsOrderServiceImpl`**，在 `ruoyi-vue-pro` 上自动识别出 `PayOrderExpireJob` / `PayOrderSyncJob` 与 `TradeOrderAutoCancelJob` 等旁路写点。
+- **一条命令完整复现**：详见 [`benchmarks/README.md`](benchmarks/README.md) 及 [`benchmarks/results/`](benchmarks/results/ruoyi-vue-pro.json) 下的三份原始评测产物。
 
 ---
 

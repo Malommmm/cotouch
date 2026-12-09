@@ -129,21 +129,21 @@ docs/deep-graph/
 
 ---
 
-## Reproducible Public Benchmark ([`YunaiV/ruoyi-vue-pro`](benchmarks/README.md))
+## Reproducible Multi-Repo Benchmark ([`benchmarks/README.md`](benchmarks/README.md))
 
-Instead of unverifiable claims on private code, [`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) replays **300 real multi-file commits (`2,100` seed instances)** on the public 30k+-star [`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) repository (`7,331` production files, ~679k LOC, `3,619` endpoints, `443` tables, pinned at commit `8a508568ae57`) in **100% Zero-Doc Mode** (`0` hand-written Markdown files; `0.92s` warm cached scan):
+Instead of unverifiable numbers on private code, [`benchmarks/run_oss_benchmark.py`](benchmarks/run_oss_benchmark.py) evaluates **100% Zero-Doc Mode** (`0` hand-written Markdown files) across **3 public enterprise repositories**—including **2 untouched blind holdout repos** (`macrozheng/mall` and `dromara/RuoYi-Vue-Plus`, run with `0` lines of engine logic modified) and head-to-head against the 50k-star [`codebase-memory-mcp` (`v0.12.1`)](https://github.com/DeusData/codebase-memory-mcp) Tree-sitter graph engine.
 
-| Predictor *(exact same 300 commits / 2,100 seeds)* | Mean Recall | Median Recall | F1 | `>=1` Hit Rate | Median Predicted Files (p90) |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| **`same_dir`** *(same folder siblings)* | 9.67% | 0.00% | 0.1439 | 45.67% | 2.0 (8.0) |
-| **`exact_grep_rg`** *(`rg \b<SeedClass>\b`)* | 13.19% | 4.55% | 0.1809 | 50.29% | 2.0 (14.0) |
-| **`untyped_import_2hop_uncapped`** *(all Java imports, no damping)* | 67.39% | 71.43% | 0.0964 | 94.71% | **699.0 (2,291.0)** *(context blowup)* |
-| **`untyped_import_2hop_budget38`** *(all Java imports, 38-file cap)* | 35.94% | 30.00% | 0.1617 | 83.62% | 38.0 (38.0) |
-| **`deep-graph` (Zero-Doc 2-hop Contract + Table Graph)** | **49.08%** | **47.06%** | **0.2185** | **90.38%** | **38.0 (71.0)** |
+All ranked predictors are **symmetrically truncated to `ordered[:k]` (`<= k` files on both sides)**, with baselines ranked by Adamic-Adar multi-path connectivity (not alphabetical):
 
-- **Cross-medium recall**: On `MapperXML` (`.xml`) co-changes, pure Java import graphs score **0.00%** (even uncapped at 2,291 files), while `deep-graph` Zero-Doc reaches **42.22%** (`ReqVO` **24.9× `rg`**, `RespVO` **18.8× `rg`**).
-- **Automated bypass writer discovery**: Without any config, `query --writers` separates normal services from background `@Scheduled` bypass mutators—such as `PayOrderExpireJob` & `PayOrderSyncJob` on `pay_order`, and `TradeOrderAutoCancelJob` / `AutoReceiveJob` / `AutoCommentJob` + cross-subdomain `AfterSaleServiceImpl` on `trade_order`.
-- **Reproduce in one command**: see [`benchmarks/README.md`](benchmarks/README.md) and raw data [`benchmarks/results/ruoyi-vue-pro.json`](benchmarks/results/ruoyi-vue-pro.json) (curating domain nodes in Lite/Full mode lifts recall further to ~57%–66%).
+| Repository *(Pinned Commit)* | Predictor *(symmetric cap `<= k`)* | `k = 10` *(Recall / F1)* | `k = 20` *(Recall / F1)* | `k = 38` *(Recall / F1)* | `k = 71` *(Recall / F1)* | `MapperXML` (`@38`) |
+| --- | --- | :---: | :---: | :---: | :---: | :---: |
+| **[`macrozheng/mall`](https://github.com/macrozheng/mall)**<br/>*(Blind Holdout · 625 files · 104 XMLs · `0.04s` warm)* | `untyped_import_2hop` *(connectivity)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph` (Zero-Doc)** | 34.56% / 0.2865<br/>30.75% / 0.2374<br/>**41.52% / 0.3513** | 41.18% / 0.2686<br/>40.90% / 0.2057<br/>**48.72% / 0.3205** | 46.58% / 0.2543<br/>49.62% / 0.1628<br/>**55.53% / 0.3080** | 49.69% / 0.2487<br/>**58.34%** / 0.1241<br/>57.44% / **0.3041** | 0.00%<br/>0.29%<br/>**55.71%** |
+| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**<br/>*(Primary · 7,331 files · 443 tables · `1.31s` warm)* | `untyped_import_2hop` *(connectivity)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph` (Zero-Doc)** | 24.90% / 0.2295<br/>21.10% / 0.1910<br/>**26.69% / 0.2468** | 35.33% / 0.2248<br/>29.58% / 0.1805<br/>**36.18% / 0.2393** | **45.44%** / 0.1990<br/>37.93% / 0.1487<br/>44.29% / **0.2217** | **52.37%** / 0.1620<br/>48.36% / 0.1154<br/>48.43% / **0.2183** | 0.00%<br/>0.00%<br/>**40.32%** |
+| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**<br/>*(Blind Holdout · 731 files · `0.11s` warm)* | `untyped_import_2hop` *(connectivity)*<br/>`codebase-memory-mcp 0.12.1`<br/>**`deep-graph` (Zero-Doc)** | **31.59%** / 0.2380<br/>30.54% / 0.2155<br/>30.91% / **0.2521** | **43.55%** / 0.2362<br/>40.68% / 0.1901<br/>39.27% / **0.2431** | **54.74%** / 0.2216<br/>53.39% / 0.1645<br/>45.88% / **0.2357** | **63.61%** / 0.1987<br/>62.66% / 0.1455<br/>49.73% / **0.2355** | — |
+
+- **Highest `F1@k` across all 3 repositories and all 4 budgets (`k = 10, 20, 38, 71`)**: Uncapped 2-hop `codebase-memory-mcp` dumps a median of **`3,500` files** on `ruoyi-vue-pro` (`F1 = 0.0138`) and **`344` files** on `mall` (`F1 = 0.0671`), while `exact_grep_rg` achieves only `13.19%`–`16.83%` recall.
+- **Unique table write-channel & bypass discovery (`0` edges in `codebase-memory-mcp`)**: `codebase-memory-mcp 0.12.1` extracts **`0` edges** between Java/XML code and database `Table` nodes. With zero config, `deep-graph query --writers` finds `@Scheduled` `OrderTimeOutCancelTask` & admin `OmsOrderServiceImpl` on `oms_order` in `mall`, plus `PayOrderExpireJob` / `PayOrderSyncJob` and `TradeOrderAutoCancelJob` on `ruoyi-vue-pro`.
+- **Reproduce in one command**: see [`benchmarks/README.md`](benchmarks/README.md) and raw JSON reports in [`benchmarks/results/`](benchmarks/results/ruoyi-vue-pro.json).
 
 ---
 

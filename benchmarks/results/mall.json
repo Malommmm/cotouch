@@ -1,0 +1,549 @@
+{
+  "benchmarkSchemaVersion": 2,
+  "engineVersion": "2.7.0",
+  "evaluationSplit": "untouched-blind-holdout",
+  "mode": "zero-doc (0 hand-written Markdown files; 100% automated stdlib extraction)",
+  "repository": {
+    "name": "mall",
+    "headCommit": "dcaa93b3150352e5044708d7211b5bed0af4509f",
+    "headTimestamp": "2026-09-15T10:33:19+08:00",
+    "headSubject": "支付订单金额改为从数据库订单表中获取",
+    "monitoredProductionFiles": 625,
+    "endpointsExtracted": 246,
+    "tablesExtracted": 76,
+    "mapperXmlsExtracted": 104,
+    "entityNodesExtracted": 623,
+    "typedEdgesExtracted": 1648,
+    "stateHotspotsDetected": 0
+  },
+  "latencySeconds": {
+    "coldFullScanAndCacheWrite": 1.339,
+    "warmIncrementalCacheHit": 0.041,
+    "warmCacheHitVerified": true
+  },
+  "evaluationProtocol": {
+    "commitsEvaluated": 138,
+    "seedInstances": 886,
+    "uniqueSeedFiles": 393,
+    "minFilesPerCommit": 2,
+    "maxFilesPerCommit": 25,
+    "budgetCurveKs": [
+      10,
+      20,
+      38,
+      71
+    ],
+    "baselineRanking": "Adamic-Adar hub-penalized 2-hop multi-path connectivity (Hop 1 -> Hop 2); symmetric hard truncation ordered[:k] on every method",
+    "antiLeakage": "Zero-Doc Mode uses 0 human-written graph documents; no historical commit information is fed into scan()"
+  },
+  "budgetCurveAtK": {
+    "k=10": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.2895,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.2147,
+        "f1FromMeans": 0.2466,
+        "atLeastOneHitRate": 0.7212,
+        "emptyPredictionRate": 0.1309,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.3456,
+        "medianRecall": 0.2632,
+        "meanPrecision": 0.2446,
+        "f1FromMeans": 0.2865,
+        "atLeastOneHitRate": 0.7483,
+        "emptyPredictionRate": 0.1309,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.3075,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.1933,
+        "f1FromMeans": 0.2374,
+        "atLeastOneHitRate": 0.7494,
+        "emptyPredictionRate": 0.1072,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.4152,
+        "medianRecall": 0.3417,
+        "meanPrecision": 0.3044,
+        "f1FromMeans": 0.3513,
+        "atLeastOneHitRate": 0.8612,
+        "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      }
+    },
+    "k=20": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.3634,
+        "medianRecall": 0.3077,
+        "meanPrecision": 0.1846,
+        "f1FromMeans": 0.2448,
+        "atLeastOneHitRate": 0.7822,
+        "emptyPredictionRate": 0.1309,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.4118,
+        "medianRecall": 0.3571,
+        "meanPrecision": 0.1993,
+        "f1FromMeans": 0.2686,
+        "atLeastOneHitRate": 0.7856,
+        "emptyPredictionRate": 0.1309,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.409,
+        "medianRecall": 0.3333,
+        "meanPrecision": 0.1374,
+        "f1FromMeans": 0.2057,
+        "atLeastOneHitRate": 0.8251,
+        "emptyPredictionRate": 0.1072,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.4872,
+        "medianRecall": 0.4286,
+        "meanPrecision": 0.2387,
+        "f1FromMeans": 0.3205,
+        "atLeastOneHitRate": 0.8804,
+        "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      }
+    },
+    "k=38": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.4281,
+        "medianRecall": 0.3846,
+        "meanPrecision": 0.1696,
+        "f1FromMeans": 0.243,
+        "atLeastOneHitRate": 0.8093,
+        "emptyPredictionRate": 0.1309,
+        "medianPredictedFiles": 27.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.4658,
+        "medianRecall": 0.4167,
+        "meanPrecision": 0.1749,
+        "f1FromMeans": 0.2543,
+        "atLeastOneHitRate": 0.8205,
+        "emptyPredictionRate": 0.1309,
+        "medianPredictedFiles": 27.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.4962,
+        "medianRecall": 0.4725,
+        "meanPrecision": 0.0974,
+        "f1FromMeans": 0.1628,
+        "atLeastOneHitRate": 0.8555,
+        "emptyPredictionRate": 0.1072,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.5553,
+        "medianRecall": 0.5359,
+        "meanPrecision": 0.2131,
+        "f1FromMeans": 0.308,
+        "atLeastOneHitRate": 0.8939,
+        "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 28.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      }
+    },
+    "k=71": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.4936,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.1655,
+        "f1FromMeans": 0.2478,
+        "atLeastOneHitRate": 0.8273,
+        "emptyPredictionRate": 0.1309,
+        "medianPredictedFiles": 27.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.4969,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.1658,
+        "f1FromMeans": 0.2487,
+        "atLeastOneHitRate": 0.8284,
+        "emptyPredictionRate": 0.1309,
+        "medianPredictedFiles": 27.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.5834,
+        "medianRecall": 0.6154,
+        "meanPrecision": 0.0694,
+        "f1FromMeans": 0.1241,
+        "atLeastOneHitRate": 0.8736,
+        "emptyPredictionRate": 0.1072,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.5744,
+        "medianRecall": 0.6,
+        "meanPrecision": 0.2068,
+        "f1FromMeans": 0.3041,
+        "atLeastOneHitRate": 0.9041,
+        "emptyPredictionRate": 0.0271,
+        "medianPredictedFiles": 28.0,
+        "p90PredictedFiles": 62.0,
+        "maxPredictedFiles": 71
+      }
+    }
+  },
+  "predictors": {
+    "same_dir": {
+      "meanRecall": 0.1764,
+      "medianRecall": 0.1,
+      "meanPrecision": 0.1024,
+      "f1FromMeans": 0.1296,
+      "atLeastOneHitRate": 0.5948,
+      "emptyPredictionRate": 0.0542,
+      "medianPredictedFiles": 28.0,
+      "p90PredictedFiles": 75.0,
+      "maxPredictedFiles": 151
+    },
+    "exact_grep_rg": {
+      "meanRecall": 0.1683,
+      "medianRecall": 0.0526,
+      "meanPrecision": 0.3546,
+      "f1FromMeans": 0.2283,
+      "atLeastOneHitRate": 0.5102,
+      "emptyPredictionRate": 0.4142,
+      "medianPredictedFiles": 2.0,
+      "p90PredictedFiles": 5.0,
+      "maxPredictedFiles": 50
+    },
+    "domain_stem_fd": {
+      "meanRecall": 0.2386,
+      "medianRecall": 0.125,
+      "meanPrecision": 0.3391,
+      "f1FromMeans": 0.2801,
+      "atLeastOneHitRate": 0.6219,
+      "emptyPredictionRate": 0.2122,
+      "medianPredictedFiles": 4.0,
+      "p90PredictedFiles": 8.0,
+      "maxPredictedFiles": 8
+    },
+    "untyped_import_2hop_uncapped": {
+      "meanRecall": 0.5021,
+      "medianRecall": 0.5,
+      "meanPrecision": 0.1647,
+      "f1FromMeans": 0.248,
+      "atLeastOneHitRate": 0.8284,
+      "emptyPredictionRate": 0.1309,
+      "medianPredictedFiles": 27.0,
+      "p90PredictedFiles": 77.0,
+      "maxPredictedFiles": 181
+    },
+    "codebase_memory_mcp_2hop_uncapped": {
+      "meanRecall": 0.7211,
+      "medianRecall": 0.8333,
+      "meanPrecision": 0.0352,
+      "f1FromMeans": 0.0671,
+      "atLeastOneHitRate": 0.8792,
+      "emptyPredictionRate": 0.1072,
+      "medianPredictedFiles": 344.0,
+      "p90PredictedFiles": 435.0,
+      "maxPredictedFiles": 478
+    },
+    "untyped_import_2hop_conn_at_38": {
+      "meanRecall": 0.4658,
+      "medianRecall": 0.4167,
+      "meanPrecision": 0.1749,
+      "f1FromMeans": 0.2543,
+      "atLeastOneHitRate": 0.8205,
+      "emptyPredictionRate": 0.1309,
+      "medianPredictedFiles": 27.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "codebase_memory_mcp_2hop_conn_at_38": {
+      "meanRecall": 0.4962,
+      "medianRecall": 0.4725,
+      "meanPrecision": 0.0974,
+      "f1FromMeans": 0.1628,
+      "atLeastOneHitRate": 0.8555,
+      "emptyPredictionRate": 0.1072,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "deep_graph_zero_doc_2hop_at_38": {
+      "meanRecall": 0.5553,
+      "medianRecall": 0.5359,
+      "meanPrecision": 0.2131,
+      "f1FromMeans": 0.308,
+      "atLeastOneHitRate": 0.8939,
+      "emptyPredictionRate": 0.0271,
+      "medianPredictedFiles": 28.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "deep_graph_zero_doc_2hop": {
+      "meanRecall": 0.5757,
+      "medianRecall": 0.6,
+      "meanPrecision": 0.2062,
+      "f1FromMeans": 0.3036,
+      "atLeastOneHitRate": 0.9041,
+      "emptyPredictionRate": 0.0271,
+      "medianPredictedFiles": 28.0,
+      "p90PredictedFiles": 62.0,
+      "maxPredictedFiles": 94
+    }
+  },
+  "recallByTargetRole": {
+    "Service": {
+      "instances": 2691,
+      "recallByPredictor": {
+        "same_dir": 0.1695,
+        "exact_grep_rg": 0.1646,
+        "domain_stem_fd": 0.2074,
+        "untyped_import_2hop_uncapped": 0.4467,
+        "codebase_memory_mcp_2hop_uncapped": 0.8532,
+        "untyped_import_2hop_conn_at_38": 0.4103,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.4801,
+        "deep_graph_zero_doc_2hop_at_38": 0.4849,
+        "deep_graph_zero_doc_2hop": 0.5017
+      }
+    },
+    "Other": {
+      "instances": 2185,
+      "recallByPredictor": {
+        "same_dir": 0.2073,
+        "exact_grep_rg": 0.0316,
+        "domain_stem_fd": 0.0769,
+        "untyped_import_2hop_uncapped": 0.4311,
+        "codebase_memory_mcp_2hop_uncapped": 0.6545,
+        "untyped_import_2hop_conn_at_38": 0.3922,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3808,
+        "deep_graph_zero_doc_2hop_at_38": 0.4375,
+        "deep_graph_zero_doc_2hop": 0.4677
+      }
+    },
+    "Controller": {
+      "instances": 1368,
+      "recallByPredictor": {
+        "same_dir": 0.201,
+        "exact_grep_rg": 0.144,
+        "domain_stem_fd": 0.182,
+        "untyped_import_2hop_uncapped": 0.6009,
+        "codebase_memory_mcp_2hop_uncapped": 0.8728,
+        "untyped_import_2hop_conn_at_38": 0.4642,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.5175,
+        "deep_graph_zero_doc_2hop_at_38": 0.3377,
+        "deep_graph_zero_doc_2hop": 0.3618
+      }
+    },
+    "MapperXML": {
+      "instances": 1034,
+      "recallByPredictor": {
+        "same_dir": 0.087,
+        "exact_grep_rg": 0.148,
+        "domain_stem_fd": 0.1818,
+        "untyped_import_2hop_uncapped": 0.0,
+        "codebase_memory_mcp_2hop_uncapped": 0.0164,
+        "untyped_import_2hop_conn_at_38": 0.0,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.0029,
+        "deep_graph_zero_doc_2hop_at_38": 0.5571,
+        "deep_graph_zero_doc_2hop": 0.5861
+      }
+    },
+    "Mapper": {
+      "instances": 966,
+      "recallByPredictor": {
+        "same_dir": 0.3023,
+        "exact_grep_rg": 0.0921,
+        "domain_stem_fd": 0.1377,
+        "untyped_import_2hop_uncapped": 0.3416,
+        "codebase_memory_mcp_2hop_uncapped": 0.7112,
+        "untyped_import_2hop_conn_at_38": 0.3199,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3551,
+        "deep_graph_zero_doc_2hop_at_38": 0.4079,
+        "deep_graph_zero_doc_2hop": 0.4182
+      }
+    },
+    "VO/DTO": {
+      "instances": 12,
+      "recallByPredictor": {
+        "same_dir": 0.0,
+        "exact_grep_rg": 0.1667,
+        "domain_stem_fd": 0.0,
+        "untyped_import_2hop_uncapped": 0.3333,
+        "codebase_memory_mcp_2hop_uncapped": 0.6667,
+        "untyped_import_2hop_conn_at_38": 0.3333,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3333,
+        "deep_graph_zero_doc_2hop_at_38": 0.4167,
+        "deep_graph_zero_doc_2hop": 0.4167
+      }
+    },
+    "Enum": {
+      "instances": 12,
+      "recallByPredictor": {
+        "same_dir": 0.0,
+        "exact_grep_rg": 0.0,
+        "domain_stem_fd": 0.0,
+        "untyped_import_2hop_uncapped": 0.5,
+        "codebase_memory_mcp_2hop_uncapped": 1.0,
+        "untyped_import_2hop_conn_at_38": 0.3333,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.6667,
+        "deep_graph_zero_doc_2hop_at_38": 0.3333,
+        "deep_graph_zero_doc_2hop": 0.3333
+      }
+    }
+  },
+  "writeChannelAndBypassAudits": {
+    "oms_order": {
+      "mappedEntities": [],
+      "normalWriterCount": 3,
+      "normalWriters": [
+        "be:class:AlipayServiceImpl",
+        "be:class:CancelOrderReceiver",
+        "be:class:OmsPortalOrderServiceImpl"
+      ],
+      "bypassAndAsyncWriterCount": 2,
+      "bypassAndAsyncWriters": [
+        {
+          "entity": "be:class:OmsOrderServiceImpl",
+          "role": "service",
+          "file": "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+          "channel": "CALLS_REPO_WRITE -> be:class:OmsOrderDao"
+        },
+        {
+          "entity": "be:class:OrderTimeOutCancelTask",
+          "role": "job",
+          "file": "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:OmsPortalOrderService"
+        }
+      ],
+      "entryControllerCount": 3,
+      "entryControllers": [
+        "be:class:AlipayController",
+        "be:class:OmsOrderController",
+        "be:class:OmsPortalOrderController"
+      ]
+    },
+    "pms_sku_stock": {
+      "mappedEntities": [],
+      "normalWriterCount": 4,
+      "normalWriters": [
+        "be:class:AlipayServiceImpl",
+        "be:class:CancelOrderReceiver",
+        "be:class:OmsPortalOrderServiceImpl",
+        "be:class:PmsPortalProductServiceImpl"
+      ],
+      "bypassAndAsyncWriterCount": 3,
+      "bypassAndAsyncWriters": [
+        {
+          "entity": "be:class:OrderTimeOutCancelTask",
+          "role": "job",
+          "file": "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:OmsPortalOrderService"
+        },
+        {
+          "entity": "be:class:PmsProductServiceImpl",
+          "role": "service",
+          "file": "mall-admin/src/main/java/com/macro/mall/service/impl/PmsProductServiceImpl.java",
+          "channel": "CALLS_REPO_WRITE -> be:class:PmsSkuStockMapper"
+        },
+        {
+          "entity": "be:class:PmsSkuStockServiceImpl",
+          "role": "service",
+          "file": "mall-admin/src/main/java/com/macro/mall/service/impl/PmsSkuStockServiceImpl.java",
+          "channel": "CALLS_REPO_WRITE -> be:class:PmsSkuStockDao"
+        }
+      ],
+      "entryControllerCount": 5,
+      "entryControllers": [
+        "be:class:AlipayController",
+        "be:class:OmsPortalOrderController",
+        "be:class:PmsPortalProductController",
+        "be:class:PmsProductController",
+        "be:class:PmsSkuStockController"
+      ]
+    },
+    "sms_coupon_history": {
+      "mappedEntities": [],
+      "normalWriterCount": 4,
+      "normalWriters": [
+        "be:class:AlipayServiceImpl",
+        "be:class:CancelOrderReceiver",
+        "be:class:OmsPortalOrderServiceImpl",
+        "be:class:UmsMemberCouponServiceImpl"
+      ],
+      "bypassAndAsyncWriterCount": 2,
+      "bypassAndAsyncWriters": [
+        {
+          "entity": "be:class:OrderTimeOutCancelTask",
+          "role": "job",
+          "file": "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+          "channel": "CALLS_WRITE_SERVICE -> be:class:OmsPortalOrderService"
+        },
+        {
+          "entity": "be:class:SmsCouponHistoryServiceImpl",
+          "role": "service",
+          "file": "mall-admin/src/main/java/com/macro/mall/service/impl/SmsCouponHistoryServiceImpl.java",
+          "channel": "CALLS_REPO(xml-has-writes) -> be:class:SmsCouponHistoryMapper"
+        }
+      ],
+      "entryControllerCount": 4,
+      "entryControllers": [
+        "be:class:AlipayController",
+        "be:class:OmsPortalOrderController",
+        "be:class:SmsCouponHistoryController",
+        "be:class:UmsMemberCouponController"
+      ]
+    }
+  },
+  "externalCompetitor": {
+    "tool": "codebase-memory-mcp 0.12.1",
+    "indexMode": "full",
+    "indexSeconds": 3.78,
+    "monitoredCrossFileStructuralEdges": 19817,
+    "structuralEdgeBreakdown": {
+      "USAGE": 14037,
+      "CALLS": 2929,
+      "WRITES": 1436,
+      "IMPORTS": 969,
+      "OVERRIDE": 285,
+      "DECORATES": 79,
+      "IMPLEMENTS": 50,
+      "INHERITS": 20,
+      "HANDLES": 7,
+      "CALL_REFERENCE": 5
+    },
+    "codeToDatabaseTableEdges": 0,
+    "tableWriteAuditNote": "0 edges between application classes/methods/XML and database Table nodes; WRITES edges in codebase-memory-mcp only track in-memory class Field assignments."
+  }
+}

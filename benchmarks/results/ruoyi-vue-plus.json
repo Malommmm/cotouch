@@ -1,0 +1,521 @@
+{
+  "benchmarkSchemaVersion": 2,
+  "engineVersion": "2.7.0",
+  "evaluationSplit": "untouched-blind-holdout",
+  "mode": "zero-doc (0 hand-written Markdown files; 100% automated stdlib extraction)",
+  "repository": {
+    "name": "ruoyi-vue-plus",
+    "headCommit": "835246ebeb7b70ee9b5c9b8dd20c935f736be4d2",
+    "headTimestamp": "2026-11-04T08:43:41Z",
+    "headSubject": "!893 发布 6.1.0 正式版 warm-flow 大升级",
+    "monitoredProductionFiles": 731,
+    "endpointsExtracted": 292,
+    "tablesExtracted": 82,
+    "mapperXmlsExtracted": 32,
+    "entityNodesExtracted": 725,
+    "typedEdgesExtracted": 2829,
+    "stateHotspotsDetected": 1
+  },
+  "latencySeconds": {
+    "coldFullScanAndCacheWrite": 1.171,
+    "warmIncrementalCacheHit": 0.107,
+    "warmCacheHitVerified": true
+  },
+  "evaluationProtocol": {
+    "commitsEvaluated": 300,
+    "seedInstances": 1631,
+    "uniqueSeedFiles": 544,
+    "minFilesPerCommit": 2,
+    "maxFilesPerCommit": 25,
+    "budgetCurveKs": [
+      10,
+      20,
+      38,
+      71
+    ],
+    "baselineRanking": "Adamic-Adar hub-penalized 2-hop multi-path connectivity (Hop 1 -> Hop 2); symmetric hard truncation ordered[:k] on every method",
+    "antiLeakage": "Zero-Doc Mode uses 0 human-written graph documents; no historical commit information is fed into scan()"
+  },
+  "budgetCurveAtK": {
+    "k=10": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.2807,
+        "medianRecall": 0.1364,
+        "meanPrecision": 0.1714,
+        "f1FromMeans": 0.2128,
+        "atLeastOneHitRate": 0.6616,
+        "emptyPredictionRate": 0.0264,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.3159,
+        "medianRecall": 0.1818,
+        "meanPrecision": 0.1909,
+        "f1FromMeans": 0.238,
+        "atLeastOneHitRate": 0.6861,
+        "emptyPredictionRate": 0.0264,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.3054,
+        "medianRecall": 0.1818,
+        "meanPrecision": 0.1665,
+        "f1FromMeans": 0.2155,
+        "atLeastOneHitRate": 0.7278,
+        "emptyPredictionRate": 0.0172,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.309,
+        "medianRecall": 0.1667,
+        "meanPrecision": 0.2128,
+        "f1FromMeans": 0.252,
+        "atLeastOneHitRate": 0.6738,
+        "emptyPredictionRate": 0.0135,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      }
+    },
+    "k=20": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.376,
+        "medianRecall": 0.25,
+        "meanPrecision": 0.1379,
+        "f1FromMeans": 0.2017,
+        "atLeastOneHitRate": 0.775,
+        "emptyPredictionRate": 0.0264,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.4355,
+        "medianRecall": 0.3478,
+        "meanPrecision": 0.1621,
+        "f1FromMeans": 0.2362,
+        "atLeastOneHitRate": 0.8136,
+        "emptyPredictionRate": 0.0264,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.4068,
+        "medianRecall": 0.3333,
+        "meanPrecision": 0.124,
+        "f1FromMeans": 0.1901,
+        "atLeastOneHitRate": 0.8283,
+        "emptyPredictionRate": 0.0172,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.3926,
+        "medianRecall": 0.25,
+        "meanPrecision": 0.176,
+        "f1FromMeans": 0.2431,
+        "atLeastOneHitRate": 0.759,
+        "emptyPredictionRate": 0.0135,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      }
+    },
+    "k=38": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.4919,
+        "medianRecall": 0.4762,
+        "meanPrecision": 0.1267,
+        "f1FromMeans": 0.2015,
+        "atLeastOneHitRate": 0.8737,
+        "emptyPredictionRate": 0.0264,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.5474,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.1389,
+        "f1FromMeans": 0.2216,
+        "atLeastOneHitRate": 0.8939,
+        "emptyPredictionRate": 0.0264,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.5339,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.0972,
+        "f1FromMeans": 0.1645,
+        "atLeastOneHitRate": 0.9056,
+        "emptyPredictionRate": 0.0172,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.4588,
+        "medianRecall": 0.375,
+        "meanPrecision": 0.1586,
+        "f1FromMeans": 0.2357,
+        "atLeastOneHitRate": 0.824,
+        "emptyPredictionRate": 0.0135,
+        "medianPredictedFiles": 34.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      }
+    },
+    "k=71": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.6128,
+        "medianRecall": 0.6667,
+        "meanPrecision": 0.1156,
+        "f1FromMeans": 0.1946,
+        "atLeastOneHitRate": 0.9252,
+        "emptyPredictionRate": 0.0264,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.6361,
+        "medianRecall": 0.6667,
+        "meanPrecision": 0.1177,
+        "f1FromMeans": 0.1987,
+        "atLeastOneHitRate": 0.9289,
+        "emptyPredictionRate": 0.0264,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.6606,
+        "medianRecall": 0.7,
+        "meanPrecision": 0.0714,
+        "f1FromMeans": 0.1289,
+        "atLeastOneHitRate": 0.951,
+        "emptyPredictionRate": 0.0172,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.4972,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.1542,
+        "f1FromMeans": 0.2354,
+        "atLeastOneHitRate": 0.8486,
+        "emptyPredictionRate": 0.0135,
+        "medianPredictedFiles": 34.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      }
+    }
+  },
+  "predictors": {
+    "same_dir": {
+      "meanRecall": 0.1732,
+      "medianRecall": 0.0435,
+      "meanPrecision": 0.2219,
+      "f1FromMeans": 0.1946,
+      "atLeastOneHitRate": 0.5003,
+      "emptyPredictionRate": 0.1177,
+      "medianPredictedFiles": 7.0,
+      "p90PredictedFiles": 19.0,
+      "maxPredictedFiles": 24
+    },
+    "exact_grep_rg": {
+      "meanRecall": 0.1438,
+      "medianRecall": 0.0,
+      "meanPrecision": 0.2326,
+      "f1FromMeans": 0.1777,
+      "atLeastOneHitRate": 0.3795,
+      "emptyPredictionRate": 0.4218,
+      "medianPredictedFiles": 1.0,
+      "p90PredictedFiles": 7.0,
+      "maxPredictedFiles": 129
+    },
+    "domain_stem_fd": {
+      "meanRecall": 0.0449,
+      "medianRecall": 0.0,
+      "meanPrecision": 0.0715,
+      "f1FromMeans": 0.0552,
+      "atLeastOneHitRate": 0.1508,
+      "emptyPredictionRate": 0.6088,
+      "medianPredictedFiles": 0.0,
+      "p90PredictedFiles": 6.0,
+      "maxPredictedFiles": 6
+    },
+    "untyped_import_2hop_uncapped": {
+      "meanRecall": 0.7174,
+      "medianRecall": 0.8333,
+      "meanPrecision": 0.0991,
+      "f1FromMeans": 0.1742,
+      "atLeastOneHitRate": 0.9418,
+      "emptyPredictionRate": 0.0264,
+      "medianPredictedFiles": 126.0,
+      "p90PredictedFiles": 260.0,
+      "maxPredictedFiles": 538
+    },
+    "codebase_memory_mcp_2hop_uncapped": {
+      "meanRecall": 0.8908,
+      "medianRecall": 1.0,
+      "meanPrecision": 0.0264,
+      "f1FromMeans": 0.0513,
+      "atLeastOneHitRate": 0.9798,
+      "emptyPredictionRate": 0.0172,
+      "medianPredictedFiles": 392.0,
+      "p90PredictedFiles": 537.0,
+      "maxPredictedFiles": 673
+    },
+    "untyped_import_2hop_conn_at_38": {
+      "meanRecall": 0.5474,
+      "medianRecall": 0.5,
+      "meanPrecision": 0.1389,
+      "f1FromMeans": 0.2216,
+      "atLeastOneHitRate": 0.8939,
+      "emptyPredictionRate": 0.0264,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "codebase_memory_mcp_2hop_conn_at_38": {
+      "meanRecall": 0.5339,
+      "medianRecall": 0.5,
+      "meanPrecision": 0.0972,
+      "f1FromMeans": 0.1645,
+      "atLeastOneHitRate": 0.9056,
+      "emptyPredictionRate": 0.0172,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "deep_graph_zero_doc_2hop_at_38": {
+      "meanRecall": 0.4588,
+      "medianRecall": 0.375,
+      "meanPrecision": 0.1586,
+      "f1FromMeans": 0.2357,
+      "atLeastOneHitRate": 0.824,
+      "emptyPredictionRate": 0.0135,
+      "medianPredictedFiles": 34.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "deep_graph_zero_doc_2hop": {
+      "meanRecall": 0.5013,
+      "medianRecall": 0.5,
+      "meanPrecision": 0.1535,
+      "f1FromMeans": 0.2351,
+      "atLeastOneHitRate": 0.8516,
+      "emptyPredictionRate": 0.0135,
+      "medianPredictedFiles": 34.0,
+      "p90PredictedFiles": 77.0,
+      "maxPredictedFiles": 206
+    }
+  },
+  "recallByTargetRole": {
+    "Other": {
+      "instances": 8021,
+      "recallByPredictor": {
+        "same_dir": 0.1315,
+        "exact_grep_rg": 0.0628,
+        "domain_stem_fd": 0.0226,
+        "untyped_import_2hop_uncapped": 0.5277,
+        "codebase_memory_mcp_2hop_uncapped": 0.8319,
+        "untyped_import_2hop_conn_at_38": 0.3915,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.4182,
+        "deep_graph_zero_doc_2hop_at_38": 0.3078,
+        "deep_graph_zero_doc_2hop": 0.3311
+      }
+    },
+    "Service": {
+      "instances": 3227,
+      "recallByPredictor": {
+        "same_dir": 0.212,
+        "exact_grep_rg": 0.1419,
+        "domain_stem_fd": 0.0387,
+        "untyped_import_2hop_uncapped": 0.7992,
+        "codebase_memory_mcp_2hop_uncapped": 0.9207,
+        "untyped_import_2hop_conn_at_38": 0.4986,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.4372,
+        "deep_graph_zero_doc_2hop_at_38": 0.3675,
+        "deep_graph_zero_doc_2hop": 0.4199
+      }
+    },
+    "Controller": {
+      "instances": 1646,
+      "recallByPredictor": {
+        "same_dir": 0.1221,
+        "exact_grep_rg": 0.0923,
+        "domain_stem_fd": 0.0352,
+        "untyped_import_2hop_uncapped": 0.7224,
+        "codebase_memory_mcp_2hop_uncapped": 0.8967,
+        "untyped_import_2hop_conn_at_38": 0.486,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3955,
+        "deep_graph_zero_doc_2hop_at_38": 0.2588,
+        "deep_graph_zero_doc_2hop": 0.2764
+      }
+    },
+    "Mapper": {
+      "instances": 788,
+      "recallByPredictor": {
+        "same_dir": 0.1929,
+        "exact_grep_rg": 0.0825,
+        "domain_stem_fd": 0.0799,
+        "untyped_import_2hop_uncapped": 0.6434,
+        "codebase_memory_mcp_2hop_uncapped": 0.8008,
+        "untyped_import_2hop_conn_at_38": 0.4175,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3325,
+        "deep_graph_zero_doc_2hop_at_38": 0.3058,
+        "deep_graph_zero_doc_2hop": 0.481
+      }
+    },
+    "Job/Listener": {
+      "instances": 445,
+      "recallByPredictor": {
+        "same_dir": 0.0764,
+        "exact_grep_rg": 0.0787,
+        "domain_stem_fd": 0.0,
+        "untyped_import_2hop_uncapped": 0.636,
+        "codebase_memory_mcp_2hop_uncapped": 0.8674,
+        "untyped_import_2hop_conn_at_38": 0.2899,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3933,
+        "deep_graph_zero_doc_2hop_at_38": 0.2989,
+        "deep_graph_zero_doc_2hop": 0.3124
+      }
+    },
+    "MapperXML": {
+      "instances": 350,
+      "recallByPredictor": {
+        "same_dir": 0.1143,
+        "exact_grep_rg": 0.0571,
+        "domain_stem_fd": 0.1086,
+        "untyped_import_2hop_uncapped": 0.0,
+        "codebase_memory_mcp_2hop_uncapped": 0.0,
+        "untyped_import_2hop_conn_at_38": 0.0,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.0,
+        "deep_graph_zero_doc_2hop_at_38": 0.28,
+        "deep_graph_zero_doc_2hop": 0.42
+      }
+    },
+    "VO/DTO": {
+      "instances": 102,
+      "recallByPredictor": {
+        "same_dir": 0.1275,
+        "exact_grep_rg": 0.0,
+        "domain_stem_fd": 0.0,
+        "untyped_import_2hop_uncapped": 0.6471,
+        "codebase_memory_mcp_2hop_uncapped": 0.7059,
+        "untyped_import_2hop_conn_at_38": 0.549,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.5392,
+        "deep_graph_zero_doc_2hop_at_38": 0.549,
+        "deep_graph_zero_doc_2hop": 0.5784
+      }
+    },
+    "Convert": {
+      "instances": 98,
+      "recallByPredictor": {
+        "same_dir": 0.0816,
+        "exact_grep_rg": 0.0204,
+        "domain_stem_fd": 0.0,
+        "untyped_import_2hop_uncapped": 0.4184,
+        "codebase_memory_mcp_2hop_uncapped": 0.8776,
+        "untyped_import_2hop_conn_at_38": 0.2449,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.2041,
+        "deep_graph_zero_doc_2hop_at_38": 0.2653,
+        "deep_graph_zero_doc_2hop": 0.2857
+      }
+    },
+    "Enum": {
+      "instances": 61,
+      "recallByPredictor": {
+        "same_dir": 0.0328,
+        "exact_grep_rg": 0.0,
+        "domain_stem_fd": 0.0164,
+        "untyped_import_2hop_uncapped": 0.5246,
+        "codebase_memory_mcp_2hop_uncapped": 0.6721,
+        "untyped_import_2hop_conn_at_38": 0.3607,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.2787,
+        "deep_graph_zero_doc_2hop_at_38": 0.4754,
+        "deep_graph_zero_doc_2hop": 0.4754
+      }
+    },
+    "DO/Entity": {
+      "instances": 22,
+      "recallByPredictor": {
+        "same_dir": 0.0,
+        "exact_grep_rg": 0.0,
+        "domain_stem_fd": 0.0,
+        "untyped_import_2hop_uncapped": 0.8182,
+        "codebase_memory_mcp_2hop_uncapped": 1.0,
+        "untyped_import_2hop_conn_at_38": 0.6364,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.5909,
+        "deep_graph_zero_doc_2hop_at_38": 0.6818,
+        "deep_graph_zero_doc_2hop": 0.7727
+      }
+    }
+  },
+  "writeChannelAndBypassAudits": {
+    "flow_instance": {
+      "mappedEntities": [],
+      "normalWriterCount": 0,
+      "normalWriters": [],
+      "bypassAndAsyncWriterCount": 0,
+      "bypassAndAsyncWriters": [],
+      "entryControllerCount": 0,
+      "entryControllers": []
+    },
+    "sys_oss": {
+      "mappedEntities": [
+        "be:class:SysOss"
+      ],
+      "normalWriterCount": 0,
+      "normalWriters": [],
+      "bypassAndAsyncWriterCount": 0,
+      "bypassAndAsyncWriters": [],
+      "entryControllerCount": 0,
+      "entryControllers": []
+    },
+    "sys_oper_log": {
+      "mappedEntities": [
+        "be:class:SysOperLog"
+      ],
+      "normalWriterCount": 0,
+      "normalWriters": [],
+      "bypassAndAsyncWriterCount": 0,
+      "bypassAndAsyncWriters": [],
+      "entryControllerCount": 0,
+      "entryControllers": []
+    }
+  },
+  "externalCompetitor": {
+    "tool": "codebase-memory-mcp 0.12.1",
+    "indexMode": "full",
+    "indexSeconds": 3.699,
+    "monitoredCrossFileStructuralEdges": 15676,
+    "structuralEdgeBreakdown": {
+      "USAGE": 7184,
+      "CALLS": 5028,
+      "IMPORTS": 2381,
+      "OVERRIDE": 450,
+      "DECORATES": 378,
+      "IMPLEMENTS": 104,
+      "INHERITS": 74,
+      "WRITES": 73,
+      "HANDLES": 2,
+      "CALL_REFERENCE": 2
+    },
+    "codeToDatabaseTableEdges": 0,
+    "tableWriteAuditNote": "0 edges between application classes/methods/XML and database Table nodes; WRITES edges in codebase-memory-mcp only track in-memory class Field assignments."
+  }
+}

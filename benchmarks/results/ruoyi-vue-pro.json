@@ -1,6 +1,7 @@
 {
-  "benchmarkSchemaVersion": 1,
-  "engineVersion": "2.6.0",
+  "benchmarkSchemaVersion": 2,
+  "engineVersion": "2.7.0",
+  "evaluationSplit": "primary-benchmark",
   "mode": "zero-doc (0 hand-written Markdown files; 100% automated stdlib extraction)",
   "repository": {
     "name": "ruoyi-vue-pro",
@@ -16,15 +17,210 @@
     "stateHotspotsDetected": 165
   },
   "latencySeconds": {
-    "coldFullScan": 12.438,
-    "warmIncrementalCacheHit": 0.917
+    "coldFullScanAndCacheWrite": 13.595,
+    "warmIncrementalCacheHit": 1.313,
+    "warmCacheHitVerified": true
   },
   "evaluationProtocol": {
     "commitsEvaluated": 300,
     "seedInstances": 2100,
+    "uniqueSeedFiles": 1066,
     "minFilesPerCommit": 2,
     "maxFilesPerCommit": 25,
+    "budgetCurveKs": [
+      10,
+      20,
+      38,
+      71
+    ],
+    "baselineRanking": "Adamic-Adar hub-penalized 2-hop multi-path connectivity (Hop 1 -> Hop 2); symmetric hard truncation ordered[:k] on every method",
     "antiLeakage": "Zero-Doc Mode uses 0 human-written graph documents; no historical commit information is fed into scan()"
+  },
+  "budgetCurveAtK": {
+    "k=10": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.1955,
+        "medianRecall": 0.125,
+        "meanPrecision": 0.1717,
+        "f1FromMeans": 0.1829,
+        "atLeastOneHitRate": 0.6848,
+        "emptyPredictionRate": 0.0229,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.249,
+        "medianRecall": 0.1667,
+        "meanPrecision": 0.2129,
+        "f1FromMeans": 0.2295,
+        "atLeastOneHitRate": 0.7405,
+        "emptyPredictionRate": 0.0229,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.211,
+        "medianRecall": 0.15,
+        "meanPrecision": 0.1744,
+        "f1FromMeans": 0.191,
+        "atLeastOneHitRate": 0.7305,
+        "emptyPredictionRate": 0.0224,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.2669,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.2294,
+        "f1FromMeans": 0.2468,
+        "atLeastOneHitRate": 0.7567,
+        "emptyPredictionRate": 0.0033,
+        "medianPredictedFiles": 10.0,
+        "p90PredictedFiles": 10.0,
+        "maxPredictedFiles": 10
+      }
+    },
+    "k=20": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.2803,
+        "medianRecall": 0.2,
+        "meanPrecision": 0.131,
+        "f1FromMeans": 0.1786,
+        "atLeastOneHitRate": 0.7805,
+        "emptyPredictionRate": 0.0229,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.3533,
+        "medianRecall": 0.2857,
+        "meanPrecision": 0.1648,
+        "f1FromMeans": 0.2248,
+        "atLeastOneHitRate": 0.8276,
+        "emptyPredictionRate": 0.0229,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.2958,
+        "medianRecall": 0.25,
+        "meanPrecision": 0.1299,
+        "f1FromMeans": 0.1805,
+        "atLeastOneHitRate": 0.7981,
+        "emptyPredictionRate": 0.0224,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.3618,
+        "medianRecall": 0.3,
+        "meanPrecision": 0.1787,
+        "f1FromMeans": 0.2393,
+        "atLeastOneHitRate": 0.831,
+        "emptyPredictionRate": 0.0033,
+        "medianPredictedFiles": 20.0,
+        "p90PredictedFiles": 20.0,
+        "maxPredictedFiles": 20
+      }
+    },
+    "k=38": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.3594,
+        "medianRecall": 0.3,
+        "meanPrecision": 0.1043,
+        "f1FromMeans": 0.1617,
+        "atLeastOneHitRate": 0.8362,
+        "emptyPredictionRate": 0.0229,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.4544,
+        "medianRecall": 0.4167,
+        "meanPrecision": 0.1274,
+        "f1FromMeans": 0.199,
+        "atLeastOneHitRate": 0.8929,
+        "emptyPredictionRate": 0.0229,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.3793,
+        "medianRecall": 0.3333,
+        "meanPrecision": 0.0925,
+        "f1FromMeans": 0.1487,
+        "atLeastOneHitRate": 0.8467,
+        "emptyPredictionRate": 0.0224,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.4429,
+        "medianRecall": 0.4,
+        "meanPrecision": 0.1478,
+        "f1FromMeans": 0.2217,
+        "atLeastOneHitRate": 0.8781,
+        "emptyPredictionRate": 0.0033,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 38.0,
+        "maxPredictedFiles": 38
+      }
+    },
+    "k=71": {
+      "untyped_import_2hop_alpha": {
+        "meanRecall": 0.4127,
+        "medianRecall": 0.3571,
+        "meanPrecision": 0.0821,
+        "f1FromMeans": 0.1369,
+        "atLeastOneHitRate": 0.86,
+        "emptyPredictionRate": 0.0229,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "untyped_import_2hop_connectivity": {
+        "meanRecall": 0.5237,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.0958,
+        "f1FromMeans": 0.162,
+        "atLeastOneHitRate": 0.9114,
+        "emptyPredictionRate": 0.0229,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "codebase_memory_mcp_2hop_connectivity": {
+        "meanRecall": 0.4836,
+        "medianRecall": 0.5,
+        "meanPrecision": 0.0655,
+        "f1FromMeans": 0.1154,
+        "atLeastOneHitRate": 0.8905,
+        "emptyPredictionRate": 0.0224,
+        "medianPredictedFiles": 71.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      },
+      "deep_graph_zero_doc_2hop": {
+        "meanRecall": 0.4843,
+        "medianRecall": 0.45,
+        "meanPrecision": 0.1409,
+        "f1FromMeans": 0.2183,
+        "atLeastOneHitRate": 0.8981,
+        "emptyPredictionRate": 0.0033,
+        "medianPredictedFiles": 38.0,
+        "p90PredictedFiles": 71.0,
+        "maxPredictedFiles": 71
+      }
+    }
   },
   "predictors": {
     "same_dir": {
@@ -35,7 +231,8 @@
       "atLeastOneHitRate": 0.4567,
       "emptyPredictionRate": 0.1486,
       "medianPredictedFiles": 2.0,
-      "p90PredictedFiles": 8.0
+      "p90PredictedFiles": 8.0,
+      "maxPredictedFiles": 27
     },
     "exact_grep_rg": {
       "meanRecall": 0.1319,
@@ -45,7 +242,8 @@
       "atLeastOneHitRate": 0.5029,
       "emptyPredictionRate": 0.2705,
       "medianPredictedFiles": 2.0,
-      "p90PredictedFiles": 14.0
+      "p90PredictedFiles": 14.0,
+      "maxPredictedFiles": 898
     },
     "domain_stem_fd": {
       "meanRecall": 0.1185,
@@ -55,17 +253,8 @@
       "atLeastOneHitRate": 0.3605,
       "emptyPredictionRate": 0.3648,
       "medianPredictedFiles": 5.0,
-      "p90PredictedFiles": 9.0
-    },
-    "untyped_import_2hop_budget38": {
-      "meanRecall": 0.3594,
-      "medianRecall": 0.3,
-      "meanPrecision": 0.1043,
-      "f1FromMeans": 0.1617,
-      "atLeastOneHitRate": 0.8362,
-      "emptyPredictionRate": 0.0229,
-      "medianPredictedFiles": 38.0,
-      "p90PredictedFiles": 38.0
+      "p90PredictedFiles": 9.0,
+      "maxPredictedFiles": 26
     },
     "untyped_import_2hop_uncapped": {
       "meanRecall": 0.6739,
@@ -75,17 +264,63 @@
       "atLeastOneHitRate": 0.9471,
       "emptyPredictionRate": 0.0229,
       "medianPredictedFiles": 699.0,
-      "p90PredictedFiles": 2291.0
+      "p90PredictedFiles": 2291.0,
+      "maxPredictedFiles": 5504
+    },
+    "codebase_memory_mcp_2hop_uncapped": {
+      "meanRecall": 0.8594,
+      "medianRecall": 1.0,
+      "meanPrecision": 0.007,
+      "f1FromMeans": 0.0138,
+      "atLeastOneHitRate": 0.9567,
+      "emptyPredictionRate": 0.0224,
+      "medianPredictedFiles": 3500.0,
+      "p90PredictedFiles": 5125.0,
+      "maxPredictedFiles": 6961
+    },
+    "untyped_import_2hop_conn_at_38": {
+      "meanRecall": 0.4544,
+      "medianRecall": 0.4167,
+      "meanPrecision": 0.1274,
+      "f1FromMeans": 0.199,
+      "atLeastOneHitRate": 0.8929,
+      "emptyPredictionRate": 0.0229,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "codebase_memory_mcp_2hop_conn_at_38": {
+      "meanRecall": 0.3793,
+      "medianRecall": 0.3333,
+      "meanPrecision": 0.0925,
+      "f1FromMeans": 0.1487,
+      "atLeastOneHitRate": 0.8467,
+      "emptyPredictionRate": 0.0224,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
+    },
+    "deep_graph_zero_doc_2hop_at_38": {
+      "meanRecall": 0.4429,
+      "medianRecall": 0.4,
+      "meanPrecision": 0.1478,
+      "f1FromMeans": 0.2217,
+      "atLeastOneHitRate": 0.8781,
+      "emptyPredictionRate": 0.0033,
+      "medianPredictedFiles": 38.0,
+      "p90PredictedFiles": 38.0,
+      "maxPredictedFiles": 38
     },
     "deep_graph_zero_doc_2hop": {
-      "meanRecall": 0.4908,
+      "meanRecall": 0.491,
       "medianRecall": 0.4706,
       "meanPrecision": 0.1405,
       "f1FromMeans": 0.2185,
       "atLeastOneHitRate": 0.9038,
       "emptyPredictionRate": 0.0033,
       "medianPredictedFiles": 38.0,
-      "p90PredictedFiles": 71.0
+      "p90PredictedFiles": 71.0,
+      "maxPredictedFiles": 1204
     }
   },
   "recallByTargetRole": {
@@ -95,9 +330,12 @@
         "same_dir": 0.0814,
         "exact_grep_rg": 0.1015,
         "domain_stem_fd": 0.0015,
-        "untyped_import_2hop_budget38": 0.3499,
         "untyped_import_2hop_uncapped": 0.6015,
-        "deep_graph_zero_doc_2hop": 0.378
+        "codebase_memory_mcp_2hop_uncapped": 0.8549,
+        "untyped_import_2hop_conn_at_38": 0.4242,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3634,
+        "deep_graph_zero_doc_2hop_at_38": 0.3394,
+        "deep_graph_zero_doc_2hop": 0.3785
       }
     },
     "Service": {
@@ -106,8 +344,11 @@
         "same_dir": 0.1085,
         "exact_grep_rg": 0.1696,
         "domain_stem_fd": 0.1292,
-        "untyped_import_2hop_budget38": 0.3316,
         "untyped_import_2hop_uncapped": 0.7619,
+        "codebase_memory_mcp_2hop_uncapped": 0.9193,
+        "untyped_import_2hop_conn_at_38": 0.472,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3562,
+        "deep_graph_zero_doc_2hop_at_38": 0.5178,
         "deep_graph_zero_doc_2hop": 0.5677
       }
     },
@@ -117,8 +358,11 @@
         "same_dir": 0.026,
         "exact_grep_rg": 0.1533,
         "domain_stem_fd": 0.1411,
-        "untyped_import_2hop_budget38": 0.2318,
         "untyped_import_2hop_uncapped": 0.6312,
+        "codebase_memory_mcp_2hop_uncapped": 0.9175,
+        "untyped_import_2hop_conn_at_38": 0.353,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.2924,
+        "deep_graph_zero_doc_2hop_at_38": 0.353,
         "deep_graph_zero_doc_2hop": 0.4279
       }
     },
@@ -128,8 +372,11 @@
         "same_dir": 0.1316,
         "exact_grep_rg": 0.0171,
         "domain_stem_fd": 0.1457,
-        "untyped_import_2hop_budget38": 0.3534,
         "untyped_import_2hop_uncapped": 0.5858,
+        "codebase_memory_mcp_2hop_uncapped": 0.9044,
+        "untyped_import_2hop_conn_at_38": 0.3799,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3681,
+        "deep_graph_zero_doc_2hop_at_38": 0.3929,
         "deep_graph_zero_doc_2hop": 0.4254
       }
     },
@@ -139,8 +386,11 @@
         "same_dir": 0.0521,
         "exact_grep_rg": 0.0685,
         "domain_stem_fd": 0.1604,
-        "untyped_import_2hop_budget38": 0.2337,
         "untyped_import_2hop_uncapped": 0.6367,
+        "codebase_memory_mcp_2hop_uncapped": 0.8444,
+        "untyped_import_2hop_conn_at_38": 0.3735,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3304,
+        "deep_graph_zero_doc_2hop_at_38": 0.3482,
         "deep_graph_zero_doc_2hop": 0.3968
       }
     },
@@ -150,8 +400,11 @@
         "same_dir": 0.0346,
         "exact_grep_rg": 0.0355,
         "domain_stem_fd": 0.1263,
-        "untyped_import_2hop_budget38": 0.372,
         "untyped_import_2hop_uncapped": 0.6825,
+        "codebase_memory_mcp_2hop_uncapped": 0.9005,
+        "untyped_import_2hop_conn_at_38": 0.3997,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.3547,
+        "deep_graph_zero_doc_2hop_at_38": 0.404,
         "deep_graph_zero_doc_2hop": 0.4239
       }
     },
@@ -161,8 +414,11 @@
         "same_dir": 0.0338,
         "exact_grep_rg": 0.0098,
         "domain_stem_fd": 0.0,
-        "untyped_import_2hop_budget38": 0.3045,
         "untyped_import_2hop_uncapped": 0.5654,
+        "codebase_memory_mcp_2hop_uncapped": 0.8816,
+        "untyped_import_2hop_conn_at_38": 0.3126,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.2467,
+        "deep_graph_zero_doc_2hop_at_38": 0.3099,
         "deep_graph_zero_doc_2hop": 0.3268
       }
     },
@@ -172,8 +428,11 @@
         "same_dir": 0.0894,
         "exact_grep_rg": 0.0163,
         "domain_stem_fd": 0.1673,
-        "untyped_import_2hop_budget38": 0.2231,
         "untyped_import_2hop_uncapped": 0.3212,
+        "codebase_memory_mcp_2hop_uncapped": 0.8433,
+        "untyped_import_2hop_conn_at_38": 0.2288,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.2721,
+        "deep_graph_zero_doc_2hop_at_38": 0.274,
         "deep_graph_zero_doc_2hop": 0.3058
       }
     },
@@ -183,8 +442,11 @@
         "same_dir": 0.1016,
         "exact_grep_rg": 0.0762,
         "domain_stem_fd": 0.0571,
-        "untyped_import_2hop_budget38": 0.0,
         "untyped_import_2hop_uncapped": 0.0,
+        "codebase_memory_mcp_2hop_uncapped": 0.0,
+        "untyped_import_2hop_conn_at_38": 0.0,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.0,
+        "deep_graph_zero_doc_2hop_at_38": 0.4032,
         "deep_graph_zero_doc_2hop": 0.4222
       }
     },
@@ -194,8 +456,11 @@
         "same_dir": 0.0195,
         "exact_grep_rg": 0.0683,
         "domain_stem_fd": 0.0146,
-        "untyped_import_2hop_budget38": 0.478,
         "untyped_import_2hop_uncapped": 0.6829,
+        "codebase_memory_mcp_2hop_uncapped": 0.8537,
+        "untyped_import_2hop_conn_at_38": 0.4976,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.4976,
+        "deep_graph_zero_doc_2hop_at_38": 0.5171,
         "deep_graph_zero_doc_2hop": 0.6
       }
     },
@@ -205,8 +470,11 @@
         "same_dir": 0.0958,
         "exact_grep_rg": 0.1018,
         "domain_stem_fd": 0.0,
-        "untyped_import_2hop_budget38": 0.4251,
         "untyped_import_2hop_uncapped": 0.6347,
+        "codebase_memory_mcp_2hop_uncapped": 0.8743,
+        "untyped_import_2hop_conn_at_38": 0.5329,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.485,
+        "deep_graph_zero_doc_2hop_at_38": 0.3353,
         "deep_graph_zero_doc_2hop": 0.3413
       }
     },
@@ -216,8 +484,11 @@
         "same_dir": 0.0,
         "exact_grep_rg": 0.2553,
         "domain_stem_fd": 0.1915,
-        "untyped_import_2hop_budget38": 0.4787,
         "untyped_import_2hop_uncapped": 0.7447,
+        "codebase_memory_mcp_2hop_uncapped": 0.883,
+        "untyped_import_2hop_conn_at_38": 0.4681,
+        "codebase_memory_mcp_2hop_conn_at_38": 0.5638,
+        "deep_graph_zero_doc_2hop_at_38": 0.4574,
         "deep_graph_zero_doc_2hop": 0.5319
       }
     }
@@ -344,5 +615,26 @@
         "be:class:PayWalletController"
       ]
     }
+  },
+  "externalCompetitor": {
+    "tool": "codebase-memory-mcp 0.12.1",
+    "indexMode": "fast",
+    "indexSeconds": 25.427,
+    "monitoredCrossFileStructuralEdges": 209118,
+    "structuralEdgeBreakdown": {
+      "USAGE": 99024,
+      "CALLS": 64487,
+      "IMPORTS": 29070,
+      "OVERRIDE": 6646,
+      "DECORATES": 5684,
+      "IMPLEMENTS": 1853,
+      "INHERITS": 1288,
+      "WRITES": 921,
+      "HANDLES": 59,
+      "CONFIGURES": 46,
+      "CALL_REFERENCE": 40
+    },
+    "codeToDatabaseTableEdges": 0,
+    "tableWriteAuditNote": "0 edges between application classes/methods/XML and database Table nodes; WRITES edges in codebase-memory-mcp only track in-memory class Field assignments."
   }
 }

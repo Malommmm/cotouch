@@ -1280,6 +1280,89 @@ class EngineTest(unittest.TestCase):
         self.assertIn("PayService", resps[2]["result"]["content"][0]["text"])
         self.assertIn("pay_ledger", resps[3]["result"]["content"][0]["text"])
 
+    def test_v270_probe2_constant_concat_sql_and_benchmark_connectivity(self):
+        import importlib.util
+
+        probe2 = Path(self._tmp.name) / "probe2"
+        _w(probe2 / "src/main/java/acme/inv/CouponMapper.java", (
+            "package acme.inv;\n"
+            "import org.apache.ibatis.annotations.*;\n"
+            "@Mapper\n"
+            "public interface CouponMapper {\n"
+            "  @Update(\"UPDATE coupon SET used = 1 WHERE id = #{id}\")\n"
+            "  int markUsed(@Param(\"id\") Long id);\n"
+            "  @Select(\"SELECT * FROM coupon_tpl WHERE id = #{id}\")\n"
+            "  Object tpl(@Param(\"id\") Long id);\n"
+            "}\n"
+        ))
+        _w(probe2 / "src/main/java/acme/inv/CouponExpireJob.java", (
+            "package acme.inv;\n"
+            "import org.springframework.scheduling.annotation.Scheduled;\n"
+            "import org.springframework.stereotype.Component;\n"
+            "@Component\n"
+            "public class CouponExpireJob {\n"
+            "  private final CouponMapper couponMapper = null;\n"
+            "  @Scheduled(fixedDelay = 60000)\n"
+            "  public void expire() { couponMapper.markUsed(1L); }\n"
+            "}\n"
+        ))
+        _w(probe2 / "src/main/java/acme/inv/InventoryService.java", (
+            "package acme.inv;\n"
+            "import org.springframework.stereotype.Service;\n"
+            "import org.springframework.jdbc.core.JdbcTemplate;\n"
+            "import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;\n"
+            "import jakarta.persistence.EntityManager;\n"
+            "@Service\n"
+            "public class InventoryService {\n"
+            "  private static final String SQL_DEDUCT = \"UPDATE stock SET qty = qty - ? WHERE sku = ?\";\n"
+            "  private static final String UNUSED = \"DELETE FROM ghost_table\";\n"
+            "  private final JdbcTemplate jdbc = null;\n"
+            "  private final NamedParameterJdbcTemplate named = null;\n"
+            "  private final EntityManager em = null;\n"
+            "  public void deduct(String sku, int n) {\n"
+            "    jdbc.update(SQL_DEDUCT, n, sku);\n"
+            "    named.update(\"INSERT INTO stock_log(sku, delta) VALUES (:sku, :d)\", null);\n"
+            "    em.createNativeQuery(\"UPDATE \" + \"warehouse_slot\" + \" SET used = used + 1\").executeUpdate();\n"
+            "    log.info(\"UPDATE audit_trail done for {}\", sku);\n"
+            "    jdbc.queryForList(\"SELECT * FROM price_book WHERE sku = ?\", sku);\n"
+            "  }\n"
+            "}\n"
+        ))
+
+        pprof = load_profile(probe2, probe2 / "docs/deep-graph", required=False)
+        pinv = scan(probe2, pprof, {}, use_cache=False)
+        pcg = {"nodes": pinv["entityNodes"], "edges": pinv["edges"], "tables": {k: sorted(v) for k, v in pinv["tables"].items()}}
+
+        for tbl in ("stock", "stock_log", "warehouse_slot"):
+            wq = run_query(probe2 / "docs/deep-graph", pprof, writers=tbl, code_graph=pcg)
+            self.assertTrue(wq["found"], tbl)
+            self.assertIn("be:class:InventoryService", [x["entity"] for x in wq["normalWriters"]])
+
+        for non_write_tbl in ("ghost_table", "audit_trail", "price_book", "coupon_tpl"):
+            wq = run_query(probe2 / "docs/deep-graph", pprof, writers=non_write_tbl, code_graph=pcg)
+            self.assertEqual(len(wq.get("normalWriters", [])) + len(wq.get("bypassAndAsyncWriters", [])), 0, non_write_tbl)
+
+        w_coupon = run_query(probe2 / "docs/deep-graph", pprof, writers="coupon", code_graph=pcg)
+        self.assertTrue(w_coupon["found"])
+        self.assertIn("be:class:CouponExpireJob", [x["entity"] for x in w_coupon["bypassAndAsyncWriters"]])
+
+        # Verify Benchmark Schema v2 connectivity ranking beats alphabetical mega-hub bias
+        spec = importlib.util.spec_from_file_location("run_oss_benchmark", ENGINE.parent / "benchmarks/run_oss_benchmark.py")
+        bench_mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(bench_mod)
+        file_adj = {
+            "OrderService.java": {"AaaGlobalResult.java": 1, "ZzzOrderMapper.java": 3, "ZzzOrderConvert.java": 2},
+            "ZzzOrderMapper.java": {"OrderService.java": 3, "ZzzOrderConvert.java": 1, "ZzzOrderDO.java": 2},
+            "ZzzOrderConvert.java": {"OrderService.java": 2, "ZzzOrderMapper.java": 1, "ZzzOrderDO.java": 2},
+            "ZzzOrderDO.java": {"ZzzOrderMapper.java": 2, "ZzzOrderConvert.java": 2},
+            "AaaGlobalResult.java": {"OrderService.java": 1, **{f"Other{i}.java": 1 for i in range(100)}},
+        }
+        file_deg = {k: len(v) for k, v in file_adj.items()}
+        ranked = bench_mod.rank_weighted_2hop_connectivity(file_adj, file_deg, "OrderService.java")
+        self.assertEqual(ranked[:2], ["ZzzOrderMapper.java", "ZzzOrderConvert.java"])
+        self.assertLess(ranked.index("ZzzOrderMapper.java"), ranked.index("AaaGlobalResult.java"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
