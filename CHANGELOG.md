@@ -1,8 +1,16 @@
 # Changelog
 
+## 2.8.1 — 2026-12-09
+
+全链路品牌统一为 **`cotouch`** 与 `brief` 必查层置顶/折叠信噪比加固补丁：
+
+- **五名合一升级为 `cotouch`**：GitHub 仓库（`Malommmm/cotouch`）、PyPI 包名（`cotouch`）、CLI 主命令（`cotouch`）、Python 包（`engine/cotouch/`）与 Agent Skill 统一为 `cotouch`，保留 `deep-graph` / `domain-graph` CLI 别名与 `docs/deep-graph/` 旧目录无感回退。
+- **真绕过 vs 共同写入方严格分离 + 最多置顶 3 条 + 同接口策略实现折叠（`contracts.py` + `query.py` + `brief.py`）**：修复 `*-admin` 启动模块名误匹配导致的伪 `bypass` 标签，基于协作者方法调用过滤纯只读 `select*`/`get*` 依赖，将同业务接口的多个策略实现（如 4 个 `IAuthStrategy`）自动折叠为单行摘要，并将 `Must-Check` 中的真绕过写入方按置信度排序严格限制为最多 **3 条**。
+- **基准测试直接评测最终交付 `brief` 列表（`benchmarks/`）**：新增 `cotouch_delivered_brief_static` 与 `cotouch_delivered_brief_hybrid` 预测器，在全部 6 个公开仓库上直接评测置顶与折叠后的用户实际可见列表。
+
 ## 2.8.0 — 2026-12-09
 
-品牌与包名统一收敛为 **`cotouch`**（GitHub 仓库、PyPI 包名、CLI 主命令、Python 包 `engine/cotouch/` 与 Skill 名称四者完全统一，同时保留 `deep-graph` / `domain-graph` CLI 别名与 `docs/deep-graph/` 旧目录无感回退），以及类型化局部 Push PageRank + Git 演化耦合 RRF 分层排序、多级泛型 `BaseMapperPlus` 继承链推导与 6 仓库 × 3 大技术栈跨栈盲测：
+类型化局部 Push PageRank + Git 演化耦合 RRF 分层排序、多级泛型 `BaseMapperPlus` 继承链推导，以及 6 仓库 × 3 大技术栈（Java / Python FastAPI / 纯前端 Vue3+Pinia）跨栈盲测：
 
 - **三信号 RRF 融合排序与 `brief` 双层可解释输出（`query.py` + `evo.py` + `brief.py`）**：
   - 新增零依赖 **类型化局部 Push 个性化 PageRank（`rank_typed_ppr`，Andersen–Chung–Lang 算法）**：以边类型权重与节点度数阻尼替代原 2 跳 BFS 硬截断，毫秒级穿透 3+ 跳跨层契约链路，同时通过相对概率底线防止连通图长尾噪音膨胀。

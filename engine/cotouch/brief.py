@@ -1,14 +1,326 @@
 """`brief`: one-shot, token-compact anti-omission briefing for AI coding agents (works in Zero-Doc & Full modes)."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from .common import git_changed, git_head, git_untracked
 from .evo import load_or_build_evo_index, rank_evo_partners
-from .query import _match_code_seeds, build_traversal_index, code_neighbors, load_graph, rank_coupled_files, run_query, run_writers_query
+from .query import (
+    _match_code_seeds,
+    build_traversal_index,
+    code_neighbors,
+    is_generated_boilerplate,
+    load_graph,
+    rank_coupled_files,
+    run_query,
+    run_writers_query,
+)
 from .triage import triage
 from .watermark import reverse_index
+
+
+MAX_PINNED_BYPASS = 3
+_FRAMEWORK_BASE_IFACE_RE = re.compile(
+    r"^(?:I?Base[A-Z]\w*|MpjBase\w*|MPJBase\w*|IService|ServiceImpl|JpaRepository|CrudRepository|"
+    r"PagingAndSortingRepository|MongoRepository|Serializable|Comparable|Cloneable)$"
+)
+
+
+def _fold_touchpoint_sibling_impls(
+    items: list[dict[str, Any]],
+    impl_to_ifaces: dict[str, list[str]],
+    nodes_meta: dict[str, Any],
+    seed_files: set[str],
+    min_group: int = 3,
+) -> list[dict[str, Any]]:
+    """Collapse >=min_group sibling strategy/service implementations of the same domain interface into 1 summary touchpoint."""
+    by_iface: dict[str, list[int]] = {}
+    for idx, it in enumerate(items):
+        if it.get("hop") == 0 or it.get("role") in ("mapper", "mapper_xml", "entity", "vo", "enum", "constants"):
+            continue
+        for iface in impl_to_ifaces.get(it.get("entity", ""), ()):
+            iname = iface.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+            if not _FRAMEWORK_BASE_IFACE_RE.match(iname):
+                by_iface.setdefault(iface, []).append(idx)
+
+    folded_idxs: set[int] = set()
+    rep_at: dict[int, dict[str, Any]] = {}
+    for iface, idxs in sorted(by_iface.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        active = [i for i in idxs if i not in folded_idxs]
+        if len(active) < min_group:
+            continue
+        imeta = nodes_meta.get(iface) or {}
+        ifile = imeta.get("file", "") or items[active[0]].get("file", "")
+        if not ifile or ifile in seed_files:
+            continue
+        members = [items[i] for i in active]
+        sample = ", ".join(_pretty_entity_name(m["entity"]) for m in members[:3])
+        extra = f", +{len(members) - 3} more" if len(members) > 3 else ""
+        base_rs = [r for r in (members[0].get("reasons") or []) if not r.startswith("modified together")]
+        fold_lbl = f"{len(members)} implementations ({sample}{extra})"
+        rep_at[active[0]] = {
+            **members[0],
+            "entity": iface,
+            "file": ifile,
+            "role": imeta.get("role", members[0].get("role", "service")),
+            "foldedCount": len(members),
+            "foldedFiles": [m["file"] for m in members if m.get("file")],
+            "reasons": ([base_rs[0], fold_lbl] if base_rs else [fold_lbl]),
+        }
+        folded_idxs.update(active)
+
+    out: list[dict[str, Any]] = []
+    seen_files: set[str] = set()
+    for idx, it in enumerate(items):
+        cand = rep_at[idx] if idx in rep_at else (None if idx in folded_idxs else it)
+        if cand is None:
+            continue
+        fk = cand.get("file", "")
+        if fk and fk in seen_files:
+            continue
+        if fk:
+            seen_files.add(fk)
+        out.append(cand)
+    return out
+
+
+def compose_delivered_brief_tiers(
+    ranked_bundle: dict[str, Any],
+    seed_entities: list[str],
+    seed_files: set[str],
+    t_idx: dict[str, Any],
+    cg: dict[str, Any],
+    table_writers: list[dict[str, Any]],
+    store_writers: list[dict[str, Any]],
+    base_ranked_files: list[str] | None = None,
+    must_limit: int = 10,
+    extended_limit: int = 20,
+    max_pinned_bypasses: int = MAX_PINNED_BYPASS,
+    impl_to_ifaces: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Produce the exact post-pinning, post-folding Must-Check & Extended lists delivered by `cotouch brief`."""
+    nodes_meta = cg.get("nodes", {})
+    if impl_to_ifaces is None:
+        impl_to_ifaces = {}
+        for edge in cg.get("edges", []):
+            if edge["relation"] == "IMPLEMENTS":
+                impl_to_ifaces.setdefault(edge["source"], []).append(edge["target"])
+
+    raw_must = [dict(x) for x in ranked_bundle.get("mustCheck", [])]
+    coupled_must: dict[str, dict[str, Any]] = {}
+    coupled_ext: dict[str, dict[str, Any]] = {}
+    for item in _fold_touchpoint_sibling_impls(raw_must, impl_to_ifaces, nodes_meta, seed_files):
+        coupled_must.setdefault(item["file"], item)
+    folded_slots_freed = max(0, len(raw_must) - len(coupled_must))
+    for item in _fold_touchpoint_sibling_impls([dict(x) for x in ranked_bundle.get("extended", [])], impl_to_ifaces, nodes_meta, seed_files):
+        if item["file"] not in coupled_must:
+            coupled_ext.setdefault(item["file"], item)
+
+    seed_family = set(seed_entities)
+    for s in seed_entities:
+        for p_ent, _ in (t_idx.get("partners") or {}).get(s, ()):
+            seed_family.add(p_ent)
+
+    bypass_by_file: dict[str, dict[str, Any]] = {}
+    cowriter_by_file: dict[str, list[str]] = {}
+    seed_owned_table_writers: list[dict[str, Any]] = []
+
+    for w in table_writers:
+        if not w.get("found"):
+            continue
+        w_ents = (
+            {x["entity"] for x in w.get("normalWriters", [])}
+            | {x["entity"] for x in w.get("bypassAndAsyncWriters", [])}
+            | set(w.get("mappedEntities", []))
+            | {x["xml"] for x in w.get("xmlWriteChannels", [])}
+        )
+        tbl_names = w.get("tables", [])
+        if not tbl_names or not ((seed_family & w_ents) or any(f"db:table:{t}" in seed_family for t in tbl_names)):
+            continue
+        seed_owned_table_writers.append(w)
+        t_lbl = tbl_names[0]
+        for bw in w.get("bypassAndAsyncWriters", []):
+            bf = bw.get("file", "")
+            if not bf or bf in seed_files or bw["entity"] in seed_family:
+                continue
+            chan = bw.get("channel", "")
+            bkind = bw.get("bypassKind", "async_or_job")
+            calls_seed = chan.startswith("CALLS_WRITE_SERVICE -> ") and chan.split("->", 1)[1].strip() in seed_family
+            is_direct_table = not chan.startswith("CALLS_WRITE_SERVICE")
+            # Confidence order: 1 = @Scheduled/MQ/Listener (direct SQL/repo OR calling seed directly),
+            # 2 = Back-office direct bypass writer, 3 = Indirect @Scheduled/Listener via another peer service.
+            if bkind == "async_or_job" and (is_direct_table or calls_seed):
+                conf_tier = 1
+            elif bkind == "backoffice_direct":
+                conf_tier = 2
+            else:
+                conf_tier = 3
+            entry = bypass_by_file.setdefault(bf, {
+                "entity": bw["entity"],
+                "file": bf,
+                "role": bw.get("role", "job"),
+                "hop": 2,
+                "via": "BYPASS_WRITER",
+                "rrfScore": 0.99,
+                "confidenceTier": conf_tier,
+                "tables": [],
+            })
+            entry["confidenceTier"] = min(entry["confidenceTier"], conf_tier)
+            if t_lbl not in entry["tables"]:
+                entry["tables"].append(t_lbl)
+        for nw in w.get("normalWriters", []):
+            nf = nw.get("file", "")
+            if nf and nf not in seed_files and nw["entity"] not in seed_family:
+                lst = cowriter_by_file.setdefault(nf, [])
+                if t_lbl not in lst:
+                    lst.append(t_lbl)
+
+    seed_owned_store_writers: list[dict[str, Any]] = []
+    for sw in store_writers:
+        if not sw.get("found"):
+            continue
+        sw_ents = (
+            {x["entity"] for x in sw.get("normalWriters", [])}
+            | {x["entity"] for x in sw.get("bypassAndAsyncWriters", [])}
+            | set(sw.get("storeDefinitions", []))
+        )
+        st_names = sw.get("stores", [])
+        if not st_names or not ((seed_family & sw_ents) or any(f"state:store:{s}" in st_names and f"state:store:{s}" in seed_family for s in st_names)):
+            continue
+        seed_owned_store_writers.append(sw)
+        s_lbl = st_names[0]
+        for bw in sw.get("bypassAndAsyncWriters", []):
+            bf = bw.get("file", "")
+            if not bf or bf in seed_files or bw["entity"] in seed_family:
+                continue
+            entry = bypass_by_file.setdefault(bf, {
+                "entity": bw["entity"],
+                "file": bf,
+                "role": bw.get("role", "frontend"),
+                "hop": 2,
+                "via": "BYPASS_STORE_WRITER",
+                "rrfScore": 0.99,
+                "confidenceTier": 1,
+                "stores": [],
+            })
+            entry.setdefault("stores", [])
+            if s_lbl not in entry["stores"]:
+                entry["stores"].append(s_lbl)
+
+    # Enrich items with accurate true-bypass vs peer-co-writer labels
+    for pool in (coupled_must, coupled_ext):
+        for f_key, item in pool.items():
+            if f_key in bypass_by_file:
+                bp = bypass_by_file[f_key]
+                if bp.get("tables"):
+                    tag = f"bypass writer of same table: {', '.join(bp['tables'][:3])}"
+                else:
+                    tag = f"bypass mutator of same store: {', '.join(bp.get('stores', [])[:2])}"
+                item["reasons"] = [tag] + [r for r in item.get("reasons", []) if not r.startswith(("bypass ", "writes same table:", "peer writer "))]
+            elif f_key in cowriter_by_file:
+                role = item.get("role", "")
+                prefix = "writes same table" if role in ("mapper", "mapper_xml") else "peer writer of same table"
+                tag = f"{prefix}: {', '.join(cowriter_by_file[f_key][:3])}"
+                if not any(r.startswith(("writes same table:", "peer writer of same table:", "bypass writer of same table:")) for r in item.get("reasons", [])):
+                    item["reasons"] = [tag] + list(item.get("reasons", []))
+
+    # Rank true bypasses by confidence tier & existing neighborhood presence, capped strictly at max_pinned_bypasses (default 3)
+    sorted_bypasses = sorted(
+        bypass_by_file.items(),
+        key=lambda kv: (
+            kv[1].get("confidenceTier", 3),
+            0 if kv[0] in coupled_must else (1 if kv[0] in coupled_ext else 2),
+            kv[0],
+        ),
+    )
+    pinned_bypasses = sorted_bypasses[:max_pinned_bypasses]
+    overflow_bypasses = sorted_bypasses[max_pinned_bypasses:]
+
+    pinned_must: dict[str, dict[str, Any]] = {}
+    for f_key, item in list(coupled_must.items()):
+        if item.get("hop") == 0:
+            pinned_must[f_key] = coupled_must.pop(f_key)
+
+    for bf, bp in pinned_bypasses:
+        existing = coupled_must.pop(bf, None) or coupled_ext.pop(bf, None)
+        if existing is not None:
+            pinned_must[bf] = existing
+        else:
+            why = (
+                [f"bypass writer of same table: {', '.join(bp['tables'][:3])}"]
+                if bp.get("tables")
+                else [f"bypass mutator of same store: {', '.join(bp.get('stores', [])[:2])}"]
+            )
+            pinned_must[bf] = {
+                "entity": bp["entity"],
+                "file": bf,
+                "role": bp["role"],
+                "hop": bp["hop"],
+                "via": bp["via"],
+                "rrfScore": bp["rrfScore"],
+                "reasons": why,
+            }
+
+    for f_key, item in coupled_must.items():
+        if len(pinned_must) < must_limit:
+            pinned_must[f_key] = item
+        else:
+            coupled_ext = {f_key: item, **coupled_ext}
+
+    # Refill Must-Check only for slots freed by sibling implementation folding, and never promote generated boilerplate
+    if folded_slots_freed > 0:
+        refilled = 0
+        for f_key, item in list(coupled_ext.items()):
+            if len(pinned_must) >= must_limit or refilled >= folded_slots_freed:
+                break
+            if is_generated_boilerplate(f_key):
+                continue
+            pinned_must[f_key] = coupled_ext.pop(f_key)
+            refilled += 1
+
+    for bf, bp in overflow_bypasses:
+        if bf not in pinned_must and bf not in coupled_ext:
+            why = (
+                [f"bypass writer of same table: {', '.join(bp['tables'][:3])}"]
+                if bp.get("tables")
+                else [f"bypass mutator of same store: {', '.join(bp.get('stores', [])[:2])}"]
+            )
+            coupled_ext[bf] = {
+                "entity": bp["entity"],
+                "file": bf,
+                "role": bp["role"],
+                "hop": bp["hop"],
+                "via": bp["via"],
+                "rrfScore": bp["rrfScore"],
+                "reasons": why,
+            }
+
+    must_list = list(pinned_must.values())[:must_limit]
+    ext_list = list(coupled_ext.values())[:extended_limit]
+
+    delivered_files: list[str] = []
+    seen_df: set[str] = set(seed_files)
+    for it in must_list + ext_list:
+        fk = it.get("file", "")
+        if fk and fk not in seen_df:
+            seen_df.add(fk)
+            delivered_files.append(fk)
+    for fk in (base_ranked_files or []):
+        if fk and fk not in seen_df:
+            seen_df.add(fk)
+            delivered_files.append(fk)
+
+    active_tws = seed_owned_table_writers if seed_owned_table_writers else [w for w in table_writers if w.get("found")]
+    active_sws = seed_owned_store_writers if seed_owned_store_writers else [w for w in store_writers if w.get("found")]
+    return {
+        "mustCheck": must_list,
+        "extended": ext_list,
+        "deliveredRankedFiles": delivered_files,
+        "tableWriteChannels": active_tws,
+        "storeWriteChannels": active_sws,
+    }
 
 
 def _default_diff_targets(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, dict[str, Any]]) -> list[str]:
@@ -98,15 +410,8 @@ def build_brief(
     )
     touched_tables.update(ranked_bundle["touchedTables"])
     touched_stores.update(ranked_bundle["touchedStores"])
-    for item in ranked_bundle["mustCheck"]:
-        coupled_must.setdefault(item["file"], item)
-    for item in ranked_bundle["extended"]:
-        if item["file"] not in coupled_must:
-            coupled_ext.setdefault(item["file"], item)
-
-    # Also inspect direct table/store edges of seed & must-check hop<=1 nodes
     seed_and_hop1 = set(all_matched_seeds) | {
-        item["entity"] for item in coupled_must.values() if item.get("hop", 9) <= 1
+        item["entity"] for item in ranked_bundle["mustCheck"] if item.get("hop", 9) <= 1
     }
     for edge in cg.get("edges", []):
         if edge["source"] in seed_and_hop1:
@@ -118,121 +423,19 @@ def build_brief(
     table_writers = [run_writers_query(graph_dir, prof, f"db:table:{t}", cg) for t in sorted(touched_tables)[:6]]
     store_writers = [run_writers_query(graph_dir, prof, f"state:store:{s}", cg) for s in sorted(touched_stores)[:6]]
 
-    # Identify tables/stores directly written or mapped by the target itself, and pin their bypass writers into Must-Check!
-    seed_family = set(all_matched_seeds)
-    for s in all_matched_seeds:
-        for p_ent, _ in (t_idx.get("partners") or {}).get(s, ()):
-            seed_family.add(p_ent)
-
-    bypass_by_file: dict[str, dict[str, Any]] = {}
-    cowriter_by_file: dict[str, list[str]] = {}
-    for w in table_writers:
-        if not w.get("found"):
-            continue
-        w_ents = (
-            {x["entity"] for x in w.get("normalWriters", [])}
-            | {x["entity"] for x in w.get("bypassAndAsyncWriters", [])}
-            | set(w.get("mappedEntities", []))
-        )
-        tbl_names = w.get("tables", [])
-        if not tbl_names or not ( (seed_family & w_ents) or any(f"db:table:{t}" in seed_family for t in tbl_names) ):
-            continue
-        t_lbl = tbl_names[0]
-        for bw in w.get("bypassAndAsyncWriters", []):
-            bf = bw.get("file", "")
-            if not bf or bf in all_seed_files or bw["entity"] in seed_family:
-                continue
-            entry = bypass_by_file.setdefault(bf, {
-                "entity": bw["entity"],
-                "file": bf,
-                "role": bw.get("role", "job"),
-                "hop": 2,
-                "via": "BYPASS_WRITER",
-                "rrfScore": 0.99,
-                "tables": [],
-            })
-            if t_lbl not in entry["tables"]:
-                entry["tables"].append(t_lbl)
-        for nw in w.get("normalWriters", []):
-            nf = nw.get("file", "")
-            if nf and nf not in all_seed_files and nw["entity"] not in seed_family:
-                lst = cowriter_by_file.setdefault(nf, [])
-                if t_lbl not in lst:
-                    lst.append(t_lbl)
-
-    for sw in store_writers:
-        if not sw.get("found"):
-            continue
-        sw_ents = (
-            {x["entity"] for x in sw.get("normalWriters", [])}
-            | {x["entity"] for x in sw.get("bypassAndAsyncWriters", [])}
-            | set(sw.get("definitions", []))
-        )
-        st_names = sw.get("stores", [])
-        if not st_names or not ((seed_family & sw_ents) or any(f"state:store:{s}" in seed_family for s in st_names)):
-            continue
-        s_lbl = st_names[0]
-        for bw in sw.get("bypassAndAsyncWriters", []):
-            bf = bw.get("file", "")
-            if not bf or bf in all_seed_files or bw["entity"] in seed_family:
-                continue
-            entry = bypass_by_file.setdefault(bf, {
-                "entity": bw["entity"],
-                "file": bf,
-                "role": bw.get("role", "frontend"),
-                "hop": 2,
-                "via": "BYPASS_STORE_WRITER",
-                "rrfScore": 0.99,
-                "stores": [],
-            })
-            entry.setdefault("stores", [])
-            if s_lbl not in entry["stores"]:
-                entry["stores"].append(s_lbl)
-
-    # Enrich existing items with co-writer table labels and promote all same-table/store bypass writers into Must-Check
-    for pool in (coupled_must, coupled_ext):
-        for f_key, item in pool.items():
-            if f_key in bypass_by_file:
-                bp = bypass_by_file[f_key]
-                if bp.get("tables"):
-                    tag = f"bypass writer of same table: {', '.join(bp['tables'][:3])}"
-                else:
-                    tag = f"bypass mutator of same store: {', '.join(bp.get('stores', [])[:2])}"
-                item["reasons"] = [tag] + [r for r in item.get("reasons", []) if not r.startswith(("bypass ", "writes same table:"))]
-            elif f_key in cowriter_by_file:
-                tag = f"writes same table: {', '.join(cowriter_by_file[f_key][:3])}"
-                if not any(r.startswith(("writes same table:", "bypass writer of same table:")) for r in item.get("reasons", [])):
-                    item["reasons"] = [tag] + list(item.get("reasons", []))
-
-    pinned_must: dict[str, dict[str, Any]] = {}
-    # Keep hop-0 direct interface/XML pairs at the very top, followed immediately by pinned bypass writers!
-    for f_key, item in list(coupled_must.items()):
-        if item.get("hop") == 0:
-            pinned_must[f_key] = coupled_must.pop(f_key)
-    for bf, bp in bypass_by_file.items():
-        existing = coupled_must.pop(bf, None) or coupled_ext.pop(bf, None)
-        if existing is not None:
-            pinned_must[bf] = existing
-        else:
-            if bp.get("tables"):
-                why = [f"bypass writer of same table: {', '.join(bp['tables'][:3])}"]
-            else:
-                why = [f"bypass mutator of same store: {', '.join(bp.get('stores', [])[:2])}"]
-            pinned_must[bf] = {
-                "entity": bp["entity"],
-                "file": bf,
-                "role": bp["role"],
-                "hop": bp["hop"],
-                "via": bp["via"],
-                "rrfScore": bp["rrfScore"],
-                "reasons": why,
-            }
-    for f_key, item in coupled_must.items():
-        if len(pinned_must) < 10:
-            pinned_must[f_key] = item
-        else:
-            coupled_ext = {f_key: item, **coupled_ext}
-    coupled_must = pinned_must
+    delivered = compose_delivered_brief_tiers(
+        ranked_bundle=ranked_bundle,
+        seed_entities=all_matched_seeds,
+        seed_files=all_seed_files,
+        t_idx=t_idx,
+        cg=cg,
+        table_writers=table_writers,
+        store_writers=store_writers,
+        base_ranked_files=ranked_bundle.get("hybridRankedFiles") or ranked_bundle.get("staticRankedFiles"),
+        must_limit=10,
+        extended_limit=20,
+        max_pinned_bypasses=MAX_PINNED_BYPASS,
+    )
 
     rules: list[dict[str, Any]] = []
     radars: list[tuple[str, str]] = []
@@ -245,8 +448,8 @@ def build_brief(
             radars.append((nrel, rln))
         tla_specs.update(dn.get("tlaSpecs", []))
 
-    must_list = list(coupled_must.values())[:10]
-    ext_list = list(coupled_ext.values())[:20]
+    must_list = delivered["mustCheck"]
+    ext_list = delivered["extended"]
     data = {
         "schemaVersion": 1,
         "ok": True,
@@ -262,8 +465,8 @@ def build_brief(
         "mustCheckTouchpoints": must_list,
         "extendedTouchpoints": ext_list,
         "coupledTouchpoints": (must_list + ext_list)[:30],
-        "tableWriteChannels": [w for w in table_writers if w.get("found")],
-        "storeWriteChannels": [w for w in store_writers if w.get("found")],
+        "tableWriteChannels": delivered["tableWriteChannels"],
+        "storeWriteChannels": delivered["storeWriteChannels"],
         "docNodes": list(doc_hits.values())[:8],
         "rules": rules[:15],
         "tlaSpecs": sorted(tla_specs),
@@ -282,6 +485,16 @@ def _pretty_entity_name(ent: str) -> str:
         parts = ent.split(":", 2)
         return f"{parts[1]}:{Path(parts[2]).name}" if len(parts) == 3 else ent
     return ent
+
+
+def _format_writer_chip(x: dict[str, Any]) -> str:
+    fc = int(x.get("foldedCount") or 0)
+    if fc >= 3:
+        iname = _pretty_entity_name(x["entity"])
+        via = _pretty_entity_name(x.get("viaTarget", "")) if x.get("viaTarget") else ""
+        via_sfx = f" via `{via}`" if via else ""
+        return f"`{fc} {iname} impls`{via_sfx}"
+    return f"`{_pretty_entity_name(x['entity'])}`"
 
 
 def render_brief_markdown(d: dict[str, Any]) -> str:
@@ -321,9 +534,10 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         lines.append("\n## Shared Table Writers & Bypass Channels")
         for w in tws:
             tbl = ", ".join(w.get("tables", []))
-            norm = ", ".join(f"`{_pretty_entity_name(x['entity'])}`" for x in w.get("normalWriters", [])[:6]) or "_none_"
-            byp = ", ".join(f"`{_pretty_entity_name(x['entity'])}`" for x in w.get("bypassAndAsyncWriters", [])[:6]) or "_none_"
-            lines.append(f"- **Table `{tbl}`** — normal writers: {norm}; async/bypass writers: {byp}")
+            norm_src = w.get("groupedNormalWriters") or w.get("normalWriters", [])
+            norm = ", ".join(_format_writer_chip(x) for x in norm_src[:6]) or "_none_"
+            byp = ", ".join(_format_writer_chip(x) for x in w.get("bypassAndAsyncWriters", [])[:6]) or "_none_"
+            lines.append(f"- **Table `{tbl}`** — normal/peer writers: {norm}; async/bypass writers: {byp}")
 
     sws = d.get("storeWriteChannels", [])
     if sws:

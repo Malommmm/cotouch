@@ -65,14 +65,15 @@ gemini extensions install https://github.com/Malommmm/cotouch.git               
 | **一键看交互式血缘图** | *“用 `cotouch` 给当前项目导出一份交互式 `graph.html` 血缘图。”* |
 | **为项目建长期图谱与 CI 门禁** | *“用 `cotouch` 评估当前项目是否值得建图，帮我初始化图谱草稿并接入团队 PR 零冲突门禁。”* |
 
-> **两层渐进式产品定位（默认零维护起步，核心域按需升档）**：
-> - **第一层：Level-0 零文档防漏改护栏（推荐默认入口 · 零维护成本）** — 在任意裸仓库直接用 `brief`、`query --writers` 或 `cotouch mcp`，无需编写或维护任何 Markdown 文档。
-> - **第二层：Level-1/2 活契约与水位门禁治理（进阶层 · 面向支付/订单/工作流等核心高危域）** — 按需维护 `docs/cotouch/*.md`（Lite 模式仅 6–15 个核心节点，Full 模式 100% 分母覆盖）+ PR 零冲突 `"structural"` JUnit/Pytest/Vitest 门禁 + `@tla-spec` 并发不变量锚点。
+> **默认全程零文档、零维护**：日常改代码只需用默认零配置模式（不生成、不维护任何文档）；支付、订单等核心域如需持久化业务契约与 CI 门禁，可展开下方进阶选项。
 
 <details>
-<summary><b>高级选项：独立 CLI 命令与 10 秒本地示例（Skill 底层实际调用的命令）</b></summary>
+<summary><b>进阶选项：独立 CLI、MCP 服务与业务契约 CI 门禁（<code>docs/cotouch/</code>）</b></summary>
 
 <br/>
+
+- **Level-0 零文档防漏改护栏（默认推荐 · 零维护）** — 在任意裸仓库直接用 `brief`、`query --writers` 或 `cotouch mcp`，不写任何 Markdown。
+- **Level-1/2 活契约与 CI 门禁治理（可选进阶）** — 仅对支付/订单/状态机等高危模块按需维护 `docs/cotouch/*.md`（Lite 模式 6–15 个核心节点，Full 模式全覆盖）+ PR 零冲突 `"structural"` JUnit/Pytest/Vitest 测试门禁。
 
 如果你希望在终端或 CI 流水线中直接运行，可通过 `uv tool install git+https://github.com/Malommmm/cotouch.git` 安装全局命令，或直接对仓库自带的 [`examples/demo-shop/`](examples/demo-shop/) 示例试跑：
 
@@ -143,23 +144,28 @@ AI 改多层业务项目时，真正出线上事故的往往不是你让它改�
 
 - **[`macrozheng/mall`](https://github.com/macrozheng/mall) *(6 万星 Java 电商系统)***：查订单表 `oms_order` 时，自动提醒 AI 除了前台下单与支付宝回调，还有 **`@Scheduled` 超时自动关单定时任务 `OrderTimeOutCancelTask`** 和 **后台管理端 `OmsOrderServiceImpl`** 也在直接改订单表。
 - **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) *(3 万星多模块企业系统，7,331 个源码文件)***：热缓存 **1.0 秒**扫完 40+ 个 Maven 子模块，自动在支付与交易表上揪出 **`PayOrderExpireJob`、`PayOrderSyncJob`、`TradeOrderAutoCancelJob` 等定时旁路任务** 以及跨子域售后退款写点 `AfterSaleServiceImpl`。
-- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**：自动穿透企业自定义的泛型基类 `BaseMapperPlus<Entity, Vo>`，在 `sys_user` 表揪出 **`UserLoginSuccessListener`（登录事件异步改表）**、**`WorkflowSideEffectListener`** 等 10 条隐藏写通道；在 `JeecgBoot` 同仓内同时贯通后端 174 张数据库表与前端 Vue 3 的 11 个 Pinia Store。
+- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**：自动穿透企业自定义的泛型基类 `BaseMapperPlus<Entity, Vo>`，在 `sys_user` 表精准区分常规共同写入方（`SysLoginService`、`SysRegisterService` 与自动折叠为一行的 4 个 `IAuthStrategy` 登录策略）和真异步/批处理监听器（`SysUserImportListener`、`UserLoginSuccessListener`）；在 `JeecgBoot` 同仓内同时贯通后端 174 张数据库表与前端 Vue 3 的 11 个 Pinia Store。
 - **[`Netflix/dispatch`](https://github.com/Netflix/dispatch) *(Python FastAPI)* &amp; [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) *(纯前端 Vue 3 + Pinia)***：零配置抽出 290 个 FastAPI 接口与 `incident` / `project` 表写入方，以及纯前端工程的 121 条嵌套路由与 6 个全局 Pinia Store 读写通道。
 
 > **想查证底层的 1,600+ 笔 Git 真实提交回放数据与一键复现脚本？** 完整的横向对比指标与 6 份原始评测 JSON 已放在 [`benchmarks/README.md`](benchmarks/README.md)。
 
 ---
 
-## 诚实的能力边界矩阵
+<details>
+<summary><b>诚实的能力边界矩阵（点击展开各语言解析精度与抽取范围）</b></summary>
+
+<br/>
 
 | 技术栈 / 层级 | 解析精度 | 抽取范围 |
 | --- | --- | --- |
-| **Java / Kotlin + Spring MVC** | **结构化确定性（`EXTRACTED`）** | 平衡括号注解解析（`@RequestMapping` 数组、`method=` 属性、剥离注释、排除 `@ControllerAdvice`）、按 `package + import` 消歧的全类型代码图（`Controller`、`Service`、`Component/Rule/Guard`、`ReqVO/RespVO/DTO`、`DO/Entity`、`Convert`、`Enum`、`Mapper`、`Job`）、`@TableName` / `@TableField` 映射、ORM 写调用，以及基于执行点作用域的原生 SQL（`JdbcTemplate` 文本块、`EntityManager.createNativeQuery`、`@Select/@Update/@Insert/@Delete/@Query`，不误判日志字符串）。 |
+| **Java / Kotlin + Spring MVC** | **结构化确定性（`EXTRACTED`）** | 平衡括号注解解析（`@RequestMapping` 数组、`method=` 属性、剥离注释、排除 `@ControllerAdvice`）、按 `package + import` 消歧的全类型代码图（`Controller`、`Service`、`Component/Rule/Guard`、`ReqVO/RespVO/DTO`、`DO/Entity`、`Convert`、`Enum`、`Mapper`、`Job`）、`@TableName` / `@TableField` 映射、ORM 与协作者方法调用读写分离，以及基于执行点作用域的原生 SQL（`JdbcTemplate` 文本块、`EntityManager.createNativeQuery`、`@Select/@Update/@Insert/@Delete/@Query`，不误判日志字符串）。 |
 | **MyBatis Mapper XML & SQL DDL** | **结构化确定性（`EXTRACTED`）** | 按版本号自然排序重放 DDL（`CREATE`、`ALTER ADD/DROP/RENAME COLUMN`、`DROP TABLE/VIEW`）、`<resultMap>` 字段映射、`<include refid>` 片段展开，以及语句级 **`READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`** 分离。 |
-| **Python（标准库 `ast`：FastAPI / Flask / Django）** | **结构化确定性（`EXTRACTED`）** | 基于 Python 标准库 `ast` 解析 `APIRouter`/`Blueprint`/Django `urls.py` 路由、SQLAlchemy/SQLModel/Django ORM 模型（含 `Column` 重命名与 `Meta.db_table`）、Pydantic/dataclass/TypedDict 字段、函数级符号调用切片、相对模块导入及 AST 级 ORM / `execute(text(...))` 读写分离。 |
+| **Python（标准库 `ast`：FastAPI / Flask / Django）** | **结构化确定性（`EXTRACTED`）** | 基于 Python 标准库 `ast` 解析 `APIRouter`/`Blueprint`/Django `urls.py` 路由、SQLAlchemy/SQLModel/Django ORM 模型（含 `Column` 重命名与 `Meta.db_table`）、Pydantic/dataclass/TypedDict fields、函数级符号调用切片、相对模块导入及 AST 级 ORM / `execute(text(...))` 读写分离。 |
 | **前端、Next.js/Nuxt、Monorepo 与 TS ORM** | **结构化 + 启发式（`EXTRACTED` / `INFERRED`）** | Vue Router（平衡花括号嵌套 `children` 解析）、React Router `<Route>`、Next.js App/Pages Router（`page.tsx` + `route.ts` 动词导出）与 Nuxt `pages/` + `server/api/`、Pinia/Zustand/Redux 全局 Store（`READS_STORE` / `WRITES_STORE`）、Prisma（`@@map` 读写分离）与 Drizzle（`pgTable`/`mysqlTable` 列与读写边）、TS 接口 + Zod `z.object` 字段、同仓 Monorepo `@/` 别名解析与 `CALLS_HTTP` 边。 |
 | **Go（`Gin` / `Chi` / `net/http`）** | **启发式（`INFERRED`）** | 路由处理函数及内嵌 SQL `READS_TABLE` / `WRITES_TABLE` 引用。 |
 | **TLA+ 形式化模型（`.tla`）** | **结构化确定性（`EXTRACTED`）** | 模块符号与 `Inv_*` 安全不变量，经 `@tla-spec:Model.tla#Inv_*` 锚定后自动将后续触及改动升级为 `T2`。 |
+
+</details>
 
 ---
 

@@ -38,6 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "engine"))
 
 from cotouch import __version__  # noqa: E402
+from cotouch.brief import MAX_PINNED_BYPASS, compose_delivered_brief_tiers  # noqa: E402
 from cotouch.cache import cache_path  # noqa: E402
 from cotouch.cli import _ctx  # noqa: E402
 from cotouch.common import _git, read_text  # noqa: E402
@@ -635,7 +636,63 @@ def run_benchmark(
     if with_cbm:
         cbm_meta = extract_codebase_memory_graph(root, prod_set, cbm_pythonpath=cbm_pythonpath, cbm_mode=cbm_mode)
 
-    # 7. Precompute per-unique-seed static rankings once
+    # 7. Precompute code-graph writer channels + per-unique-seed static rankings once
+    cg_payload = build_code_graph_payload(inv)
+    impl_to_ifaces_all: dict[str, list[str]] = {}
+    all_table_names: set[str] = set(cg_payload.get("tables") or {})
+    all_store_names: set[str] = set(cg_payload.get("feStores") or {})
+    ent_direct_tables: dict[str, set[str]] = collections.defaultdict(set)
+    ent_direct_stores: dict[str, set[str]] = collections.defaultdict(set)
+    for edge in cg_payload.get("edges", []):
+        if edge["relation"] == "IMPLEMENTS":
+            impl_to_ifaces_all.setdefault(edge["source"], []).append(edge["target"])
+        tgt = edge["target"]
+        if tgt.startswith("db:table:"):
+            tn = tgt[9:]
+            all_table_names.add(tn)
+            ent_direct_tables[edge["source"]].add(tn)
+        elif tgt.startswith("state:store:"):
+            sn = tgt[12:]
+            all_store_names.add(sn)
+            ent_direct_stores[edge["source"]].add(sn)
+
+    writers_by_table: dict[str, dict[str, Any]] = {}
+    writers_by_store: dict[str, dict[str, Any]] = {}
+
+    def _deliver_brief(bundle: dict[str, Any], starts: list[str], seed_file: str, base_order: list[str]) -> dict[str, Any]:
+        if not starts:
+            return {"mustCheck": [], "extended": [], "deliveredRankedFiles": base_order}
+        t_set = set(bundle.get("touchedTables") or ())
+        s_set = set(bundle.get("touchedStores") or ())
+        seed_and_h1 = set(starts) | {it["entity"] for it in bundle.get("mustCheck", []) if it.get("hop", 9) <= 1}
+        for se in seed_and_h1:
+            t_set.update(ent_direct_tables.get(se, ()))
+            s_set.update(ent_direct_stores.get(se, ()))
+        tws: list[dict[str, Any]] = []
+        for t in sorted(t_set)[:6]:
+            if t not in writers_by_table:
+                writers_by_table[t] = run_writers_query(gdir, prof, f"db:table:{t}", cg_payload)
+            tws.append(writers_by_table[t])
+        sws: list[dict[str, Any]] = []
+        for s in sorted(s_set)[:6]:
+            if s not in writers_by_store:
+                writers_by_store[s] = run_writers_query(gdir, prof, f"state:store:{s}", cg_payload)
+            sws.append(writers_by_store[s])
+        return compose_delivered_brief_tiers(
+            ranked_bundle=bundle,
+            seed_entities=starts,
+            seed_files={seed_file},
+            t_idx=t_idx_full,
+            cg=cg_payload,
+            table_writers=tws,
+            store_writers=sws,
+            base_ranked_files=base_order,
+            must_limit=10,
+            extended_limit=20,
+            max_pinned_bypasses=MAX_PINNED_BYPASS,
+            impl_to_ifaces=impl_to_ifaces_all,
+        )
+
     t_idx_full = build_traversal_index({"nodes": nodes, "edges": inv["edges"]})
     static_seed_cache: dict[str, dict[str, Any]] = {}
     for seed in unique_seeds:
@@ -656,7 +713,8 @@ def run_benchmark(
         starts = file_to_ents.get(seed, [])
         dg_static_bundle = rank_coupled_files(
             t_idx_full, starts, seed_files={seed}, evo_partners=None, allowed_files=prod_set,
-        ) if starts else {"staticRankedFiles": [], "mustCheck": [], "extended": []}
+        ) if starts else {"staticRankedFiles": [], "mustCheck": [], "extended": [], "touchedTables": [], "touchedStores": []}
+        dg_static_delivered = _deliver_brief(dg_static_bundle, starts, seed, dg_static_bundle["staticRankedFiles"])
 
         # Legacy v2.7 BFS-only list for transparent ablation
         if starts:
@@ -677,8 +735,11 @@ def run_benchmark(
             "domain_stem_fd": p_fd,
             "imp_conn": imp_conn_order,
             "dg_bfs_v27": bfs_only_order,
+            "dg_static_bundle": dg_static_bundle,
             "dg_static": dg_static_bundle["staticRankedFiles"],
+            "dg_static_delivered": dg_static_delivered["deliveredRankedFiles"],
             "dg_static_tiered": {x["file"] for x in (dg_static_bundle["mustCheck"] + dg_static_bundle["extended"])},
+            "dg_static_delivered_tiered": {x["file"] for x in (dg_static_delivered["mustCheck"] + dg_static_delivered["extended"])},
         }
         if cbm_meta is not None:
             entry["cbm_conn"] = rank_weighted_2hop_connectivity(cbm_meta["fileAdj"], cbm_meta["fileDeg"], seed)
@@ -698,14 +759,26 @@ def run_benchmark(
             evo_only_files = [f for f, _, _, _ in past_evo]
 
             if starts:
-                dg_hyb_bundle = rank_coupled_files(
-                    t_idx_full, starts, seed_files={s}, evo_partners=past_evo, allowed_files=prod_set,
-                )
-                dg_hyb_order = dg_hyb_bundle["hybridRankedFiles"]
-                dg_hyb_tiered = {x["file"] for x in (dg_hyb_bundle["mustCheck"] + dg_hyb_bundle["extended"])}
+                if past_evo:
+                    dg_hyb_bundle = rank_coupled_files(
+                        t_idx_full, starts, seed_files={s}, evo_partners=past_evo,
+                        allowed_files=prod_set, precomputed_static=sc["dg_static_bundle"],
+                    )
+                    dg_hyb_order = dg_hyb_bundle["hybridRankedFiles"]
+                    dg_hyb_tiered = {x["file"] for x in (dg_hyb_bundle["mustCheck"] + dg_hyb_bundle["extended"])}
+                    dg_hyb_deliv = _deliver_brief(dg_hyb_bundle, starts, s, dg_hyb_order)
+                    dg_hyb_deliv_order = dg_hyb_deliv["deliveredRankedFiles"]
+                    dg_hyb_deliv_tiered = {x["file"] for x in (dg_hyb_deliv["mustCheck"] + dg_hyb_deliv["extended"])}
+                else:
+                    dg_hyb_order = sc["dg_static"]
+                    dg_hyb_tiered = sc["dg_static_tiered"]
+                    dg_hyb_deliv_order = sc["dg_static_delivered"]
+                    dg_hyb_deliv_tiered = sc["dg_static_delivered_tiered"]
             else:
                 dg_hyb_order = [f for f, _ in rrf_fuse([evo_only_files], weights=[1.0])]
                 dg_hyb_tiered = {f for f, _, cnt, _ in past_evo[:15] if cnt >= 2}
+                dg_hyb_deliv_order = dg_hyb_order
+                dg_hyb_deliv_tiered = dg_hyb_tiered
 
             imp_plus_evo = (
                 [f for f, _ in rrf_fuse([evo_only_files, sc["imp_conn"]], weights=[1.0, 1.0])]
@@ -718,8 +791,10 @@ def run_benchmark(
                 ranked_inst["codebase_memory_mcp_2hop_connectivity"][key] = sc["cbm_conn"]
             ranked_inst["cotouch_v27_bfs_only"][key] = sc["dg_bfs_v27"]
             ranked_inst["cotouch_static"][key] = sc["dg_static"]
+            ranked_inst["cotouch_delivered_brief_static"][key] = sc["dg_static_delivered"]
             ranked_inst["import_2hop_plus_evo"][key] = imp_plus_evo
             ranked_inst["cotouch_hybrid"][key] = dg_hyb_order
+            ranked_inst["cotouch_delivered_brief_hybrid"][key] = dg_hyb_deliv_order
 
             natural_inst["same_dir"][key] = sc["same_dir"]
             natural_inst["exact_grep_rg"][key] = sc["exact_grep_rg"]
@@ -728,7 +803,9 @@ def run_benchmark(
             if cbm_meta is not None:
                 natural_inst["codebase_memory_mcp_2hop_uncapped"][key] = set(sc["cbm_conn"])
             natural_inst["cotouch_static_tiered"][key] = sc["dg_static_tiered"]
+            natural_inst["cotouch_delivered_brief_static_tiered"][key] = sc["dg_static_delivered_tiered"]
             natural_inst["cotouch_hybrid_tiered"][key] = dg_hyb_tiered
+            natural_inst["cotouch_delivered_brief_tiered"][key] = dg_hyb_deliv_tiered
 
     # 9. Symmetric Top-k Curve (`k = 10, 20, 38, 71`) across ALL commits AND stratified by focused (2..10) vs sweeping (11..25)
     ranked_names = [
@@ -736,8 +813,10 @@ def run_benchmark(
         *(["codebase_memory_mcp_native_calls_2hop", "codebase_memory_mcp_2hop_connectivity"] if cbm_meta is not None else []),
         "cotouch_v27_bfs_only",
         "cotouch_static",
+        "cotouch_delivered_brief_static",
         "import_2hop_plus_evo",
         "cotouch_hybrid",
+        "cotouch_delivered_brief_hybrid",
     ]
 
     def _compute_curve(sub_commits: list[tuple[str, str, list[str]]]) -> dict[str, dict[str, Any]]:
@@ -770,8 +849,14 @@ def run_benchmark(
         natural_inst[f"cotouch_static_at_{snap_k}"] = {
             ik: set(ranked_inst["cotouch_static"][ik][:snap_k]) for ik in all_keys
         }
+        natural_inst[f"cotouch_delivered_brief_static_at_{snap_k}"] = {
+            ik: set(ranked_inst["cotouch_delivered_brief_static"][ik][:snap_k]) for ik in all_keys
+        }
         natural_inst[f"cotouch_hybrid_at_{snap_k}"] = {
             ik: set(ranked_inst["cotouch_hybrid"][ik][:snap_k]) for ik in all_keys
+        }
+        natural_inst[f"cotouch_delivered_brief_at_{snap_k}"] = {
+            ik: set(ranked_inst["cotouch_delivered_brief_hybrid"][ik][:snap_k]) for ik in all_keys
         }
 
     role_totals: collections.Counter[str] = collections.Counter()
@@ -796,6 +881,7 @@ def run_benchmark(
         *(["codebase_memory_mcp_2hop_conn_at_38"] if cbm_meta is not None else []),
         "cotouch_static_at_38",
         "cotouch_hybrid_at_38",
+        "cotouch_delivered_brief_at_38",
     ]
     for role, tot in sorted(role_totals.items(), key=lambda kv: -kv[1]):
         role_recall_table[role] = {

@@ -65,14 +65,15 @@ Once installed, your agent automatically runs the underlying engine whenever you
 | **Interactive visual map** | *"Use `cotouch` to export an interactive `graph.html` for this repo."* |
 | **Bootstrap a persistent project graph & CI gate** | *"Run `cotouch` on this project—check if a graph is worth building, draft the nodes, and set up a PR-safe watermark gate."* |
 
-> **Two Adoption Tiers (Start at Level 0, Upgrade Only Where Needed)**:
-> - **Level 0 — Zero-Doc Guardrail *(Recommended Entry Point, 0 Maintenance)***: Use `brief`, `query --writers`, and `cotouch mcp` directly on any bare repository. Zero Markdown files to maintain.
-> - **Level 1/2 — Living Contract &amp; CI Watermark Governance *(Advanced / High-Stakes Modules)***: Curate `docs/cotouch/*.md` (`6–15` core nodes in Lite Mode, full denominator coverage in Full Mode) + PR-safe `"structural"` JUnit/Pytest/Vitest gates + `@tla-spec` anchors for payment, order, or state-machine domains where silent contract drift is unacceptable.
+> **Default mode needs zero docs**: `brief` and `query --writers` work out of the box on any bare repo with zero files written. Optional persistent rule docs &amp; CI gates (`docs/cotouch/`) are available below for high-stakes payment/order modules.
 
 <details>
-<summary><b>Optional: Standalone CLI &amp; 10-Second Local Demo (what the Skill runs under the hood)</b></summary>
+<summary><b>Optional: Standalone CLI, MCP Server &amp; Persistent Contract Gates (<code>docs/cotouch/</code>)</b></summary>
 
 <br/>
+
+- **Level 0 — Zero-Doc Guardrail *(Default, 0 Maintenance)***: Run `brief`, `query --writers`, and `cotouch mcp` directly on any bare repository.
+- **Level 1/2 — Optional Contract Docs &amp; CI Gates**: Curate `docs/cotouch/*.md` (`6–15` core nodes in Lite Mode, full coverage in Full Mode) + PR-safe `"structural"` JUnit/Pytest/Vitest gates + optional `.tla` formal state-machine specs for modules where silent rule drift is unacceptable.
 
 You can also install `cotouch` as a global CLI (`uv tool install git+https://github.com/Malommmm/cotouch.git`) or run it directly from a clone against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase:
 
@@ -143,23 +144,28 @@ When AI modifies a multi-layer project, most bugs don't happen inside the file y
 
 - **[`macrozheng/mall`](https://github.com/macrozheng/mall) *(60k+★ Java E-Commerce)***: Querying `oms_order` warns the AI that besides checkout &amp; Alipay callbacks, **`@Scheduled` cron job `OrderTimeOutCancelTask`** and **back-office admin `OmsOrderServiceImpl`** also directly mutate order rows.
 - **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) *(30k+★ Enterprise Monolith, 7,331 files)***: Warm scan finishes in **1.0s** across 40+ Maven modules and flags **`PayOrderExpireJob`**, **`PayOrderSyncJob`**, **`TradeOrderAutoCancelJob`**, and cross-subdomain **`AfterSaleServiceImpl`** on payment/trade tables.
-- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**: Resolves custom enterprise `BaseMapperPlus<Entity, Vo>` base interfaces automatically—uncovering **`UserLoginSuccessListener`** &amp; **`WorkflowSideEffectListener`** mutating `sys_user`, while linking `JeecgBoot`'s 174 backend tables and 11 Vue 3 Pinia stores in one monorepo pass.
+- **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) &amp; [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**: Resolves custom enterprise `BaseMapperPlus<Entity, Vo>` base interfaces automatically—separating peer writers (`SysLoginService`, `SysRegisterService`, and 4 folded `IAuthStrategy` implementations) from true async/batch listeners (`SysUserImportListener`, `UserLoginSuccessListener`) on `sys_user`, while linking `JeecgBoot`'s 174 backend tables and 11 Vue 3 Pinia stores in one monorepo pass.
 - **[`Netflix/dispatch`](https://github.com/Netflix/dispatch) *(Python FastAPI)* &amp; [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) *(Pure Vue 3 + Pinia)***: Extracts 290 FastAPI endpoints + SQLAlchemy `incident` / `project` table writers on `dispatch`, and 121 nested Vue Router pages + 6 Pinia global store write channels on `vue-pure-admin`.
 
 > **Want the raw numbers and 1-command reproduction script?** Full historical commit-replay curves and raw JSON artifacts across all 6 repositories are in [`benchmarks/README.md`](benchmarks/README.md).
 
 ---
 
-## Honest Capability Matrix
+<details>
+<summary><b>Honest Capability Matrix (Per-Language Extraction Precision &amp; Scope)</b></summary>
+
+<br/>
 
 | Stack / Layer | Precision | What is Extracted |
 | --- | --- | --- |
-| **Java / Kotlin + Spring MVC** | **Structural (`EXTRACTED`)** | Balanced-delimiter annotation parser (`@RequestMapping` arrays, method attributes, comment stripping; excludes `@ControllerAdvice`), package/import-disambiguated full-type graph (`Controller`, `Service`, `Component/Rule/Guard`, `ReqVO/RespVO/DTO`, `DO/Entity`, `Convert`, `Enum`, `Mapper`, `Job`), `@TableName` / `@TableField` bindings, direct ORM write calls, and sink-scoped raw SQL (`JdbcTemplate` text blocks, `EntityManager.createNativeQuery`, `@Select/@Update/@Insert/@Delete/@Query`). |
+| **Java / Kotlin + Spring MVC** | **Structural (`EXTRACTED`)** | Balanced-delimiter annotation parser (`@RequestMapping` arrays, method attributes, comment stripping; excludes `@ControllerAdvice`), package/import-disambiguated full-type graph (`Controller`, `Service`, `Component/Rule/Guard`, `ReqVO/RespVO/DTO`, `DO/Entity`, `Convert`, `Enum`, `Mapper`, `Job`), `@TableName` / `@TableField` bindings, direct ORM &amp; collaborator method-call write/read separation, and sink-scoped raw SQL (`JdbcTemplate` text blocks, `EntityManager.createNativeQuery`, `@Select/@Update/@Insert/@Delete/@Query`). |
 | **MyBatis Mapper XML & SQL DDL** | **Structural (`EXTRACTED`)** | Natural-version-ordered DDL replay (`CREATE`, `ALTER ADD/DROP/RENAME COLUMN`, `DROP TABLE/VIEW`), `<resultMap>` column-property bindings, `<include refid>` resolution, and statement-level **`READS_TABLE` vs `WRITES_TABLE` vs `LOCKS_TABLE`** separation. |
 | **Python (`ast` Stdlib: FastAPI / Flask / Django)** | **Structural (`EXTRACTED`)** | Python stdlib `ast` parsing for `APIRouter`/`Blueprint`/Django routes, SQLAlchemy/SQLModel/Django ORM models (`Column` overrides & `Meta.db_table`), Pydantic/dataclass/TypedDict fields, function-level symbol call slicing, relative module imports, and AST-level ORM & `execute(text(...))` `READS_TABLE` vs `WRITES_TABLE` calls. |
 | **Frontend, Next.js/Nuxt, Monorepo & TS ORMs** | **Structural + Heuristic (`EXTRACTED` / `INFERRED`)** | Vue Router (nested `children` balanced-brace walker), React Router `<Route>`, Next.js App/Pages Router (`page.tsx` + `route.ts` HTTP verbs) & Nuxt `pages/` + `server/api/`, Pinia/Zustand/Redux stores (`READS_STORE` vs `WRITES_STORE`), Prisma (`@@map` reads/writes) & Drizzle (`pgTable`/`mysqlTable` columns & reads/writes), TS interfaces + Zod `z.object` fields, monorepo `@/` alias imports, and `CALLS_HTTP` edges. |
 | **Go (`Gin` / `Chi` / `net/http`)** | **Heuristic (`INFERRED`)** | Route handlers and embedded SQL `READS_TABLE` / `WRITES_TABLE` references. |
 | **TLA+ Formal Models (`.tla`)** | **Structural (`EXTRACTED`)** | Module symbols & `Inv_*` safety invariants anchored via `@tla-spec:Model.tla#Inv_*`, auto-escalating future edits to `T2`. |
+
+</details>
 
 ---
 

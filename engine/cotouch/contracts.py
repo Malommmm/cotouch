@@ -38,6 +38,16 @@ _MAPPER_VAR_RE = re.compile(
     r"\b([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\s+([a-zA-Z_]\w*)\b"
     r"|\b(?:val|var)\s+([a-zA-Z_]\w*)\s*:\s*([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\b"
 )
+_COLLAB_VAR_RE = re.compile(
+    r"\b([A-Z][A-Za-z0-9_]*)\s+([a-z][A-Za-z0-9_]*)\s*(?:=|;|,|\))"
+    r"|\b(?:val|var)\s+([a-z][A-Za-z0-9_]*)\s*:\s*([A-Z][A-Za-z0-9_]*)\b"
+)
+_JAVA_IGNORE_COLLAB_TYPES = {
+    "String", "Object", "Long", "Integer", "Short", "Byte", "Double", "Float", "Boolean",
+    "BigDecimal", "BigInteger", "Date", "LocalDate", "LocalDateTime", "LocalTime", "Instant",
+    "Duration", "UUID", "List", "ArrayList", "Set", "HashSet", "Map", "HashMap", "Optional",
+    "Collection", "Iterable", "Stream", "Class", "Exception", "RuntimeException", "Throwable",
+}
 _MP_ISERVICE_WRITE_CALL_RE = re.compile(
     r"(?:(?:\bthis|\bsuper)\s*\.\s*|(?:^|[;{}()\n]|return|&&|\|\||!)\s*)"
     r"(save|saveBatch|saveOrUpdate|saveOrUpdateBatch|updateById|updateBatchById|removeById|removeByIds|removeByMap)\s*\("
@@ -453,6 +463,17 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
             for im in inherited_mappers:
                 mapper_calls[im].update(inh_writes)
 
+    collab_vars: dict[str, str] = {}
+    for cv in _COLLAB_VAR_RE.finditer(clean):
+        ctype = cv.group(1) or cv.group(4)
+        cvar = cv.group(2) or cv.group(3)
+        if ctype and cvar and ctype != stem and ctype not in _JAVA_IGNORE_COLLAB_TYPES:
+            collab_vars[cvar] = ctype
+    collab_calls: dict[str, set[str]] = collections.defaultdict(set)
+    for cvar, ctype in collab_vars.items():
+        for meth in re.findall(rf"\b{re.escape(cvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(", clean):
+            collab_calls[ctype].add(meth)
+
     tokens = (set(_UPPER_IDENT_RE.findall(clean)) - {stem} - set(type_params)) | set(inherited_mappers)
     raw_w, raw_r, raw_l, annot_w_methods = _extract_jvm_sql_sinks(clean)
     fqcn = f"{pkg}.{stem}" if pkg else stem
@@ -476,6 +497,7 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "fields": fields,
         "mappings": mappings,
         "mapperCalls": dict(mapper_calls),
+        "collabCalls": dict(collab_calls),
         "rawSqlWriteTables": sorted(raw_w),
         "rawSqlReadTables": sorted(raw_r),
         "rawSqlLockTables": sorted(raw_l),
@@ -1296,6 +1318,11 @@ def wire_jvm_and_xml_edges(
                 rel_type = "USES_ENUM"
             else:
                 rel_type = "DEPENDS_ON"
-            add_edge(nid, dst_id, rel_type, "EXTRACTED", "import+symbol")
+            ev_str = "import+symbol"
+            if rel_type == "DEPENDS_ON":
+                called_c = sorted(it.get("collabCalls", {}).get(tok, ()))
+                if called_c:
+                    ev_str = f"calls:{','.join(called_c[:12])}"
+            add_edge(nid, dst_id, rel_type, "EXTRACTED", ev_str)
 
     return entity_Nodes, table_xmls

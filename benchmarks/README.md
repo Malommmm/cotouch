@@ -66,18 +66,20 @@ Committed raw JSON artifacts:
 
 - Replacing hard 2-hop BFS pruning with **Typed Local-Push PPR + Smart-BFS RRF** eliminates the previous large-budget recall drop: **with zero Git history**, `cotouch_static` beats `untyped_import_2hop_connectivity` at every `k ∈ {10, 38, 71}` across **all 4 Java repositories** and at `k ∈ {38, 71}` on `vue-pure-admin` (`+26.98pp` over `v2.7` BFS on `vue-pure-admin @38`, `+18.59pp` on `JeecgBoot @38`).
 
-### B. Full Production Mode: Static Graph + Leak-Free Past Git History (`cotouch_hybrid`)
+### B. Full Production Mode: Past Git History + Post-Pinning Delivered `brief` (`cotouch_delivered_brief_hybrid`)
 
-| Repository | `cotouch` Hybrid `R@10` *(All / Focused `2..10`f)* | `cotouch` Hybrid `F1@10` | `cotouch` Hybrid `R@38` | `cotouch` Hybrid `R@71` | `MapperXML` Recall (`@38`) |
+Both raw RRF (`cotouch_hybrid`) and the **exact user-facing `cotouch brief` output after Top-3 confidence-ranked bypass pinning & sibling implementation folding** (`cotouch_delivered_brief_hybrid`) are measured side-by-side against `import_2hop_plus_evo`:
+
+| Repository | `import + Git history` `R@10 / R@38` | `cotouch` Raw Hybrid `R@10` | **`cotouch` Delivered `brief` `R@10`** *(All / Focused `2..10`f)* | **`cotouch` Delivered `brief` `R@38 / R@71`** | `MapperXML` Recall (`@38`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| **`JeecgBoot`** *(Java+Vue3 Blind)* | **33.51%** / **45.41%** | 0.2359 | **47.35%** *(macro 57.35%)* | **55.97%** | — |
-| **`vue-pure-admin`** *(Vue3+Pinia Blind)* | **36.97%** / **44.49%** | 0.2703 | **59.18%** *(macro 67.38%)* | **68.44%** | — |
-| **`Netflix/dispatch`** *(FastAPI Blind)* | **27.60%** / **33.31%** | 0.1737 | **50.00%** *(macro 62.29%)* | **59.99%** | — |
-| **`macrozheng/mall`** *(Java+XML)* | **44.58%** / **61.01%** | **0.3535** | **66.47%** *(macro 68.30%)* | **74.50%** | **61.70%** *(cbm: 0.29%)* |
-| **`ruoyi-vue-pro`** *(Java Large)* | **32.38%** / **41.03%** | **0.2993** | **57.36%** *(macro 63.62%)* | **69.63%** | **68.57%** *(cbm: 0.00%)* |
-| **`RuoYi-Vue-Plus`** *(Java Custom Base)* | **39.95%** / **53.39%** | **0.2943** | **60.97%** *(macro 68.25%)* | **70.76%** | **34.57%** *(cbm: 0.00%)* |
+| **`JeecgBoot`** *(Java+Vue3 Blind)* | 32.30% / 42.00% | **33.54%** | **33.15%** / **44.71%** | **47.35% / 55.93%** | — |
+| **`vue-pure-admin`** *(Vue3+Pinia Blind)* | **37.94%** / 56.65% | 36.98% | 36.95% / **44.47%** | **59.31% / 68.45%** | — |
+| **`Netflix/dispatch`** *(FastAPI Blind)* | **30.25%** / **51.40%** | 27.67% | 26.62% / 31.99% | 49.11% / **59.95%** | — |
+| **`macrozheng/mall`** *(Java+XML)* | 41.35% / 53.49% | **43.58%** | **43.41%** / **59.42%** | **65.27% / 72.73%** | **63.44%** *(cbm: 0.29%)* |
+| **`ruoyi-vue-pro`** *(Java Large)* | **33.42%** / 56.51% | 32.36% | 32.01% / **40.47%** | **57.24% / 69.55%** | **68.57%** *(cbm: 0.00%)* |
+| **`RuoYi-Vue-Plus`** *(Java Custom Base)* | **40.25%** / 58.98% | 39.83% | 39.11% / **52.57%** | **61.13% / 70.90%** | **34.00%** *(cbm: 0.00%)* |
 
-- **Honest Cross-Stack Observation**: Where indirection crosses non-import boundaries (MyBatis XML, ORM table writers, custom generic `BaseMapperPlus<T, V>`, Pinia stores, Vue Router views), `cotouch` leads substantially. On `Netflix/dispatch`—where FastAPI `views.py`, `service.py`, `models.py`, and `flows.py` sit in the same module folder and directly `import` each other—plain Python imports + past Git history (`import_2hop_plus_evo`, `51.40% @38`) perform on par with `cotouch_hybrid` (`50.00% @38`), while `cotouch` uniquely contributes AST-level FastAPI endpoint topology (`290` endpoints) and SQLAlchemy `WRITES_TABLE` channel separation (`incident`, `project`, `participant`, `organization`).
+- **Honest Cross-Stack Observation**: At `@10`, `cotouch`'s delivered `brief` performs on par (`±1.5pp` on Java/Vue) with `import_2hop_plus_evo` while surfacing true `@Scheduled` / MQ / `@EventListener` bypass writers (capped at `<= 3` slots so core Mappers, Entities, and DTOs are never crowded out) and leading across all 5 Java & Vue repositories at `@38` (`+11.78pp` on `mall`, `+5.35pp` on `JeecgBoot`, `+2.66pp` on `vue-pure-admin`, `+2.15pp` on `RuoYi-Vue-Plus`). On `Netflix/dispatch`—where FastAPI `views.py`, `service.py`, `models.py`, and `flows.py` sit in one folder and directly `import` each other—plain Python imports + Git history (`51.40% @38`) perform slightly ahead of `cotouch` (`49.11% @38`), while `cotouch` contributes AST-level FastAPI endpoint topology (`290` endpoints) and SQLAlchemy `WRITES_TABLE` channel separation.
 
 ---
 
@@ -85,7 +87,7 @@ Committed raw JSON artifacts:
 
 Across all 6 repositories, `codebase-memory-mcp 0.12.1` extracts **`0` code-to-table edges**. `cotouch query --writers` extracts:
 
-- **`dromara/RuoYi-Vue-Plus` (`BaseMapperPlus<Entity, Vo>` transitive generic resolution)**: Resolves custom 2-parameter base mappers automatically—discovering `SysOssServiceImpl` & `OssUrlTranslationImpl` on `sys_oss`, and separating 8 normal writers on `sys_user` from **10 async/strategy bypass channels** (`UserLoginSuccessListener`, `SysUserImportListener`, `WorkflowSideEffectListener`, `EmailAuthStrategy`, `SmsAuthStrategy`, `SocialAuthStrategy`).
+- **`dromara/RuoYi-Vue-Plus` (`BaseMapperPlus<Entity, Vo>` + true-bypass vs. peer-writer separation)**: Resolves custom 2-parameter base mappers automatically—separating peer writers on `sys_user` (`SysUserServiceImpl`, `SysLoginService`, `SysRegisterService`, plus 4 folded `IAuthStrategy` implementations) from the **2 true async/batch listeners** (`SysUserImportListener`, `UserLoginSuccessListener`), while filtering out read-only `selectById` callers (`WorkflowSideEffectListener`).
 - **`jeecgboot/JeecgBoot` (Blind Holdout Monorepo)**: Simultaneously extracts backend table write channels (`sys_dict`, `sys_role_permission`, `sys_user_role`, `sys_user_position`) and Vue 3 Pinia store write channels (`app-user`, `app`, `app-multiple-tab`, `app-permission`).
 - **`Netflix/dispatch` (Blind Holdout FastAPI)**: Separates SQLAlchemy ORM writers across `incident`, `project`, `participant`, and `organization`.
 - **`pure-admin/vue-pure-admin` (Blind Holdout Vue 3 + Pinia)**: Extracts Pinia store readers vs. mutators across `pure-app`, `pure-epTheme`, and `pure-multiTags`.

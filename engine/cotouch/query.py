@@ -13,9 +13,25 @@ from .evo import rrf_fuse
 from .verify import parse_rule_rows
 from .watermark import reverse_index
 
-_BYPASS_OR_ASYNC_RE = re.compile(
-    r"(?:Correction|Recovery|Revoke|Restore|Custody|Backfill|Closure|Handoff|Sync|Job|Listener|Consumer|Admin|Schedule)",
+_ASYNC_OR_BYPASS_SYMBOL_RE = re.compile(
+    r"(?:Job|Task|Schedule|Scheduler|Cron|Timer|Worker|Listener|Consumer|Receiver|Subscriber|"
+    r"Recovery|Reconcil\w*|Compensat\w*|Backfill|Correction|Revoke|Restore|Custody|Closure|Handoff)"
+    r"(?:Impl|Service|ServiceImpl|Component|Handler|Processor|Runner)?$"
+    r"|(?:^|[_/.-])(?:recovery|backfill|reconcile|cron|worker|listener|consumer|subscriber|schedule|scheduled)(?:[_/.-]|$)",
     re.I,
+)
+_ADMIN_SYMBOL_RE = re.compile(
+    r"(?:^|:|\.)Admin[A-Z]\w*|[A-Za-z0-9_]Admin(?:Service|ServiceImpl|Controller|Facade|Component|Handler)$"
+)
+_ADMIN_MODULE_PATH_RE = re.compile(r"(?:^|/)(?:[a-z0-9_-]+-admin|admin)(?:/|$)", re.I)
+_STOREFRONT_MODULE_PATH_RE = re.compile(
+    r"(?:^|/)(?:[a-z0-9_-]+-(?:portal|app|front|shop|mall|member|mobile|wap)|portal|storefront)(?:/|$)",
+    re.I,
+)
+_PURE_READ_CALL_PREFIXES = (
+    "select", "get", "find", "query", "list", "page", "count", "exist", "has", "is",
+    "load", "fetch", "search", "read", "peek", "convert", "to", "build", "parse",
+    "format", "check", "validate", "verify",
 )
 _FE_BYPASS_OR_ASYNC_RE = re.compile(
     r"(?:^|[/._:-])(?:guard|guards|interceptor|interceptors|middleware|worker|workers|socket|websocket|persist|polling|sync|admin|recovery|backfill)(?:[/._:-]|[A-Z]|$)",
@@ -431,6 +447,53 @@ def rank_typed_ppr(
     return scored
 
 
+def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
+    cached = t_idx.get("_tableStoreMaps")
+    if cached is not None:
+        return cached
+    nodes = t_idx.get("nodes") or {}
+    ent_writes_tables: dict[str, set[str]] = collections.defaultdict(set)
+    ent_maps_tables: dict[str, set[str]] = collections.defaultdict(set)
+    ent_writes_stores: dict[str, set[str]] = collections.defaultdict(set)
+    xml_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
+    mapper_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
+    raw_edges = t_idx.get("rawEdges", ())
+    for e in raw_edges:
+        s_e, t_e, r_e = e["source"], e["target"], e["relation"]
+        if t_e.startswith("db:table:"):
+            tname = t_e[9:]
+            if r_e in ("WRITES_TABLE", "LOCKS_TABLE"):
+                ent_writes_tables[s_e].add(tname)
+                if s_e.startswith("be:xml:"):
+                    xml_write_tbls[s_e].add(tname)
+                elif s_e.startswith("be:class:"):
+                    mapper_write_tbls[s_e].add(tname)
+            elif r_e == "MAPS_TABLE":
+                ent_maps_tables[s_e].add(tname)
+        elif t_e.startswith("state:store:") and r_e == "WRITES_STORE":
+            ent_writes_stores[s_e].add(t_e[12:])
+    for e in raw_edges:
+        if e["relation"] == "BINDS_XML" and e["target"] in xml_write_tbls:
+            mapper_write_tbls[e["source"]].update(xml_write_tbls[e["target"]])
+            ent_writes_tables[e["source"]].update(xml_write_tbls[e["target"]])
+    for e in raw_edges:
+        if e["relation"] == "CALLS_REPO_WRITE" and e["target"] in mapper_write_tbls:
+            ent_writes_tables[e["source"]].update(mapper_write_tbls[e["target"]])
+    file_to_primary_ent: dict[str, str] = {}
+    for ent, meta in nodes.items():
+        f = meta.get("file", "")
+        if f and f not in file_to_primary_ent:
+            file_to_primary_ent[f] = ent
+    cached = {
+        "entWritesTables": ent_writes_tables,
+        "entMapsTables": ent_maps_tables,
+        "entWritesStores": ent_writes_stores,
+        "fileToPrimaryEnt": file_to_primary_ent,
+    }
+    t_idx["_tableStoreMaps"] = cached
+    return cached
+
+
 def rank_coupled_files(
     t_idx: dict[str, Any],
     seeds: list[str],
@@ -440,6 +503,7 @@ def rank_coupled_files(
     target_symbol: str | None = None,
     must_limit: int = 10,
     extended_limit: int = 28,
+    precomputed_static: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fuse Smart-BFS hard contracts, Typed Local-Push PPR, and optional Git evolutionary coupling via RRF."""
     nodes = t_idx.get("nodes") or {}
@@ -461,39 +525,53 @@ def rank_coupled_files(
             return ""
         return f
 
-    bfs_seen = expand_smart_bfs(t_idx, seeds, depth=2, target_symbol=target_symbol)
-    touched_tables: set[str] = set()
-    touched_stores: set[str] = set()
-    bfs_files: list[str] = []
-    bfs_meta: dict[str, tuple[str, int, str]] = {}
-    for ent, (d, rel) in bfs_seen.items():
-        if ent.startswith("db:table:"):
-            touched_tables.add(ent[9:])
-            continue
-        if ent.startswith("state:store:"):
-            touched_stores.add(ent[12:])
-            continue
-        if ent.startswith("api:"):
-            continue
-        fk = _file_key(ent)
-        if fk and fk not in bfs_meta:
-            bfs_meta[fk] = (ent, d, rel)
-            bfs_files.append(fk)
+    if precomputed_static is not None:
+        touched_tables = set(precomputed_static["touchedTables"])
+        touched_stores = set(precomputed_static["touchedStores"])
+        bfs_files = precomputed_static["_bfsFiles"]
+        bfs_meta = precomputed_static["_bfsMeta"]
+        ppr_files = precomputed_static["_pprFiles"]
+        ppr_meta = precomputed_static["_pprMeta"]
+        top_ppr_score = precomputed_static["_topPprScore"]
+        raw_static_pairs = precomputed_static["_rawStaticPairs"]
+        static_ranked = precomputed_static["staticRankedFiles"]
+    else:
+        bfs_seen = expand_smart_bfs(t_idx, seeds, depth=2, target_symbol=target_symbol)
+        touched_tables = set()
+        touched_stores = set()
+        bfs_files = []
+        bfs_meta = {}
+        for ent, (d, rel) in bfs_seen.items():
+            if ent.startswith("db:table:"):
+                touched_tables.add(ent[9:])
+                continue
+            if ent.startswith("state:store:"):
+                touched_stores.add(ent[12:])
+                continue
+            if ent.startswith("api:"):
+                continue
+            fk = _file_key(ent)
+            if fk and fk not in bfs_meta:
+                bfs_meta[fk] = (ent, d, rel)
+                bfs_files.append(fk)
 
-    ppr_ents = rank_typed_ppr(t_idx, seeds, target_symbol=target_symbol)
-    ppr_files: list[str] = []
-    ppr_meta: dict[str, tuple[str, float]] = {}
-    for ent, sc in ppr_ents:
-        if ent.startswith(("db:table:", "state:store:", "api:")):
-            continue
-        fk = _file_key(ent)
-        if fk and fk not in ppr_meta:
-            ppr_meta[fk] = (ent, sc)
-            ppr_files.append(fk)
-    top_ppr_score = ppr_meta[ppr_files[0]][1] if ppr_files else 0.0
-
-    static_pairs = rrf_fuse([ppr_files, bfs_files], weights=[1.0, 1.0])
-    static_ranked = [f for f, _ in static_pairs]
+        ppr_ents = rank_typed_ppr(t_idx, seeds, target_symbol=target_symbol)
+        ppr_files = []
+        ppr_meta = {}
+        for ent, sc in ppr_ents:
+            if ent.startswith(("db:table:", "state:store:", "api:")):
+                continue
+            fk = _file_key(ent)
+            if fk and fk not in ppr_meta:
+                ppr_meta[fk] = (ent, sc)
+                ppr_files.append(fk)
+        top_ppr_score = ppr_meta[ppr_files[0]][1] if ppr_files else 0.0
+        raw_static_pairs = rrf_fuse([ppr_files, bfs_files], weights=[1.0, 1.0])
+        static_pairs_pen = sorted(
+            ((f, sc * (0.15 if is_generated_boilerplate(f) else 1.0)) for f, sc in raw_static_pairs),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
+        static_ranked = [f for f, _ in static_pairs_pen]
 
     evo_files: list[str] = []
     evo_meta: dict[str, tuple[float, int, int]] = {}
@@ -507,47 +585,19 @@ def rank_coupled_files(
     if evo_files:
         raw_hybrid = rrf_fuse([evo_files, ppr_files, bfs_files], weights=[1.0, 1.0, 1.0])
     else:
-        raw_hybrid = static_pairs
+        raw_hybrid = raw_static_pairs
 
-    # Penalize generated boilerplate (*Example.java Criteria, generated-sources, protobufs) so real code leads
-    static_pairs = sorted(
-        ((f, sc * (0.15 if is_generated_boilerplate(f) else 1.0)) for f, sc in static_pairs),
-        key=lambda kv: (-kv[1], kv[0]),
-    )
-    static_ranked = [f for f, _ in static_pairs]
     hybrid_pairs = sorted(
         ((f, sc * (0.15 if is_generated_boilerplate(f) else 1.0)) for f, sc in raw_hybrid),
         key=lambda kv: (-kv[1], kv[0]),
     )
     hybrid_ranked = [f for f, _ in hybrid_pairs]
 
-    # Map code entities/files to tables/stores they directly write or map (for human-readable `[writes same table: ...]`)
-    ent_writes_tables: dict[str, set[str]] = collections.defaultdict(set)
-    ent_maps_tables: dict[str, set[str]] = collections.defaultdict(set)
-    ent_writes_stores: dict[str, set[str]] = collections.defaultdict(set)
-    xml_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
-    mapper_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
-    for e in t_idx.get("rawEdges", ()):
-        s_e, t_e, r_e = e["source"], e["target"], e["relation"]
-        if t_e.startswith("db:table:"):
-            tname = t_e[9:]
-            if r_e in ("WRITES_TABLE", "LOCKS_TABLE"):
-                ent_writes_tables[s_e].add(tname)
-                if s_e.startswith("be:xml:"):
-                    xml_write_tbls[s_e].add(tname)
-                elif s_e.startswith("be:class:"):
-                    mapper_write_tbls[s_e].add(tname)
-            elif r_e == "MAPS_TABLE":
-                ent_maps_tables[s_e].add(tname)
-        elif t_e.startswith("state:store:") and r_e == "WRITES_STORE":
-            ent_writes_stores[s_e].add(t_e[12:])
-    for e in t_idx.get("rawEdges", ()):
-        if e["relation"] == "BINDS_XML" and e["target"] in xml_write_tbls:
-            mapper_write_tbls[e["source"]].update(xml_write_tbls[e["target"]])
-            ent_writes_tables[e["source"]].update(xml_write_tbls[e["target"]])
-    for e in t_idx.get("rawEdges", ()):
-        if e["relation"] == "CALLS_REPO_WRITE" and e["target"] in mapper_write_tbls:
-            ent_writes_tables[e["source"]].update(mapper_write_tbls[e["target"]])
+    ts_maps = _ensure_table_store_maps(t_idx)
+    ent_writes_tables = ts_maps["entWritesTables"]
+    ent_maps_tables = ts_maps["entMapsTables"]
+    ent_writes_stores = ts_maps["entWritesStores"]
+    file_to_primary_ent = ts_maps["fileToPrimaryEnt"]
 
     seed_partners = set(seeds)
     for s in seeds:
@@ -561,12 +611,6 @@ def rank_coupled_files(
         seed_mapped_tables.update(ent_maps_tables.get(sp, ()))
         seed_written_stores.update(ent_writes_stores.get(sp, ()))
     seed_focus_tables = seed_written_tables | seed_mapped_tables
-
-    file_to_primary_ent: dict[str, str] = {}
-    for ent, meta in nodes.items():
-        f = meta.get("file", "")
-        if f and f not in file_to_primary_ent:
-            file_to_primary_ent[f] = ent
 
     must_check: list[dict[str, Any]] = []
     extended: list[dict[str, Any]] = []
@@ -592,10 +636,13 @@ def rank_coupled_files(
         shared_w_stores = sorted((ent_writes_stores.get(ent_id, set())) & seed_written_stores)
         if shared_w_tbls:
             tbl_lbl = ", ".join(shared_w_tbls[:3])
-            if role == "job" or _BYPASS_OR_ASYNC_RE.search(ent_id):
+            ent_sym = ent_id.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+            if role == "job" or _ASYNC_OR_BYPASS_SYMBOL_RE.search(ent_sym):
                 reasons.append(f"bypass writer of same table: {tbl_lbl}")
-            else:
+            elif role in ("mapper", "mapper_xml"):
                 reasons.append(f"writes same table: {tbl_lbl}")
+            else:
+                reasons.append(f"peer writer of same table: {tbl_lbl}")
         elif shared_m_tbls:
             reasons.append(f"maps table: {', '.join(shared_m_tbls[:2])}")
         if shared_w_stores:
@@ -659,6 +706,12 @@ def rank_coupled_files(
         "extended": extended,
         "touchedTables": touched_tables,
         "touchedStores": touched_stores,
+        "_bfsFiles": bfs_files,
+        "_bfsMeta": bfs_meta,
+        "_pprFiles": ppr_files,
+        "_pprMeta": ppr_meta,
+        "_topPprScore": top_ppr_score,
+        "_rawStaticPairs": raw_static_pairs,
         "sweepMode": {
             "triggered": bool(sweep_hubs),
             "maxInDegree": max_in_deg,
@@ -743,6 +796,50 @@ def code_neighbors(cg: dict[str, Any], term: str, idx: dict[str, set[str]], dept
     if matched_sym:
         out_res["matchedSymbol"] = matched_sym
     return out_res
+
+
+def fold_writer_entries(
+    entries: list[dict[str, Any]],
+    nodes_meta: dict[str, Any],
+    min_group: int = 3,
+) -> list[dict[str, Any]]:
+    """Collapse >=min_group sibling implementations of the same interface sharing one write channel."""
+    groups: dict[tuple[str, str], list[int]] = collections.defaultdict(list)
+    for idx, item in enumerate(entries):
+        chan = item.get("channel", "")
+        if not chan.startswith("CALLS_WRITE_SERVICE -> "):
+            continue
+        for iface in item.get("implements", ()):
+            groups[(iface, chan)].append(idx)
+
+    folded_idxs: set[int] = set()
+    rep_at: dict[int, dict[str, Any]] = {}
+    for (iface, chan), idxs in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        active = [i for i in idxs if i not in folded_idxs]
+        if len(active) < min_group:
+            continue
+        members = [entries[i] for i in active]
+        imeta = nodes_meta.get(iface) or {}
+        via_tgt = chan.split("->", 1)[1].strip() if "->" in chan else ""
+        rep_at[active[0]] = {
+            "entity": iface,
+            "role": imeta.get("role", members[0].get("role", "service")),
+            "file": imeta.get("file", members[0].get("file", "")),
+            "channel": chan,
+            "viaTarget": via_tgt,
+            "foldedCount": len(members),
+            "foldedEntities": [m["entity"] for m in members],
+            "coveredBy": sorted({c for m in members for c in m.get("coveredBy", ())}),
+        }
+        folded_idxs.update(active)
+
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(entries):
+        if idx in rep_at:
+            out.append(rep_at[idx])
+        elif idx not in folded_idxs:
+            out.append(item)
+    return out
 
 
 def _run_store_writers_query(
@@ -894,25 +991,41 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
             # Conservative fallback when XML has write statements and caller calls repo
             direct_writers[e["source"]] = f"CALLS_REPO(xml-has-writes) -> {e['target']}"
 
-    # Include 1:1 interface counterparts & cross-module port/service callers
+    # Include 1:1 interface counterparts & direct 1-hop service/job callers (filtering out read-only callers)
     impl_to_ifaces: dict[str, set[str]] = collections.defaultdict(set)
     for e in edges:
         if e["relation"] == "IMPLEMENTS":
             impl_to_ifaces[e["source"]].add(e["target"])
-    write_ports = {iface for w in direct_writers for iface in impl_to_ifaces.get(w, ())}
-    read_only_name_re = re.compile(r"(?:Query|Read|Screen|Overview|Export|Detail|Source|Profile)(?:Service|ServiceImpl|Component)?$")
+    base_direct_set = set(direct_writers)
+    write_ports = {iface for w in base_direct_set for iface in impl_to_ifaces.get(w, ())}
+    base_targets = base_direct_set | write_ports
+    read_only_name_re = re.compile(
+        r"(?:Query|Read|Screen|Overview|Export|Detail|Source|Profile|Translation|Translator|Convert|Converter|Validator)"
+        r"(?:Service|ServiceImpl|Component|Impl)?$"
+    )
     for e in edges:
-        if e["relation"] == "DEPENDS_ON" and e["target"] in (set(direct_writers) | write_ports):
+        if e["relation"] == "DEPENDS_ON" and e["target"] in base_targets:
             src = e["source"]
             srole = (nodes_meta.get(src) or {}).get("role", "")
-            if src not in direct_writers and srole in ("service", "component", "job") and not read_only_name_re.search(src):
-                direct_writers[src] = f"CALLS_WRITE_SERVICE -> {e['target']}"
+            if src in direct_writers or srole not in ("service", "component", "job") or read_only_name_re.search(src):
+                continue
+            ev = e.get("evidence", "")
+            if ev.startswith("calls:"):
+                called_ms = [m for m in ev[6:].split(",") if m]
+                if called_ms and all(m.startswith(_PURE_READ_CALL_PREFIXES) for m in called_ms):
+                    continue
+            direct_writers[src] = f"CALLS_WRITE_SERVICE -> {e['target']}"
 
     writer_and_ifaces = set(direct_writers) | {iface for w in direct_writers for iface in impl_to_ifaces.get(w, ())}
     entry_controllers = sorted({
         e["source"] for e in edges
         if e["target"] in writer_and_ifaces and (nodes_meta.get(e["source"]) or {}).get("role") == "controller"
     })
+
+    has_storefront_writer = any(
+        _STOREFRONT_MODULE_PATH_RE.search((nodes_meta.get(w) or {}).get("file", ""))
+        for w in base_direct_set
+    )
 
     normal_writers, bypass_writers, uncovered_writers = [], [], []
     tla_specs: set[str] = set()
@@ -926,14 +1039,38 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
         covering_docs.update(cov)
         if not cov:
             uncovered_writers.append(w)
-        item = {
+        f_path = meta.get("file", "")
+        chan = direct_writers[w]
+        sym_tail = w.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+        f_stem = Path(f_path).stem if f_path else ""
+        is_direct_repo_or_sql = not chan.startswith("CALLS_WRITE_SERVICE")
+        bypass_kind = ""
+        if (
+            meta.get("role") == "job"
+            or _ASYNC_OR_BYPASS_SYMBOL_RE.search(sym_tail)
+            or _ASYNC_OR_BYPASS_SYMBOL_RE.search(f_stem)
+        ):
+            bypass_kind = "async_or_job"
+        elif is_direct_repo_or_sql and (
+            _ADMIN_SYMBOL_RE.search(sym_tail)
+            or (
+                has_storefront_writer
+                and _ADMIN_MODULE_PATH_RE.search(f_path)
+                and not _STOREFRONT_MODULE_PATH_RE.search(f_path)
+            )
+        ):
+            bypass_kind = "backoffice_direct"
+
+        item: dict[str, Any] = {
             "entity": w,
             "role": meta.get("role", "unknown"),
-            "file": meta.get("file", ""),
-            "channel": direct_writers[w],
+            "file": f_path,
+            "channel": chan,
+            "implements": sorted(impl_to_ifaces.get(w, ())),
             "coveredBy": cov,
         }
-        if meta.get("role") == "job" or _BYPASS_OR_ASYNC_RE.search(w) or _BYPASS_OR_ASYNC_RE.search(meta.get("file", "")):
+        if bypass_kind:
+            item["bypassKind"] = bypass_kind
             bypass_writers.append(item)
         else:
             normal_writers.append(item)
@@ -950,6 +1087,7 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
         "mappedEntities": entities,
         "xmlWriteChannels": sorted(xml_writes, key=lambda x: (x["xml"], x["relation"])),
         "normalWriters": normal_writers,
+        "groupedNormalWriters": fold_writer_entries(normal_writers, nodes_meta),
         "bypassAndAsyncWriters": bypass_writers,
         "entryControllers": entry_controllers,
         "uncoveredWriters": uncovered_writers,

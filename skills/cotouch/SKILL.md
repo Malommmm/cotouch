@@ -1,13 +1,13 @@
 ---
 name: cotouch
 description: >-
-  Zero-setup pre-edit impact analysis and table/store write-channel check for
-  multi-layer codebases (Spring/MyBatis/MyBatis-Plus, FastAPI/SQLAlchemy,
-  Vue/Pinia, Next.js, NestJS, Go). Use BEFORE modifying a service, mapper, DB
+  Zero-setup pre-edit impact analysis and table/store write-channel check
+  (best on Spring/MyBatis/MyBatis-Plus and Vue/Pinia; FastAPI beta;
+  Next.js/NestJS/Go experimental). Use BEFORE modifying a service, mapper, DB
   table, SQL migration, DTO/VO, route, or frontend store to list coupled files
   (including MyBatis XMLs) and every writer of the same table or store,
   including @Scheduled jobs, event listeners, raw SQL, and route-guard
-  bypasses. Optional advanced tier: contract-drift docs and <1s CI gates.
+  bypasses. Optional: contract-drift docs and <1s CI gates.
 ---
 
 # cotouch

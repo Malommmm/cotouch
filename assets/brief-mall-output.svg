@@ -33,20 +33,20 @@
 
   <text class="mono h2" x="22" y="146">## Must-Check Coupled Files (Top Priority)</text>
   <text class="mono" x="22" y="168"><tspan class="why">- [interface / implementation pair; modified together in 9/22 past commits]</tspan> <tspan class="sym">OmsPortalOrderService</tspan> <tspan class="path">(.../OmsPortalOrderService.java)</tspan></text>
-  <text class="mono" x="22" y="190"><tspan class="bypass">- [bypass writer of same table: oms_order]</tspan> <tspan class="sym">OmsOrderServiceImpl</tspan> <tspan class="path">(mall-admin/.../service/impl/OmsOrderServiceImpl.java)</tspan></text>
-  <text class="mono" x="22" y="212"><tspan class="bypass">- [bypass writer of same table: oms_order, oms_order_item; direct caller]</tspan> <tspan class="sym">OrderTimeOutCancelTask</tspan> <tspan class="path">(.../OrderTimeOutCancelTask.java)</tspan></text>
-  <text class="mono" x="22" y="234"><tspan class="why">- [direct caller; modified together in 7/22 past commits]</tspan> <tspan class="sym">OmsPortalOrderController</tspan> <tspan class="path">(.../OmsPortalOrderController.java)</tspan></text>
-  <text class="mono" x="22" y="256"><tspan class="why">- [request / response DTO contract]</tspan> <tspan class="sym">OrderParam</tspan> <tspan class="path">(mall-portal/.../domain/OrderParam.java)</tspan></text>
-  <text class="mono" x="22" y="278"><tspan class="why">- [direct dependency]</tspan> <tspan class="sym">OmsOrderItem</tspan> <tspan class="path">(mall-mbg/.../model/OmsOrderItem.java)</tspan></text>
-  <text class="mono" x="22" y="300"><tspan class="why">- [direct dependency]</tspan> <tspan class="sym">OmsOrder</tspan> <tspan class="path">(mall-mbg/.../model/OmsOrder.java)</tspan></text>
-  <text class="mono" x="22" y="322"><tspan class="tbl">- [writes same table: oms_order, pms_sku_stock; mapper write dependency]</tspan> <tspan class="sym">PortalOrderDao</tspan> <tspan class="path">(mall-portal/.../dao/PortalOrderDao.java)</tspan></text>
-  <text class="mono" x="22" y="344"><tspan class="tbl">- [writes same table: oms_order_item; MyBatis XML SQL mapper]</tspan> <tspan class="sym">OmsOrderItemMapper.xml</tspan> <tspan class="path">(mall-mbg/.../OmsOrderItemMapper.xml)</tspan></text>
-  <text class="mono" x="22" y="366"><tspan class="why">- [direct dependency]</tspan> <tspan class="sym">CancelOrderSender</tspan> <tspan class="path">(mall-portal/.../component/CancelOrderSender.java)</tspan></text>
+  <text class="mono" x="22" y="190"><tspan class="bypass">- [bypass writer of same table: oms_order, oms_order_item; direct caller]</tspan> <tspan class="sym">OrderTimeOutCancelTask</tspan> <tspan class="path">(.../OrderTimeOutCancelTask.java)</tspan></text>
+  <text class="mono" x="22" y="212"><tspan class="bypass">- [bypass writer of same table: oms_order, oms_order_item; direct caller]</tspan> <tspan class="sym">CancelOrderReceiver</tspan> <tspan class="path">(.../CancelOrderReceiver.java)</tspan></text>
+  <text class="mono" x="22" y="234"><tspan class="bypass">- [bypass writer of same table: oms_order]</tspan> <tspan class="sym">OmsOrderServiceImpl</tspan> <tspan class="path">(mall-admin/.../service/impl/OmsOrderServiceImpl.java)</tspan></text>
+  <text class="mono" x="22" y="256"><tspan class="why">- [direct caller; modified together in 7/22 past commits]</tspan> <tspan class="sym">OmsPortalOrderController</tspan> <tspan class="path">(.../OmsPortalOrderController.java)</tspan></text>
+  <text class="mono" x="22" y="278"><tspan class="why">- [request / response DTO contract]</tspan> <tspan class="sym">OrderParam</tspan> <tspan class="path">(mall-portal/.../domain/OrderParam.java)</tspan></text>
+  <text class="mono" x="22" y="300"><tspan class="why">- [direct dependency]</tspan> <tspan class="sym">OmsOrderItem</tspan> <tspan class="path">(mall-mbg/.../model/OmsOrderItem.java)</tspan></text>
+  <text class="mono" x="22" y="322"><tspan class="why">- [direct dependency]</tspan> <tspan class="sym">OmsOrder</tspan> <tspan class="path">(mall-mbg/.../model/OmsOrder.java)</tspan></text>
+  <text class="mono" x="22" y="344"><tspan class="tbl">- [writes same table: oms_order, pms_sku_stock; mapper write dependency]</tspan> <tspan class="sym">PortalOrderDao</tspan> <tspan class="path">(mall-portal/.../dao/PortalOrderDao.java)</tspan></text>
+  <text class="mono" x="22" y="366"><tspan class="tbl">- [writes same table: oms_order_item; MyBatis XML SQL mapper]</tspan> <tspan class="sym">OmsOrderItemMapper.xml</tspan> <tspan class="path">(mall-mbg/.../OmsOrderItemMapper.xml)</tspan></text>
 
   <text class="mono h2" x="22" y="398">## Extended Neighborhood (Worth Scanning)</text>
   <text class="mono" x="22" y="420"><tspan class="tbl">- [writes same table: oms_order; MyBatis XML SQL mapper]</tspan> <tspan class="sym">OmsOrderMapper.xml</tspan> <tspan class="path">(mall-mbg/.../mapper/OmsOrderMapper.xml)</tspan></text>
-  <text class="mono" x="22" y="442"><tspan class="tbl">- [writes same table: oms_order, oms_order_item; direct caller]</tspan> <tspan class="sym">AlipayServiceImpl</tspan> &amp; <tspan class="sym">CancelOrderReceiver</tspan> <tspan class="path">(RabbitMQ consumer)</tspan></text>
+  <text class="mono" x="22" y="442"><tspan class="why">- [peer writer of same table: oms_order, oms_order_item; direct caller]</tspan> <tspan class="sym">AlipayServiceImpl</tspan> <tspan class="path">(mall-portal/.../AlipayServiceImpl.java)</tspan></text>
 
   <text class="mono h2" x="22" y="474">## Shared Table Writers &amp; Bypass Channels</text>
-  <text class="mono" x="22" y="496"><tspan class="path">- Table</tspan> <tspan class="sym">oms_order</tspan> <tspan class="path">— normal:</tspan> <tspan class="tbl">AlipayServiceImpl, CancelOrderReceiver, OmsPortalOrderServiceImpl</tspan><tspan class="path">; bypass:</tspan> <tspan class="bypass">OmsOrderServiceImpl, OrderTimeOutCancelTask</tspan></text>
+  <text class="mono" x="22" y="496"><tspan class="path">- Table</tspan> <tspan class="sym">oms_order</tspan> <tspan class="path">— normal/peer writers:</tspan> <tspan class="tbl">AlipayServiceImpl, OmsPortalOrderServiceImpl</tspan><tspan class="path">; async/bypass:</tspan> <tspan class="bypass">CancelOrderReceiver, OmsOrderServiceImpl, OrderTimeOutCancelTask</tspan></text>
 </svg>

@@ -1504,6 +1504,104 @@ class EngineTest(unittest.TestCase):
         self.assertGreaterEqual(br_sweep["sweepMode"]["maxInDegree"], 20)
         self.assertIn("Sweep-Mode Advisory", br_sweep["markdown"])
 
+    def test_round5_true_bypass_vs_peer_writer_top3_cap_and_strategy_folding(self):
+        from cotouch.brief import build_brief
+        from cotouch.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "admin_launcher_app"
+        _w(repo / "db/migration/V1__init.sql", "CREATE TABLE acct_user (id BIGINT PRIMARY KEY, email VARCHAR(64));\n")
+        _w(repo / "app-system/src/main/java/acme/sys/AcctUser.java", (
+            "package acme.sys;\nimport com.baomidou.mybatisplus.annotation.TableName;\n"
+            "@TableName(\"acct_user\")\npublic class AcctUser { private Long id; private String email; }\n"
+        ))
+        _w(repo / "app-system/src/main/java/acme/sys/AcctUserBo.java", "package acme.sys;\npublic class AcctUserBo { private Long id; }\n")
+        _w(repo / "app-system/src/main/java/acme/sys/AcctUserVo.java", "package acme.sys;\npublic class AcctUserVo { private Long id; }\n")
+        _w(repo / "app-system/src/main/java/acme/sys/AcctUserMapper.java", (
+            "package acme.sys;\nimport com.baomidou.mybatisplus.core.mapper.BaseMapper;\n"
+            "public interface AcctUserMapper extends BaseMapper<AcctUser> {}\n"
+        ))
+        _w(repo / "app-system/src/main/java/acme/sys/IAcctUserService.java", (
+            "package acme.sys;\npublic interface IAcctUserService { AcctUserVo selectById(Long id); void register(AcctUserBo bo); }\n"
+        ))
+        _w(repo / "app-system/src/main/java/acme/sys/AcctUserServiceImpl.java", (
+            "package acme.sys;\nimport org.springframework.stereotype.Service;\n@Service\n"
+            "public class AcctUserServiceImpl implements IAcctUserService {\n"
+            "  private final AcctUserMapper mapper = null;\n"
+            "  public AcctUserVo selectById(Long id) { return new AcctUserVo(); }\n"
+            "  public void register(AcctUserBo bo) { mapper.insert(new AcctUser()); }\n"
+            "}\n"
+        ))
+        _w(repo / "app-system/src/main/java/acme/sys/AcctUserController.java", (
+            "package acme.sys;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/users\")\n"
+            "public class AcctUserController { private final IAcctUserService svc = null;\n"
+            "  @PostMapping public void add(AcctUserBo bo) { svc.register(bo); }\n}\n"
+        ))
+        # Read-only listener calling selectById ONLY -> must NOT be classified as a table writer at all
+        _w(repo / "app-workflow/src/main/java/acme/wf/NotifyReadOnlyListener.java", (
+            "package acme.wf;\nimport acme.sys.*;\nimport org.springframework.context.event.EventListener;\n"
+            "public class NotifyReadOnlyListener {\n"
+            "  private final IAcctUserService userService = null;\n"
+            "  @EventListener public void onDone(Object ev) { userService.selectById(1L); }\n"
+            "}\n"
+        ))
+        # Normal services in `app-admin/` launcher module -> peer/normal writers, NEVER labeled bypass!
+        _w(repo / "app-admin/src/main/java/acme/web/LoginFacadeService.java", (
+            "package acme.web;\nimport acme.sys.*;\nimport org.springframework.stereotype.Service;\n@Service\n"
+            "public class LoginFacadeService {\n"
+            "  private final AcctUserMapper mapper = null;\n"
+            "  public void recordLogin() { mapper.updateById(new AcctUser()); }\n"
+            "}\n"
+        ))
+        _w(repo / "app-admin/src/main/java/acme/web/SignupService.java", (
+            "package acme.web;\nimport acme.sys.*;\nimport org.springframework.stereotype.Service;\n@Service\n"
+            "public class SignupService {\n"
+            "  private final IAcctUserService userService = null;\n"
+            "  public void signup(AcctUserBo bo) { userService.register(bo); }\n"
+            "}\n"
+        ))
+        _w(repo / "app-admin/src/main/java/acme/web/IAuthModeStrategy.java", "package acme.web;\npublic interface IAuthModeStrategy { void auth(); }\n")
+        for mode in ("Password", "Email", "Sms", "Oauth"):
+            _w(repo / f"app-admin/src/main/java/acme/web/{mode}AuthStrategy.java", (
+                f"package acme.web;\nimport org.springframework.stereotype.Component;\n@Component\n"
+                f"public class {mode}AuthStrategy implements IAuthModeStrategy {{\n"
+                "  private final LoginFacadeService loginFacade = null;\n"
+                "  public void auth() { loginFacade.recordLogin(); }\n}\n"
+            ))
+        # 5 genuine @Scheduled / @EventListener bypass writers -> Must-Check pins AT MOST 3!
+        for idx in range(1, 6):
+            _w(repo / f"app-system/src/main/java/acme/sys/UserSyncJob{idx}.java", (
+                f"package acme.sys;\nimport org.springframework.scheduling.annotation.Scheduled;\n"
+                f"public class UserSyncJob{idx} {{\n"
+                "  private final AcctUserMapper mapper = null;\n"
+                "  @Scheduled(fixedDelay = 1000) public void run() { mapper.updateById(new AcctUser()); }\n}\n"
+            ))
+
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        inv = scan(repo, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        wq = run_query(repo / "docs/cotouch", prof, writers="acct_user", code_graph=cg)
+        bypass_ents = {x["entity"] for x in wq["bypassAndAsyncWriters"]}
+        normal_ents = {x["entity"] for x in wq["normalWriters"]}
+        self.assertNotIn("be:class:NotifyReadOnlyListener", bypass_ents | normal_ents)
+        self.assertNotIn("be:class:LoginFacadeService", bypass_ents)
+        self.assertNotIn("be:class:SignupService", bypass_ents)
+        self.assertIn("be:class:LoginFacadeService", normal_ents)
+        self.assertIn("be:class:SignupService", normal_ents)
+        for mode in ("Password", "Email", "Sms", "Oauth"):
+            self.assertNotIn(f"be:class:{mode}AuthStrategy", bypass_ents)
+        grouped_ents = {x["entity"]: x for x in wq["groupedNormalWriters"]}
+        self.assertIn("be:class:IAuthModeStrategy", grouped_ents)
+        self.assertEqual(grouped_ents["be:class:IAuthModeStrategy"]["foldedCount"], 4)
+
+        br = build_brief(repo, prof, repo / "docs/cotouch", {}, ["AcctUserServiceImpl"], cg)
+        must_bypasses = [x for x in br["mustCheckTouchpoints"] if any(r.startswith("bypass writer") for r in x.get("reasons", []))]
+        self.assertLessEqual(len(must_bypasses), 3)
+        must_ents = {x["entity"] for x in br["mustCheckTouchpoints"]}
+        self.assertIn("be:class:AcctUserMapper", must_ents)
+        self.assertIn("be:class:AcctUserController", must_ents)
+        self.assertIn("`4 IAuthModeStrategy impls` via `LoginFacadeService`", br["markdown"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
