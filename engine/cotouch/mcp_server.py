@@ -12,6 +12,7 @@ from typing import Any, BinaryIO
 
 from . import __version__
 from .brief import build_brief
+from .check_diff import run_check_diff
 from .query import run_writers_query
 from .scan import scan
 from .verify import verify
@@ -40,6 +41,18 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "root": {"type": "string", "description": "Repository root path"},
                 "target": {"type": "string", "description": "Table name, entity class, or frontend store ID/hook"},
+            },
+        },
+    },
+    {
+        "name": "cotouch_check_diff",
+        "description": "Post-edit cross-layer omission detector on git diff: catches unbound MyBatis Mapper->XML methods, unsynced SQL/Entity/<resultMap> columns, new enum values missing in @Scheduled jobs, and untouched same-table/store bypass writers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "description": "Repository root path (defaults to server --root or '.')"},
+                "base": {"type": "string", "description": "Optional git base ref (e.g. origin/main or HEAD~1)"},
+                "staged": {"type": "boolean", "description": "Inspect staged index diff only"},
             },
         },
     },
@@ -103,6 +116,11 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                 cg = _get_code_graph(r_p, g_p, prof, sib)
                 wres = run_writers_query(g_p, prof, tgt, cg)
                 return ok({"content": [{"type": "text", "text": json.dumps(wres, ensure_ascii=False, indent=2)}], "isError": False})
+            if name in ("cotouch_check_diff", "deep_graph_check_diff"):
+                r_p, g_p, prof, sib = _ctx(ns, required=False)
+                cg = _get_code_graph(r_p, g_p, prof, sib)
+                dres = run_check_diff(r_p, prof, g_p, cg, base_ref=str(targs.get("base") or ""), staged_only=bool(targs.get("staged", False)))
+                return ok({"content": [{"type": "text", "text": dres["markdown"]}], "isError": False})
             if name in ("cotouch_verify", "deep_graph_verify"):
                 r_p, g_p, prof, sib = _ctx(ns, required=True)
                 inv = scan(r_p, prof, sib)

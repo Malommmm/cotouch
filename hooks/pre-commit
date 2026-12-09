@@ -14,6 +14,17 @@ if [ ! -f "$ROOT/$GRAPH_DIR/_meta/project-profile.json" ]; then
 fi
 PROFILE="$ROOT/$GRAPH_DIR/_meta/project-profile.json"
 
+if command -v cotouch >/dev/null 2>&1; then
+  cotouch check-diff --root "$ROOT" --staged --format compact --strict
+  if [ ! -f "$PROFILE" ]; then
+    exit 0
+  fi
+  echo "[cotouch] Checking T0/T1/T2 triage & watermark alignment..."
+  cotouch triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
+  cotouch sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned
+  exit 0
+fi
+
 if [ ! -f "$PROFILE" ]; then
   exit 0
 fi
@@ -23,13 +34,6 @@ if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1
   PY="python3"
 elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
   PY="python"
-fi
-
-if command -v cotouch >/dev/null 2>&1; then
-  echo "[cotouch] Checking T0/T1/T2 triage & watermark alignment..."
-  cotouch triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
-  cotouch sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned
-  exit 0
 fi
 
 if [ -z "$PY" ]; then

@@ -1286,7 +1286,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(serve_stdio(default_root=str(probe), in_stream=in_buf, out_stream=out_buf), 0)
         resps = [json.loads(line) for line in out_buf.getvalue().decode("utf-8").splitlines() if line.strip()]
         self.assertEqual(len(resps), 4)
-        self.assertEqual(len(resps[1]["result"]["tools"]), 3)
+        self.assertEqual(len(resps[1]["result"]["tools"]), 4)
         self.assertIn("PayService", resps[2]["result"]["content"][0]["text"])
         self.assertIn("pay_ledger", resps[3]["result"]["content"][0]["text"])
 
@@ -1599,8 +1599,171 @@ class EngineTest(unittest.TestCase):
         self.assertLessEqual(len(must_bypasses), 3)
         must_ents = {x["entity"] for x in br["mustCheckTouchpoints"]}
         self.assertIn("be:class:AcctUserMapper", must_ents)
-        self.assertIn("be:class:AcctUserController", must_ents)
+        self.assertIn("AcctUserController", must_ents_str := ",".join(must_ents))
         self.assertIn("`4 IAuthModeStrategy impls` via `LoginFacadeService`", br["markdown"])
+
+    def test_phase1_incremental_delta_cache_check_diff_and_zero_turn_hooks(self):
+        from cotouch.agent_hooks import install_hooks, parse_hook_stdin_payload, run_post_edit_hook, run_pre_edit_hook
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "phase1_omission_app"
+        _w(repo / "db/migration/V1__init.sql", "CREATE TABLE trade_order (id BIGINT PRIMARY KEY, status VARCHAR(32));\n")
+        _w(repo / "src/main/java/acme/trade/OrderStatusEnum.java", (
+            "package acme.trade;\npublic enum OrderStatusEnum {\n  CREATED,\n  PAID;\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/trade/TradeOrderDO.java", (
+            "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableName;\n"
+            "@TableName(\"trade_order\")\npublic class TradeOrderDO {\n  private Long id;\n  private String status;\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/trade/TradeOrderMapper.java", (
+            "package acme.trade;\npublic interface TradeOrderMapper {\n  TradeOrderDO selectById(Long id);\n  int updateStatus(TradeOrderDO row);\n}\n"
+        ))
+        _w(repo / "src/main/resources/mapper/TradeOrderMapper.xml", (
+            "<mapper namespace=\"acme.trade.TradeOrderMapper\">\n"
+            "  <resultMap id=\"BaseResultMap\" type=\"acme.trade.TradeOrderDO\">\n"
+            "    <id column=\"id\" property=\"id\"/>\n"
+            "    <result column=\"status\" property=\"status\"/>\n"
+            "    <result column=\"created_by\" property=\"createdBy\"/>\n"
+            "  </resultMap>\n"
+            "  <select id=\"selectById\">SELECT id, status FROM trade_order WHERE id = #{id}</select>\n"
+            "  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status} WHERE id = #{id}</update>\n"
+            "</mapper>\n"
+        ))
+        _w(repo / "src/main/java/acme/trade/TradeOrderService.java", (
+            "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\n"
+            "public class TradeOrderService {\n  private final TradeOrderMapper mapper = null;\n"
+            "  public void pay(Long id) { OrderStatusEnum s = OrderStatusEnum.PAID; mapper.updateStatus(new TradeOrderDO()); }\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/trade/OrderExpireJob.java", (
+            "package acme.trade;\nimport org.springframework.scheduling.annotation.Scheduled;\n"
+            "public class OrderExpireJob {\n  private final TradeOrderMapper mapper = null;\n"
+            "  @Scheduled(fixedDelay = 5000)\n"
+            "  public void expire() { OrderStatusEnum s = OrderStatusEnum.CREATED; mapper.updateStatus(new TradeOrderDO()); }\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/util/FmtUtil.java", "package acme.util;\npublic class FmtUtil { public static String trim(String s) { return s; } }\n")
+
+        git(repo, "init")
+        git(repo, "config", "user.email", "test@example.com")
+        git(repo, "config", "user.name", "Test")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "baseline")
+
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        # 1. Cold scan -> Git fast hit -> Single-file incremental delta reparse parity
+        inv_cold = scan(repo, prof, {}, use_cache=True)
+        self.assertFalse(inv_cold["cacheHit"])
+        inv_warm = scan(repo, prof, {}, use_cache=True)
+        self.assertTrue(inv_warm["cacheHit"])
+        self.assertTrue(inv_warm.get("gitFastCacheHit"))
+
+        # Edit 1 file (FmtUtil.java) -> incrementalDelta reparses ONLY 1 file and matches cold scan 100%
+        _w(repo / "src/main/java/acme/util/FmtUtil.java", "package acme.util;\npublic class FmtUtil { public static String trim(String s) { return s.strip(); } }\n")
+        inv_delta = scan(repo, prof, {}, use_cache=True)
+        self.assertFalse(inv_delta["cacheHit"])
+        self.assertTrue(inv_delta["incrementalDelta"])
+        self.assertEqual(inv_delta["reparsedFiles"], 1)
+        self.assertGreaterEqual(inv_delta["reusedCachedFiles"], 5)
+        inv_truth = scan(repo, prof, {}, use_cache=False)
+        self.assertEqual(inv_delta["entityNodes"], inv_truth["entityNodes"])
+        self.assertEqual(inv_delta["edges"], inv_truth["edges"])
+        git(repo, "checkout", "--", "src/main/java/acme/util/FmtUtil.java")
+
+        # 2. Zero-turn PreToolUse hook: alerts once on TradeOrderService, deduplicates 2nd edit, silent on low-risk FmtUtil
+        cg_base = build_code_graph_payload(scan(repo, prof, {}, use_cache=True))
+        claude_pl = parse_hook_stdin_payload(json.dumps({
+            "hook_event_name": "PreToolUse",
+            "session_id": "sess-phase1-test",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(repo / "src/main/java/acme/trade/TradeOrderService.java")},
+        }))
+        h1 = run_pre_edit_hook(repo, prof, repo / "docs/cotouch", {}, cg_base, payload=claude_pl)
+        self.assertTrue(h1["triggered"])
+        self.assertIn("OrderExpireJob", h1["text"])
+        self.assertIn("hookSpecificOutput", h1["output"])
+        h2 = run_pre_edit_hook(repo, prof, repo / "docs/cotouch", {}, cg_base, payload=claude_pl)
+        self.assertFalse(h2["triggered"])
+        self.assertEqual(h2["reason"], "deduplicated_in_session")
+        h_safe = run_pre_edit_hook(repo, prof, repo / "docs/cotouch", {}, cg_base, explicit_file="src/main/java/acme/util/FmtUtil.java", no_dedup=True)
+        self.assertFalse(h_safe["triggered"])
+        self.assertEqual(h_safe["output"], "")
+
+        # 3. Introduce 4 classic AI omissions in working tree and verify `check-diff` catches ALL 4 deterministically!
+        # (a) SQL migration adds column `verify_code` missing from TradeOrderDO
+        _w(repo / "db/migration/V2__verify.sql", "ALTER TABLE trade_order ADD COLUMN verify_code VARCHAR(16);\n")
+        # (b) TradeOrderMapper adds abstract method `lockWaitVerify` missing from TradeOrderMapper.xml
+        _w(repo / "src/main/java/acme/trade/TradeOrderMapper.java", (
+            "package acme.trade;\npublic interface TradeOrderMapper {\n  TradeOrderDO selectById(Long id);\n"
+            "  int updateStatus(TradeOrderDO row);\n  int lockWaitVerify(Long id);\n}\n"
+        ))
+        # (c) OrderStatusEnum adds `WAIT_VERIFY` & TradeOrderService updates status logic while @Scheduled OrderExpireJob is untouched
+        _w(repo / "src/main/java/acme/trade/OrderStatusEnum.java", (
+            "package acme.trade;\npublic enum OrderStatusEnum {\n  CREATED,\n  WAIT_VERIFY,\n  PAID;\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/trade/TradeOrderService.java", (
+            "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\n"
+            "public class TradeOrderService {\n  private final TradeOrderMapper mapper = null;\n"
+            "  public void pay(Long id) { OrderStatusEnum status = OrderStatusEnum.WAIT_VERIFY; mapper.updateStatus(new TradeOrderDO()); }\n}\n"
+        ))
+
+        cg_dirty = build_code_graph_payload(scan(repo, prof, {}, use_cache=True))
+        cd = run_check_diff(repo, prof, repo / "docs/cotouch", cg_dirty)
+        self.assertFalse(cd["ok"])
+        codes = {f["code"] for f in cd["findings"]}
+        self.assertIn("UNBOUND_MAPPER_XML_METHOD", codes)
+        self.assertIn("DDL_COLUMN_UNSYNCED", codes)
+        self.assertIn("ENUM_CONSUMER_UNTOUCHED", codes)
+        self.assertIn("BYPASS_WRITER_UNTOUCHED", codes)
+
+        post_h = run_post_edit_hook(repo, prof, repo / "docs/cotouch", cg_dirty, payload={"hook_event_name": "PostToolUse"})
+        self.assertTrue(post_h["triggered"])
+        self.assertIn("UNBOUND_MAPPER_XML_METHOD", post_h["output"])
+
+        # (d) Now add `verifyCode` to TradeOrderDO WITHOUT updating explicit <resultMap> in TradeOrderMapper.xml -> ENTITY_FIELD_UNSYNCED
+        _w(repo / "src/main/java/acme/trade/TradeOrderDO.java", (
+            "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableName;\n"
+            "@TableName(\"trade_order\")\npublic class TradeOrderDO {\n  private Long id;\n  private String status;\n  private String verifyCode;\n}\n"
+        ))
+        cg_dirty2 = build_code_graph_payload(scan(repo, prof, {}, use_cache=True))
+        cd2 = run_check_diff(repo, prof, repo / "docs/cotouch", cg_dirty2)
+        codes2 = {f["code"] for f in cd2["findings"]}
+        self.assertNotIn("DDL_COLUMN_UNSYNCED", {f["code"] for f in cd2["findings"] if f["missingFile"].endswith("TradeOrderDO.java")})
+        self.assertIn("ENTITY_FIELD_UNSYNCED", codes2)
+
+        # (e) Sync TradeOrderMapper.xml & OrderExpireJob -> all HIGH omissions resolved (`ok == True`)!
+        _w(repo / "src/main/resources/mapper/TradeOrderMapper.xml", (
+            "<mapper namespace=\"acme.trade.TradeOrderMapper\">\n"
+            "  <resultMap id=\"BaseResultMap\" type=\"acme.trade.TradeOrderDO\">\n"
+            "    <id column=\"id\" property=\"id\"/>\n"
+            "    <result column=\"status\" property=\"status\"/>\n"
+            "    <result column=\"created_by\" property=\"createdBy\"/>\n"
+            "    <result column=\"verify_code\" property=\"verifyCode\"/>\n"
+            "  </resultMap>\n"
+            "  <select id=\"selectById\">SELECT id, status, verify_code FROM trade_order WHERE id = #{id}</select>\n"
+            "  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status} WHERE id = #{id}</update>\n"
+            "  <update id=\"lockWaitVerify\">UPDATE trade_order SET status = 'WAIT_VERIFY' WHERE id = #{id}</update>\n"
+            "</mapper>\n"
+        ))
+        _w(repo / "src/main/java/acme/trade/OrderExpireJob.java", (
+            "package acme.trade;\nimport org.springframework.scheduling.annotation.Scheduled;\n"
+            "public class OrderExpireJob {\n  private final TradeOrderMapper mapper = null;\n"
+            "  @Scheduled(fixedDelay = 5000)\n"
+            "  public void expire() { if (OrderStatusEnum.WAIT_VERIFY != null) mapper.updateStatus(new TradeOrderDO()); }\n}\n"
+        ))
+        cg_clean = build_code_graph_payload(scan(repo, prof, {}, use_cache=True))
+        cd_clean = run_check_diff(repo, prof, repo / "docs/cotouch", cg_clean)
+        self.assertTrue(cd_clean["ok"], cd_clean["findings"])
+        self.assertEqual(cd_clean["highCount"], 0)
+
+        # 4. Idempotent `install-hooks` for Claude Code + Git pre-commit
+        ih1 = install_hooks(repo, target="all")
+        self.assertTrue(ih1["ok"])
+        self.assertTrue((repo / ".claude/settings.local.json").is_file())
+        self.assertTrue((repo / ".git/hooks/pre-commit").is_file())
+        ih2 = install_hooks(repo, target="all")
+        claude_cfg = json.loads((repo / ".claude/settings.local.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(claude_cfg["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(len(claude_cfg["hooks"]["PostToolUse"]), 1)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,7 @@ jobs:
         run: |
           python scripts/cotouch_cli.py verify --root examples/demo-shop --strict-100
           python scripts/cotouch_cli.py brief --root examples/demo-shop OrderService
+          python scripts/cotouch_cli.py check-diff --root examples/demo-shop
           python scripts/cotouch_cli.py query --root examples/demo-shop --writers orders
           python scripts/cotouch_cli.py query --root examples/demo-shop --field orders.total_cents
           python scripts/cotouch_cli.py query --root examples/demo-shop --rule RULE-ORD-01

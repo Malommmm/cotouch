@@ -1,0 +1,725 @@
+"""`check-diff`: post-edit cross-layer omission detector on `git diff` (0 LLM tokens, works in Zero-Doc & Full modes).
+
+Catches six deterministic classes of "fix one place, forget three" regressions right after an AI or developer edits code:
+1. UNBOUND_MAPPER_XML_METHOD      — Java Mapper interface added an abstract method missing from its bound MyBatis `.xml`.
+2. DDL_COLUMN_UNSYNCED            — SQL migration / Prisma / Drizzle added a table column missing from mapped Entity or explicit `<resultMap>`.
+3. ENTITY_FIELD_UNSYNCED          — Entity added a persisted column field missing from explicit MyBatis `<resultMap>` or paired DTO/Converter.
+4. ENUM_CONSUMER_UNTOUCHED        — Enum added/removed a state constant while coupled `@Scheduled` jobs or consumers were untouched.
+5. BYPASS_WRITER_UNTOUCHED        — Table write/state logic changed while `@Scheduled` / MQ / listener / back-office bypass writers were untouched.
+6. STORE_OR_API_CONTRACT_UNSYNCED — Pinia/Zustand store or backend HTTP endpoint/DTO changed while route-guard mutators or FE API callers were untouched.
+"""
+from __future__ import annotations
+
+import collections
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from .common import is_git_repo, read_text
+from .contracts import camel_to_snake, snake_to_camel, strip_comments_preserve_strings
+from .query import run_writers_query
+from .scan import is_production_source
+
+_DIFF_FILE_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
+_SQL_ALTER_ADD_COL_RE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?[`\"']?([A-Za-z_][A-Za-z0-9_]*)[`\"']?\s+"
+    r"ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[`\"']?([A-Za-z_][A-Za-z0-9_]*)[`\"']?\s+[A-Za-z]",
+    re.I,
+)
+_SQL_CREATE_TABLE_HDR_RE = re.compile(
+    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`\"']?([A-Za-z_][A-Za-z0-9_]*)[`\"']?\s*\(",
+    re.I,
+)
+_SQL_COL_DEF_LINE_RE = re.compile(
+    r"^\s*[`\"']?([a-zA-Z_][a-zA-Z0-9_]*)[`\"']?\s+"
+    r"(?:BIGINT|INT|INTEGER|SMALLINT|TINYINT|VARCHAR|CHAR|TEXT|LONGTEXT|DECIMAL|NUMERIC|DOUBLE|FLOAT|BOOLEAN|BOOL|"
+    r"DATETIME|TIMESTAMP|DATE|TIME|JSON|JSONB|UUID|BYTEA|BLOB|SERIAL|BIGSERIAL)\b",
+    re.I,
+)
+_SQL_CONSTRAINT_KEYWORDS = {
+    "primary", "foreign", "unique", "key", "index", "constraint", "check", "create", "alter", "drop",
+}
+_JAVA_INTERFACE_METHOD_RE = re.compile(
+    r"^\s*(?!default\b|static\b|private\b)(?:public\s+|abstract\s+)*"
+    r"[A-Za-z_][\w.<>, ?\[\]]*\s+([a-z][A-Za-z0-9_]*)\s*\("
+)
+_BASE_MAPPER_METHODS = {
+    "insert", "deleteById", "deleteByMap", "delete", "deleteBatchIds", "updateById", "update",
+    "selectById", "selectBatchIds", "selectByMap", "selectOne", "selectCount", "selectList",
+    "selectMaps", "selectObjs", "selectPage", "selectMapsPage", "exists", "save", "saveAll",
+    "findById", "findAll", "count", "insertOrUpdate", "selectVoById", "selectVoOne", "selectVoList", "selectVoPage",
+}
+_JAVA_FIELD_ADD_RE = re.compile(
+    r"^\s*(?:private|protected|public)\s+(?!static\b)(?:final\s+|transient\s+)*"
+    r"([A-Za-z_][\w.<>, ?\[\]]*?)\s+([a-zA-Z_]\w*)\s*(?:=[^;]+)?;"
+)
+_PY_COL_ADD_RE = re.compile(
+    r"^\s*([a-z_][a-z0-9_]*)\s*(?::\s*Mapped\[[^\]]+\]|=\s*(?:Column|mapped_column|Field)\s*\()"
+)
+_JAVA_ENUM_CONST_RE = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,})\s*(?:\([^;{}]*\))?\s*[,;]")
+_PY_ENUM_CONST_RE = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,})\s*=\s*[^=\n]+$")
+_STATE_OR_LOCK_HUNK_RE = re.compile(
+    r"\b(?:status|state|stage|phase|cancel\w*|close\w*|expire\w*|timeout\w*|lock\w*|version|"
+    r"refund\w*|settle\w*|capture\w*|approve\w*|reject\w*|revoke\w*|freeze\w*)\b"
+    r"|@Version\b|\bFOR\s+UPDATE\b",
+    re.I,
+)
+
+
+def _is_comment_or_blank(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return True
+    return s.startswith(("//", "/*", "*", "*/", "#", "--", "<!--", "import ", "package "))
+
+
+def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = False) -> dict[str, dict[str, Any]]:
+    """Parse git unified diff (+ untracked production files when unstaged) into per-file line deltas."""
+    if not is_git_repo(root):
+        return {}
+
+    diff_cmd = ["git", "-C", str(root), "diff", "-U0", "--no-color", "--no-ext-diff"]
+    if staged_only:
+        diff_cmd.append("--cached")
+    elif base_ref:
+        diff_cmd.append(base_ref)
+    else:
+        has_head = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+            capture_output=True, text=True,
+        ).returncode == 0
+        if has_head:
+            diff_cmd.append("HEAD")
+
+    proc = subprocess.run(diff_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    raw_diff = proc.stdout if proc.returncode == 0 else ""
+
+    # If unborn repo and not staged_only, also union staged diff
+    if not staged_only and not base_ref and "HEAD" not in diff_cmd:
+        p_cached = subprocess.run(
+            ["git", "-C", str(root), "diff", "-U0", "--no-color", "--cached"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if p_cached.returncode == 0 and p_cached.stdout:
+            raw_diff = raw_diff + "\n" + p_cached.stdout
+
+    deltas: dict[str, dict[str, Any]] = {}
+    cur_file = ""
+    for raw_ln in raw_diff.splitlines():
+        m = _DIFF_FILE_RE.match(raw_ln)
+        if m:
+            cur_file = m.group(2).strip().replace("\\", "/")
+            deltas.setdefault(cur_file, {
+                "file": cur_file,
+                "added": [],
+                "removed": [],
+                "isNew": False,
+                "isDeleted": False,
+            })
+            continue
+        if not cur_file:
+            continue
+        entry = deltas[cur_file]
+        if raw_ln.startswith("new file mode"):
+            entry["isNew"] = True
+        elif raw_ln.startswith("deleted file mode"):
+            entry["isDeleted"] = True
+        elif raw_ln.startswith("+") and not raw_ln.startswith("+++"):
+            entry["added"].append(raw_ln[1:])
+        elif raw_ln.startswith("-") and not raw_ln.startswith("---"):
+            entry["removed"].append(raw_ln[1:])
+
+    if not staged_only and not base_ref:
+        untracked = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if untracked.returncode == 0:
+            for u_rel in untracked.stdout.splitlines():
+                rel = u_rel.strip().replace("\\", "/")
+                if not rel or rel in deltas or not is_production_source(rel):
+                    continue
+                fp = root / rel
+                if fp.is_file() and fp.suffix.lower() in (
+                    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql", ".prisma"
+                ):
+                    deltas[rel] = {
+                        "file": rel,
+                        "added": read_text(fp).splitlines(),
+                        "removed": [],
+                        "isNew": True,
+                        "isDeleted": False,
+                    }
+    return deltas
+
+
+def _extract_added_sql_columns(root: Path, rel: str, delta: dict[str, Any]) -> dict[str, list[str]]:
+    """Return {table_lower: [added_col_lower, ...]} from added lines in a .sql migration."""
+    out: dict[str, list[str]] = collections.defaultdict(list)
+    added_joined = "\n".join(delta.get("added") or ())
+    for tbl, col in _SQL_ALTER_ADD_COL_RE.findall(added_joined):
+        tl, cl = tbl.lower(), col.lower()
+        if cl not in _SQL_CONSTRAINT_KEYWORDS and cl not in out[tl]:
+            out[tl].append(cl)
+
+    # Also detect CREATE TABLE columns when a migration adds a CREATE TABLE or adds lines inside one
+    fp = root / rel
+    if not fp.is_file():
+        return dict(out)
+    full_txt = strip_comments_preserve_strings(read_text(fp))
+    added_set = {ln.strip() for ln in (delta.get("added") or ()) if ln.strip()}
+    for m in _SQL_CREATE_TABLE_HDR_RE.finditer(full_txt):
+        tbl = m.group(1).lower()
+        depth = 1
+        i = m.end()
+        n = len(full_txt)
+        while i < n and depth > 0:
+            if full_txt[i] == "(":
+                depth += 1
+            elif full_txt[i] == ")":
+                depth -= 1
+            i += 1
+        body = full_txt[m.end():max(m.end(), i - 1)]
+        # Only report CREATE TABLE columns as unsynced if an Entity for `tbl` already exists (checked by caller)
+        for bln in body.splitlines():
+            s_ln = bln.strip().rstrip(",")
+            if not delta.get("isNew") and bln.strip() not in added_set:
+                continue
+            cm = _SQL_COL_DEF_LINE_RE.match(s_ln)
+            if cm:
+                cl = cm.group(1).lower()
+                if cl not in _SQL_CONSTRAINT_KEYWORDS and cl not in out[tbl]:
+                    out[tbl].append(cl)
+    return dict(out)
+
+
+def _pretty_ent(ent: str) -> str:
+    for pfx in ("be:class:", "be:py:", "be:ts:", "be:go:", "be:xml:"):
+        if ent.startswith(pfx):
+            tail = ent[len(pfx):]
+            return Path(tail).name if "/" in tail else tail
+    return ent
+
+
+def run_check_diff(
+    root: Path,
+    prof: dict[str, Any],
+    graph_dir: Path,
+    cg: dict[str, Any],
+    base_ref: str = "",
+    staged_only: bool = False,
+) -> dict[str, Any]:
+    deltas = collect_diff_deltas(root, base_ref=base_ref, staged_only=staged_only)
+    changed_files = sorted(deltas.keys())
+    changed_set = set(changed_files)
+    nodes = cg.get("nodes") or {}
+    edges = cg.get("edges") or []
+
+    if not changed_files:
+        res_empty = {
+            "schemaVersion": 1,
+            "ok": True,
+            "clean": True,
+            "changedFileCount": 0,
+            "changedFiles": [],
+            "highCount": 0,
+            "mediumCount": 0,
+            "findings": [],
+        }
+        res_empty["markdown"] = render_check_diff_markdown(res_empty)
+        res_empty["compact"] = ""
+        return res_empty
+
+    file_to_ents: dict[str, list[str]] = collections.defaultdict(list)
+    for nid, meta in nodes.items():
+        f = meta.get("file", "")
+        if f:
+            file_to_ents[f].append(nid)
+
+    out_edges: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    in_edges: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for e in edges:
+        out_edges[e["source"]].append(e)
+        in_edges[e["target"]].append(e)
+
+    findings: list[dict[str, Any]] = []
+    seen_finding_keys: set[tuple[str, str, str]] = set()
+
+    def emit(code: str, severity: str, source_file: str, missing_file: str, message: str, details: dict[str, Any] | None = None) -> None:
+        k = (code, source_file, missing_file)
+        if k in seen_finding_keys:
+            return
+        seen_finding_keys.add(k)
+        findings.append({
+            "code": code,
+            "severity": severity,
+            "editedFile": source_file,
+            "missingFile": missing_file,
+            "message": message,
+            **(details or {}),
+        })
+
+    # ------------------------------------------------------------------
+    # Rule 1: UNBOUND_MAPPER_XML_METHOD (Java MyBatis Mapper added abstract method missing in bound XML)
+    # ------------------------------------------------------------------
+    for rel, delta in deltas.items():
+        if delta["isDeleted"] or not rel.endswith(".java"):
+            continue
+        ents = [n for n in file_to_ents.get(rel, ()) if (nodes.get(n) or {}).get("role") == "mapper"]
+        if not ents:
+            continue
+        bound_xml_nodes = [
+            e["target"]
+            for ent in ents
+            for e in out_edges.get(ent, ())
+            if e["relation"] == "BINDS_XML"
+        ]
+        if not bound_xml_nodes:
+            continue
+        fp = root / rel
+        if not fp.is_file():
+            continue
+        full_java = strip_comments_preserve_strings(read_text(fp))
+        if "\ninterface " not in "\n" + full_java and " interface " not in full_java:
+            continue
+        # Collect methods with @Select/@Update/@Insert/@Delete/@*Provider annotations in the Java interface
+        annot_methods = set(
+            re.findall(
+                r"@(?:Select|Update|Insert|Delete|SelectProvider|UpdateProvider|InsertProvider|DeleteProvider)\b[\s\S]{0,400}?\b([a-z][A-Za-z0-9_]*)\s*\(",
+                full_java,
+            )
+        )
+        added_methods: list[str] = []
+        prev_was_annot = False
+        for ln in delta["added"]:
+            st = ln.strip()
+            if st.startswith("@") and any(a in st for a in ("Select", "Update", "Insert", "Delete")):
+                prev_was_annot = True
+                continue
+            mm = _JAVA_INTERFACE_METHOD_RE.match(ln)
+            if mm:
+                mname = mm.group(1)
+                if not prev_was_annot and mname not in annot_methods and mname not in _BASE_MAPPER_METHODS:
+                    added_methods.append(mname)
+            if st and not st.startswith("@"):
+                prev_was_annot = False
+
+        if not added_methods:
+            continue
+        for xnode in bound_xml_nodes:
+            xfile = (nodes.get(xnode) or {}).get("file", "")
+            if not xfile or not (root / xfile).is_file():
+                continue
+            xtxt = read_text(root / xfile)
+            xml_ids = set(re.findall(r'<(?:select|insert|update|delete)\b[^>]*\bid\s*=\s*["\']([^"\']+)["\']', xtxt, re.I))
+            missing_ms = [m for m in dict.fromkeys(added_methods) if m not in xml_ids]
+            if missing_ms:
+                emit(
+                    "UNBOUND_MAPPER_XML_METHOD",
+                    "HIGH",
+                    rel,
+                    xfile,
+                    (
+                        f"Mapper `{Path(rel).stem}` added method(s) `{', '.join(missing_ms)}`, "
+                        f"but bound XML `{xfile}` has no matching `<select|insert|update|delete id=\"...\">` statement."
+                    ),
+                    {"missingMethods": missing_ms},
+                )
+
+    # ------------------------------------------------------------------
+    # Rule 2: DDL_COLUMN_UNSYNCED (.sql migration added column missing in mapped Entity or explicit <resultMap>)
+    # ------------------------------------------------------------------
+    table_to_entities: dict[str, list[str]] = collections.defaultdict(list)
+    table_to_xmls: dict[str, list[str]] = collections.defaultdict(list)
+    for e in edges:
+        if e["target"].startswith("db:table:"):
+            tname = e["target"][9:]
+            if e["relation"] == "MAPS_TABLE":
+                table_to_entities[tname].append(e["source"])
+            elif e["source"].startswith("be:xml:") and e["relation"] in ("READS_TABLE", "WRITES_TABLE", "LOCKS_TABLE"):
+                if e["source"] not in table_to_xmls[tname]:
+                    table_to_xmls[tname].append(e["source"])
+
+    for rel, delta in deltas.items():
+        if delta["isDeleted"] or not rel.endswith(".sql"):
+            continue
+        added_cols_by_tbl = _extract_added_sql_columns(root, rel, delta)
+        for tbl, cols in added_cols_by_tbl.items():
+            for ent_nid in table_to_entities.get(tbl, ()):
+                emeta = nodes.get(ent_nid) or {}
+                efile = emeta.get("file", "")
+                if not efile:
+                    continue
+                known_cols = {
+                    (f.get("column") or "").lower() for f in (emeta.get("fields") or ())
+                } | {
+                    camel_to_snake(f.get("name") or "").lower() for f in (emeta.get("fields") or ())
+                }
+                missing_cols = [c for c in cols if c not in known_cols]
+                if missing_cols:
+                    sug = ", ".join(f"{c} ({snake_to_camel(c)})" for c in missing_cols[:4])
+                    emit(
+                        "DDL_COLUMN_UNSYNCED",
+                        "HIGH",
+                        rel,
+                        efile,
+                        f"SQL migration `{rel}` added `{tbl}` column(s) `{sug}`, but mapped entity `{_pretty_ent(ent_nid)}` (`{efile}`) does not declare them.",
+                        {"table": tbl, "missingColumns": missing_cols},
+                    )
+            for x_nid in table_to_xmls.get(tbl, ()):
+                xmeta = nodes.get(x_nid) or {}
+                xfile = xmeta.get("file", "")
+                cprops = xmeta.get("columnProps") or []
+                if not xfile or len(cprops) < 3:
+                    continue
+                mapped_xml_cols = {str(cp[0]).lower() for cp in cprops if len(cp) >= 2}
+                xtxt_low = read_text(root / xfile).lower() if (root / xfile).is_file() else ""
+                missing_xcols = [c for c in cols if c not in mapped_xml_cols and c not in xtxt_low]
+                if missing_xcols:
+                    emit(
+                        "DDL_COLUMN_UNSYNCED",
+                        "MEDIUM",
+                        rel,
+                        xfile,
+                        f"SQL migration `{rel}` added `{tbl}.{', '.join(missing_xcols[:4])}`, while `{xfile}` defines an explicit `<resultMap>` without those column(s).",
+                        {"table": tbl, "missingColumns": missing_xcols},
+                    )
+
+    # ------------------------------------------------------------------
+    # Rule 3: ENTITY_FIELD_UNSYNCED (Entity added persisted field missing from explicit <resultMap> or paired Convert/VO)
+    # ------------------------------------------------------------------
+    for rel, delta in deltas.items():
+        if delta["isDeleted"]:
+            continue
+        ent_nids = [n for n in file_to_ents.get(rel, ()) if (nodes.get(n) or {}).get("role") == "entity"]
+        if not ent_nids:
+            continue
+        added_fields: list[tuple[str, str]] = []  # (field_name, col_name)
+        if rel.endswith((".java", ".kt")):
+            exist_false_pending = False
+            explicit_col: str | None = None
+            for ln in delta["added"]:
+                if "@TableField" in ln and "exist" in ln and "false" in ln:
+                    exist_false_pending = True
+                cm = re.search(r'@TableField\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"', ln)
+                if cm:
+                    explicit_col = cm.group(1).lower()
+                fm = _JAVA_FIELD_ADD_RE.match(ln)
+                if fm:
+                    fn = fm.group(2)
+                    if not exist_false_pending and fn not in ("serialVersionUID", "log", "logger", "LOG"):
+                        added_fields.append((fn, explicit_col or camel_to_snake(fn).lower()))
+                    exist_false_pending = False
+                    explicit_col = None
+        elif rel.endswith(".py"):
+            for ln in delta["added"]:
+                pm = _PY_COL_ADD_RE.match(ln)
+                if pm:
+                    fn = pm.group(1)
+                    added_fields.append((fn, fn.lower()))
+
+        if not added_fields:
+            continue
+        removed_names = {
+            m.group(2) for ln in delta["removed"] for m in [_JAVA_FIELD_ADD_RE.match(ln)] if m
+        }
+        truly_new_fields = [(fn, col) for fn, col in added_fields if fn not in removed_names]
+        if not truly_new_fields:
+            continue
+
+        for enid in ent_nids:
+            emeta = nodes.get(enid) or {}
+            tbl = (emeta.get("table") or "").lower()
+            # Check bound MyBatis XML explicit <resultMap>
+            cand_xmls = set(table_to_xmls.get(tbl, ())) if tbl else set()
+            for ie in in_edges.get(enid, ()):
+                if ie["relation"] == "MANAGES_ENTITY":
+                    for me in out_edges.get(ie["source"], ()):
+                        if me["relation"] == "BINDS_XML":
+                            cand_xmls.add(me["target"])
+            for xnid in sorted(cand_xmls):
+                xmeta = nodes.get(xnid) or {}
+                xfile = xmeta.get("file", "")
+                cprops = xmeta.get("columnProps") or []
+                if not xfile or len(cprops) < 3 or not (root / xfile).is_file():
+                    continue
+                mapped_cols = {str(cp[0]).lower() for cp in cprops if len(cp) >= 2}
+                mapped_props = {str(cp[1]) for cp in cprops if len(cp) >= 2}
+                missing_pairs = [
+                    f"{fn} ({col})" for fn, col in truly_new_fields
+                    if col not in mapped_cols and fn not in mapped_props
+                ]
+                if missing_pairs:
+                    emit(
+                        "ENTITY_FIELD_UNSYNCED",
+                        "HIGH",
+                        rel,
+                        xfile,
+                        f"Entity `{_pretty_ent(enid)}` added persisted field(s) `{', '.join(missing_pairs[:4])}`, but explicit `<resultMap>` in `{xfile}` was not updated.",
+                        {"missingFields": missing_pairs},
+                    )
+            # Check directly coupled Convert / VO contracts untouched in diff
+            coupled_converts = [
+                ie["source"] for ie in in_edges.get(enid, ())
+                if ie["relation"] == "CONVERTS_TYPE" and (nodes.get(ie["source"]) or {}).get("file") not in changed_set
+            ]
+            for cnid in coupled_converts[:2]:
+                cfile = (nodes.get(cnid) or {}).get("file", "")
+                if cfile:
+                    fnames = ", ".join(fn for fn, _ in truly_new_fields[:4])
+                    emit(
+                        "ENTITY_FIELD_UNSYNCED",
+                        "MEDIUM",
+                        rel,
+                        cfile,
+                        f"Entity `{_pretty_ent(enid)}` added field(s) `{fnames}`, while converter `{_pretty_ent(cnid)}` (`{cfile}`) was untouched.",
+                    )
+
+    # ------------------------------------------------------------------
+    # Rule 4: ENUM_CONSUMER_UNTOUCHED (Enum added/removed constant while coupled jobs/services were untouched)
+    # ------------------------------------------------------------------
+    for rel, delta in deltas.items():
+        if delta["isDeleted"]:
+            continue
+        enum_nids = [n for n in file_to_ents.get(rel, ()) if (nodes.get(n) or {}).get("role") == "enum"]
+        if not enum_nids and rel.endswith(".py") and any("(Enum)" in ln or "Enum):" in ln for ln in read_text(root / rel).splitlines()[:40] if (root / rel).is_file()):
+            enum_nids = file_to_ents.get(rel, [])
+        if not enum_nids:
+            continue
+        pat_enum = _JAVA_ENUM_CONST_RE if rel.endswith((".java", ".kt")) else _PY_ENUM_CONST_RE
+        added_consts = {m.group(1) for ln in delta["added"] for m in [pat_enum.match(ln)] if m}
+        removed_consts = {m.group(1) for ln in delta["removed"] for m in [pat_enum.match(ln)] if m}
+        delta_consts = sorted((added_consts - removed_consts) | (removed_consts - added_consts))
+        if not delta_consts:
+            continue
+
+        for enid in enum_nids:
+            consumers = [
+                ie["source"] for ie in in_edges.get(enid, ())
+                if ie["relation"] in ("USES_ENUM", "DEPENDS_ON")
+            ]
+            untouched_jobs: list[tuple[str, str]] = []
+            untouched_regular: list[tuple[str, str]] = []
+            for cnid in sorted(set(consumers)):
+                cmeta = nodes.get(cnid) or {}
+                cfile = cmeta.get("file", "")
+                if not cfile or cfile in changed_set or not is_production_source(cfile):
+                    continue
+                if cmeta.get("role") == "job":
+                    untouched_jobs.append((cnid, cfile))
+                else:
+                    untouched_regular.append((cnid, cfile))
+            c_lbl = ", ".join(delta_consts[:4])
+            for jnid, jfile in untouched_jobs[:3]:
+                emit(
+                    "ENUM_CONSUMER_UNTOUCHED",
+                    "HIGH",
+                    rel,
+                    jfile,
+                    f"Enum `{_pretty_ent(enid)}` modified constant(s) `{c_lbl}`, but scheduled/async consumer `{_pretty_ent(jnid)}` (`{jfile}`) was untouched.",
+                    {"changedConstants": delta_consts},
+                )
+            if 0 < len(untouched_regular) <= 8:
+                for rnid, rfile in untouched_regular[:3]:
+                    emit(
+                        "ENUM_CONSUMER_UNTOUCHED",
+                        "MEDIUM",
+                        rel,
+                        rfile,
+                        f"Enum `{_pretty_ent(enid)}` modified constant(s) `{c_lbl}`; consumer `{_pretty_ent(rnid)}` (`{rfile}`) was untouched.",
+                        {"changedConstants": delta_consts},
+                    )
+
+    # ------------------------------------------------------------------
+    # Rule 5: BYPASS_WRITER_UNTOUCHED (Table write/state logic edited while true bypass writers on same table were untouched)
+    # ------------------------------------------------------------------
+    # Map modified entities to tables they write
+    meaningful_changed_ents: dict[str, tuple[str, bool]] = {}  # ent_nid -> (rel, touches_state_or_lock)
+    for rel, delta in deltas.items():
+        if delta["isDeleted"]:
+            continue
+        raw_hunk = "\n".join(ln for ln in (delta["added"] + delta["removed"]) if not _is_comment_or_blank(ln))
+        clean_hunk = strip_comments_preserve_strings(raw_hunk).strip()
+        if not clean_hunk:
+            continue
+        touches_state = bool(_STATE_OR_LOCK_HUNK_RE.search(clean_hunk))
+        for enid in file_to_ents.get(rel, ()):
+            meaningful_changed_ents[enid] = (rel, touches_state)
+
+    if meaningful_changed_ents:
+        candidate_tables: set[str] = set()
+        # Direct table write/map edges + CALLS_REPO_WRITE mapper-bound table edges of edited files (never read-only CALLS_REPO!)
+        mapper_to_tables: dict[str, set[str]] = collections.defaultdict(set)
+        xml_to_tables: dict[str, set[str]] = collections.defaultdict(set)
+        for e in edges:
+            if e["target"].startswith("db:table:") and e["relation"] in ("WRITES_TABLE", "LOCKS_TABLE", "MAPS_TABLE"):
+                t = e["target"][9:]
+                if e["source"].startswith("be:xml:"):
+                    if e["relation"] in ("WRITES_TABLE", "LOCKS_TABLE"):
+                        xml_to_tables[e["source"]].add(t)
+                else:
+                    mapper_to_tables[e["source"]].add(t)
+        for e in edges:
+            if e["relation"] == "BINDS_XML" and e["target"] in xml_to_tables:
+                mapper_to_tables[e["source"]].update(xml_to_tables[e["target"]])
+            elif e["relation"] == "MANAGES_ENTITY" and e["target"] in mapper_to_tables:
+                mapper_to_tables[e["source"]].update(mapper_to_tables[e["target"]])
+        for enid in meaningful_changed_ents:
+            if (nodes.get(enid) or {}).get("role") != "mapper":
+                for oe in out_edges.get(enid, ()):
+                    if oe["target"].startswith("db:table:") and oe["relation"] in ("WRITES_TABLE", "LOCKS_TABLE", "MAPS_TABLE"):
+                        candidate_tables.add(oe["target"][9:])
+                    elif oe["relation"] == "CALLS_REPO_WRITE" and oe["target"] in mapper_to_tables:
+                        candidate_tables.update(mapper_to_tables[oe["target"]])
+            elif enid in xml_to_tables:
+                candidate_tables.update(xml_to_tables[enid])
+
+        bypass_candidates_by_src: dict[str, list[tuple[int, str, str, dict[str, Any], bool]]] = collections.defaultdict(list)
+        for tbl in sorted(candidate_tables)[:8]:
+            wq = run_writers_query(graph_dir, prof, f"db:table:{tbl}", cg)
+            if not wq.get("found"):
+                continue
+            all_w_ents = {x["entity"] for x in (wq.get("normalWriters", []) + wq.get("bypassAndAsyncWriters", []))}
+            edited_writers = [enid for enid in meaningful_changed_ents if enid in all_w_ents]
+            if not edited_writers:
+                continue
+            src_rel, _ = meaningful_changed_ents[edited_writers[0]]
+            any_state_hunk = any(meaningful_changed_ents[w][1] for w in edited_writers)
+            for bw in wq.get("bypassAndAsyncWriters", []):
+                if bw.get("file") and bw["file"] not in changed_set:
+                    prio = 0 if bw.get("bypassKind") == "async_or_job" else 1
+                    bypass_candidates_by_src[src_rel].append((prio, bw["file"], tbl, bw, any_state_hunk))
+
+        for src_rel, cands in bypass_candidates_by_src.items():
+            cands.sort(key=lambda item: (item[0], item[1], item[2]))
+            picked: dict[str, tuple[list[str], dict[str, Any], bool]] = {}
+            for _, bfile, tbl, bw, any_state_hunk in cands:
+                if bfile not in picked:
+                    if len(picked) >= 3:
+                        continue
+                    picked[bfile] = ([tbl], bw, any_state_hunk)
+                elif tbl not in picked[bfile][0]:
+                    picked[bfile][0].append(tbl)
+            for bfile, (tbls, bw, any_state_hunk) in picked.items():
+                sev = "HIGH" if any_state_hunk else "MEDIUM"
+                bkind_lbl = "scheduled/async bypass" if bw.get("bypassKind") == "async_or_job" else "cross-module direct bypass"
+                why_state = " (diff modifies status/state/lock logic)" if any_state_hunk else ""
+                tbl_lbl = ", ".join(tbls[:3])
+                emit(
+                    "BYPASS_WRITER_UNTOUCHED",
+                    sev,
+                    src_rel,
+                    bfile,
+                    (
+                        f"`{Path(src_rel).name}` modified write logic on table `{tbl_lbl}`{why_state}, "
+                        f"while {bkind_lbl} `{_pretty_ent(bw['entity'])}` (`{bfile}`) also mutates `{tbl_lbl}` and was untouched."
+                    ),
+                    {"table": tbls[0], "tables": tbls, "bypassKind": bw.get("bypassKind", "async_or_job")},
+                )
+
+    # ------------------------------------------------------------------
+    # Rule 6: STORE_OR_API_CONTRACT_UNSYNCED (Pinia/Zustand store bypass mutators & FE<-BE HTTP contract drift)
+    # ------------------------------------------------------------------
+    for rel, delta in deltas.items():
+        if delta["isDeleted"]:
+            continue
+        code_lines = [ln for ln in (delta["added"] + delta["removed"]) if not _is_comment_or_blank(ln)]
+        if not code_lines:
+            continue
+        for enid in file_to_ents.get(rel, ()):
+            emeta = nodes.get(enid) or {}
+            # 6A: Store definition changed while route-guard / interceptor bypass mutator untouched
+            for oe in out_edges.get(enid, ()):
+                if oe["relation"] == "MAPS_STORE" and oe["target"].startswith("state:store:"):
+                    st_id = oe["target"][12:]
+                    sq = run_writers_query(graph_dir, prof, f"state:store:{st_id}", cg)
+                    for bw in (sq.get("bypassAndAsyncWriters") or [])[:3]:
+                        bfile = bw.get("file", "")
+                        if bfile and bfile not in changed_set:
+                            emit(
+                                "STORE_BYPASS_MUTATOR_UNTOUCHED",
+                                "HIGH",
+                                rel,
+                                bfile,
+                                f"Store `{st_id}` (`{rel}`) changed, while guard/interceptor mutator `{_pretty_ent(bw['entity'])}` (`{bfile}`) was untouched.",
+                                {"store": st_id},
+                            )
+            # 6B: Backend Controller route annotation changed while coupled FE API caller untouched
+            if emeta.get("role") == "controller":
+                route_annot_changed = any(
+                    any(tok in ln for tok in ("Mapping", "@Get(", "@Post(", "@Put(", "@Delete(", "@Patch(", "@router.", "@app."))
+                    for ln in (delta["added"] + delta["removed"])
+                )
+                if route_annot_changed:
+                    api_nodes = [ie["source"] for ie in in_edges.get(enid, ()) if ie["relation"] == "HANDLED_BY"]
+                    fe_callers = {
+                        ce["source"]
+                        for api_n in api_nodes
+                        for ce in in_edges.get(api_n, ())
+                        if ce["relation"] == "CALLS_HTTP"
+                    }
+                    for fnid in sorted(fe_callers)[:3]:
+                        ffile = (nodes.get(fnid) or {}).get("file", "")
+                        if ffile and ffile not in changed_set:
+                            emit(
+                                "FRONTEND_API_CONTRACT_UNSYNCED",
+                                "HIGH",
+                                rel,
+                                ffile,
+                                f"Controller `{_pretty_ent(enid)}` (`{rel}`) modified route mapping(s), while coupled frontend caller `{ffile}` was untouched.",
+                            )
+
+    findings.sort(key=lambda f: (0 if f["severity"] == "HIGH" else 1, f["code"], f["editedFile"], f["missingFile"]))
+    high_cnt = sum(1 for f in findings if f["severity"] == "HIGH")
+    med_cnt = sum(1 for f in findings if f["severity"] != "HIGH")
+    result: dict[str, Any] = {
+        "schemaVersion": 1,
+        "ok": high_cnt == 0,
+        "clean": len(findings) == 0,
+        "changedFileCount": len(changed_files),
+        "changedFiles": changed_files,
+        "highCount": high_cnt,
+        "mediumCount": med_cnt,
+        "findings": findings,
+    }
+    result["markdown"] = render_check_diff_markdown(result)
+    result["compact"] = render_check_diff_compact(result)
+    return result
+
+
+def render_check_diff_markdown(d: dict[str, Any]) -> str:
+    if d.get("changedFileCount", 0) == 0:
+        return "# cotouch Post-Edit Diff Check\n- Working tree diff is clean (`0` changed files).\n"
+    if d.get("clean"):
+        return (
+            f"# cotouch Post-Edit Diff Check — PASS (`0` omissions across `{d['changedFileCount']}` edited file(s))\n"
+            f"- **Checked Files**: {', '.join(f'`{f}`' for f in d['changedFiles'][:10])}\n"
+        )
+    lines = [
+        f"# cotouch Post-Edit Diff Check (`{d['highCount']}` High · `{d['mediumCount']}` Medium across `{d['changedFileCount']}` edited file(s))",
+    ]
+    highs = [f for f in d["findings"] if f["severity"] == "HIGH"]
+    meds = [f for f in d["findings"] if f["severity"] != "HIGH"]
+    if highs:
+        lines.append("\n## High-Risk Cross-Layer Omissions (Must Verify Before Commit)")
+        for f in highs:
+            lines.append(f"- **[HIGH · `{f['code']}`]** {f['message']}")
+    if meds:
+        lines.append("\n## Coupled Checkpoints Worth Verifying")
+        for f in meds[:10]:
+            lines.append(f"- **[MEDIUM · `{f['code']}`]** {f['message']}")
+    return "\n".join(lines) + "\n"
+
+
+def render_check_diff_compact(d: dict[str, Any], max_items: int = 5) -> str:
+    """Ultra-compact output for PostToolUse hooks and pre-commit (0 bytes when clean)."""
+    if d.get("clean") or not d.get("findings"):
+        return ""
+    lines = [f"[cotouch check-diff] {d['highCount']} high / {d['mediumCount']} medium potential omission(s):"]
+    for f in d["findings"][:max_items]:
+        lines.append(f"  - [{f['severity']} · {f['code']}] {f['message']}")
+    rem = len(d["findings"]) - max_items
+    if rem > 0:
+        lines.append(f"  - (+{rem} more; run `cotouch check-diff` for full list)")
+    return "\n".join(lines) + "\n"

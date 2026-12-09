@@ -16,7 +16,7 @@ Zero-dependency impact & write-channel guardrail for multi-layer repositories (`
 
 ```bash
 # CLI entry point relative to this skill folder (never hardcode absolute paths):
-python <skill>/scripts/cotouch_cli.py <brief|query|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .]
+python <skill>/scripts/cotouch_cli.py <brief|check-diff|query|hook|install-hooks|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .]
 ```
 
 References: [profile-reference.md](references/profile-reference.md) ·
@@ -45,8 +45,14 @@ Whenever you are **about to modify** a service, mapper/repository, database tabl
    # Trace a column or field rename across DB DDL <-> Entity <-> Mapper XML <-> Convert <-> DTO/Frontend:
    python <skill>/scripts/cotouch_cli.py query --root <repo> --field <[TableOrClass.]field_name>
    ```
-3. **Interactive visual HTML explorer (`export`)**:
+3. **Post-edit cross-layer omission check (`check-diff` — run AFTER editing, before finishing)**:
    ```bash
+   python <skill>/scripts/cotouch_cli.py check-diff --root <repo>
+   ```
+   Catches unbound MyBatis `Mapper -> .xml` methods, new `.sql` DDL / Entity fields missing from `<resultMap>` or Entities, new `Enum` states missing in `@Scheduled` jobs, and untouched same-table/store bypass writers.
+4. **Optional zero-turn automatic hooks & interactive HTML explorer**:
+   ```bash
+   python <skill>/scripts/cotouch_cli.py install-hooks --root <repo> --target all
    python <skill>/scripts/cotouch_cli.py export --root <repo> --out <scratch>/graph.html
    ```
 

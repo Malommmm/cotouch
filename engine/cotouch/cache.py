@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -10,7 +11,8 @@ from typing import Any
 
 from . import __version__
 
-CACHE_FORMAT_VERSION = 7
+CACHE_FORMAT_VERSION = 8
+FILE_RECORDS_FORMAT_VERSION = 1
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
@@ -24,6 +26,67 @@ def cache_path(root: Path) -> Path:
         return git_dir / "cotouch-scan-cache.json"
     key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
     return Path(tempfile.gettempdir()) / f"cotouch-scan-{key}.json"
+
+
+def file_records_cache_path(root: Path) -> Path:
+    git_dir = root / ".git"
+    if git_dir.is_dir():
+        return git_dir / "cotouch-file-records.json"
+    key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"cotouch-frec-{key}.json"
+
+
+def compute_git_fast_stamp(root: Path) -> str | None:
+    """Compute a <25ms Git HEAD + dirty/untracked content-hash stamp without walking the full source tree."""
+    if not (root / ".git").exists():
+        return None
+    try:
+        head_proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+        )
+        if head_proc.returncode != 0:
+            return None
+        head_sha = head_proc.stdout.strip()
+        st_proc = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain=v1", "-z", "-uall"],
+            capture_output=True, timeout=8,
+        )
+        if st_proc.returncode != 0:
+            return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    h = hashlib.sha256()
+    h.update(f"HEAD:{head_sha}\n".encode("utf-8"))
+    entries = st_proc.stdout.split(b"\x00")
+    idx = 0
+    dirty_items: list[str] = []
+    while idx < len(entries):
+        raw_e = entries[idx]
+        idx += 1
+        if len(raw_e) < 4:
+            continue
+        xy = raw_e[:2].decode("utf-8", errors="replace")
+        rel = raw_e[3:].decode("utf-8", errors="replace").replace("\\", "/")
+        if "R" in xy or "C" in xy:
+            idx += 1  # skip orig_path in -z rename output
+        fp = root / rel
+        ext = fp.suffix.lower()
+        if ext not in _SCAN_EXTS and not rel.endswith(".bpmn20.xml"):
+            continue
+        if fp.is_file():
+            try:
+                raw_b = fp.read_bytes()
+                ch = hashlib.sha256(raw_b).hexdigest()[:24]
+                dirty_items.append(f"{xy}:{rel}:{len(raw_b)}:{ch}")
+            except OSError:
+                dirty_items.append(f"{xy}:{rel}:ERR")
+        else:
+            dirty_items.append(f"{xy}:{rel}:GONE")
+    for line in sorted(dirty_items):
+        h.update((line + "\n").encode("utf-8"))
+    return h.hexdigest()
 
 
 def _profile_scan_digest(prof: dict[str, Any]) -> str:
@@ -146,6 +209,38 @@ def _deserialize_inv(data: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
     }
 
 
+def try_load_git_fast_scan(
+    root: Path,
+    prof: dict[str, Any],
+    sib: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Zero-walk warm cache check for single-repo Git workspaces (~20-40ms even on 10k-file repos)."""
+    if any(s.get("available") for s in sib.values()):
+        return None
+    cp = cache_path(root)
+    if not cp.is_file():
+        return None
+    g_stamp = compute_git_fast_stamp(root)
+    if not g_stamp:
+        return None
+    try:
+        blob = json.loads(cp.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if blob.get("formatVersion") != CACHE_FORMAT_VERSION or blob.get("engineVersion") != __version__:
+        return None
+    if blob.get("profileDigest") != _profile_scan_digest(prof):
+        return None
+    if blob.get("gitFastStamp") != g_stamp:
+        return None
+    try:
+        out = _deserialize_inv(blob["inventory"], sib)
+        out["gitFastCacheHit"] = True
+        return out
+    except (KeyError, TypeError):
+        return None
+
+
 def try_load_cached_scan(
     root: Path,
     prof: dict[str, Any],
@@ -185,12 +280,14 @@ def save_cached_scan(
 ) -> None:
     now_ns = time.time_ns()
     sig, racy = compute_tree_manifest(root, primary_files, sib, sib_files, now_ns - RACY_WINDOW_NS, None)
+    g_stamp = compute_git_fast_stamp(root) if not any(s.get("available") for s in sib.values()) else None
     payload = {
         "formatVersion": CACHE_FORMAT_VERSION,
         "engineVersion": __version__,
         "savedAtNs": now_ns,
         "profileDigest": _profile_scan_digest(prof),
         "treeSignature": sig,
+        "gitFastStamp": g_stamp,
         "racyDigests": racy,
         "inventory": _serialize_inv(inv),
     }
@@ -198,5 +295,37 @@ def save_cached_scan(
     try:
         cp.parent.mkdir(parents=True, exist_ok=True)
         cp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    except OSError:
+        pass
+
+
+def load_file_records_cache(root: Path, prof: dict[str, Any]) -> tuple[int, dict[str, dict[str, Any]]]:
+    fp = file_records_cache_path(root)
+    if not fp.is_file():
+        return 0, {}
+    try:
+        blob = json.loads(fp.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0, {}
+    if blob.get("formatVersion") != FILE_RECORDS_FORMAT_VERSION or blob.get("engineVersion") != __version__:
+        return 0, {}
+    if blob.get("profileDigest") != _profile_scan_digest(prof):
+        return 0, {}
+    return int(blob.get("savedAtNs") or 0), dict(blob.get("records") or {})
+
+
+def save_file_records_cache(root: Path, prof: dict[str, Any], records: dict[str, dict[str, Any]]) -> None:
+    payload = {
+        "formatVersion": FILE_RECORDS_FORMAT_VERSION,
+        "engineVersion": __version__,
+        "savedAtNs": time.time_ns(),
+        "profileDigest": _profile_scan_digest(prof),
+        "records": records,
+    }
+    fp = file_records_cache_path(root)
+    try:
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        raw_json = json.dumps(payload, ensure_ascii=False, default=lambda o: sorted(o) if isinstance(o, set) else list(o))
+        fp.write_text(raw_json + "\n", encoding="utf-8", newline="\n")
     except OSError:
         pass

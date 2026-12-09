@@ -31,10 +31,11 @@
 | --- | --- |
 | AI 改完前台 `OmsPortalOrderServiceImpl` 就交差了；上线当晚，没有任何直接引用的 **`@Scheduled` 超时关单定时任务（`OrderTimeOutCancelTask`）**、**MQ 延迟消费（`CancelOrderReceiver`）**、**后台管理改单接口（`OmsOrderServiceImpl`）** 或另一份 **MyBatis `.xml`** 直接写同一张 `oms_order` 表把状态覆盖改坏；或是前端**路由守卫**暗中重置了你的 Pinia Store。 | AI 动手前自动拿到一份 **Top-10 必查清单**：不仅配齐关联 DTO 与 `.xml` SQL，还把写同一张表 / 同一个 Store 的定时任务、MQ 监听器与跨端后台旁路**直接置顶提醒**（人话说明原因，自动滤除 `*Example` 生成类与纯只读 `select*` 调用）。 |
 
-`cotouch` 为 AI 编程补齐普通全局搜索与调用图给不出的**三项核心检查**：
-1. **一屏看清的改前必查清单（`brief`）** — **零配置秒扫任意裸仓库**（不向工作区写任何文件）：自动配齐接口、DTO 与 MyBatis `.xml`，将高置信度的同表/同 Store 旁路写入方置顶进 **Top-10 必查清单**（最多 3 条不刷屏，同接口多策略自动折叠为一行），并在修改高扇入公共枚举/接口时提示切换全量引用搜索。
-2. **表与全局状态的全量写入/旁路通道审计（`query --writers`）** — 一键列出改写某张数据库表或前端 Pinia/Zustand/Redux Store 的全部入口，精准分离常规共同写入方与**异步/旁路暗门**（`@Scheduled` 定时任务、MQ/事件监听、`JdbcTemplate` 原生 SQL、前端路由守卫与拦截器），不误判日志文案与只读调用。
-3. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/cotouch/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合团队并行提 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
+`cotouch` 为 AI 编程补齐普通全局搜索与调用图给不出的**四项核心检查**：
+1. **一屏看清的改前必查清单（`brief` 与零回合自动 `PreToolUse` Hook）** — **毫秒级增量秒扫任意裸仓库**（单文件增量缓存、不向工作区写任何文档）：自动配齐接口、DTO 与 MyBatis `.xml`，将高置信度的同表/同 Store 旁路写入方置顶进 **Top-10 必查清单**（最多 3 条不刷屏，同接口多策略折叠为一行），并可通过 `cotouch install-hooks` 在 AI 编辑时 0 额外回合自动提示。
+2. **改后跨层漏改静态抓现行（`check-diff`）** — 在 AI 改完代码后直接检查 `git diff`，确定性揪出**漏改现行**：Java `Mapper` 新增方法但绑定的 `.xml` 漏写对应 `id="..."` SQL、`.sql` / Entity 新增列但 Entity 或显式 `<resultMap>` 漏映射、状态枚举新增常量但 `@Scheduled` 定时任务漏处理、以及改了表/Store 状态写逻辑但同表旁路未触及。
+3. **表与全局状态的全量写入/旁路通道审计（`query --writers`）** — 一键列出改写某张数据库表或前端 Pinia/Zustand/Redux Store 的全部入口，精准分离常规共同写入方与**异步/旁路暗门**（`@Scheduled` 定时任务、MQ/事件监听、`JdbcTemplate` 原生 SQL、前端路由守卫与拦截器），不误判日志文案与只读调用。
+4. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/cotouch/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合团队并行提 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="macrozheng/mall 仓库上运行 cotouch brief OmsPortalOrderServiceImpl 的真实零配置输出"/>

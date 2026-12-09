@@ -264,6 +264,50 @@ def cmd_brief(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check_diff(a: argparse.Namespace) -> int:
+    from .check_diff import run_check_diff
+    root, gdir, prof, sib = _ctx(a, required=False)
+    cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
+    res = run_check_diff(root, prof, gdir, cg, base_ref=a.base or "", staged_only=a.staged)
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k not in ("markdown", "compact")})
+    elif a.format == "compact":
+        if res["compact"]:
+            sys.stdout.write(res["compact"])
+    else:
+        sys.stdout.write(res["markdown"])
+    return 1 if (a.strict and not res["ok"]) else 0
+
+
+def cmd_hook(a: argparse.Namespace) -> int:
+    from .agent_hooks import parse_hook_stdin_payload, run_post_edit_hook, run_pre_edit_hook
+    raw_in = ""
+    if not a.file and not sys.stdin.isatty():
+        try:
+            raw_in = sys.stdin.read()
+        except OSError:
+            raw_in = ""
+    pl = parse_hook_stdin_payload(raw_in)
+    if pl.get("cwd") and a.root == ".":
+        a.root = str(pl["cwd"])
+    root, gdir, prof, sib = _ctx(a, required=False)
+    cg = _get_code_graph(root, gdir, prof, sib, refresh=False)
+    if a.phase == "pre-edit":
+        res = run_pre_edit_hook(root, prof, gdir, sib, cg, payload=pl, explicit_file=a.file, no_dedup=a.no_dedup)
+    else:
+        res = run_post_edit_hook(root, prof, gdir, cg, payload=pl, include_medium=a.include_medium)
+    if res.get("output"):
+        sys.stdout.write(res["output"])
+    return 0
+
+
+def cmd_install_hooks(a: argparse.Namespace) -> int:
+    from .agent_hooks import install_hooks
+    root = Path(a.root).resolve()
+    _dump(install_hooks(root, target=a.target, dry_run=a.dry_run))
+    return 0
+
+
 def cmd_eval(a: argparse.Namespace) -> int:
     from .eval import run_eval
     root, gdir, prof, sib = _ctx(a, required=False)
@@ -449,6 +493,29 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--refresh-code-graph", action="store_true")
     s.set_defaults(fn=cmd_brief)
 
+    s = sub.add_parser("check-diff", help="post-edit cross-layer omission check on git diff (DDL/Entity/XML/Enum/Bypass/Store)")
+    common(s)
+    s.add_argument("--base", default="", help="optional git base ref (e.g. origin/main or HEAD~1)")
+    s.add_argument("--staged", action="store_true", help="inspect staged index changes only (for pre-commit)")
+    s.add_argument("--format", choices=["markdown", "json", "compact"], default="markdown")
+    s.add_argument("--strict", action="store_true", help="exit 1 when high-severity cross-layer omissions are found")
+    s.add_argument("--refresh-code-graph", action="store_true")
+    s.set_defaults(fn=cmd_check_diff)
+
+    s = sub.add_parser("hook", help="zero-turn PreToolUse / PostToolUse agent hook adapter (0 output when clean)")
+    common(s)
+    s.add_argument("phase", choices=["pre-edit", "post-edit"])
+    s.add_argument("--file", default="", help="explicit file path (otherwise parsed from hook JSON on stdin)")
+    s.add_argument("--no-dedup", action="store_true", help="bypass per-session file deduplication")
+    s.add_argument("--include-medium", action="store_true", help="also surface medium checkpoints in post-edit")
+    s.set_defaults(fn=cmd_hook)
+
+    s = sub.add_parser("install-hooks", help="install opt-in Claude Code local hooks and/or Git pre-commit check-diff hook")
+    s.add_argument("--root", default=".")
+    s.add_argument("--target", choices=["claude", "git", "all"], default="all")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_install_hooks)
+
     s = sub.add_parser("eval", help="historical co-change replay benchmark (anti-leakage split) + governance telemetry")
     common(s)
     s.add_argument("--since", default="", help="git --since filter (e.g. 2026-11-01)")
@@ -477,7 +544,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dest", required=True)
     s.set_defaults(fn=cmd_vendor)
 
-    s = sub.add_parser("mcp", help="run opt-in thin 3-tool MCP server over stdio (brief, writers, verify)")
+    s = sub.add_parser("mcp", help="run opt-in thin 4-tool MCP server over stdio (brief, writers, check_diff, verify)")
     common(s)
     s.set_defaults(fn=cmd_mcp)
     return p

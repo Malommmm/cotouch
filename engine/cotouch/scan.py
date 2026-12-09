@@ -9,13 +9,23 @@ from __future__ import annotations
 
 import collections
 import datetime
+import hashlib
 import itertools
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
-from .cache import save_cached_scan, try_load_cached_scan
+from .cache import (
+    RACY_WINDOW_NS,
+    _quick_content_hash,
+    load_file_records_cache,
+    save_cached_scan,
+    save_file_records_cache,
+    try_load_cached_scan,
+    try_load_git_fast_scan,
+)
 from .common import glob_match, read_text, walk_source
 from .contracts import (
     analyze_jvm_file,
@@ -585,7 +595,36 @@ def parse_prisma_schemas(
 
 # ----------------------------------------------------------------------------- inventory
 
+def _serialize_jvm_record(jinfo: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **jinfo,
+        "wildcardPkgs": sorted(jinfo.get("wildcardPkgs") or ()),
+        "superTypes": sorted(jinfo.get("superTypes") or ()),
+        "tokens": sorted(jinfo.get("tokens") or ()),
+        "mapperCalls": {k: sorted(v) for k, v in (jinfo.get("mapperCalls") or {}).items()},
+        "collabCalls": {k: sorted(v) for k, v in (jinfo.get("collabCalls") or {}).items()},
+    }
+
+
+def _hydrate_jvm_record(rec: dict[str, Any]) -> dict[str, Any]:
+    out = dict(rec)
+    out["wildcardPkgs"] = set(rec.get("wildcardPkgs") or ())
+    out["superTypes"] = set(rec.get("superTypes") or ())
+    out["tokens"] = set(rec.get("tokens") or ())
+    out["mappings"] = [tuple(x) for x in (rec.get("mappings") or ())]
+    out["mapperCalls"] = {k: set(v) for k, v in (rec.get("mapperCalls") or {}).items()}
+    out["collabCalls"] = {k: set(v) for k, v in (rec.get("collabCalls") or {}).items()}
+    out.pop("nodeId", None)
+    out.pop("managedEntityNode", None)
+    return out
+
+
 def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_cache: bool = True) -> dict[str, Any]:
+    if use_cache:
+        fast_cached = try_load_git_fast_scan(root, prof, sib)
+        if fast_cached is not None:
+            return fast_cached
+
     warnings: list[str] = []
     files = walk_source(root)
     sib_walked: dict[str, list[Path]] = {}
@@ -602,6 +641,31 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     ep_inc = prof["endpointScan"].get("include", ["**"])
     ep_exc = prof["endpointScan"].get("exclude", [])
     hotspot_exc = prof.get("hotspotExclude", [])
+    strip = prof.get("frontendUrlStripPrefixes", [])
+    fe_route_cfg = prof.get("frontendRoutes") or {}
+    decl_route_globs = list(fe_route_cfg.get("files") or [
+        "**/router/**/*.{ts,tsx,js,jsx}", "**/routes/**/*.{ts,tsx,js,jsx}",
+        "**/router.{ts,tsx,js,jsx}", "**/routes.{ts,tsx,js,jsx}",
+        "**/App.{tsx,jsx}",
+    ])
+    has_fs_pages_framework = any(
+        (root / cfg).is_file()
+        for cfg in ("next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts", "nuxt.config.js")
+    )
+
+    ts_known: set[str] = {
+        r for fp, r in zip(files, rels)
+        if fp.suffix.lower() in (".ts", ".tsx", ".js", ".jsx", ".vue")
+        and is_production_source(r)
+        and not fp.name.endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".d.ts"))
+    }
+    ts_known_digest = hashlib.sha256("\n".join(sorted(ts_known)).encode("utf-8")).hexdigest()[:16] if ts_known else ""
+
+    prev_saved_ns, prev_records = load_file_records_cache(root, prof) if use_cache else (0, {})
+    racy_cutoff_ns = (prev_saved_ns - RACY_WINDOW_NS) if prev_saved_ns else (time.time_ns() - RACY_WINDOW_NS)
+    next_records: dict[str, dict[str, Any]] = {}
+    reused_files_count = 0
+    reparsed_files_count = 0
 
     java_by_name: dict[str, list[str]] = collections.defaultdict(list)
     endpoints: list[dict[str, Any]] = []
@@ -610,12 +674,14 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     mappers: dict[str, str] = {}
     jvm_items: list[dict[str, Any]] = []
     py_items: list[tuple[str, dict[str, Any]]] = []
-    ts_raw: list[tuple[str, str, bool]] = []
-    go_items: list[tuple[str, str, bool]] = []
+    ts_parsed: list[tuple[str, dict[str, Any]]] = []
+    go_parsed: list[tuple[str, bool, list[str], list[str]]] = []
     mapper_xmls: dict[str, dict[str, Any]] = {}
     bpmns: dict[str, str] = {}
     docx_files: list[str] = []
     hotspots: list[dict[str, Any]] = []
+    primary_fe_calls: list[dict[str, str]] = []
+    primary_fe_routes: dict[str, dict[str, Any]] = {}
 
     for fp, rel in zip(files, rels):
         name = fp.name
@@ -630,111 +696,232 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             continue
         if ext in (".java", ".kt") and "/src/test/resources/" not in rel and not rel.startswith(("examples/", "example/", "fixtures/", "fixture/", "samples/", "benchmarks/", "gates/")):
             java_by_name[fp.stem].append(rel)
-        txt = read_text(fp)
-        if ext in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and not glob_match(rel, hotspot_exc):
-            hit = state_archetypes_of(txt, arch)
-            if len(hit) >= 2:
-                hotspots.append({"file": rel, "symbol": fp.stem, "archetypeCount": len(hit), "archetypes": hit})
-        in_ep_scope = glob_match(rel, ep_inc) and not glob_match(rel, ep_exc)
-        if ext in (".java", ".kt"):
-            if not is_production_source(rel) or fp.stem == "package-info":
-                continue
-            is_ctrl = False
-            if ext == ".java" and in_ep_scope and ("Controller" in txt):
-                try:
-                    eps = parse_spring_controller(txt, rel)
-                except (ValueError, AttributeError) as ex:
-                    warnings.append(f"ROUTE_PARSE_SKIPPED [{rel}]: {ex}")
-                    eps = []
-                if eps:
-                    endpoints.extend(eps)
-                    controllers[eps[0]["controller"]] = rel
-                    is_ctrl = True
-            jinfo = analyze_jvm_file(txt, rel, fp.stem, is_controller=is_ctrl)
-            jvm_items.append(jinfo)
-            if jinfo["role"] == "service":
-                services[fp.stem] = rel
-            elif jinfo["role"] == "mapper":
-                mappers[fp.stem] = rel
-        elif ext == ".py" and is_production_source(rel):
-            if fp.stem.startswith("test_"):
-                continue
-            pinfo = analyze_python_file(txt, rel)
-            py_eps = 0
-            if in_ep_scope:
-                if pinfo.get("endpoints"):
-                    endpoints.extend(pinfo["endpoints"])
-                    py_eps = len(pinfo["endpoints"])
-                elif pinfo.get("parser") != "ast":
-                    pm = _FASTAPI_PREFIX_RE.search(txt)
-                    prefix = pm.group(1) if pm else ""
-                    for m in _FASTAPI_RE.finditer(txt):
-                        path = "/" + "/".join(p.strip("/") for p in (prefix, m.group(2) or "") if p.strip("/"))
-                        endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
-                        py_eps += 1
-                if py_eps:
-                    controllers[fp.stem] = rel
-                    pinfo["role"] = "controller"
-            py_items.append((rel, pinfo))
-        elif ext == ".go" and is_production_source(rel) and not fp.stem.endswith("_test"):
-            go_eps = 0
-            if in_ep_scope:
-                for m in _GO_ROUTE_RE.finditer(txt):
-                    verb = (m.group(1) or m.group(3) or "GET").upper()
-                    rpath = m.group(2) or m.group(4) or "/"
-                    endpoints.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "heuristic"})
-                    go_eps += 1
-                if go_eps:
-                    controllers[fp.stem] = rel
-            go_items.append((rel, txt, go_eps > 0))
-        elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel):
-            if name.endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".d.ts")):
-                continue
-            ts_eps = 0
-            if in_ep_scope:
-                if ext == ".ts" and "@Controller" in txt:
-                    cm = _NEST_CTRL_RE.search(txt)
-                    base = (cm.group(1) or "") if cm else ""
-                    for m in _NEST_METHOD_RE.finditer(txt):
-                        path = "/" + "/".join(p.strip("/") for p in (base, m.group(2) or "") if p.strip("/"))
-                        endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
-                        ts_eps += 1
-                m_next_app = _NEXT_APP_ROUTE_RE.search(rel)
-                if m_next_app:
-                    rpath = _fs_segments_to_route(m_next_app.group(1))
-                    clean_ts = strip_comments_preserve_strings(txt)
-                    verbs = list(dict.fromkeys(_NEXT_ROUTE_EXPORT_RE.findall(clean_ts)))
-                    for verb in verbs:
-                        endpoints.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "nextjs"})
-                        ts_eps += 1
-                m_pages_api = _PAGES_API_RE.search(rel)
-                if m_pages_api and not ts_eps:
-                    rpath = _fs_segments_to_route(m_pages_api.group(1), prefix="/api")
-                    endpoints.append({"method": "ANY", "path": rpath, "controller": fp.stem, "file": rel, "parser": "nextjs"})
-                    ts_eps += 1
-                m_nuxt_api = _NUXT_SERVER_API_RE.search(rel)
-                if m_nuxt_api and not ts_eps:
-                    raw_sub = m_nuxt_api.group(1)
-                    verb = "ANY"
-                    for mv in ("get", "post", "put", "delete", "patch"):
-                        if raw_sub.lower().endswith("." + mv):
-                            verb = mv.upper()
-                            raw_sub = raw_sub[: -(len(mv) + 1)]
-                            break
-                    rpath = _fs_segments_to_route(raw_sub, prefix="/api")
-                    endpoints.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "nuxt"})
-                    ts_eps += 1
-                if not ts_eps and ext in (".ts", ".js"):
-                    clean_ts = strip_comments_preserve_strings(txt)
-                    for em in _EXPRESS_ROUTE_RE.finditer(clean_ts):
-                        endpoints.append({"method": em.group(1).upper(), "path": em.group(2), "controller": fp.stem, "file": rel, "parser": "heuristic"})
-                        ts_eps += 1
-                if ts_eps:
-                    controllers[fp.stem] = rel
-            ts_raw.append((rel, txt, ts_eps > 0))
-        elif ext == ".xml" and "<mapper" in txt and is_production_source(rel):
-            parsed_xml = parse_mapper_xml_v2(txt, rel)
-            mapper_xmls[parsed_xml["key"]] = parsed_xml
+
+        # Compute racy-safe per-file signature for incremental delta reuse
+        f_sig = ""
+        cached_rec: dict[str, Any] | None = None
+        if use_cache:
+            try:
+                st = fp.stat()
+                ts_sfx = f":TS:{ts_known_digest}" if ext in (".ts", ".tsx", ".js", ".jsx", ".vue") else ""
+                prev_entry = prev_records.get(rel)
+                prev_was_racy = bool(prev_entry and ":H:" in prev_entry.get("sig", ""))
+                if st.st_mtime_ns >= racy_cutoff_ns or prev_was_racy:
+                    f_sig = f"{st.st_size}:H:{_quick_content_hash(fp)}{ts_sfx}"
+                else:
+                    f_sig = f"{st.st_size}:T:{st.st_mtime_ns}{ts_sfx}"
+                if prev_entry and prev_entry.get("sig") == f_sig:
+                    cached_rec = prev_entry.get("rec")
+            except OSError:
+                cached_rec = None
+
+        if cached_rec is not None:
+            rec = cached_rec
+            reused_files_count += 1
+        else:
+            reparsed_files_count += 1
+            txt = read_text(fp)
+            rec_warnings: list[str] = []
+            rec_hotspot: dict[str, Any] | None = None
+            if ext in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and not glob_match(rel, hotspot_exc):
+                hit = state_archetypes_of(txt, arch)
+                if len(hit) >= 2:
+                    rec_hotspot = {"file": rel, "symbol": fp.stem, "archetypeCount": len(hit), "archetypes": hit}
+            in_ep_scope = glob_match(rel, ep_inc) and not glob_match(rel, ep_exc)
+            rec = {"kind": "skip", "hotspot": rec_hotspot, "warnings": rec_warnings, "endpoints": []}
+
+            if ext in (".java", ".kt"):
+                if is_production_source(rel) and fp.stem != "package-info":
+                    is_ctrl = False
+                    eps: list[dict[str, Any]] = []
+                    ctrl_name = ""
+                    if ext == ".java" and in_ep_scope and ("Controller" in txt):
+                        try:
+                            eps = parse_spring_controller(txt, rel)
+                        except (ValueError, AttributeError) as ex:
+                            rec_warnings.append(f"ROUTE_PARSE_SKIPPED [{rel}]: {ex}")
+                            eps = []
+                        if eps:
+                            ctrl_name = eps[0]["controller"]
+                            is_ctrl = True
+                    jinfo = analyze_jvm_file(txt, rel, fp.stem, is_controller=is_ctrl)
+                    rec = {
+                        "kind": "jvm",
+                        "hotspot": rec_hotspot,
+                        "warnings": rec_warnings,
+                        "endpoints": eps,
+                        "controller": ctrl_name,
+                        "stem": fp.stem,
+                        "jvm": _serialize_jvm_record(jinfo),
+                    }
+            elif ext == ".py" and is_production_source(rel) and not fp.stem.startswith("test_"):
+                pinfo = analyze_python_file(txt, rel)
+                eps_py: list[dict[str, Any]] = []
+                ctrl_py = ""
+                if in_ep_scope:
+                    if pinfo.get("endpoints"):
+                        eps_py.extend(pinfo["endpoints"])
+                    elif pinfo.get("parser") != "ast":
+                        pm = _FASTAPI_PREFIX_RE.search(txt)
+                        prefix = pm.group(1) if pm else ""
+                        for m in _FASTAPI_RE.finditer(txt):
+                            path = "/" + "/".join(p.strip("/") for p in (prefix, m.group(2) or "") if p.strip("/"))
+                            eps_py.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                    if eps_py:
+                        ctrl_py = fp.stem
+                        pinfo["role"] = "controller"
+                rec = {
+                    "kind": "py",
+                    "hotspot": rec_hotspot,
+                    "warnings": rec_warnings,
+                    "endpoints": eps_py,
+                    "controller": ctrl_py,
+                    "py": pinfo,
+                }
+            elif ext == ".go" and is_production_source(rel) and not fp.stem.endswith("_test"):
+                eps_go: list[dict[str, Any]] = []
+                if in_ep_scope:
+                    for m in _GO_ROUTE_RE.finditer(txt):
+                        verb = (m.group(1) or m.group(3) or "GET").upper()
+                        rpath = m.group(2) or m.group(4) or "/"
+                        eps_go.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                sql_refs = sorted({t.lower() for t in _SQL_TABLE_REF_RE.findall(txt)})
+                sql_writes = sorted(
+                    t for t in sql_refs
+                    if re.search(rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{re.escape(t)}\b", txt, re.I)
+                )
+                rec = {
+                    "kind": "go",
+                    "hotspot": rec_hotspot,
+                    "warnings": rec_warnings,
+                    "endpoints": eps_go,
+                    "controller": fp.stem if eps_go else "",
+                    "hasRoutes": bool(eps_go),
+                    "sqlRefs": sql_refs,
+                    "sqlWrites": sql_writes,
+                }
+            elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and rel in ts_known:
+                eps_ts: list[dict[str, Any]] = []
+                if in_ep_scope:
+                    if ext == ".ts" and "@Controller" in txt:
+                        cm = _NEST_CTRL_RE.search(txt)
+                        base = (cm.group(1) or "") if cm else ""
+                        for m in _NEST_METHOD_RE.finditer(txt):
+                            path = "/" + "/".join(p.strip("/") for p in (base, m.group(2) or "") if p.strip("/"))
+                            eps_ts.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                    m_next_app = _NEXT_APP_ROUTE_RE.search(rel)
+                    if m_next_app:
+                        rpath = _fs_segments_to_route(m_next_app.group(1))
+                        clean_ts = strip_comments_preserve_strings(txt)
+                        verbs = list(dict.fromkeys(_NEXT_ROUTE_EXPORT_RE.findall(clean_ts)))
+                        for verb in verbs:
+                            eps_ts.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "nextjs"})
+                    m_pages_api = _PAGES_API_RE.search(rel)
+                    if m_pages_api and not eps_ts:
+                        rpath = _fs_segments_to_route(m_pages_api.group(1), prefix="/api")
+                        eps_ts.append({"method": "ANY", "path": rpath, "controller": fp.stem, "file": rel, "parser": "nextjs"})
+                    m_nuxt_api = _NUXT_SERVER_API_RE.search(rel)
+                    if m_nuxt_api and not eps_ts:
+                        raw_sub = m_nuxt_api.group(1)
+                        verb = "ANY"
+                        for mv in ("get", "post", "put", "delete", "patch"):
+                            if raw_sub.lower().endswith("." + mv):
+                                verb = mv.upper()
+                                raw_sub = raw_sub[: -(len(mv) + 1)]
+                                break
+                        rpath = _fs_segments_to_route(raw_sub, prefix="/api")
+                        eps_ts.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "nuxt"})
+                    if not eps_ts and ext in (".ts", ".js"):
+                        clean_ts = strip_comments_preserve_strings(txt)
+                        for em in _EXPRESS_ROUTE_RE.finditer(clean_ts):
+                            eps_ts.append({"method": em.group(1).upper(), "path": em.group(2), "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                has_r = bool(eps_ts)
+                tnid = f"be:ts:{rel}"
+                tinfo = analyze_ts_file(txt, rel, ts_known, has_routes=has_r)
+                rec_fe_calls: list[dict[str, str]] = []
+                if not has_r:
+                    for m in _FE_API_CALL_RE.finditer(txt):
+                        raw_u = m.group(2)
+                        if len(raw_u) > 3:
+                            verb = (m.group(1) or "ANY").upper()
+                            if verb in ("DOWNLOAD", "UPLOAD"):
+                                verb = "POST" if verb == "UPLOAD" else "GET"
+                            rec_fe_calls.append({"srcNode": tnid, "repo": "primary", "file": rel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
+                rec_routes: list[dict[str, Any]] = []
+                m_app_page = _NEXT_APP_PAGE_RE.search(rel)
+                if m_app_page:
+                    rpath = _fs_segments_to_route(m_app_page.group(1))
+                    rec_routes.append({"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route", "overwrite": True})
+                else:
+                    m_pages_view = _PAGES_VIEW_RE.search(rel)
+                    if m_pages_view:
+                        sub_p = m_pages_view.group(1)
+                        fname_only = sub_p.rsplit("/", 1)[-1]
+                        is_fs_page_name = has_fs_pages_framework or not fname_only[:1].isupper()
+                        if is_fs_page_name and not sub_p.startswith("api/") and "/components/" not in f"/{sub_p}/" and not fname_only.startswith("_"):
+                            rpath = _fs_segments_to_route(sub_p)
+                            rec_routes.append({"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route", "overwrite": False})
+                if glob_match(rel, decl_route_globs):
+                    for dr in parse_declarative_fe_routes(txt, rel, ts_known):
+                        rec_routes.append({**dr, "overwrite": False})
+                rec = {
+                    "kind": "ts",
+                    "hotspot": rec_hotspot,
+                    "warnings": rec_warnings,
+                    "endpoints": eps_ts,
+                    "controller": fp.stem if has_r else "",
+                    "ts": tinfo,
+                    "feCalls": rec_fe_calls,
+                    "feRoutes": rec_routes,
+                }
+            elif ext == ".xml" and "<mapper" in txt and is_production_source(rel):
+                parsed_xml = parse_mapper_xml_v2(txt, rel)
+                rec = {
+                    "kind": "xml",
+                    "hotspot": rec_hotspot,
+                    "warnings": rec_warnings,
+                    "endpoints": [],
+                    "xml": parsed_xml,
+                }
+
+        if use_cache and f_sig:
+            next_records[rel] = {"sig": f_sig, "rec": rec}
+
+        if rec.get("warnings"):
+            warnings.extend(rec["warnings"])
+        if rec.get("hotspot"):
+            hotspots.append(rec["hotspot"])
+        if rec.get("endpoints"):
+            endpoints.extend([dict(ep) for ep in rec["endpoints"]])
+        if rec.get("controller"):
+            controllers[rec["controller"]] = rel
+
+        rkind = rec.get("kind")
+        if rkind == "jvm":
+            jinfo_hyd = _hydrate_jvm_record(rec["jvm"])
+            jvm_items.append(jinfo_hyd)
+            if jinfo_hyd["role"] == "service":
+                services[rec["stem"]] = rel
+            elif jinfo_hyd["role"] == "mapper":
+                mappers[rec["stem"]] = rel
+        elif rkind == "py":
+            py_items.append((rel, dict(rec["py"])))
+        elif rkind == "go":
+            go_parsed.append((rel, bool(rec["hasRoutes"]), list(rec["sqlRefs"]), list(rec["sqlWrites"])))
+        elif rkind == "ts":
+            ts_parsed.append((f"be:ts:{rel}", dict(rec["ts"])))
+            primary_fe_calls.extend(rec.get("feCalls") or ())
+            for rr in (rec.get("feRoutes") or ()):
+                r_clean = {k: v for k, v in rr.items() if k != "overwrite"}
+                if rr.get("overwrite"):
+                    primary_fe_routes[r_clean["path"]] = r_clean
+                else:
+                    primary_fe_routes.setdefault(r_clean["path"], r_clean)
+        elif rkind == "xml":
+            px = dict(rec["xml"])
+            if px.get("columnProps"):
+                px["columnProps"] = [tuple(x) for x in px["columnProps"]]
+            mapper_xmls[px["key"]] = px
 
     # ---- database
     db = prof.get("database", {})
@@ -835,57 +1022,19 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 fe_node_meta[fnode] = fmeta
         sib_inv[alias] = {"available": True, "files": frels, "routeKeys": keys, "routePaths": paths, "srcRoot": src_root}
 
-    # Pre-analyze TS/JS/Vue in primary repo so Drizzle tables enter `tables` before edge wiring
-    ts_known: set[str] = {r for r, _, _ in ts_raw}
-    ts_parsed: list[tuple[str, dict[str, Any]]] = []
+    # Register Drizzle tables, frontend stores, HTTP calls & routes from pre-parsed primary TS/JS/Vue records
     drizzle_var_tables: dict[str, str] = {}
-    fe_routes: dict[str, dict[str, Any]] = {}
-    fe_route_cfg = prof.get("frontendRoutes") or {}
-    decl_route_globs = list(fe_route_cfg.get("files") or [
-        "**/router/**/*.{ts,tsx,js,jsx}", "**/routes/**/*.{ts,tsx,js,jsx}",
-        "**/router.{ts,tsx,js,jsx}", "**/routes.{ts,tsx,js,jsx}",
-        "**/App.{tsx,jsx}",
-    ])
-    has_fs_pages_framework = any(
-        (root / cfg).is_file()
-        for cfg in ("next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts", "nuxt.config.js")
-    )
-    for rel, ttxt, has_r in ts_raw:
-        tnid = f"be:ts:{rel}"
-        tinfo = analyze_ts_file(ttxt, rel, ts_known, has_routes=has_r)
-        ts_parsed.append((tnid, tinfo))
+    fe_routes: dict[str, dict[str, Any]] = dict(primary_fe_routes)
+    fe_calls.extend(primary_fe_calls)
+    for tnid, tinfo in ts_parsed:
+        rel_ts = tinfo["file"]
         for tbl_nm, dcols in tinfo.get("drizzleTables", {}).items():
             tables.setdefault(tbl_nm, set()).update(dcols)
         for vnm, tbl_nm in tinfo.get("drizzleVarToTable", {}).items():
             drizzle_var_tables[vnm] = tbl_nm
         for st_def in tinfo.get("storesDefined", []):
             sid = st_def["id"]
-            fe_stores.setdefault(sid, {"id": sid, "file": rel, "node": tnid, "hook": st_def["hook"], "framework": st_def["framework"]})
-        if not has_r:
-            for m in _FE_API_CALL_RE.finditer(ttxt):
-                raw_u = m.group(2)
-                if len(raw_u) > 3:
-                    verb = (m.group(1) or "ANY").upper()
-                    if verb in ("DOWNLOAD", "UPLOAD"):
-                        verb = "POST" if verb == "UPLOAD" else "GET"
-                    fe_calls.append({"srcNode": tnid, "repo": "primary", "file": rel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
-        # File-system page routes (Next.js App Router & Pages/Nuxt)
-        m_app_page = _NEXT_APP_PAGE_RE.search(rel)
-        if m_app_page:
-            rpath = _fs_segments_to_route(m_app_page.group(1))
-            fe_routes[rpath] = {"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route"}
-        else:
-            m_pages_view = _PAGES_VIEW_RE.search(rel)
-            if m_pages_view:
-                sub_p = m_pages_view.group(1)
-                fname_only = sub_p.rsplit("/", 1)[-1]
-                is_fs_page_name = has_fs_pages_framework or not fname_only[:1].isupper()
-                if is_fs_page_name and not sub_p.startswith("api/") and "/components/" not in f"/{sub_p}/" and not fname_only.startswith("_"):
-                    rpath = _fs_segments_to_route(sub_p)
-                    fe_routes.setdefault(rpath, {"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route"})
-        if glob_match(rel, decl_route_globs):
-            for dr in parse_declarative_fe_routes(ttxt, rel, ts_known):
-                fe_routes.setdefault(dr["path"], dr)
+            fe_stores.setdefault(sid, {"id": sid, "file": rel_ts, "node": tnid, "hook": st_def["hook"], "framework": st_def["framework"]})
 
     # ---- code graph edges
     edges: list[dict[str, str]] = []
@@ -1087,11 +1236,12 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             if sid and sid not in wired_stores and caller_nid != imp_nid:
                 rel_st = "WRITES_STORE" if tinfo.get("hasGenericStoreMutation") else "READS_STORE"
                 add(caller_nid, f"state:store:{sid}", rel_st, "INFERRED", f"import store in {tinfo['file']}")
-    for rel, gtxt, has_r in go_items:
+    for rel, has_r, sql_refs, sql_writes in go_parsed:
         gnid = f"be:go:{rel}"
         entity_nodes[gnid] = {"file": rel, "role": "controller" if has_r else "service"}
-        for t in {t.lower() for t in _SQL_TABLE_REF_RE.findall(gtxt)} & known_tables:
-            rel_t = "WRITES_TABLE" if re.search(rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{re.escape(t)}\b", gtxt, re.I) else "READS_TABLE"
+        w_set = set(sql_writes)
+        for t in set(sql_refs) & known_tables:
+            rel_t = "WRITES_TABLE" if t in w_set else "READS_TABLE"
             add(gnid, f"db:table:{t}", rel_t, "INFERRED", rel)
 
     ctrl_node_by_file = {meta["file"]: nid for nid, meta in entity_nodes.items() if meta.get("role") == "controller"}
@@ -1136,6 +1286,9 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     result = {
         "scannedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "cacheHit": False,
+        "incrementalDelta": bool(reused_files_count > 0),
+        "reusedCachedFiles": reused_files_count,
+        "reparsedFiles": reparsed_files_count,
         "primaryRels": rels,
         "entityNodes": entity_nodes,
         "javaByName": dict(java_by_name),
@@ -1161,6 +1314,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     }
     if use_cache:
         save_cached_scan(root, prof, sib, files, sib_walked, result)
+        save_file_records_cache(root, prof, next_records)
     return result
 
 
