@@ -37,124 +37,77 @@ AI coding agents are fast at editing the file you point them to—and notoriousl
 
 ---
 
-## See It in Action (10 Seconds, Zero Install)
+## Quickstart (2 Steps — It's Just a Skill)
 
-Clone the repository and run directly against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase using only Python 3.10+ standard library:
+No `pip install`, no database, no API keys, and **no CLI flags to memorize**—only Python 3.10+ (stdlib) and `git`.
+
+### 1. Add the `deep-graph` Skill to your AI coding agent
+
+Pick the tool you use:
 
 ```bash
+# Claude Code
+git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph
+
+# Codex / Cursor / Universal .agents
+git clone https://github.com/Malommmm/deep-graph.git ~/.agents/skills/deep-graph
+
+# Google Antigravity
+git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph
+
+# Gemini CLI
+gemini extensions install https://github.com/Malommmm/deep-graph.git
+```
+
+### 2. Talk to your agent in plain language
+
+Once installed, your agent automatically runs the underlying engine whenever you ask:
+
+| What you want | What to say to your agent |
+| --- | --- |
+| **Day-1 zero-config blast radius** *(no setup files written)* | *"Use `deep-graph` to check what tables, async jobs, stores, or frontend pages are coupled to `OrderService` before editing."* |
+| **Interactive visual map** | *"Use `deep-graph` to export an interactive `graph.html` for this repo."* |
+| **Bootstrap a persistent project graph & CI gate** | *"Run `deep-graph` on this project—check if a graph is worth building, draft the nodes, and set up a PR-safe watermark gate."* |
+
+> **Built-in `doctor` guard**: Your agent won't force heavy docs onto small apps. On `<5k LOC` repos it stays in **Zero-Doc Mode**; on medium apps (`5k–25k LOC`) it recommends **Lite Mode** (`6–15` core nodes); on large/multi-repo systems (`25k+ LOC`) it scaffolds **Full Mode** (`docs/deep-graph/` + native JUnit / Vitest / Pytest watermark gate, with PR-safe `"structural"` mode for teams).
+
+<details>
+<summary><b>Optional: Standalone CLI &amp; 10-Second Local Demo (what the Skill runs under the hood)</b></summary>
+
+<br/>
+
+You can also install `deep-graph` as a global CLI (`uv tool install git+https://github.com/Malommmm/deep-graph.git`) or run it directly from a clone against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase:
+
+```bash
+# One-shot Markdown guardrail brief (touchpoints + normal/bypass writers + rules + radar)
 python scripts/deep_graph_cli.py brief  --root examples/demo-shop OrderService
-python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
+
+# Query table/store write channels, cross-layer field lineage, or structured rules
 python scripts/deep_graph_cli.py query  --root examples/demo-shop --writers orders
 python scripts/deep_graph_cli.py query  --root examples/demo-shop --field orders.total_cents
-python scripts/deep_graph_cli.py query  --root examples/demo-shop --rule RULE-ORD-01
+
+# Enforce 100% denominator coverage & zero dead anchors in CI, or vendor into a repo
+python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
+python scripts/deep_graph_cli.py vendor --dest <your-repo>/scripts/deep_graph_engine
 ```
 
-Example `query --writers orders` output (exporting all write & bypass channels for TLA+ state-machine modeling):
-
-```json
-{
-  "mode": "writers",
-  "target": "orders",
-  "found": true,
-  "tables": ["orders"],
-  "mappedEntities": ["be:class:OrderDO"],
-  "xmlWriteChannels": [
-    { "xml": "be:xml:mapper/OrderMapper.xml", "relation": "LOCKS_TABLE",  "evidence": "mapper/OrderMapper.xml#lockForCapture" },
-    { "xml": "be:xml:mapper/OrderMapper.xml", "relation": "WRITES_TABLE", "evidence": "mapper/OrderMapper.xml#markCaptured" }
-  ],
-  "normalWriters": [
-    { "entity": "be:class:OrderService", "role": "service", "channel": "CALLS_REPO_WRITE -> be:class:OrderMapper" }
-  ],
-  "bypassAndAsyncWriters": [
-    { "entity": "be:class:OrderRecoveryJob", "role": "job", "channel": "CALLS_REPO_WRITE -> be:class:OrderMapper" }
-  ],
-  "tlaSpecs": [
-    "@tla-spec:OrderSettlement.tla#Inv_CapturedAmountImmutable",
-    "@tla-spec:OrderSettlement.tla#Inv_NoDoubleCapture"
-  ]
-}
-```
-
-What lives inside a project's `docs/deep-graph/`:
+What `docs/deep-graph/` looks like when a project adopts **Lite** or **Full** mode:
 
 ```text
 docs/deep-graph/
 ├── README.md                      # Entry index (100% of nodes reachable via [[wikilinks]])
 ├── _meta/
-│   ├── project-profile.json       # All project-specific facts, coverage rules & radar items
-│   ├── graph-state.json           # Pinned 3-fingerprint watermark, per-node acks & gateHistory
-│   ├── code-graph.json            # Full local code & data-contract graph (gitignored)
+│   ├── project-profile.json       # Stack preset, coverage rules, watermarkMode & radar items
+│   ├── graph-state.json           # Pinned watermark, per-node acks & gateHistory
 │   └── graph.html                 # Zero-CDN standalone interactive explorer (gitignored)
-├── capabilities/                  # Module boundaries & public API / port topology
+├── capabilities/                  # Module boundaries, routes, views & stores
 ├── flows/                         # End-to-end flows + heterogeneous delta matrices
-├── lineage/                       # Cross-module field/state rules + mandatory Blast-Radius Radar
-├── infra/                         # Cross-cutting locks, permissions, exports, jobs & legacy compat
-└── ledgers/                       # Tracked [AMBIGUOUS:AMB-xxx], [CONTRACT_DRIFT] & gate indexes
+├── lineage/                       # Cross-module field/state rules + Blast-Radius Radar
+├── infra/                         # Cross-cutting locks, permissions, exports & jobs
+└── ledgers/                       # Tracked [AMBIGUOUS:AMB-xxx] & [CONTRACT_DRIFT] ledger
 ```
 
----
-
-## When to Reach for `deep-graph` (and When Not To)
-
-Run `deep-graph doctor --root /path/to/project` first—it scores your codebase and tells you honestly when a full graph is overkill:
-
-| Codebase Profile | `doctor` Verdict | Recommended Setup |
-| --- | --- | --- |
-| Any repo on Day 1 (or <5k LOC app) | `SKIP_OR_README_ONLY` (**Level-0 Zero-Doc**) | Run `deep-graph brief --diff`, `query --writers/--field`, and `export` directly—zero `docs/deep-graph/` authoring or workspace files required. |
-| Medium service / SPA (5k–25k LOC, shared tables or client stores) | `LITE` | `init --preset auto` (`vue` / `react` / `nextjs` / `fastapi` / `nestjs` / `go` / `spring-mybatis*`) + 6–15 focused `flows/` & `lineage/` nodes. |
-| Complex / multi-repo system (25k+ LOC, separate FE/admin repos, multi-XML shared tables, concurrency locks, TLA+ specs) | `FULL` | 20–60 cohesive nodes + Blast-Radius Radar + 100% denominator coverage + native JUnit/Pytest/Vitest gate (`watermarkMode: "structural"` for parallel PR teams, `"strict-tree"` for full-tree pinning). |
-
----
-
-## Quickstart on Your Project (60 Seconds)
-
-```bash
-# Install the `deep-graph` CLI directly from GitHub via uv or pipx (zero dependencies):
-uv tool install git+https://github.com/Malommmm/deep-graph.git
-# Or: pipx install git+https://github.com/Malommmm/deep-graph.git
-
-# 0. Instant Zero-Doc Mode (works on ANY repo before creating docs/deep-graph/):
-deep-graph brief  --root /path/to/your-project --diff
-deep-graph query  --root /path/to/your-project --writers orders
-deep-graph export --root /path/to/your-project --out /tmp/graph.html
-
-# 1. Assess coupling signals, then scaffold docs/deep-graph/ with stack auto-detection
-#    Built-in presets: auto | spring-mybatis-vue | spring-mybatis | fastapi | nestjs | nextjs | vue | react | go | generic
-deep-graph doctor --root /path/to/your-project
-deep-graph init   --root /path/to/your-project --preset auto
-
-# 2. Scan routes, full-type contract graph & READ/WRITE edges; auto-draft node skeletons
-deep-graph scan  --root /path/to/your-project --write-code-graph
-deep-graph draft --root /path/to/your-project --out-dir /tmp/drafts
-
-# 3. Query blast radius, table/store writers, cross-layer field lineage, or structured rules
-deep-graph brief --root /path/to/your-project OrderService
-deep-graph query --root /path/to/your-project --impact OrderService
-deep-graph query --root /path/to/your-project --writers orders        # or --writers useCartStore
-deep-graph query --root /path/to/your-project --field orders.total_amount
-deep-graph query --root /path/to/your-project --rule RULE-ORD-01
-
-# 4. Triage changes into T0 / T1 / T2 before coding; auto-repair renamed anchors after refactoring
-deep-graph triage      --root /path/to/your-project
-deep-graph fix-anchors --root /path/to/your-project --apply
-
-# 5. Enforce 100% denominator coverage & zero dead anchors, then advance the 3-fingerprint watermark
-deep-graph verify --root /path/to/your-project --strict-100
-deep-graph sync   --root /path/to/your-project --advance-watermark --repin-gate "initial bootstrap"
-
-# 6. Benchmark actual co-change recall on your Git history (with anti-leakage temporal split)
-deep-graph eval --root /path/to/your-project --split-at auto
-```
-
-## Multi-Agent Installation (CLI-First, Zero MCP Schema Tax)
-
-`deep-graph` runs via lightweight on-demand CLI calls rather than mounting 20+ resident MCP tool schemas into every prompt turn:
-
-- **Global CLI (`uv` / `pipx` via Git URL)**: `uv tool install git+https://github.com/Malommmm/deep-graph.git` (or `pipx install git+https://github.com/Malommmm/deep-graph.git`)
-- **Antigravity Plugin**: `git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph` (discovers `plugin.json` + `skills/deep-graph/SKILL.md`)
-- **Claude Code / Codex Skill**: `git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph` or `~/.agents/skills/deep-graph` (root `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` included)
-- **Gemini CLI Extension**: `gemini extensions install https://github.com/Malommmm/deep-graph.git` (discovers `gemini-extension.json` → `SKILL.md`)
-- **Vendored inside a project (recommended for CI pinning)**: `python scripts/deep_graph_cli.py vendor --dest <your-repo>/scripts/deep_graph_engine`
+</details>
 
 ---
 

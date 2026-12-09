@@ -37,105 +37,77 @@ AI 编程智能体非常擅长修改你指给它的那一个文件，却极易�
 
 ---
 
-## 10 秒实机体验（零依赖，开箱即跑）
+## 快速开始（2 步搞定 —— 本质就是一个 Skill）
 
-克隆仓库后无需 `pip install`，直接用 Python 3.10+ 标准库在内置的 [`examples/demo-shop/`](examples/demo-shop/) 合成示例上体验：
+无需 `pip install` 第三方包、无需数据库、无需 API Key，**更不需要背任何命令行参数**（仅需系统自带的 Python 3.10+ 标准库与 `git`）。
+
+### 1. 一行命令把 `deep-graph` 装进你的 AI 编程工具
+
+任选你正在使用的工具：
 
 ```bash
+# Claude Code
+git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph
+
+# Codex / Cursor / 通用 .agents
+git clone https://github.com/Malommmm/deep-graph.git ~/.agents/skills/deep-graph
+
+# Google Antigravity
+git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph
+
+# Gemini CLI
+gemini extensions install https://github.com/Malommmm/deep-graph.git
+```
+
+### 2. 直接用自然语言对 AI 说话即可
+
+安装完成后，AI 会按需在后台调用引擎，零常驻 MCP Token 损耗：
+
+| 你的场景 | 直接对 AI 说的话 |
+| --- | --- |
+| **日常改代码前防漏改** *（零配置，不写任何文档）* | *“改 `OrderService`（或 `useCartStore`）之前，先用 `deep-graph` 查一下关联了哪些表、旁路任务和前端页面。”* |
+| **一键看交互式血缘图** | *“用 `deep-graph` 给当前项目导出一份交互式 `graph.html` 血缘图。”* |
+| **为项目建长期图谱与 CI 门禁** | *“用 `deep-graph` 评估当前项目是否值得建图，帮我初始化图谱草稿并接入团队 PR 零冲突门禁。”* |
+
+> **内置 `doctor` 过度设计护栏**：AI 不会盲目给小项目塞重文档。`<5k` 行项目自动保持 **零文档模式**；中型项目（`5k–25k` 行）推荐 **Lite 模式**（仅维护 6–15 个核心流转/状态节点）；大型或多仓系统（`25k+` 行）才启用 **Full 模式**（`docs/deep-graph/` + JUnit / Vitest / Pytest 原生门禁，多人并行分支默认推荐 `"structural"` 零冲突水位）。
+
+<details>
+<summary><b>高级选项：独立 CLI 命令与 10 秒本地示例（Skill 底层实际调用的命令）</b></summary>
+
+<br/>
+
+如果你希望在终端或 CI 流水线中直接运行，可通过 `uv tool install git+https://github.com/Malommmm/deep-graph.git` 安装全局命令，或直接对仓库自带的 [`examples/demo-shop/`](examples/demo-shop/) 示例试跑：
+
+```bash
+# 一键生成 Markdown 防漏改交底单（耦合触点 + 常规/旁路写点 + 业务规则 + 雷达）
 python scripts/deep_graph_cli.py brief  --root examples/demo-shop OrderService
-python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
+
+# 查询数据库表/前端 Store 写入通道或跨层字段血缘
 python scripts/deep_graph_cli.py query  --root examples/demo-shop --writers orders
 python scripts/deep_graph_cli.py query  --root examples/demo-shop --field orders.total_cents
-python scripts/deep_graph_cli.py query  --root examples/demo-shop --rule RULE-ORD-01
+
+# CI 严格校验 100% 覆盖率与零死链，或将引擎 vendor 进业务仓固定门禁版本
+python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
+python scripts/deep_graph_cli.py vendor --dest <your-repo>/scripts/deep_graph_engine
 ```
 
-`query --writers orders` 实机输出（同时揪出常规写入服务与定时对账旁路写入方，供 TLA+ 建模）：
+项目启用 **Lite / Full** 模式后生成的 `docs/deep-graph/` 结构（兼容 Obsidian 直接打开）：
 
-```json
-{
-  "mode": "writers",
-  "target": "orders",
-  "found": true,
-  "tables": ["orders"],
-  "mappedEntities": ["be:class:OrderDO"],
-  "xmlWriteChannels": [
-    { "xml": "be:xml:mapper/OrderMapper.xml", "relation": "LOCKS_TABLE",  "evidence": "mapper/OrderMapper.xml#lockForCapture" },
-    { "xml": "be:xml:mapper/OrderMapper.xml", "relation": "WRITES_TABLE", "evidence": "mapper/OrderMapper.xml#markCaptured" }
-  ],
-  "normalWriters": [
-    { "entity": "be:class:OrderService", "role": "service", "channel": "CALLS_REPO_WRITE -> be:class:OrderMapper" }
-  ],
-  "bypassAndAsyncWriters": [
-    { "entity": "be:class:OrderRecoveryJob", "role": "job", "channel": "CALLS_REPO_WRITE -> be:class:OrderMapper" }
-  ],
-  "tlaSpecs": [
-    "@tla-spec:OrderSettlement.tla#Inv_CapturedAmountImmutable",
-    "@tla-spec:OrderSettlement.tla#Inv_NoDoubleCapture"
-  ]
-}
+```text
+docs/deep-graph/
+├── README.md                      # 入口索引（100% 节点经 [[wikilinks]] 可达）
+├── _meta/
+│   ├── project-profile.json       # 技术栈预设、覆盖率规则、watermarkMode 与雷达配置
+│   ├── graph-state.json           # 水位指纹、逐节点 ack 记录与门禁历史
+│   └── graph.html                 # 零 CDN 单文件交互式图谱浏览器（gitignore）
+├── capabilities/                  # 模块边界、路由、前端视图与全局 Store
+├── flows/                         # 端到端业务流 + 异构差异矩阵
+├── lineage/                       # 跨模块字段/状态规则 + 防漏改爆炸半径雷达
+├── infra/                         # 横切锁、权限、导出与定时任务
+└── ledgers/                       # [AMBIGUOUS:AMB-xxx] 与 [CONTRACT_DRIFT] 追踪台账
 ```
 
----
-
-## 什么时候该用 `deep-graph`（什么时候不该用）
-
-先跑 `deep-graph doctor --root /path/to/project`，引擎会基于耦合信号诚实给出建图分级建议：
-
-| 项目特征 | `doctor` 诊断结论 | 推荐接入档位 |
-| --- | --- | --- |
-| 任意项目的 Day-1 零成本尝鲜（或 <5k 行轻量应用） | `SKIP_OR_README_ONLY`（**Level-0 零文档模式**） | 无需 `init`、不向工作区写任何文件，直接跑 `deep-graph brief --diff`、`query --writers/--field` 与 `export` 交互式血缘图。 |
-| 中型后端服务或独立前端 SPA（5k–25k 行、共享表或全局 Store） | `LITE` | `init --preset auto`（内置 `vue`/`react`/`nextjs`/`fastapi`/`nestjs`/`go`/`spring-mybatis*`）+ 6–15 个核心 `flows/` 与 `lineage/` 节点。 |
-| 大型多层/多仓系统（25k+ 行、前后端分仓或 Monorepo、多 XML 共表、并发锁与 TLA+） | `FULL` | 20–60 个高内聚节点 + 防漏改雷达 + 100% 分母覆盖门禁 + 原生 JUnit/Pytest/Vitest 门禁（多人并行 PR 推荐 `"watermarkMode": "structural"`，单兵强管控可用 `"strict-tree"`）。 |
-
----
-
-## 60 秒接入你的项目
-
-```bash
-# 通过 Git URL 直接安装 `deep-graph` 全局 CLI（零第三方依赖）：
-uv tool install git+https://github.com/Malommmm/deep-graph.git
-# 或：pipx install git+https://github.com/Malommmm/deep-graph.git
-
-# 0. Level-0 零文档即刻使用（无需先建 docs/deep-graph/，不污染工作区）：
-deep-graph brief  --root /path/to/your-project --diff
-deep-graph query  --root /path/to/your-project --writers orders
-deep-graph export --root /path/to/your-project --out /tmp/graph.html
-
-# 1. 机械诊断是否值得建图，并按自动探测的技术栈预设初始化目录
-#    内置预设：auto | spring-mybatis-vue | spring-mybatis | fastapi | nestjs | nextjs | vue | react | go | generic
-deep-graph doctor --root /path/to/your-project
-deep-graph init   --root /path/to/your-project --preset auto
-
-# 2. 扫描路由、全类型契约图与读写分离边，并自动聚类生成节点初稿骨架
-deep-graph scan  --root /path/to/your-project --write-code-graph
-deep-graph draft --root /path/to/your-project --out-dir /tmp/drafts
-
-# 3. 一键生成 AI 防漏改交底单，或查询爆炸半径、表/Store 写入通道、跨层字段血缘
-deep-graph brief --root /path/to/your-project OrderService
-deep-graph query --root /path/to/your-project --impact OrderService
-deep-graph query --root /path/to/your-project --writers orders        # 或 --writers useCartStore
-deep-graph query --root /path/to/your-project --field orders.total_amount
-deep-graph query --root /path/to/your-project --rule RULE-ORD-01
-
-# 4. 编码前做 T0/T1/T2 机械分级；重构改名后一键按 Git rename 修复断链锚点
-deep-graph triage      --root /path/to/your-project
-deep-graph fix-anchors --root /path/to/your-project --apply
-
-# 5. 校验 100% 分母覆盖率与锚点存活，推进三指纹水位
-deep-graph verify --root /path/to/your-project --strict-100
-deep-graph sync   --root /path/to/your-project --advance-watermark --repin-gate "initial bootstrap"
-
-# 6. 在真实 Git 历史提交上量化评测共同修改召回率（自动时间切分防泄露）
-deep-graph eval --root /path/to/your-project --split-at auto
-```
-
-## 多智能体工具安装（CLI 按需调用，零常驻 MCP 底座税）
-
-- **全局 CLI（`uv` / `pipx` 直连 Git URL）**：`uv tool install git+https://github.com/Malommmm/deep-graph.git`（或 `pipx install git+https://github.com/Malommmm/deep-graph.git`）
-- **Antigravity 插件**：`git clone https://github.com/Malommmm/deep-graph.git ~/.gemini/config/plugins/deep-graph`（自动识别根目录 `plugin.json` + `skills/deep-graph/SKILL.md`）
-- **Claude Code / Codex 技能**：`git clone https://github.com/Malommmm/deep-graph.git ~/.claude/skills/deep-graph` 或 `~/.agents/skills/deep-graph`（内置 `.claude-plugin/plugin.json` 与 `.codex-plugin/plugin.json`）
-- **Gemini CLI 扩展**：`gemini extensions install https://github.com/Malommmm/deep-graph.git`（自动识别 `gemini-extension.json` → `SKILL.md`）
-- **项目内固定版本副本（推荐用于 CI 门禁钉死）**：`python scripts/deep_graph_cli.py vendor --dest <your-repo>/scripts/deep_graph_engine`
+</details>
 
 ---
 
