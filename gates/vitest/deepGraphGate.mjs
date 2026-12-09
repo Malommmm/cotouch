@@ -16,6 +16,10 @@ const PRUNE_DIRS = new Set(["target", "node_modules", "__pycache__"]);
 const GRAPH_GENERATED = new Set(["_meta/graph-state.json", "_meta/code-graph.json", "_meta/scan-cache.json"]);
 const GRAPH_EXTS = new Set([".md", ".json"]);
 const GATE_EXTS = new Set([".py", ".html", ".json"]);
+const DEFAULT_MONITORED_EXTS = [
+  ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql",
+  ".yaml", ".yml", ".json", ".md", ".docx", ".properties", ".prisma",
+];
 
 function compareCodePoints(a, b) {
   const ca = Array.from(a);
@@ -126,7 +130,7 @@ test("Live workspace three-watermark verification (when DEEP_GRAPH_ROOT is set)"
   const exempt = [...(prof.exemptPrefixes || []), `${graphRel}/`];
   if (prof.engineDir) exempt.push(`${prof.engineDir.replace(/^\/+|\/+$/g, "")}/`);
   exempt.push(...(prof.gateFiles || []));
-  const exts = new Set((prof.monitoredExtensions || []).map((e) => e.toLowerCase()));
+  const exts = new Set((prof.monitoredExtensions || DEFAULT_MONITORED_EXTS).map((e) => e.toLowerCase()));
   const monDirs = (prof.monitoredDirs || []).map((d) => d.replace(/^\/+|\/+$/g, ""));
   const monFiles = new Set(prof.monitoredFiles || []);
 
@@ -157,7 +161,17 @@ test("Live workspace three-watermark verification (when DEEP_GRAPH_ROOT is set)"
   }
 
   const prim = state.repos.primary || state.repos.backend;
-  assert.equal(fingerprint(rootDir, mon), prim.monitoredTreeFingerprint, "monitoredTreeFingerprint drift");
+  const mode = prof.watermarkMode || "strict-tree";
+  if (mode === "structural") {
+    assert.equal(state.watermarkMode, "structural", "watermarkMode mismatch; run sync --advance-watermark");
+    const structExts = new Set(
+      (prof.structuralExtensions || [".sql", ".prisma", ".tla", ".bpmn", ".docx"]).map((e) => e.toLowerCase())
+    );
+    const contractMon = Array.from(mon).filter((r) => structExts.has(extOf(r)));
+    assert.equal(fingerprint(rootDir, contractMon), prim.contractFilesFingerprint, "contractFilesFingerprint drift");
+  } else {
+    assert.equal(fingerprint(rootDir, mon), prim.monitoredTreeFingerprint, "monitoredTreeFingerprint drift");
+  }
   assert.equal(fingerprint(rootDir, gra), state.graphContentFingerprint, "graphContentFingerprint drift");
   assert.equal(fingerprint(rootDir, gat), state.gateFingerprint, "gateFingerprint drift");
 });

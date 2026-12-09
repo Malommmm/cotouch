@@ -41,6 +41,9 @@ class DeepGraphGateTest {
             "_meta/graph-state.json", "_meta/code-graph.json", "_meta/scan-cache.json");
     private static final Set<String> GRAPH_EXTS = Set.of(".md", ".json");
     private static final Set<String> GATE_EXTS = Set.of(".py", ".html", ".json");
+    private static final Set<String> DEFAULT_MONITORED_EXTS = Set.of(
+            ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql",
+            ".yaml", ".yml", ".json", ".md", ".docx", ".properties", ".prisma");
     private static final Comparator<String> CODE_POINT_ORDER = DeepGraphGateTest::compareCodePoints;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -109,8 +112,25 @@ class DeepGraphGateTest {
 
         JsonNode repos = state.get("repos");
         JsonNode prim = repos.has("primary") ? repos.get("primary") : repos.get("backend");
-        assertEquals(prim.get("monitoredTreeFingerprint").asText(), fingerprint(root, monitored),
-                "Monitored source tree drifted from deep-graph watermark; run deep-graph sync --advance-watermark");
+        String mode = prof.has("watermarkMode") ? prof.get("watermarkMode").asText("strict-tree") : "strict-tree";
+        if ("structural".equals(mode)) {
+            assertEquals("structural", textOrNull(state.get("watermarkMode")),
+                    "Watermark mode switched to structural; run deep-graph sync --advance-watermark once");
+            Set<String> structExts = prof.has("structuralExtensions")
+                    ? toLowerSet(prof.get("structuralExtensions"))
+                    : Set.of(".sql", ".prisma", ".tla", ".bpmn", ".docx");
+            List<String> contractMon = new ArrayList<>();
+            for (String r : monitored) {
+                if (structExts.contains(extOf(r))) {
+                    contractMon.add(r);
+                }
+            }
+            assertEquals(prim.get("contractFilesFingerprint").asText(), fingerprint(root, contractMon),
+                    "Contract/DDL/spec files drifted from structural watermark; run deep-graph sync --advance-watermark");
+        } else {
+            assertEquals(prim.get("monitoredTreeFingerprint").asText(), fingerprint(root, monitored),
+                    "Monitored source tree drifted from deep-graph watermark; run deep-graph sync --advance-watermark");
+        }
         assertEquals(state.get("graphContentFingerprint").asText(), fingerprint(root, graphFiles),
                 "Graph content modified after watermark advance; re-run verify --strict-100 and sync --advance-watermark");
         assertEquals(state.get("gateFingerprint").asText(), fingerprint(root, gateFiles),
@@ -195,7 +215,9 @@ class DeepGraphGateTest {
         }
         exempt.addAll(toStringList(prof.get("gateFiles")));
 
-        Set<String> exts = toLowerSet(prof.get("monitoredExtensions"));
+        Set<String> exts = prof.has("monitoredExtensions")
+                ? toLowerSet(prof.get("monitoredExtensions"))
+                : DEFAULT_MONITORED_EXTS;
         List<String> monDirs = toStringList(prof.get("monitoredDirs"));
         Set<String> monFiles = new HashSet<>(toStringList(prof.get("monitoredFiles")));
         Set<String> out = new TreeSet<>(CODE_POINT_ORDER);

@@ -10,7 +10,7 @@ from typing import Any
 
 from . import __version__
 
-CACHE_FORMAT_VERSION = 1
+CACHE_FORMAT_VERSION = 2
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
@@ -31,7 +31,7 @@ def _profile_scan_digest(prof: dict[str, Any]) -> str:
         k: prof.get(k)
         for k in (
             "endpointScan", "database", "docxBases", "tla", "siblingRepos",
-            "frontendUrlStripPrefixes", "hotspotExclude", "stateArchetypes",
+            "frontendUrlStripPrefixes", "frontendRoutes", "hotspotExclude", "stateArchetypes",
         )
     }
     raw = json.dumps(relevant, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
@@ -98,6 +98,8 @@ def _serialize_inv(inv: dict[str, Any]) -> dict[str, Any]:
             k: {"rel": v["rel"], "symbols": sorted(v["symbols"]), "invariants": sorted(v["invariants"])}
             for k, v in inv["tla"].items()
         },
+        "feRoutes": inv.get("feRoutes", {}),
+        "feStores": inv.get("feStores", {}),
         "siblings": {
             a: {
                 "available": s["available"],
@@ -138,6 +140,8 @@ def _deserialize_inv(data: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
             for k, v in data["tla"].items()
         },
         "siblings": sib_out,
+        "feRoutes": data.get("feRoutes", {}),
+        "feStores": data.get("feStores", {}),
         "cacheHit": True,
     }
 

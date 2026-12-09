@@ -56,7 +56,8 @@ truth_sources:                  # 必须是仓库内存在的文件
 | 表/列/视图 | `` `@be-db:orders.total_amount` `` | 字典 ∪ 已应用迁移（含 ADD/DROP/RENAME） |
 | 流程/模板 | `` `@be-bpmn:key` `` / `` `@be-docx:path.docx` `` | 存在 |
 | 门禁测试 | `` `@be-gate:ArchTest` `` | 存在 |
-| 前端/管理端 | `@web-vue:` `@web-ts:` `@web-api:` `@web-contract:` `@web-tsx:` `@adm-vue:` `@adm-api:`（`#[SECTION]` 不校验符号） | 兄弟仓 `srcBase` 下文件 + 符号；只读仓永不写入 |
+| 主仓前端 | `` `@fe-route:/orders/{id}` `` · `` `@fe-store:cart` `` · `` `@fe-view:src/views/Order.vue#submit` `` · `` `@fe-api:src/api/orders.ts` `` · `` `@fe-file:...` `` | 主仓前端路由（Vue Router / React Router / Next.js / Nuxt）、全局 Store（Pinia / Zustand / Redux）及视图/模块符号 |
+| 兄弟仓前端/管理端 | `@web-vue:` `@web-ts:` `@web-api:` `@web-contract:` `@web-tsx:` `@adm-vue:` `@adm-api:`（`#[SECTION]` 不校验符号） | 兄弟仓 `srcBase` 下文件 + 符号；只读仓永不写入 |
 | 路由 | `` `@web-route:/orders(entryKey=orders)` `` / `@adm-route:` | 按 profile `routes` 抽取校验；无法校验的计入 `unverified` |
 | TLA+ | `` `@tla-spec:Model.tla#Inv_Name` `` | 模型与符号存在；不变量计入覆盖 |
 | 自定义 | `customAnchors` 中声明的类型 | 正则全匹配 |

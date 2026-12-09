@@ -1,6 +1,7 @@
 """Data-contract layer, full-type code graph, READ/WRITE table separation, and field lineage."""
 from __future__ import annotations
 
+import ast
 import collections
 import re
 from pathlib import Path
@@ -62,13 +63,47 @@ _PY_FROM_IMPORT_RE = re.compile(r"^\s*from\s+([\w.]+)\s+import\s+([^\n#]+)", re.
 _PY_WRITE_RE = re.compile(r"\b(?:session|db)\s*\.\s*(?:add|add_all|delete|execute)\s*\(|\b(?:insert|update|delete)\s*\(\s*([A-Z]\w*)")
 
 _TS_IMPORT_RE = re.compile(r"""(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]""")
+_TS_DYN_IMPORT_RE = re.compile(r"""\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)""")
 _TS_ENTITY_RE = re.compile(r"""@Entity\s*\(\s*['"]([A-Za-z0-9_]+)['"]""")
+_TS_DRIZZLE_TABLE_RE = re.compile(
+    r"""(?:export\s+)?const\s+([A-Za-z_]\w*)\s*=\s*(?:pgTable|mysqlTable|sqliteTable)\s*\(\s*['"]([A-Za-z0-9_]+)['"]\s*,\s*\{([^}]{1,4000})\}""",
+    re.S,
+)
+_TS_DRIZZLE_COL_RE = re.compile(
+    r"""^\s*([a-zA-Z_]\w*)\s*:\s*[A-Za-z_]\w*\s*\(\s*(?:['"]([A-Za-z0-9_]+)['"])?""",
+    re.M,
+)
+_TS_DRIZZLE_WRITE_RE = re.compile(r"""\.\s*(?:insert|update|delete)\s*\(\s*([A-Za-z_]\w*)\s*\)""")
+_TS_DRIZZLE_READ_RE = re.compile(r"""\.\s*from\s*\(\s*([A-Za-z_]\w*)\s*\)""")
 _TS_PRISMA_WRITE_RE = re.compile(r"\bprisma\.([a-zA-Z_]\w*)\.(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(")
+_TS_PRISMA_READ_RE = re.compile(
+    r"\bprisma\.([a-zA-Z_]\w*)\.(?:findUnique|findUniqueOrThrow|findFirst|findFirstOrThrow|findMany|count|aggregate|groupBy)\s*\("
+)
 _TS_REPO_WRITE_RE = re.compile(r"\b(\w*(?:Repo|Repository))\.(?:save|insert|update|upsert|delete|softDelete|remove)\s*\(")
 _TS_TYPE_BLOCK_RE = re.compile(
-    r"\b(?:export\s+)?(?:interface|type|class)\s+([A-Z]\w*(?:Dto|DTO|VO|Req|Resp|Request|Response|Form|Row|Item|Entity|Model))\b[^{=]*(?:=\s*)?\{([^}]{1,4000})\}"
+    r"\b(?:export\s+)?(?:interface|type|class)\s+([A-Z]\w*(?:Dto|DTO|VO|Req|Resp|Request|Response|Form|Row|Item|Entity|Model|State|Props|Payload|Input|Output|Params|Query))\b[^{=]*(?:=\s*)?\{([^}]{1,4000})\}"
+)
+_TS_ANY_INTERFACE_RE = re.compile(
+    r"\b(?:export\s+)?(?:interface|type)\s+([A-Z]\w*)\b[^{=]*(?:=\s*)?\{([^}]{1,4000})\}"
+)
+_TS_ZOD_OBJECT_RE = re.compile(
+    r"\b(?:export\s+)?const\s+([A-Za-z_]\w*)\s*=\s*z\.object\s*\(\s*\{([^}]{1,4000})\}",
+    re.S,
 )
 _TS_PROP_RE = re.compile(r"^\s*(?:readonly\s+|public\s+)?([a-zA-Z_]\w*)\s*\??\s*:", re.M)
+_TS_PINIA_STORE_RE = re.compile(
+    r"""(?:export\s+const\s+(use[A-Za-z0-9_]+)\s*=\s*)?defineStore\s*\(\s*(?:\{\s*id\s*:\s*)?['"]([A-Za-z0-9_-]+)['"]"""
+)
+_TS_ZUSTAND_STORE_RE = re.compile(
+    r"""export\s+const\s+(use([A-Za-z0-9_]+?)Store)\s*=\s*create\b"""
+)
+_TS_REDUX_SLICE_RE = re.compile(
+    r"""createSlice\s*\(\s*\{[\s\S]{0,400}?\bname\s*:\s*['"]([A-Za-z0-9_-]+)['"]"""
+)
+_TS_USE_STORE_CALL_RE = re.compile(r"""(?:(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*)?\b(use[A-Z][A-Za-z0-9_]*Store)\s*\(""")
+_TS_STORE_MUTATION_RE = re.compile(
+    r"""\.\$patch\s*\(|\.\$reset\s*\(|\.setState\s*\(|\bdispatch\s*\("""
+)
 
 _IGNORE_IMPORT_PREFIXES = (
     "java.", "javax.", "jakarta.", "kotlin.", "org.springframework.", "lombok.",
@@ -318,12 +353,49 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
     }
 
 
-def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[str, Any]:
+_PY_HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
+_PY_ENTITY_BASES = {"Model", "DeclarativeBase", "Base", "SQLModel", "Document"}
+_PY_VO_BASES = {"BaseModel", "RootModel", "TypedDict", "Schema", "ModelSchema", "Serializer", "ModelSerializer"}
+_PY_VO_SUFFIXES = ("Schema", "Request", "Response", "DTO", "Dto", "VO", "Payload", "In", "Out", "Create", "Update")
+_PY_DJANGO_PATH_PARAM_RE = re.compile(r"<(?:[A-Za-z_]\w*:)?([A-Za-z_]\w*)>")
+
+
+def _ast_const_str(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _ast_name(node: ast.AST | None) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        lhs = _ast_name(node.value)
+        return f"{lhs}.{node.attr}" if lhs else node.attr
+    if isinstance(node, ast.Subscript):
+        return _ast_name(node.value)
+    return ""
+
+
+def _resolve_py_relative_module(rel: str, level: int, mod: str | None) -> str:
+    parts = list(Path(rel).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        pkg = parts[:-1]
+    else:
+        pkg = parts[:-1]
+    up = max(0, level - 1)
+    base = pkg[: max(0, len(pkg) - up)]
+    if mod:
+        base.extend(mod.split("."))
+    return ".".join(base)
+
+
+def _analyze_python_regex_fallback(txt: str, rel: str, has_routes: bool = False) -> dict[str, Any]:
     tables = [m.lower() for m in _PY_TABLENAME_RE.findall(txt)]
     classes = [(m.group(1), m.group(2) or "") for m in _PY_CLASS_RE.finditer(txt)]
     role = "controller" if has_routes else ("entity" if tables else "service")
     for cname, bases in classes:
-        if not has_routes and (any(x in bases for x in ("BaseModel", "TypedDict", "Schema")) or cname.endswith(("Schema", "Request", "Response", "DTO", "VO"))):
+        if not has_routes and (any(x in bases for x in ("BaseModel", "TypedDict", "Schema")) or cname.endswith(_PY_VO_SUFFIXES)):
             role = "vo"
             break
     fields: list[dict[str, Any]] = []
@@ -331,19 +403,271 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         seen: set[str] = set()
         for fm in _PY_FIELD_RE.finditer(txt):
             fn = fm.group(1)
-            if not fn.startswith("_") and fn not in ("model_config", "Config") and fn not in seen:
+            if not fn.startswith("_") and fn not in ("model_config", "Config", "Meta", "objects") and fn not in seen:
                 seen.add(fn)
                 fields.append({"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": (fm.group(2) or "")[:50]})
     imports = [m.group(1) for m in _PY_FROM_IMPORT_RE.finditer(txt)]
     has_writes = bool(_PY_WRITE_RE.search(txt))
-    return {"file": rel, "role": role, "tables": tables, "fields": fields[:60], "imports": imports,
-            "classes": [c[0] for c in classes], "hasWrites": has_writes}
+    return {
+        "file": rel, "role": role, "tables": tables, "fields": fields[:60], "imports": imports,
+        "classes": [c[0] for c in classes], "hasWrites": has_writes, "hasReads": False,
+        "writeSymbols": [], "readSymbols": [], "endpoints": [], "parser": "heuristic",
+    }
+
+
+def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[str, Any]:
+    try:
+        tree = ast.parse(txt)
+    except SyntaxError:
+        return _analyze_python_regex_fallback(txt, rel, has_routes=has_routes)
+
+    router_prefixes: dict[str, str] = {}
+    default_prefix = ""
+    endpoints: list[dict[str, Any]] = []
+    tables: list[str] = []
+    fields: list[dict[str, Any]] = []
+    seen_fields: set[str] = set()
+    imports: set[str] = set()
+    symbol_modules: dict[str, str] = {}
+    classes: list[str] = []
+    has_entity_cls = False
+    has_vo_cls = False
+    has_writes = False
+    has_reads = False
+    write_symbols: set[str] = set()
+    read_symbols: set[str] = set()
+    stem = Path(rel).stem
+
+    # Pass 1: top-level imports, router prefixes, Django urlpatterns
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.add(alias.name)
+                symbol_modules[alias.asname or alias.name.rsplit(".", 1)[-1]] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            mod_name = (
+                _resolve_py_relative_module(rel, node.level, node.module)
+                if node.level and node.level > 0
+                else (node.module or "")
+            )
+            if mod_name:
+                imports.add(mod_name)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                full_sym = f"{mod_name}.{alias.name}" if mod_name else alias.name
+                imports.add(full_sym)
+                symbol_modules[alias.asname or alias.name] = mod_name or alias.name
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            fn_name = _ast_name(node.value.func).rsplit(".", 1)[-1]
+            if fn_name in ("APIRouter", "Blueprint"):
+                pref = ""
+                for kw in node.value.keywords:
+                    if kw.arg in ("prefix", "url_prefix"):
+                        pref = _ast_const_str(kw.value) or ""
+                if not pref and fn_name == "Blueprint" and len(node.value.args) >= 3:
+                    pref = _ast_const_str(node.value.args[2]) or ""
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        router_prefixes[tgt.id] = pref
+                        if not default_prefix and pref:
+                            default_prefix = pref
+
+    # Pass 2: classes (ORM entities + DTO/Pydantic/dataclass schemas) & route decorators
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            classes.append(node.name)
+            base_simples = {_ast_name(b).rsplit(".", 1)[-1] for b in node.bases}
+            decos = {_ast_name(d.func if isinstance(d, ast.Call) else d).rsplit(".", 1)[-1] for d in node.decorator_list}
+            sqlmodel_table = any(
+                kw.arg == "table" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                for kw in node.keywords
+            )
+            explicit_tbl: str | None = None
+            meta_tbl: str | None = None
+            cls_fields: list[dict[str, Any]] = []
+            has_orm_cols = False
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign):
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id == "__tablename__":
+                            explicit_tbl = (_ast_const_str(stmt.value) or "").lower() or None
+                        elif isinstance(tgt, ast.Name) and not tgt.id.startswith("_") and tgt.id not in ("model_config", "objects"):
+                            col_override = None
+                            if isinstance(stmt.value, ast.Call):
+                                cfn = _ast_name(stmt.value.func).rsplit(".", 1)[-1]
+                                if cfn in ("Column", "mapped_column") or cfn.endswith("Field"):
+                                    has_orm_cols = True
+                                    if cfn in ("Column", "mapped_column") and stmt.value.args:
+                                        s0 = _ast_const_str(stmt.value.args[0])
+                                        if s0:
+                                            col_override = s0.lower()
+                                    for kw in stmt.value.keywords:
+                                        if kw.arg == "db_column":
+                                            s_db = _ast_const_str(kw.value)
+                                            if s_db:
+                                                col_override = s_db.lower()
+                            cls_fields.append({
+                                "name": tgt.id,
+                                "column": col_override or camel_to_snake(tgt.id),
+                                "persisted": True,
+                                "type": "",
+                                "owner": node.name,
+                            })
+                elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                    fn = stmt.target.id
+                    if not fn.startswith("_") and fn not in ("model_config",):
+                        col_override = None
+                        if isinstance(stmt.value, ast.Call):
+                            cfn = _ast_name(stmt.value.func).rsplit(".", 1)[-1]
+                            if cfn in ("Column", "mapped_column") and stmt.value.args:
+                                s0 = _ast_const_str(stmt.value.args[0])
+                                if s0:
+                                    col_override = s0.lower()
+                        t_str = ast.unparse(stmt.annotation)[:50] if hasattr(ast, "unparse") else ""
+                        cls_fields.append({
+                            "name": fn,
+                            "column": col_override or camel_to_snake(fn),
+                            "persisted": True,
+                            "type": t_str,
+                            "owner": node.name,
+                        })
+                elif isinstance(stmt, ast.ClassDef) and stmt.name == "Meta":
+                    for mstmt in stmt.body:
+                        if isinstance(mstmt, ast.Assign):
+                            for mtgt in mstmt.targets:
+                                if isinstance(mtgt, ast.Name) and mtgt.id == "db_table":
+                                    meta_tbl = (_ast_const_str(mstmt.value) or "").lower() or None
+
+            is_django_or_orm_model = ("Model" in base_simples and "BaseModel" not in base_simples and "RootModel" not in base_simples)
+            is_entity = bool(
+                explicit_tbl or meta_tbl or sqlmodel_table
+                or (base_simples & {"DeclarativeBase", "Base"} and has_orm_cols)
+                or (is_django_or_orm_model and (has_orm_cols or meta_tbl))
+            )
+            is_vo = (not is_entity) and bool(
+                (base_simples & _PY_VO_BASES) or ("dataclass" in decos) or node.name.endswith(_PY_VO_SUFFIXES)
+            )
+            if is_entity:
+                has_entity_cls = True
+                tname = explicit_tbl or meta_tbl or camel_to_snake(re.sub(r"(?:Model|Entity|DO|PO)$", "", node.name) or node.name)
+                if tname and tname not in tables:
+                    tables.append(tname)
+            elif is_vo:
+                has_vo_cls = True
+
+            if is_entity or is_vo:
+                for cf in cls_fields:
+                    if cf["name"] not in seen_fields:
+                        seen_fields.add(cf["name"])
+                        fields.append(cf)
+
+    # Pass 3: route decorators (FastAPI / Flask / Ninja) & Django path(...) + ORM read/write calls
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if not isinstance(dec, ast.Call):
+                    continue
+                dname = _ast_name(dec.func)
+                if "." not in dname:
+                    continue
+                recv, attr = dname.rsplit(".", 1)
+                attr_l = attr.lower()
+                pref = router_prefixes.get(recv, default_prefix)
+                raw_p = _ast_const_str(dec.args[0]) if dec.args else None
+                if raw_p is None:
+                    for kw in dec.keywords:
+                        if kw.arg in ("path", "rule"):
+                            raw_p = _ast_const_str(kw.value)
+                if attr_l in _PY_HTTP_METHODS and raw_p is not None:
+                    full_p = "/" + "/".join(p.strip("/") for p in (pref, raw_p) if p.strip("/"))
+                    endpoints.append({"method": attr_l.upper(), "path": full_p, "controller": stem, "file": rel, "parser": "ast"})
+                elif attr_l == "route" and raw_p is not None:
+                    methods = ["GET"]
+                    for kw in dec.keywords:
+                        if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
+                            ms = [(_ast_const_str(el) or "").upper() for el in kw.value.elts]
+                            methods = [m for m in ms if m] or ["GET"]
+                    full_p = "/" + "/".join(p.strip("/") for p in (pref, raw_p) if p.strip("/"))
+                    for mth in methods:
+                        endpoints.append({"method": mth, "path": full_p, "controller": stem, "file": rel, "parser": "ast"})
+        elif isinstance(node, ast.Call):
+            cname = _ast_name(node.func)
+            csimple = cname.rsplit(".", 1)[-1]
+            # Django urls.py: path("orders/<int:id>/", view)
+            if csimple in ("path", "re_path") and rel.endswith("urls.py") and len(node.args) >= 2:
+                raw_u = _ast_const_str(node.args[0])
+                second_name = _ast_name(node.args[1])
+                if raw_u is not None and not second_name.endswith("include"):
+                    norm_u = "/" + _PY_DJANGO_PATH_PARAM_RE.sub(r"{\1}", raw_u).strip("/")
+                    endpoints.append({"method": "ANY", "path": norm_u, "controller": stem, "file": rel, "parser": "ast"})
+            # ORM writes & reads
+            arg_caps = {
+                n.id for a in node.args for n in ast.walk(a)
+                if isinstance(n, ast.Name) and n.id[:1].isupper()
+            }
+            if csimple in ("add", "add_all", "merge", "bulk_save_objects") and "." in cname:
+                has_writes = True
+                write_symbols |= arg_caps
+            elif csimple in ("insert", "update", "delete") and (cname == csimple or cname.startswith(("sa.", "sqlalchemy."))):
+                has_writes = True
+                write_symbols |= arg_caps
+            elif ".objects." in cname:
+                model_sym = cname.split(".objects.", 1)[0].rsplit(".", 1)[-1]
+                if csimple in ("create", "bulk_create", "update", "bulk_update", "update_or_create", "get_or_create", "delete"):
+                    has_writes = True
+                    if model_sym[:1].isupper():
+                        write_symbols.add(model_sym)
+                elif csimple in ("filter", "get", "all", "exclude", "first", "last", "count", "exists", "values", "values_list"):
+                    has_reads = True
+                    if model_sym[:1].isupper():
+                        read_symbols.add(model_sym)
+            elif csimple == "delete" and "." in cname:
+                has_writes = True
+                write_symbols |= arg_caps
+            elif csimple in ("select", "query"):
+                has_reads = True
+                read_symbols |= arg_caps
+
+    effective_routes = has_routes or bool(endpoints)
+    role = (
+        "controller" if effective_routes else
+        "entity" if has_entity_cls else
+        "vo" if has_vo_cls else
+        "service"
+    )
+    return {
+        "file": rel,
+        "role": role,
+        "tables": tables,
+        "fields": fields[:60],
+        "imports": sorted(imports),
+        "symbolModules": symbol_modules,
+        "classes": classes,
+        "hasWrites": has_writes,
+        "hasReads": has_reads,
+        "writeSymbols": sorted(write_symbols),
+        "readSymbols": sorted(read_symbols),
+        "endpoints": endpoints,
+        "parser": "ast",
+    }
 
 
 def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> str | None:
     s = spec.strip()
+    cand_bases: list[str] = []
     if s.startswith("@/") or s.startswith("~/"):
-        cand_base = s[2:]
+        tail = s[2:].lstrip("/")
+        norm_imp = importer_rel.replace("\\", "/")
+        if "/src/" in f"/{norm_imp}":
+            prefix = norm_imp.split("/src/", 1)[0] if "/src/" in norm_imp else ""
+            if prefix:
+                cand_bases.append(f"{prefix}/src/{tail}")
+                cand_bases.append(f"{prefix}/{tail}")
+            else:
+                cand_bases.append(f"src/{tail}")
+        cand_bases.append(f"src/{tail}")
+        cand_bases.append(tail)
     elif s.startswith("./") or s.startswith("../"):
         parent = Path(importer_rel).parent.as_posix()
         raw = (f"{parent}/{s}" if parent != "." else s).split("/")
@@ -356,43 +680,142 @@ def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> st
                     norm.pop()
             else:
                 norm.append(seg)
-        cand_base = "/".join(norm)
+        cand_bases.append("/".join(norm))
     else:
         return None
-    for cand in (cand_base, f"{cand_base}.ts", f"{cand_base}.tsx", f"{cand_base}.js", f"{cand_base}.vue",
-                 f"{cand_base}/index.ts", f"{cand_base}/index.js", f"{cand_base}/index.vue"):
-        if cand in known_files:
-            return cand
+    seen_b: set[str] = set()
+    for cand_base in cand_bases:
+        if not cand_base or cand_base in seen_b:
+            continue
+        seen_b.add(cand_base)
+        for cand in (
+            cand_base, f"{cand_base}.ts", f"{cand_base}.tsx", f"{cand_base}.js", f"{cand_base}.jsx", f"{cand_base}.vue",
+            f"{cand_base}/index.ts", f"{cand_base}/index.tsx", f"{cand_base}/index.js", f"{cand_base}/index.jsx", f"{cand_base}/index.vue",
+        ):
+            if cand in known_files:
+                return cand
     return None
 
 
 def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool = False) -> dict[str, Any]:
+    clean = strip_comments_preserve_strings(txt)
     imports: list[str] = []
-    for m in _TS_IMPORT_RE.finditer(txt):
-        target = resolve_ts_import(rel, m.group(1), known_files)
-        if target and target != rel:
-            imports.append(target)
-    tables = [m.lower() for m in _TS_ENTITY_RE.findall(txt)]
-    prisma_writes = [camel_to_snake(m) for m in _TS_PRISMA_WRITE_RE.findall(txt)]
-    has_repo_writes = bool(_TS_REPO_WRITE_RE.search(txt))
+    for rx in (_TS_IMPORT_RE, _TS_DYN_IMPORT_RE):
+        for m in rx.finditer(clean):
+            target = resolve_ts_import(rel, m.group(1), known_files)
+            if target and target != rel:
+                imports.append(target)
+    tables = [m.lower() for m in _TS_ENTITY_RE.findall(clean)]
+    drizzle_tables: dict[str, set[str]] = {}
+    drizzle_var_to_table: dict[str, str] = {}
+    for dm in _TS_DRIZZLE_TABLE_RE.finditer(clean):
+        var_nm, tbl_nm, body_blk = dm.group(1), dm.group(2).lower(), dm.group(3)
+        cols: set[str] = set()
+        for cm in _TS_DRIZZLE_COL_RE.finditer(body_blk):
+            prop_n, sql_col = cm.group(1), cm.group(2)
+            cols.add((sql_col or camel_to_snake(prop_n)).lower())
+        drizzle_tables[tbl_nm] = cols
+        drizzle_var_to_table[var_nm] = tbl_nm
+        if tbl_nm not in tables:
+            tables.append(tbl_nm)
+
+    prisma_writes = [camel_to_snake(m) for m in _TS_PRISMA_WRITE_RE.findall(clean)]
+    prisma_reads = [camel_to_snake(m) for m in _TS_PRISMA_READ_RE.findall(clean)]
+    drizzle_write_vars = [m for m in _TS_DRIZZLE_WRITE_RE.findall(clean) if m not in ("db", "tx", "this")]
+    drizzle_read_vars = [m for m in _TS_DRIZZLE_READ_RE.findall(clean) if m not in ("db", "tx", "this")]
+    has_repo_writes = bool(_TS_REPO_WRITE_RE.search(clean))
+
     fields: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for bm in _TS_TYPE_BLOCK_RE.finditer(txt):
+    low_rel = f"/{rel.lower()}"
+    is_contract_like = any(
+        x in low_rel for x in (".dto.", "/dto/", "/vo/", "/types/", "/contracts/", "/schemas/", ".schema.", "/api/", "/store/", "/stores/")
+    )
+    type_rx = _TS_ANY_INTERFACE_RE if is_contract_like else _TS_TYPE_BLOCK_RE
+    for bm in type_rx.finditer(clean):
+        owner_nm = bm.group(1)
         for pm in _TS_PROP_RE.finditer(bm.group(2)):
             fn = pm.group(1)
-            if fn not in seen:
-                seen.add(fn)
-                fields.append({"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": ""})
+            key_f = f"{owner_nm}.{fn}"
+            if key_f not in seen:
+                seen.add(key_f)
+                fields.append({"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": "", "owner": owner_nm})
+    for zm in _TS_ZOD_OBJECT_RE.finditer(clean):
+        owner_nm = zm.group(1)
+        for pm in _TS_PROP_RE.finditer(zm.group(2)):
+            fn = pm.group(1)
+            key_f = f"{owner_nm}.{fn}"
+            if key_f not in seen:
+                seen.add(key_f)
+                fields.append({"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": "zod", "owner": owner_nm})
+    for tbl_nm, cols in drizzle_tables.items():
+        for col in sorted(cols):
+            prop_c = snake_to_camel(col)
+            if prop_c not in seen:
+                seen.add(prop_c)
+                fields.append({"name": prop_c, "column": col, "persisted": True, "type": "drizzle"})
+
+    # Frontend global store definitions (Pinia / Zustand / Redux Toolkit)
+    stores_defined: list[dict[str, str]] = []
+    seen_stores: set[str] = set()
+    for pm in _TS_PINIA_STORE_RE.finditer(clean):
+        hook_nm, sid = pm.group(1) or "", pm.group(2).strip()
+        if not hook_nm:
+            hook_nm = "use" + "".join(w.capitalize() for w in re.split(r"[-_]", sid) if w) + "Store"
+        if sid and sid not in seen_stores:
+            seen_stores.add(sid)
+            stores_defined.append({"id": sid, "hook": hook_nm, "framework": "pinia"})
+    for zm in _TS_ZUSTAND_STORE_RE.finditer(clean):
+        hook_nm, core = zm.group(1), camel_to_snake(zm.group(2)).replace("_", "-")
+        sid = core or hook_nm
+        if sid not in seen_stores:
+            seen_stores.add(sid)
+            stores_defined.append({"id": sid, "hook": hook_nm, "framework": "zustand"})
+    for rm in _TS_REDUX_SLICE_RE.finditer(clean):
+        sid = rm.group(1).strip()
+        if sid and sid not in seen_stores:
+            seen_stores.add(sid)
+            stores_defined.append({"id": sid, "hook": f"{sid}Slice", "framework": "redux"})
+
+    # Store hook calls & write/read classification
+    used_store_hooks: dict[str, bool] = {}  # hook_name -> is_write
+    has_generic_store_mut = bool(_TS_STORE_MUTATION_RE.search(clean))
+    for um in _TS_USE_STORE_CALL_RE.finditer(clean):
+        var_nm, hook_nm = um.group(1) or "", um.group(2)
+        is_w = has_generic_store_mut
+        if not is_w and var_nm:
+            if re.search(
+                rf"\b{re.escape(var_nm)}\s*\.\s*(?:(?:set|add|update|remove|delete|clear|reset|toggle|push|splice|increment|decrement|apply|submit|save|mutate|patch)[A-Za-z0-9_]*\s*\(|[a-zA-Z_]\w*\s*=(?!=))",
+                clean,
+            ):
+                is_w = True
+        used_store_hooks[hook_nm] = used_store_hooks.get(hook_nm, False) or is_w
+
     role = (
         "controller" if has_routes else
+        "fe_store" if (stores_defined or any(seg in low_rel for seg in ("/store/", "/stores/"))) and not rel.endswith((".vue",)) else
         "fe_view" if rel.endswith((".vue", ".tsx", ".jsx")) else
-        "entity" if tables or rel.endswith(".entity.ts") else
-        "vo" if any(x in rel.lower() for x in (".dto.ts", "/dto/", "/vo/")) else
+        "entity" if (tables or rel.endswith(".entity.ts")) else
+        "vo" if any(x in low_rel for x in (".dto.ts", "/dto/", "/vo/", ".schema.ts", "/schemas/")) else
+        "fe_api" if "/api/" in low_rel else
         "service" if rel.endswith(".service.ts") else "ts_module"
     )
     return {
-        "file": rel, "role": role, "imports": sorted(set(imports)), "tables": tables,
-        "prismaWriteModels": prisma_writes, "hasRepoWrites": has_repo_writes, "fields": fields[:80],
+        "file": rel,
+        "role": role,
+        "imports": sorted(set(imports)),
+        "tables": tables,
+        "drizzleTables": drizzle_tables,
+        "drizzleVarToTable": drizzle_var_to_table,
+        "drizzleWriteVars": drizzle_write_vars,
+        "drizzleReadVars": drizzle_read_vars,
+        "prismaWriteModels": prisma_writes,
+        "prismaReadModels": prisma_reads,
+        "hasRepoWrites": has_repo_writes,
+        "fields": fields[:80],
+        "storesDefined": stores_defined,
+        "usedStoreHooks": used_store_hooks,
+        "hasGenericStoreMutation": has_generic_store_mut,
     }
 
 

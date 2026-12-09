@@ -19,7 +19,8 @@
 | `RULE_MISSING_OUGHT_SOURCE` / `RULE_MISSING_IS_ANCHOR` / `RULE_INVALID_STATUS` | 结构化规则行缺应然来源 / 缺实然代码锚点 / 状态非法 | 补齐决策或契约编号、代码锚点，状态使用 8 种合法枚举 |
 | `DEAD_WIKILINK` / `ORPHAN_NODE` | 断链 / README 不可达 | 修链接；从 README 或父节点链入 |
 | `DEAD_JAVA_ANCHOR` / `DEAD_JAVA_MEMBER` / `INVALID_PORT_ANCHOR` | 类/成员不存在（注释里的同名词不算）/ Port 不在 api 包 | 改锚点；成员改名后同步 |
-| `DEAD_CODE_FILE` / `DEAD_CODE_SYMBOL` | `@be-py/go/ts` 失效 | 改路径或符号 |
+| `DEAD_CODE_FILE` / `DEAD_CODE_SYMBOL` | `@be-py/go/ts` 或主仓 `@fe-view/file/api` 失效 | 改路径或符号（可跑 `fix-anchors --apply` 自动跟踪 Git 重命名） |
+| `DEAD_FE_ROUTE` / `DEAD_FE_ROUTE_NAME` / `DEAD_FE_STORE` | 主仓 `@fe-route` 页面路由或路由名不存在 / `@fe-store` Store ID 或文件不存在 | 与 Vue Router / React Router / Next.js 页面路由或 Pinia/Zustand/Redux Store 定义对齐 |
 | `MALFORMED_API_ANCHOR` / `FORBIDDEN_BROAD_WILDCARD` / `DEAD_API_ANCHOR` | 端点锚点格式错 / 通配过宽 / 无匹配端点 | `@be-api:GET /x/{id}`；参数名不同可匹配（统一归一为 `{param}`）；`*` 只用在末段以下 |
 | `EMPTY_DENOMINATOR` | 有锚点但扫描到 0 个端点/表 | 检查 `endpointScan` / `database` 配置——这是配置错误，不是图谱错误 |
 | `DEAD_XML_ANCHOR` / `DEAD_XML_SQL_ID` | XML 或语句 id 不存在 | 键为 `resources/` 之后的路径 |

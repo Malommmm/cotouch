@@ -276,7 +276,7 @@ def verify(
                 if member.strip() and not any(re.search(rf"\b{re.escape(member.strip())}\b", src_text(root / c, java=True)) for c in cands):
                     mem_pool = set().union(*(set(_IDENT_TOKEN_RE.findall(src_text(root / c, java=True))) for c in cands))
                     errors.append(err("DEAD_JAVA_MEMBER", rel, f"@{kind}:{spec}" + _did_you_mean(member.strip(), mem_pool)))
-            elif kind in ("be-py", "be-go", "be-ts"):
+            elif kind in ("be-py", "be-go", "be-ts", "fe-view", "fe-file", "fe-api"):
                 fpart, _, sym = spec.partition("#")
                 fp = root / fpart.strip()
                 if not fp.is_file():
@@ -285,6 +285,60 @@ def verify(
                 covered[kind].add(fpart.strip())
                 if sym.strip() and not re.search(rf"\b{re.escape(sym.strip())}\b", src_text(fp)):
                     errors.append(err("DEAD_CODE_SYMBOL", rel, f"@{kind}:{spec}" + _did_you_mean(sym.strip(), _IDENT_TOKEN_RE.findall(src_text(fp)))))
+            elif kind == "fe-store":
+                spart, _, sym = spec.partition("#")
+                spart, sym = spart.strip(), sym.strip()
+                fe_stores = inv.get("feStores", {})
+                if spart in fe_stores:
+                    sinfo = fe_stores[spart]
+                    covered["fe-store"].add(spart)
+                    covered["fe-store"].add(sinfo["file"])
+                    sfile = sinfo["file"]
+                    if sym:
+                        if ":" in sfile:
+                            salias, srel = sfile.split(":", 1)
+                            si_st = inv["siblings"].get(salias, {})
+                            sfp = (si_st["srcRoot"] / srel) if si_st.get("available") else None
+                        else:
+                            sfp = root / sfile
+                        if sfp and sfp.is_file() and not re.search(rf"\b{re.escape(sym)}\b", src_text(sfp)):
+                            errors.append(err("DEAD_CODE_SYMBOL", rel, f"@fe-store:{spec}" + _did_you_mean(sym, _IDENT_TOKEN_RE.findall(src_text(sfp)))))
+                elif (root / spart).is_file():
+                    covered["fe-store"].add(spart)
+                    for sid, sinfo in fe_stores.items():
+                        if sinfo["file"] == spart:
+                            covered["fe-store"].add(sid)
+                    if sym and not re.search(rf"\b{re.escape(sym)}\b", src_text(root / spart)):
+                        errors.append(err("DEAD_CODE_SYMBOL", rel, f"@fe-store:{spec}" + _did_you_mean(sym, _IDENT_TOKEN_RE.findall(src_text(root / spart)))))
+                else:
+                    pool = list(fe_stores.keys()) + list(inv["primaryRels"])
+                    errors.append(err("DEAD_FE_STORE", rel, f"@fe-store:{spec}" + _did_you_mean(spart, pool)))
+            elif kind == "fe-route":
+                fe_routes = inv.get("feRoutes", {})
+                if not fe_routes:
+                    if "feRoutes" not in empty_reported:
+                        errors.append(err("EMPTY_DENOMINATOR", "feRoutes", "graph has @fe-route anchors but scanner found 0 frontend routes"))
+                        empty_reported.add("feRoutes")
+                    continue
+                raw_rp = spec.split("(", 1)[0].strip()
+                norm_rp = re.sub(r":([A-Za-z_]\w*)", r"{\1}", raw_rp)
+                norm_rp = re.sub(r"/+", "/", norm_rp).rstrip("/") or "/"
+                if norm_rp.endswith("/*") and len(norm_rp) > 2:
+                    pref_rp = norm_rp[:-2]
+                    hits_rp = [rp for rp in fe_routes if rp == pref_rp or rp.startswith(pref_rp + "/")]
+                else:
+                    hits_rp = [norm_rp] if norm_rp in fe_routes else []
+                if not hits_rp:
+                    errors.append(err("DEAD_FE_ROUTE", rel, f"@fe-route:{spec}" + _did_you_mean(norm_rp, fe_routes.keys())))
+                    continue
+                nm_m = re.search(r"(?:name|entryKey)=([\w-]+)", spec)
+                if nm_m:
+                    exp_nm = nm_m.group(1)
+                    if not any(fe_routes[rp].get("name") == exp_nm for rp in hits_rp):
+                        all_nms = [ri.get("name", "") for ri in fe_routes.values() if ri.get("name")]
+                        errors.append(err("DEAD_FE_ROUTE_NAME", rel, f"@fe-route:{spec}" + _did_you_mean(exp_nm, all_nms)))
+                        continue
+                covered["fe-route"].update(hits_rp)
             elif kind == "be-api":
                 parts = spec.split(None, 1)
                 if len(parts) != 2:
@@ -431,12 +485,20 @@ def verify(
         "coveredBpmns": len(covered["be-bpmn"]),
         "coveredTlaSpecs": len(covered["tla-spec"]),
         "coveredTlaInvariants": len(covered["tla-inv"]),
-        "coveredWebFiles": sum(len(covered[k]) for k in covered if k.startswith("web-") and k != "web-route"),
+        "coveredFeRoutes": len(covered["fe-route"]),
+        "coveredFeStores": len({k for k in covered["fe-store"] if k in (inv.get("feStores") or {})}),
+        "coveredWebFiles": sum(len(covered[k]) for k in covered if (k.startswith("web-") and k != "web-route") or k in ("fe-view", "fe-file", "fe-api")),
         "coveredAdminFiles": sum(len(covered[k]) for k in ("adm-vue", "adm-api")),
         "structuredRules": rule_count,
         "confidenceMarkers": {k: v for k, v in confidence.items() if v},
-        "denominators": {"endpoints": len(inv["endpoints"]), "tables": len(inv["tables"]), "mapperXmls": len(inv["mapperXmls"]),
-                         "tlaSpecs": len(inv["tla"])},
+        "denominators": {
+            "endpoints": len(inv["endpoints"]),
+            "tables": len(inv["tables"]),
+            "mapperXmls": len(inv["mapperXmls"]),
+            "tlaSpecs": len(inv["tla"]),
+            "feRoutes": len(inv.get("feRoutes", {})),
+            "feStores": len(inv.get("feStores", {})),
+        },
         "scanWarnings": len(inv["warnings"]),
     }
     return _finish(errors, warnings, stats, unverified, degraded, prof, stage)
@@ -499,6 +561,10 @@ def _coverage(rule: dict[str, Any], inv: dict[str, Any], root: Path,
         keys = set(inv["docTables"])
     elif typ == "dbViews":
         keys = set(inv["views"])
+    elif typ == "feRoutes":
+        keys = {rp for rp, ri in (inv.get("feRoutes") or {}).items() if glob_match(ri["file"], inc) and not glob_match(ri["file"], exc)}
+    elif typ == "feStores":
+        keys = {sid for sid, si in (inv.get("feStores") or {}).items() if glob_match(si["file"], inc) and not glob_match(si["file"], exc)}
     else:
         return [err("UNKNOWN_COVERAGE_TYPE", rid, typ)]
     keys -= set(rule.get("ignore", []))
@@ -507,8 +573,11 @@ def _coverage(rule: dict[str, Any], inv: dict[str, Any], root: Path,
         pats = rule.get("patterns", ["`{key}`"])
         is_cov = lambda k: any(p.replace("{key}", k) in all_text for p in pats)  # noqa: E731
     else:
-        anchors = rule.get("anchors") or {"endpoints": ["be-api"], "dbDocTables": ["be-db"], "dbViews": ["be-db"],
-                                          "mapperXmls": ["be-xml"], "endpointControllers": ["be-java"]}.get(typ, ["be-java"])
+        anchors = rule.get("anchors") or {
+            "endpoints": ["be-api"], "dbDocTables": ["be-db"], "dbViews": ["be-db"],
+            "mapperXmls": ["be-xml"], "endpointControllers": ["be-java"],
+            "feRoutes": ["fe-route"], "feStores": ["fe-store"],
+        }.get(typ, ["be-java"])
         pool: set[str] = set().union(*(covered[a] for a in anchors)) if anchors else set()
         is_cov = lambda k: k in pool  # noqa: E731
     groups = rule.get("groups")

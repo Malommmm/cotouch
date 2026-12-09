@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.6.0 — 2026-12-09
+
+前端与全栈一等公民适配、Level-0 零文档即刻模式、团队 PR 零冲突 `structural` 水位、Python 标准库 `ast` 精准解析与 `brief` 一键防漏改交底单：
+
+- **前端、Next.js/Nuxt 与同仓 Monorepo 一等公民支持（`scan.py` + `contracts.py` + `verify.py` + `presets.py` + `assist.py`）**：
+  - 新增 `vue`、`react`、`nextjs` 三套预设及 8 项前端专属爆炸半径雷达（`FRONTEND_RADAR`），`doctor` 与 `draft` 原生支持纯前端及全栈项目诊断与节点自动起草。
+  - 新增前端页面路由解析（Vue Router 平衡花括号嵌套 `children`、React Router `<Route>`、Next.js App/Pages Router `page.tsx` 与 Nuxt `pages/`）与服务端全栈路由解析（Next.js `app/**/route.ts`、Nuxt `server/api/`、Express/Hono），打通同仓 Monorepo 跨子包 `@/` 别名解析与主仓 `CALLS_HTTP` 边（纯前端仓自动建立外部 API 消费契约节点）。
+  - 新增 Pinia / Zustand / Redux Toolkit 全局 Store 建模（`state:store:<id>`，区分 `READS_STORE` 与 `WRITES_STORE`），`query --writers <store>` 支持分离常规组件写点与路由守卫/拦截器异步旁路写点。
+  - 新增主仓语义化前端锚点（`@fe-route`、`@fe-store`、`@fe-view`、`@fe-api`、`@fe-file`）及 `feRoutes` / `feStores` 100% 覆盖率分母校验与 `fix-anchors` 重命名自动修复。
+- **Level-0 零文档即刻模式与 `deep-graph brief`（`brief.py` + `cli.py` + `export_html.py`）**：
+  - `brief`、`query`、`triage`、`export`（原 `export-html` 新增短别名）与 `eval` 支持在未创建 `docs/deep-graph/` 的任意裸仓库直接运行，内存构图且零工作区文件污染；`export` 在无 Markdown 节点时自动投影交互式代码与数据契约血缘图。
+  - 新增 `deep-graph brief [<targets> | --diff]`：一条命令汇总风险等级、耦合代码触点、共享表/Store 正常与旁路写入方、命中 `RULE-*` 与雷达检查点，输出高信噪比 Markdown 交底单。
+- **团队 PR 零冲突 `structural` 水位模式（`watermark.py` + 三语言原生门禁）**：
+  - `project-profile.json` 新增 `"watermarkMode": "strict-tree" | "structural"`：`"structural"` 模式仅锁定架构契约表面（HTTP 端点、前端页面路由、表/列、Store、DTO/Entity 字段、写边与 TLA+ 不变量）及契约文件（`.sql/.prisma/.tla/.bpmn/.docx`），普通内部逻辑 PR 无需改动 `graph-state.json`，彻底消除多人并行分支合并冲突；同步对齐 Pytest、Node/Vitest 与 Java/JUnit 原生门禁默认 `monitoredExtensions`。
+- **零依赖多语言解析精度拉齐（`contracts.py` + `common.py` + `query.py`）**：
+  - 使用 Python 标准库 `ast` 重写 Python 解析器，将 FastAPI/Flask/Django 路由、SQLAlchemy/SQLModel/Django ORM 模型、Pydantic/dataclass 字段、相对模块导入及 AST 级 ORM 读写边提升至 `EXTRACTED` 精度。
+  - TypeScript 侧新增 Drizzle ORM（`pgTable`/`mysqlTable`/`sqliteTable` 表列定义与读写边）、Prisma `READS_TABLE` 边、Zod `z.object` 契约字段提取，并支持按接口/Schema 名称（如 `CheckoutForm.totalAmount`）与单复数归一化精准执行 `query --field`；`glob_to_regex` 补齐 `{a,b}` 花括号扩展。
+
 ## 2.5.0 — 2026-12-08
 
 品牌与全链路命名统一升级为 **`deep-graph`**：

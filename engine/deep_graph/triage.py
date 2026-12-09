@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .common import anchor_regex, glob_match, read_text
+from .common import anchor_regex, git_changed, git_head, git_untracked, glob_match, read_text
 from .query import _entity_nodes, build_traversal_index, expand_smart_bfs
 from .scan import compile_archetypes, is_production_source, load_code_graph, state_archetypes_of
 from .watermark import impacted_nodes, is_monitored_path, reverse_index, status
@@ -26,13 +26,19 @@ def triage(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, dic
     cfg = prof.get("triage", {})
     sib_changed: dict[str, list[str]] = {}
     if files is None:
-        st = status(root, prof, graph_dir, sib)
-        files = st.get("primary", {}).get("changedSinceWatermark", [])
-        sib_changed = {a: r.get("changedFiles", []) for a, r in st.get("siblings", {}).items() if r.get("changedFiles")}
+        if (graph_dir / "_meta/graph-state.json").is_file():
+            st = status(root, prof, graph_dir, sib)
+            files = st.get("primary", {}).get("changedSinceWatermark", [])
+            sib_changed = {a: r.get("changedFiles", []) for a, r in st.get("siblings", {}).items() if r.get("changedFiles")}
+        else:
+            head, _ = git_head(root)
+            changed = (git_changed(root, head) or []) if head else []
+            files = sorted({r for r in changed + git_untracked(root) if (root / r).is_file()})
     idx = reverse_index(graph_dir, prof)
     a_re = anchor_regex(prof.get("customAnchors", {}).keys())
-    tla_nodes = {p.relative_to(graph_dir).as_posix() for p in graph_dir.rglob("*.md")
-                 if any(m.group(1) == "tla-spec" for m in a_re.finditer(read_text(p)))}
+    tla_nodes = ({p.relative_to(graph_dir).as_posix() for p in graph_dir.rglob("*.md")
+                  if any(m.group(1) == "tla-spec" for m in a_re.finditer(read_text(p)))}
+                 if graph_dir.is_dir() else set())
     arch = compile_archetypes(prof)
     cg = load_code_graph(graph_dir)
     t_idx = build_traversal_index(cg) if cg else None
@@ -56,7 +62,7 @@ def triage(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, dic
             reasons.append("matches triage.t2Globs")
         if cfg.get("t2WhenNodeHasTla", True) and (effective_imp & tla_nodes):
             reasons.append("impacts TLA-anchored node(s): " + ", ".join(sorted(effective_imp & tla_nodes)))
-        if cfg.get("t2WhenStateHotspot", True) and (root / f).is_file() and is_production_source(f) and f.endswith((".java", ".kt", ".py", ".go", ".ts")):
+        if cfg.get("t2WhenStateHotspot", True) and (root / f).is_file() and is_production_source(f) and f.endswith((".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue")):
             hit = state_archetypes_of(read_text(root / f), arch)
             if len(hit) >= 2:
                 reasons.append("state-machine hotspot: " + ", ".join(hit))

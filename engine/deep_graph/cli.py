@@ -11,7 +11,7 @@ from typing import Any
 from . import ENGINE_NAME, __version__
 from .common import file_digest
 from .profile import ProfileError, load_profile, siblings, write_default_profile
-from .scan import scan, summary, write_code_graph, load_code_graph
+from .scan import build_code_graph_payload, load_code_graph, scan, summary, write_code_graph
 from .verify import stage_from_batch, verify
 
 GITIGNORE_LINES = [".obsidian/", "{g}/_meta/graph.html", "{g}/_meta/code-graph.json", "**/deep_graph/__pycache__/"]
@@ -29,11 +29,70 @@ def _dump(obj: Any) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2, default=lambda o: sorted(o) if isinstance(o, set) else str(o)))
 
 
+def _discover_monitored_dirs(root: Path) -> list[str]:
+    mon = [
+        d for d in (
+            "src", "app", "pages", "server", "router", "stores", "store",
+            "pkg", "internal", "cmd", "db", "alembic", "prisma", "docs/contracts",
+        )
+        if (root / d).is_dir()
+    ]
+    for c in sorted(root.iterdir()) if root.is_dir() else []:
+        if not c.is_dir() or c.name.startswith(".") or c.name in ("node_modules", "target", "dist", "build", "docs"):
+            continue
+        if (c / "src").is_dir():
+            mon.append(f"{c.name}/src")
+        if c.name in ("apps", "packages", "services", "modules"):
+            for sub in sorted(c.iterdir()):
+                if sub.is_dir() and not sub.name.startswith("."):
+                    for leaf in ("src", "app", "pages", "server"):
+                        if (sub / leaf).is_dir():
+                            mon.append(f"{c.name}/{sub.name}/{leaf}")
+    return sorted(set(mon))
+
+
 def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
     root = Path(args.root).resolve()
     gdir = _resolve_graph_dir(root, args.graph_dir, allow_legacy_fallback=True)
+    has_prof = (gdir / "_meta/project-profile.json").is_file()
     prof = load_profile(root, gdir, args.repo, required=required)
+    if not required and not has_prof:
+        if not prof.get("projectName"):
+            prof["projectName"] = root.name
+        if not prof.get("siblingRepos"):
+            from .assist import _discover_candidate_siblings
+            prof["siblingRepos"] = _discover_candidate_siblings(root)
+        if not prof.get("monitoredDirs"):
+            prof["monitoredDirs"] = _discover_monitored_dirs(root)
+        if not prof.get("frontendUrlStripPrefixes"):
+            prof["frontendUrlStripPrefixes"] = ["/admin-api", "/app-api", "/api"]
+        if not (prof.get("database") or {}).get("migrationDirs"):
+            migs = [
+                d for d in ("db/migration", "db/migrations", "migrations", "alembic/versions", "prisma/migrations", "src/main/resources/db/migration")
+                if (root / d).is_dir()
+            ]
+            for c in sorted(root.iterdir()) if root.is_dir() else []:
+                if c.is_dir() and not c.name.startswith(".") and (c / "src/main/resources/db/migration").is_dir():
+                    migs.append(f"{c.name}/src/main/resources/db/migration")
+            prof["database"]["migrationDirs"] = sorted(set(migs))
     return root, gdir, prof, siblings(root, prof)
+
+
+def _get_code_graph(
+    root: Path,
+    gdir: Path,
+    prof: dict[str, Any],
+    sib: dict[str, dict[str, Any]],
+    refresh: bool = False,
+) -> dict[str, Any]:
+    cg = None if refresh else load_code_graph(gdir)
+    if cg is not None:
+        return cg
+    inv = scan(root, prof, sib)
+    if (gdir / "_meta/project-profile.json").is_file() or gdir.is_dir():
+        write_code_graph(gdir, inv)
+        return load_code_graph(gdir) or build_code_graph_payload(inv)
+    return build_code_graph_payload(inv)
 
 
 def _verify_out(res: dict[str, Any], report: str | None) -> dict[str, Any]:
@@ -68,9 +127,7 @@ def cmd_init(a: argparse.Namespace) -> int:
     root = Path(a.root).resolve()
     gdir_arg = Path(a.graph_dir)
     gdir = (gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)).resolve()
-    mon = [d for d in ("src", "app", "pkg", "internal", "cmd", "db", "alembic", "prisma", "docs/contracts") if (root / d).is_dir()]
-    mon += [f"{c.name}/src" for c in sorted(root.iterdir()) if c.is_dir() and (c / "src").is_dir() and not c.name.startswith(".")]
-    mon_sorted = sorted(set(mon))
+    mon_sorted = _discover_monitored_dirs(root)
     tmp = load_profile(root, gdir, a.repo, required=False)
     preset_choice = (getattr(a, "preset", "") or "").strip()
     if preset_choice == "auto":
@@ -131,7 +188,7 @@ def cmd_verify(a: argparse.Namespace) -> int:
     res = verify(root, prof, gdir, sib, stage=stage, allow_missing_siblings=a.allow_missing_siblings, inv=inv)
     if a.check_watermark and res["ok"]:
         from .watermark import status
-        st = status(root, prof, gdir, sib)
+        st = status(root, prof, gdir, sib, inv=inv)
         if not st["aligned"]:
             res["ok"] = False
             res["errors"].append(f"WATERMARK_OUT_OF_SYNC [graph-state]: {json.dumps({k: st.get(k) for k in ('checks', 'notes', 'siblings', 'impactedGraphNodes')}, ensure_ascii=False)}")
@@ -150,7 +207,7 @@ def cmd_sync(a: argparse.Namespace) -> int:
             return 2
         inv = scan(root, prof, sib)
         vres = verify(root, prof, gdir, sib, stage="strict", inv=inv)
-        res = advance(root, prof, gdir, sib, acks, a.repin_gate, vres)
+        res = advance(root, prof, gdir, sib, acks, a.repin_gate, vres, inv=inv)
         if res["ok"]:
             write_code_graph(gdir, inv)
             if prof.get("exportHtmlOnAdvance", True):
@@ -165,13 +222,10 @@ def cmd_sync(a: argparse.Namespace) -> int:
 
 def cmd_query(a: argparse.Namespace) -> int:
     from .query import run_query
-    root, gdir, prof, sib = _ctx(a)
+    root, gdir, prof, sib = _ctx(a, required=False)
     cg = None
-    if a.impact or a.god_nodes or a.writers or a.field:
-        cg = None if a.refresh_code_graph else load_code_graph(gdir)
-        if cg is None and not a.no_code_graph:
-            write_code_graph(gdir, scan(root, prof, sib))
-            cg = load_code_graph(gdir)
+    if not a.no_code_graph and (a.impact or a.god_nodes or a.writers or a.field):
+        cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
     _dump(run_query(gdir, prof, impact=a.impact or None, path_pair=a.path, god_nodes=a.god_nodes, drifts=a.drifts,
                     tla_only=a.tla, writers=a.writers or None, field=a.field or None, rule=a.rule or None,
                     code_graph=None if a.no_code_graph else cg, depth=a.depth))
@@ -180,14 +234,26 @@ def cmd_query(a: argparse.Namespace) -> int:
 
 def cmd_triage(a: argparse.Namespace) -> int:
     from .triage import triage
-    root, gdir, prof, sib = _ctx(a)
+    root, gdir, prof, sib = _ctx(a, required=False)
     _dump(triage(root, prof, gdir, sib, files=a.files or None))
+    return 0
+
+
+def cmd_brief(a: argparse.Namespace) -> int:
+    from .brief import build_brief
+    root, gdir, prof, sib = _ctx(a, required=False)
+    cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
+    res = build_brief(root, prof, gdir, sib, targets=list(a.targets or []), cg=cg, use_diff=a.diff, depth=a.depth)
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        sys.stdout.write(res["markdown"])
     return 0
 
 
 def cmd_eval(a: argparse.Namespace) -> int:
     from .eval import run_eval
-    root, gdir, prof, sib = _ctx(a)
+    root, gdir, prof, sib = _ctx(a, required=False)
     res = run_eval(root, prof, gdir, sib, since=a.since or None, until=a.until or None,
                    split_at=a.split_at, min_files=a.min_files, max_files=a.max_files,
                    max_commits=a.max_commits, depth=a.depth, scope=a.scope or None,
@@ -226,15 +292,23 @@ def cmd_fix_anchors(a: argparse.Namespace) -> int:
 
 def cmd_export(a: argparse.Namespace) -> int:
     from .export_html import export_html
-    root, gdir, prof, _ = _ctx(a)
-    _dump(export_html(gdir, prof, Path(a.out) if a.out else gdir / "_meta/graph.html"))
+    root, gdir, prof, sib = _ctx(a, required=False)
+    has_md = gdir.is_dir() and any(p.name != "README.md" for p in gdir.rglob("*.md"))
+    cg = None if has_md else _get_code_graph(root, gdir, prof, sib)
+    if a.out:
+        out_p = Path(a.out)
+    elif gdir.is_dir():
+        out_p = gdir / "_meta/graph.html"
+    else:
+        out_p = root / "deep-graph.html"
+    _dump(export_html(gdir, prof, out_p, code_graph=cg))
     return 0
 
 
 def cmd_fingerprint(a: argparse.Namespace) -> int:
     from .watermark import compute_fingerprints
-    root, _, prof, _ = _ctx(a)
-    fps = compute_fingerprints(root, prof)
+    root, _, prof, sib = _ctx(a)
+    fps = compute_fingerprints(root, prof, sib=sib)
     if not a.verbose:
         fps.pop("gateFileDigests")
     _dump(fps)
@@ -288,7 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("init", help="scaffold graph dir, default/preset profile, ledger, .gitignore")
     common(s)
-    s.add_argument("--preset", default="", help="stack preset: auto | spring-mybatis-vue | spring-mybatis | fastapi | nestjs | go | generic")
+    s.add_argument("--preset", default="", help="stack preset: auto | spring-mybatis-vue | spring-mybatis | fastapi | nestjs | nextjs | vue | react | go | generic")
     s.add_argument("--dry-run", action="store_true", help="preview files and .gitignore lines without writing")
     s.set_defaults(fn=cmd_init)
 
@@ -347,6 +421,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--files", nargs="*")
     s.set_defaults(fn=cmd_triage)
 
+    s = sub.add_parser("brief", help="one-shot Markdown/JSON guardrail briefing (coupled touchpoints, writers, rules & radar)")
+    common(s)
+    s.add_argument("targets", nargs="*", help="symbols, files, tables, or stores to brief on")
+    s.add_argument("--diff", action="store_true", help="auto-populate targets from git working tree / watermark diff")
+    s.add_argument("--depth", type=int, default=2)
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.add_argument("--refresh-code-graph", action="store_true")
+    s.set_defaults(fn=cmd_brief)
+
     s = sub.add_parser("eval", help="historical co-change replay benchmark (anti-leakage split) + governance telemetry")
     common(s)
     s.add_argument("--since", default="", help="git --since filter (e.g. 2026-11-01)")
@@ -361,7 +444,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", default="", help="optional JSON report output path")
     s.set_defaults(fn=cmd_eval)
 
-    s = sub.add_parser("export-html", help="standalone graph.html")
+    s = sub.add_parser("export-html", aliases=["export"], help="standalone interactive graph.html (works in Zero-Doc & Full modes)")
     common(s)
     s.add_argument("--out", default="")
     s.set_defaults(fn=cmd_export)

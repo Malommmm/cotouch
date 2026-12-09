@@ -26,10 +26,10 @@
 AI coding agents are fast at editing the file you point them to—and notoriously prone to missing the **coupled touchpoints** that don't show up in a simple `grep`: a second MyBatis XML querying the same table, a `ReqVO`/`RespVO` field rename across sibling frontend repos, an admin recovery/scheduled-job bypass mutating a locked state column, or an informal business rule where code silently drifted from confirmed product decisions.
 
 `deep-graph` solves that problem by combining:
-1. **Deterministic local code & data-contract lineage (`_meta/code-graph.json`)** — routes, controllers, services, domain rule components, `ReqVO/RespVO/DTO`, `DO/Entity`, MapStruct `Convert`, enums, statement-level `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE` edges, and frontend API calls.
-2. **Two-axis domain truth nodes (`docs/deep-graph/*.md`)** — plain Obsidian-compatible Markdown separating **ought** (confirmed contracts/decisions) from **is** (code reality), surfacing `[CONTRACT_DRIFT]`, `[AMBIGUOUS:AMB-xxx]` ledgers, and project-specific **Blast-Radius Radars**.
-3. **Three-fingerprint anti-Goodhart watermark gates** — content-addressed SHA-256 watermarks over the monitored source tree, graph content, and the gate engine itself, verifiable in <1s inside native **JUnit 5**, **Pytest**, or **Node/Vitest** suites with zero external processes.
-4. **Spatial-to-temporal TLA+ bridge** — mechanically exports every normal, async, and admin-bypass table writer (`query --writers`) into TLA+ `Next` actions, and escalates edits touching `@tla-spec:Model.tla#Inv_*` invariants to `T2` formal review.
+1. **Zero-doc instant code & data-contract lineage (`brief` / `query` / `export`)** — works on any repository in seconds with zero setup: routes (Spring, FastAPI/Flask/Django AST, Next.js/Nuxt, Vue/React Router), services, `ReqVO/RespVO/DTO/Zod`, `DO/Entity/Prisma/Drizzle`, `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`, Pinia/Zustand/Redux `READS_STORE` / `WRITES_STORE`, and monorepo/sibling frontend `CALLS_HTTP` edges.
+2. **Two-axis domain truth nodes (`docs/deep-graph/*.md`)** — plain Obsidian-compatible Markdown separating **ought** (confirmed contracts/decisions) from **is** (code reality), surfacing `[CONTRACT_DRIFT]`, `[AMBIGUOUS:AMB-xxx]` ledgers, and backend or frontend **Blast-Radius Radars**.
+3. **Anti-Goodhart watermark gates (`strict-tree` & PR-safe `structural` modes)** — content-addressed SHA-256 watermarks verifiable in <1s inside native **JUnit 5**, **Pytest**, or **Node/Vitest** suites with zero external processes, including a multi-developer **`structural`** mode that locks only contract surfaces so parallel internal PRs never conflict on `graph-state.json`.
+4. **Spatial-to-temporal state-machine bridge** — mechanically exports every normal, async, and bypass database table writer or frontend store mutator (`query --writers`) into TLA+ `Next` actions or state audits, escalating `@tla-spec:Model.tla#Inv_*` edits to `T2` review.
 
 <p align="center">
   <img src="assets/graph-preview.svg" width="900" alt="deep-graph interactive explorer, normal vs bypass write channels, two-axis business rules, and Blast-Radius Radar"/>
@@ -42,6 +42,7 @@ AI coding agents are fast at editing the file you point them to—and notoriousl
 Clone the repository and run directly against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase using only Python 3.10+ standard library:
 
 ```bash
+python scripts/deep_graph_cli.py brief  --root examples/demo-shop OrderService
 python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
 python scripts/deep_graph_cli.py query  --root examples/demo-shop --writers orders
 python scripts/deep_graph_cli.py query  --root examples/demo-shop --field orders.total_cents
@@ -99,9 +100,9 @@ Run `deep-graph doctor --root /path/to/project` first—it scores your codebase 
 
 | Codebase Profile | `doctor` Verdict | Recommended Setup |
 | --- | --- | --- |
-| Small single-service app (<5k LOC, 1 repo, low table sharing) | `SKIP_OR_README_ONLY` | Keep a single `ARCHITECTURE.md`. Don't pay maintenance tax you don't need. |
-| Medium service (5k–25k LOC, shared tables or stateful workflows) | `LITE` | `init --preset auto` + `scan --write-code-graph` + 6–15 focused `flows/` & `lineage/` nodes for `query` and `triage`. |
-| Complex / multi-repo system (25k+ LOC, separate FE/admin repos, multi-XML shared tables, concurrency locks, TLA+ specs) | `FULL` | 20–60 cohesive nodes + project-specific Blast-Radius Radar + 100% denominator coverage + native JUnit/Pytest/Vitest watermark gate. |
+| Any repo on Day 1 (or <5k LOC app) | `SKIP_OR_README_ONLY` (**Level-0 Zero-Doc**) | Run `deep-graph brief --diff`, `query --writers/--field`, and `export` directly—zero `docs/deep-graph/` authoring or workspace files required. |
+| Medium service / SPA (5k–25k LOC, shared tables or client stores) | `LITE` | `init --preset auto` (`vue` / `react` / `nextjs` / `fastapi` / `nestjs` / `go` / `spring-mybatis*`) + 6–15 focused `flows/` & `lineage/` nodes. |
+| Complex / multi-repo system (25k+ LOC, separate FE/admin repos, multi-XML shared tables, concurrency locks, TLA+ specs) | `FULL` | 20–60 cohesive nodes + Blast-Radius Radar + 100% denominator coverage + native JUnit/Pytest/Vitest gate (`watermarkMode: "structural"` for parallel PR teams, `"strict-tree"` for full-tree pinning). |
 
 ---
 
@@ -112,7 +113,13 @@ Run `deep-graph doctor --root /path/to/project` first—it scores your codebase 
 uv tool install git+https://github.com/Malommmm/deep-graph.git
 # Or: pipx install git+https://github.com/Malommmm/deep-graph.git
 
+# 0. Instant Zero-Doc Mode (works on ANY repo before creating docs/deep-graph/):
+deep-graph brief  --root /path/to/your-project --diff
+deep-graph query  --root /path/to/your-project --writers orders
+deep-graph export --root /path/to/your-project --out /tmp/graph.html
+
 # 1. Assess coupling signals, then scaffold docs/deep-graph/ with stack auto-detection
+#    Built-in presets: auto | spring-mybatis-vue | spring-mybatis | fastapi | nestjs | nextjs | vue | react | go | generic
 deep-graph doctor --root /path/to/your-project
 deep-graph init   --root /path/to/your-project --preset auto
 
@@ -120,9 +127,10 @@ deep-graph init   --root /path/to/your-project --preset auto
 deep-graph scan  --root /path/to/your-project --write-code-graph
 deep-graph draft --root /path/to/your-project --out-dir /tmp/drafts
 
-# 3. Query blast radius, table writers, cross-layer field lineage, or structured rules
+# 3. Query blast radius, table/store writers, cross-layer field lineage, or structured rules
+deep-graph brief --root /path/to/your-project OrderService
 deep-graph query --root /path/to/your-project --impact OrderService
-deep-graph query --root /path/to/your-project --writers orders
+deep-graph query --root /path/to/your-project --writers orders        # or --writers useCartStore
 deep-graph query --root /path/to/your-project --field orders.total_amount
 deep-graph query --root /path/to/your-project --rule RULE-ORD-01
 
@@ -173,7 +181,9 @@ Reproduce on your own repository anytime with `deep-graph eval --root . --split-
 | --- | --- | --- |
 | **Java / Kotlin + Spring MVC** | **Structural (`EXTRACTED`)** | Balanced-delimiter annotation parser (`@RequestMapping` arrays, method attributes, comment stripping; excludes `@ControllerAdvice`), package/import-disambiguated full-type graph (`Controller`, `Service`, `Component/Rule/Guard`, `ReqVO/RespVO/DTO`, `DO/Entity`, `Convert`, `Enum`, `Mapper`, `Job`), `@TableName` / `@TableField` bindings, and direct ORM write calls. |
 | **MyBatis Mapper XML & SQL DDL** | **Structural (`EXTRACTED`)** | Natural-version-ordered DDL replay (`CREATE`, `ALTER ADD/DROP/RENAME COLUMN`, `DROP TABLE/VIEW`), `<resultMap>` column-property bindings, `<include refid>` resolution, and statement-level **`READS_TABLE` vs `WRITES_TABLE` vs `LOCKS_TABLE`** separation. |
-| **FastAPI / NestJS + Prisma / Go / Vue / React** | **Heuristic (`INFERRED`)** | `APIRouter(prefix=...)` & NestJS/Go route handlers, Prisma `schema.prisma` (`@@map` / `@map`) & SQLAlchemy `__tablename__` / TypeORM `@Entity`, Pydantic/TS DTO interfaces, frontend HTTP calls, and intra-repo TS/Vue/Python module imports (`FE_IMPORTS` / `DEPENDS_ON`). |
+| **Python (`ast` Stdlib: FastAPI / Flask / Django)** | **Structural (`EXTRACTED`)** | Python stdlib `ast` parsing for `APIRouter`/`Blueprint`/Django routes, SQLAlchemy/SQLModel/Django ORM models (`Column` overrides & `Meta.db_table`), Pydantic/dataclass/TypedDict fields, relative module imports, and AST-level ORM `READS_TABLE` vs `WRITES_TABLE` calls. |
+| **Frontend, Next.js/Nuxt, Monorepo & TS ORMs** | **Structural + Heuristic (`EXTRACTED` / `INFERRED`)** | Vue Router (nested `children` balanced-brace walker), React Router `<Route>`, Next.js App/Pages Router (`page.tsx` + `route.ts` HTTP verbs) & Nuxt `pages/` + `server/api/`, Pinia/Zustand/Redux stores (`READS_STORE` vs `WRITES_STORE`), Prisma (`@@map` reads/writes) & Drizzle (`pgTable`/`mysqlTable` columns & reads/writes), TS interfaces + Zod `z.object` fields, monorepo `@/` alias imports, and `CALLS_HTTP` edges. |
+| **Go (`Gin` / `Chi` / `net/http`)** | **Heuristic (`INFERRED`)** | Route handlers and embedded SQL `READS_TABLE` / `WRITES_TABLE` references. |
 | **TLA+ Formal Models (`.tla`)** | **Structural (`EXTRACTED`)** | Module symbols & `Inv_*` safety invariants anchored via `@tla-spec:Model.tla#Inv_*`, auto-escalating future edits to `T2`. |
 
 ---
@@ -185,7 +195,7 @@ Reproduce on your own repository anytime with `deep-graph eval --root . --split-
 | Dimension | [Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify) | `deep-graph` |
 | --- | --- | --- |
 | **Primary Goal** | Rapid bottom-up multimodal comprehension of any codebase, docs, PDFs, images, and papers | Preventing cross-layer/multi-repo omissions & contract drift during day-2 feature and bug-fix evolution |
-| **Runtime Dependencies** | `tree-sitter` (~40 languages), `networkx`, Leiden (`graspologic`), optional vision/whisper | **Zero third-party packages** (pure Python 3.10+ stdlib + `git`; vendorable in 18 files) |
+| **Runtime Dependencies** | `tree-sitter` (~40 languages), `networkx`, Leiden (`graspologic`), optional vision/whisper | **Zero third-party packages** (pure Python 3.10+ stdlib + `git`; vendorable in 19 files) |
 | **Truth Model** | Single-axis discovery (`EXTRACTED` / `INFERRED` / `AMBIGUOUS` over existing artifacts) | **Two-axis truth** (**ought** from decisions/contracts vs **is** from code, surfacing `CONTRACT_DRIFT` & ledger-enforced `[AMBIGUOUS:AMB-xxx]`) |
 | **Domain & Contract Depth** | Broad ~40-language call/import AST + Leiden community clustering | Deep enterprise data-contract lineage (`Table.col ↔ XML/ORM ↔ DO ↔ Convert ↔ ReqVO/RespVO ↔ FE`) + statement-level `READS` vs `WRITES` vs `LOCKS` |
 | **CI Enforcement** | Post-commit / `--watch` auto-rebuild hooks | **Fail-closed anti-Goodhart CI gates**: 100% denominator coverage, 3-fingerprint watermarks, per-node `--ack` quality checks, `--repin-gate` audit history, native JUnit/Pytest/Vitest zero-process runners |

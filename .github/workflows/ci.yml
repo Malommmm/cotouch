@@ -34,6 +34,7 @@ jobs:
       - name: Dogfood synthetic demo-shop showcase
         run: |
           python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
+          python scripts/deep_graph_cli.py brief --root examples/demo-shop OrderService
           python scripts/deep_graph_cli.py query --root examples/demo-shop --writers orders
           python scripts/deep_graph_cli.py query --root examples/demo-shop --field orders.total_cents
           python scripts/deep_graph_cli.py query --root examples/demo-shop --rule RULE-ORD-01

@@ -14,10 +14,13 @@
 | `gateFiles` | [] | 薄封装、原生门禁测试等；计入门禁指纹并自动豁免 |
 | `monitoredDirs` / `monitoredFiles` / `monitoredExtensions` | — | 监控树范围。**不要放进度/待办这类状态文档**，否则水位频繁失效 |
 | `exemptPrefixes` | [] | 额外豁免前缀 |
+| `watermarkMode` | `"strict-tree"` | 水位模式：`"strict-tree"`（全监控源码逐字节哈希，适合单兵/强管控）或 `"structural"`（团队 PR 零冲突模式：仅锁定端点、前端路由、表/列、DTO 字段、Store、写边与 TLA+ 契约表面及 `structuralExtensions` 契约文件） |
+| `structuralExtensions` | `[".sql",".prisma",".tla",".bpmn",".docx"]` | `watermarkMode="structural"` 时由零进程原生门禁直接做字节指纹校验的契约文件后缀 |
 | `siblingRepos.<alias>` | — | `path`、`readOnly`、`optional`、`srcBase`（锚点与覆盖规则的相对根）、`monitoredPrefixes`（只有这些前缀的提交才算失配）、`routes`（`files` glob + `keyPattern`/`pathPattern`，用于校验 `*-route` 锚点） |
 | `anchorRepos` | `{"web":"web","adm":"admin"}` | 锚点前缀族 → 兄弟仓别名 |
 | `requireSiblings` | true | strict 下缺失必需兄弟仓即 `SIBLING_UNAVAILABLE`（fail-closed） |
 | `frontendUrlStripPrefixes` | [] | 前端调用 URL 归一化时去掉的网关前缀 |
+| `frontendRoutes` | `{}` | 可选 `{"files": ["**/router/**/*.ts"]}` 覆盖主仓声明式前端路由扫描范围 |
 | `radar` | ①–⑩ | `[{id, name}]`；`radarNodePrefixes` 下的节点必须逐项以列表/表格行出现，`N/A` 必须带 `(理由)` |
 | `radarNodePrefixes` | `["lineage/"]` | 需要雷达的节点目录 |
 | `portPathMarkers` | `["/api/", ".api."]` | `@be-port` 必须位于这些路径 |
@@ -56,6 +59,7 @@
 | `endpoints` | 扫描到的端点 `METHOD /path`（按端点所在文件过滤） |
 | `endpointControllers` / `mapperXmls` | 控制器类名 / Mapper XML 键 |
 | `dbDocTables` / `dbViews` | 数据字典表 / 迁移中的视图 |
+| `feRoutes` / `feStores` | 主仓前端页面路由（默认匹配 `@fe-route`） / 前端全局 Store（Pinia/Zustand/Redux，默认匹配 `@fe-store`） |
 | `tla` | 每个 `.tla` 与（`requireAllInvariants`）每个不变量 |
 
 ## 3. 指纹规范 v1（Python 引擎与原生门禁必须逐字节一致）

@@ -26,10 +26,10 @@
 AI 编程智能体非常擅长修改你指给它的那一个文件，却极易漏掉**纯 `grep` 搜不到的隐式耦合触点**：读写同一张表的第三份独立 MyBatis XML、跨前端兄弟仓的 `ReqVO`/`RespVO` 字段映射、绕过常规 Service 直接改状态列的定时任务或管理员更正旁路，以及“代码实现早已偏离已确认需求决策”的契约漂移。
 
 `deep-graph` 通过四层闭环解决跨层漏改问题：
-1. **本地确定性全类型代码与数据契约图（`_meta/code-graph.json`）** — 抽取路由、Controller、Service、领域规则组件、`ReqVO/RespVO/DTO`、`DO/Entity`、MapStruct `Convert`、枚举、语句级 `READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE` 读写分离边及前端 API 调用链。
-2. **双轴业务真相节点（`docs/deep-graph/*.md`）** — 兼容 Obsidian 的纯 Markdown 节点，严格区分**应然**（已确认需求/契约/决策编号）与**实然**（当前代码与表结构），精准暴露 `[CONTRACT_DRIFT]`、`[AMBIGUOUS:AMB-xxx]` 待裁决台账与项目专属**防漏改爆炸半径雷达**。
-3. **反古德哈特（Anti-Goodhart）三指纹水位门禁** — 对监控源码树、图谱内容与门禁引擎自身分别计算内容寻址 SHA-256 指纹，支持零外部进程的原生 **JUnit 5**、**Pytest**、**Node/Vitest** 门禁（1 秒内完验）。
-4. **空间拓扑 → 时间并发的 TLA+ 形式化桥接** — `query --writers` 一键从代码图机械导出改写目标表的常规服务、定时任务与治理旁路写入通道（喂给 TLA+ `Next` 动作集），并通过 `@tla-spec:Model.tla#Inv_*` 将后续触及改动自动升级为 `T2` 严审档。
+1. **Level-0 零文档即刻代码与契约血缘图（`brief` / `query` / `export`）** — 无需预先建图即可在任意仓库秒级运行：抽取路由（Spring、FastAPI/Flask/Django 标准库 AST、Next.js/Nuxt、Vue/React Router）、Service、`ReqVO/RespVO/DTO/Zod`、`DO/Entity/Prisma/Drizzle`、`READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`、前端全局状态（Pinia/Zustand/Redux `READS_STORE` / `WRITES_STORE`）以及同仓 Monorepo / 跨仓前端 `CALLS_HTTP` 调用链。
+2. **双轴业务真相节点（`docs/deep-graph/*.md`）** — 兼容 Obsidian 的纯 Markdown 节点，严格区分**应然**（已确认需求/契约/决策编号）与**实然**（当前代码与表结构），精准暴露 `[CONTRACT_DRIFT]`、`[AMBIGUOUS:AMB-xxx]` 待裁决台账与后端/前端专属**防漏改爆炸半径雷达**。
+3. **反作弊水位门禁（支持 `strict-tree` 与团队 PR 零冲突 `structural` 双模式）** — 支持零外部进程的原生 **JUnit 5**、**Pytest**、**Node/Vitest** `<1s` 门禁；多人并行分支团队可开启 `"watermarkMode": "structural"` 仅锁定契约表面，日常内部逻辑 PR 零 `graph-state.json` 合并冲突。
+4. **空间拓扑 → 时间状态机桥接** — `query --writers` 一键从代码图机械导出改写目标数据库表或前端全局 Store 的常规入口与定时任务/路由守卫/拦截器旁路写入通道，并通过 `@tla-spec:Model.tla#Inv_*` 将触及不变量的改动自动升级为 `T2`。
 
 <p align="center">
   <img src="assets/graph-preview.svg" width="900" alt="deep-graph 交互式知识图谱、常规与旁路写入通道、双轴业务规则及防漏改雷达预览"/>
@@ -42,6 +42,7 @@ AI 编程智能体非常擅长修改你指给它的那一个文件，却极易�
 克隆仓库后无需 `pip install`，直接用 Python 3.10+ 标准库在内置的 [`examples/demo-shop/`](examples/demo-shop/) 合成示例上体验：
 
 ```bash
+python scripts/deep_graph_cli.py brief  --root examples/demo-shop OrderService
 python scripts/deep_graph_cli.py verify --root examples/demo-shop --strict-100
 python scripts/deep_graph_cli.py query  --root examples/demo-shop --writers orders
 python scripts/deep_graph_cli.py query  --root examples/demo-shop --field orders.total_cents
@@ -82,9 +83,9 @@ python scripts/deep_graph_cli.py query  --root examples/demo-shop --rule RULE-OR
 
 | 项目特征 | `doctor` 诊断结论 | 推荐接入档位 |
 | --- | --- | --- |
-| 小型单仓服务（<5k 行代码、无共享表与复杂状态机） | `SKIP_OR_README_ONLY` | 写一份 `ARCHITECTURE.md` 即可，无需承担多节点门禁维护成本。 |
-| 中型业务服务（5k–25k 行代码、存在共享表或多状态流转） | `LITE` | `init --preset auto` + `scan --write-code-graph` + 6–15 个核心 `flows/` 与 `lineage/` 节点，享受秒级 `query` 与 `triage`。 |
-| 大型多层/多仓系统（25k+ 行代码、前后端分仓、多 XML 共表、并发锁与 TLA+ 不变量） | `FULL` | 20–60 个高内聚节点 + 项目专属防漏改雷达 + 100% 分母覆盖门禁 + 原生 JUnit/Pytest/Vitest 三指纹水位守护。 |
+| 任意项目的 Day-1 零成本尝鲜（或 <5k 行轻量应用） | `SKIP_OR_README_ONLY`（**Level-0 零文档模式**） | 无需 `init`、不向工作区写任何文件，直接跑 `deep-graph brief --diff`、`query --writers/--field` 与 `export` 交互式血缘图。 |
+| 中型后端服务或独立前端 SPA（5k–25k 行、共享表或全局 Store） | `LITE` | `init --preset auto`（内置 `vue`/`react`/`nextjs`/`fastapi`/`nestjs`/`go`/`spring-mybatis*`）+ 6–15 个核心 `flows/` 与 `lineage/` 节点。 |
+| 大型多层/多仓系统（25k+ 行、前后端分仓或 Monorepo、多 XML 共表、并发锁与 TLA+） | `FULL` | 20–60 个高内聚节点 + 防漏改雷达 + 100% 分母覆盖门禁 + 原生 JUnit/Pytest/Vitest 门禁（多人并行 PR 推荐 `"watermarkMode": "structural"`，单兵强管控可用 `"strict-tree"`）。 |
 
 ---
 
@@ -95,7 +96,13 @@ python scripts/deep_graph_cli.py query  --root examples/demo-shop --rule RULE-OR
 uv tool install git+https://github.com/Malommmm/deep-graph.git
 # 或：pipx install git+https://github.com/Malommmm/deep-graph.git
 
+# 0. Level-0 零文档即刻使用（无需先建 docs/deep-graph/，不污染工作区）：
+deep-graph brief  --root /path/to/your-project --diff
+deep-graph query  --root /path/to/your-project --writers orders
+deep-graph export --root /path/to/your-project --out /tmp/graph.html
+
 # 1. 机械诊断是否值得建图，并按自动探测的技术栈预设初始化目录
+#    内置预设：auto | spring-mybatis-vue | spring-mybatis | fastapi | nestjs | nextjs | vue | react | go | generic
 deep-graph doctor --root /path/to/your-project
 deep-graph init   --root /path/to/your-project --preset auto
 
@@ -103,9 +110,10 @@ deep-graph init   --root /path/to/your-project --preset auto
 deep-graph scan  --root /path/to/your-project --write-code-graph
 deep-graph draft --root /path/to/your-project --out-dir /tmp/drafts
 
-# 3. 查询爆炸半径、表写入通道、跨层字段血缘或结构化业务规则
+# 3. 一键生成 AI 防漏改交底单，或查询爆炸半径、表/Store 写入通道、跨层字段血缘
+deep-graph brief --root /path/to/your-project OrderService
 deep-graph query --root /path/to/your-project --impact OrderService
-deep-graph query --root /path/to/your-project --writers orders
+deep-graph query --root /path/to/your-project --writers orders        # 或 --writers useCartStore
 deep-graph query --root /path/to/your-project --field orders.total_amount
 deep-graph query --root /path/to/your-project --rule RULE-ORD-01
 
@@ -150,7 +158,9 @@ deep-graph eval --root /path/to/your-project --split-at auto
 | --- | --- | --- |
 | **Java / Kotlin + Spring MVC** | **结构化确定性（`EXTRACTED`）** | 平衡括号注解解析（`@RequestMapping` 数组、`method=` 属性、剥离注释、排除 `@ControllerAdvice`）、按 `package + import` 消歧的全类型代码图（`Controller`、`Service`、`Component/Rule/Guard`、`ReqVO/RespVO/DTO`、`DO/Entity`、`Convert`、`Enum`、`Mapper`、`Job`）、`@TableName` / `@TableField` 映射及 ORM 写方法调用。 |
 | **MyBatis Mapper XML & SQL DDL** | **结构化确定性（`EXTRACTED`）** | 按版本号自然排序重放 DDL（`CREATE`、`ALTER ADD/DROP/RENAME COLUMN`、`DROP TABLE/VIEW`）、`<resultMap>` 字段映射、`<include refid>` 片段展开，以及语句级 **`READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`** 分离。 |
-| **FastAPI / NestJS + Prisma / Go / Vue / React** | **启发式（`INFERRED`）** | `APIRouter(prefix=...)` 与 NestJS/Go 路由装饰器、Prisma `schema.prisma`（`@@map` / `@map`）与 SQLAlchemy `__tablename__` / TypeORM `@Entity`、Pydantic/TS DTO 接口、前端 HTTP 调用及仓内模块导入（`FE_IMPORTS` / `DEPENDS_ON`）。 |
+| **Python（标准库 `ast`：FastAPI / Flask / Django）** | **结构化确定性（`EXTRACTED`）** | 基于 Python 标准库 `ast` 解析 `APIRouter`/`Blueprint`/Django `urls.py` 路由、SQLAlchemy/SQLModel/Django ORM 模型（含 `Column` 重命名与 `Meta.db_table`）、Pydantic/dataclass/TypedDict 字段、相对模块导入及 AST 级 ORM `READS_TABLE` / `WRITES_TABLE` 分离。 |
+| **前端、Next.js/Nuxt、Monorepo 与 TS ORM** | **结构化 + 启发式（`EXTRACTED` / `INFERRED`）** | Vue Router（平衡花括号嵌套 `children` 解析）、React Router `<Route>`、Next.js App/Pages Router（`page.tsx` + `route.ts` 动词导出）与 Nuxt `pages/` + `server/api/`、Pinia/Zustand/Redux 全局 Store（`READS_STORE` / `WRITES_STORE`）、Prisma（`@@map` 读写分离）与 Drizzle（`pgTable`/`mysqlTable` 列与读写边）、TS 接口 + Zod `z.object` 字段、同仓 Monorepo `@/` 别名解析与 `CALLS_HTTP` 边。 |
+| **Go（`Gin` / `Chi` / `net/http`）** | **启发式（`INFERRED`）** | 路由处理函数及内嵌 SQL `READS_TABLE` / `WRITES_TABLE` 引用。 |
 | **TLA+ 形式化模型（`.tla`）** | **结构化确定性（`EXTRACTED`）** | 模块符号与 `Inv_*` 安全不变量，经 `@tla-spec:Model.tla#Inv_*` 锚定后自动将后续触及改动升级为 `T2`。 |
 
 ---
@@ -162,7 +172,7 @@ deep-graph eval --root /path/to/your-project --split-at auto
 | 维度 | [Graphify (`Graphify-Labs/graphify`)](https://github.com/Graphify-Labs/graphify) | `deep-graph` |
 | --- | --- | --- |
 | **核心场景** | 接手陌生项目时，自底向上把代码、文档、PDF、图片迅速建成可遍历的多模态概念图 | 复杂业务长期迭代（Day-2）中，防止跨层/跨仓漏改、业务契约漂移与并发状态机回退 |
-| **运行时依赖** | `tree-sitter`（~40 种语言）、`networkx`、Leiden 聚类（`graspologic`）及可选视觉/语音模型 | **零第三方依赖**（纯 Python 3.10+ 标准库 + `git`，18 个文件可直接 vendor 进项目） |
+| **运行时依赖** | `tree-sitter`（~40 种语言）、`networkx`、Leiden 聚类（`graspologic`）及可选视觉/语音模型 | **零第三方依赖**（纯 Python 3.10+ 标准库 + `git`，19 个文件可直接 vendor 进项目） |
 | **真相模型** | 单轴现状抽取（`EXTRACTED` / `INFERRED` / `AMBIGUOUS`） | **双轴真相仲裁**（需求/决策契约的“应然” vs 代码的“实然”，机械暴露 `CONTRACT_DRIFT` 并强制台账闭环 `[AMBIGUOUS:AMB-xxx]`） |
 | **契约与血缘深度** | 跨 ~40 种语言通用 AST 调用/导入图与社区聚类 | 深度企业数据契约链路（`表.列 ↔ XML/ORM ↔ DO ↔ Convert ↔ ReqVO/RespVO ↔ 前端`）+ 语句级 `READS / WRITES / LOCKS` 分离 |
 | **CI 门禁强度** | `post-commit` / `--watch` 自动重建钩子 | **Fail-closed 反作弊门禁**：100% 分母覆盖、三枚内容指纹水位、逐节点 `--ack` 敷衍拦截、`--repin-gate` 审批留痕、JUnit/Pytest/Vitest 零进程原生门禁 |

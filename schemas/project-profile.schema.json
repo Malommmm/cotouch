@@ -14,6 +14,8 @@
     "monitoredFiles": { "type": "array", "items": { "type": "string" } },
     "monitoredExtensions": { "type": "array", "items": { "type": "string" } },
     "exemptPrefixes": { "type": "array", "items": { "type": "string" } },
+    "watermarkMode": { "type": "string", "enum": ["strict-tree", "structural"] },
+    "structuralExtensions": { "type": "array", "items": { "type": "string" } },
     "siblingRepos": {
       "type": "object",
       "additionalProperties": {
@@ -39,6 +41,12 @@
     "anchorRepos": { "type": "object", "additionalProperties": { "type": "string" } },
     "requireSiblings": { "type": "boolean" },
     "frontendUrlStripPrefixes": { "type": "array", "items": { "type": "string" } },
+    "frontendRoutes": {
+      "type": "object",
+      "properties": {
+        "files": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "radar": {
       "type": "array",
       "items": {

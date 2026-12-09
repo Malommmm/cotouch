@@ -17,6 +17,10 @@ PRUNE_DIRS = {"target", "node_modules", "__pycache__"}
 GRAPH_GENERATED = {"_meta/graph-state.json", "_meta/code-graph.json", "_meta/scan-cache.json"}
 GRAPH_EXTS = {".md", ".json"}
 GATE_EXTS = {".py", ".html", ".json"}
+DEFAULT_MONITORED_EXTS = [
+    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql",
+    ".yaml", ".yml", ".json", ".md", ".docx", ".properties", ".prisma",
+]
 
 
 def _ext(rel: str) -> str:
@@ -108,7 +112,7 @@ class DeepGraphNativeGateTest(unittest.TestCase):
         if prof.get("engineDir"):
             exempt.append(prof["engineDir"].strip("/") + "/")
         exempt += list(prof.get("gateFiles", []))
-        exts = {e.lower() for e in prof.get("monitoredExtensions", [])}
+        exts = {e.lower() for e in prof.get("monitoredExtensions", DEFAULT_MONITORED_EXTS)}
         mon_dirs = [d.strip("/") for d in prof.get("monitoredDirs", [])]
         mon_files = set(prof.get("monitoredFiles", []))
 
@@ -126,7 +130,14 @@ class DeepGraphNativeGateTest(unittest.TestCase):
         gat += [g for g in prof.get("gateFiles", []) if (root / g).is_file() and not fp_skip(g)]
 
         prim = state["repos"].get("primary") or state["repos"].get("backend")
-        self.assertEqual(prim["monitoredTreeFingerprint"], fingerprint(root, mon))
+        mode = prof.get("watermarkMode", "strict-tree")
+        if mode == "structural":
+            self.assertEqual(state.get("watermarkMode"), "structural")
+            struct_exts = {e.lower() for e in (prof.get("structuralExtensions") or [".sql", ".prisma", ".tla", ".bpmn", ".docx"])}
+            contract_mon = {r for r in mon if _ext(r) in struct_exts}
+            self.assertEqual(prim["contractFilesFingerprint"], fingerprint(root, contract_mon))
+        else:
+            self.assertEqual(prim["monitoredTreeFingerprint"], fingerprint(root, mon))
         self.assertEqual(state["graphContentFingerprint"], fingerprint(root, gra))
         self.assertEqual(state["gateFingerprint"], fingerprint(root, gat))
 

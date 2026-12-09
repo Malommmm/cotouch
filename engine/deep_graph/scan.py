@@ -22,6 +22,8 @@ from .contracts import (
     analyze_python_file,
     analyze_ts_file,
     parse_mapper_xml_v2,
+    resolve_ts_import,
+    strip_comments_preserve_strings,
     wire_jvm_and_xml_edges,
 )
 
@@ -219,8 +221,26 @@ _PRISMA_MODEL_RE = re.compile(r"\bmodel\s+([A-Za-z_]\w*)\s*\{([^}]*)\}", re.S)
 _PRISMA_MAP_RE = re.compile(r'@@map\(\s*"([A-Za-z0-9_]+)"\s*\)')
 _PRISMA_FIELD_RE = re.compile(r'^\s*([a-zA-Z_]\w*)\s+[A-Za-z_]\w*(?:\?|\[\])?(?:[^\n]*?@map\("([A-Za-z0-9_]+)"\))?', re.M)
 _FE_API_CALL_RE = re.compile(
-    r"""(?:request|http|axios|api|client|fetch)\s*(?:\.\s*(?:get|post|put|delete|patch|download|upload))?\s*\(\s*(?:<[^>]+>\s*\(\s*)?(?:\{[^}]*?url\s*:\s*)?[`"'](/[A-Za-z0-9_${}\-./]+)[`"']""",
+    r"""(?:request|http|axios|api|client|fetch)\s*(?:\.\s*(get|post|put|delete|patch|download|upload))?\s*\(\s*(?:<[^>]+>\s*\(\s*)?(?:\{[^}]*?url\s*:\s*)?[`"'](/[A-Za-z0-9_${}\-./]+)[`"']""",
     re.S,
+)
+_EXPRESS_ROUTE_RE = re.compile(
+    r"""\b(?:app|router|server|hono)\s*\.\s*(get|post|put|delete|patch)\s*\(\s*['"](/[^'"]*)['"]"""
+)
+_NEXT_APP_ROUTE_RE = re.compile(r"(?:^|/)(?:src/)?app/(?:(.+)/)?route\.(?:ts|tsx|js|jsx)$")
+_NEXT_APP_PAGE_RE = re.compile(r"(?:^|/)(?:src/)?app/(?:(.+)/)?page\.(?:tsx|jsx|ts|js)$")
+_PAGES_API_RE = re.compile(r"(?:^|/)(?:src/)?pages/api/(.+)\.(?:ts|tsx|js|jsx)$")
+_NUXT_SERVER_API_RE = re.compile(r"(?:^|/)server/api/(.+)\.(?:ts|js)$")
+_PAGES_VIEW_RE = re.compile(r"(?:^|/)(?:src/)?pages/(.+)\.(?:vue|tsx|jsx)$")
+_NEXT_ROUTE_EXPORT_RE = re.compile(
+    r"\bexport\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b"
+)
+_JSX_ROUTE_RE = re.compile(
+    r"""<Route\b([^>]*?)\bpath\s*=\s*['"]([^'"]+)['"]([^>]*)>""",
+    re.S,
+)
+_STATIC_COMP_IMPORT_RE = re.compile(
+    r"""import\s+([A-Z][A-Za-z0-9_]*)\s+from\s+['"]([^'"]+)['"]"""
 )
 _TS_IMPORT_RE = re.compile(r"""from\s+["']([^"']+)["']""")
 _XML_NS_RE = re.compile(r'<mapper\s+namespace=["\']([^"\']+)["\']')
@@ -235,7 +255,140 @@ DEFAULT_STATE_ARCHETYPES = {
     "ledger_period_lock": r"\b(?:\w*Ledger\w*|lockedYear|locked_year|period_lock|assess_lock|PeriodLock\w*)\b",
     "bypass_recovery_custody": r"\b(?:revokeComplete|\w+Correction\w*|\w*Custody\w*|forceRelease|\w+Recovery\w*)\b",
     "cron_dedup_retry": r"@Scheduled\b|\b(?:\w+JobHandler|\w+Job|remain_days|dedupKey|dedup_key)\b",
+    "client_store_mutation": r"\b(?:defineStore|createSlice)\b|\.\$(?:patch|reset|subscribe)\s*\(|\.setState\s*\(",
+    "route_auth_guard": r"\b(?:beforeEach|beforeRouteEnter|canActivate|v-hasPermi|hasPermission|RequireAuth|useAuthGuard)\b",
+    "async_race_cache": r"\b(?:AbortController|invalidateQueries|setQueryData|optimisticUpdate|keep-alive|onActivated)\b",
 }
+
+
+def _fs_segments_to_route(raw_sub: str | None, prefix: str = "") -> str:
+    segs: list[str] = []
+    if prefix.strip("/"):
+        segs.extend(s for s in prefix.strip("/").split("/") if s)
+    for seg in (raw_sub or "").split("/"):
+        if not seg or seg == "index" or (seg.startswith("(") and seg.endswith(")")) or seg.startswith("@"):
+            continue
+        m_catch = re.fullmatch(r"\[\[\.\.\.([A-Za-z0-9_]+)\]\]|\[\.\.\.([A-Za-z0-9_]+)\]", seg)
+        m_dyn = re.fullmatch(r"\[([A-Za-z0-9_]+)\]", seg)
+        if m_catch:
+            segs.append("{" + (m_catch.group(1) or m_catch.group(2)) + "}")
+        elif m_dyn:
+            segs.append("{" + m_dyn.group(1) + "}")
+        else:
+            segs.append(seg)
+    return "/" + "/".join(segs)
+
+
+def _join_route_prefix(parent: str, child: str) -> str:
+    c = child.strip()
+    if not c:
+        return parent or "/"
+    if c.startswith("/"):
+        return c
+    base = (parent or "").rstrip("/")
+    return f"{base}/{c}" if base else f"/{c}"
+
+
+def parse_declarative_fe_routes(
+    txt: str,
+    rel: str,
+    known_files: set[str],
+) -> list[dict[str, str]]:
+    clean = strip_comments_preserve_strings(txt)
+    comp_imports: dict[str, str] = {}
+    for m in _STATIC_COMP_IMPORT_RE.finditer(clean):
+        resolved = resolve_ts_import(rel, m.group(2), known_files)
+        if resolved:
+            comp_imports[m.group(1)] = resolved
+
+    routes: list[dict[str, str]] = []
+
+    def walk_objects(block: str, parent_path: str) -> None:
+        i = 0
+        n = len(block)
+        while i < n:
+            if block[i] == "{":
+                try:
+                    end = _balanced_end(block, i)
+                except ValueError:
+                    i += 1
+                    continue
+                inner = block[i + 1:end - 1]
+                # Mask nested {...} and [...] to read this object's own properties
+                shallow_chars = list(inner)
+                j = 0
+                children_blocks: list[str] = []
+                while j < len(inner):
+                    if inner[j] in "{[":
+                        try:
+                            cend = _balanced_end(inner, j)
+                        except ValueError:
+                            j += 1
+                            continue
+                        before = inner[max(0, j - 24):j]
+                        if inner[j] == "[" and re.search(r"\bchildren\s*:\s*$", before):
+                            children_blocks.append(inner[j + 1:cend - 1])
+                        for k in range(j, cend):
+                            if shallow_chars[k] != "\n":
+                                shallow_chars[k] = " "
+                        j = cend
+                    else:
+                        j += 1
+                shallow = "".join(shallow_chars)
+                pm = re.search(r"""\bpath\s*:\s*['"]([^'"]*)['"]""", shallow)
+                cur_parent = parent_path
+                if pm is not None:
+                    raw_p = pm.group(1).strip()
+                    if raw_p and not raw_p.startswith("*"):
+                        full_raw = _join_route_prefix(parent_path, raw_p)
+                        norm_p = re.sub(r":([A-Za-z_]\w*)", r"{\1}", full_raw)
+                        norm_p = re.sub(r"/+", "/", norm_p).rstrip("/") or "/"
+                        nm_m = re.search(r"""\b(?:name|entryKey)\s*:\s*['"]([\w-]+)['"]""", shallow)
+                        # Look for dynamic import('...') or static component: CompName in unmasked inner before children
+                        view_file = ""
+                        imp_m = re.search(r"""\bcomponent\s*:[\s\S]{0,160}?\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)""", inner)
+                        if imp_m:
+                            view_file = resolve_ts_import(rel, imp_m.group(1), known_files) or ""
+                        else:
+                            cm = re.search(r"""\bcomponent\s*:\s*([A-Z][A-Za-z0-9_]*)\b""", shallow)
+                            if cm and cm.group(1) in comp_imports:
+                                view_file = comp_imports[cm.group(1)]
+                        routes.append({
+                            "path": norm_p,
+                            "rawPath": full_raw,
+                            "name": nm_m.group(1) if nm_m else "",
+                            "file": rel,
+                            "viewFile": view_file,
+                            "kind": "router-config",
+                        })
+                        cur_parent = norm_p
+                for cb in children_blocks:
+                    walk_objects(cb, cur_parent)
+                i = end
+            else:
+                i += 1
+
+    walk_objects(clean, "")
+
+    for jm in _JSX_ROUTE_RE.finditer(clean):
+        attrs_all = jm.group(1) + " " + jm.group(3)
+        raw_p = jm.group(2).strip()
+        if not raw_p or raw_p == "*":
+            continue
+        full_raw = raw_p if raw_p.startswith("/") else f"/{raw_p}"
+        norm_p = re.sub(r":([A-Za-z_]\w*)", r"{\1}", full_raw)
+        norm_p = re.sub(r"/+", "/", norm_p).rstrip("/") or "/"
+        cm = re.search(r"""(?:element\s*=\s*\{\s*<\s*([A-Z][A-Za-z0-9_]*)|component\s*=\s*\{\s*([A-Z][A-Za-z0-9_]*))""", attrs_all)
+        comp_nm = (cm.group(1) or cm.group(2)) if cm else ""
+        routes.append({
+            "path": norm_p,
+            "rawPath": full_raw,
+            "name": "",
+            "file": rel,
+            "viewFile": comp_imports.get(comp_nm, ""),
+            "kind": "jsx-route",
+        })
+    return routes
 
 
 def compile_archetypes(prof: dict[str, Any]) -> dict[str, re.Pattern[str]]:
@@ -464,7 +617,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         if ext in (".java", ".kt") and "/src/test/resources/" not in rel:
             java_by_name[fp.stem].append(rel)
         txt = read_text(fp)
-        if ext in (".java", ".kt", ".py", ".go", ".ts", ".tsx") and is_production_source(rel) and not glob_match(rel, hotspot_exc):
+        if ext in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and not glob_match(rel, hotspot_exc):
             hit = state_archetypes_of(txt, arch)
             if len(hit) >= 2:
                 hotspots.append({"file": rel, "symbol": fp.stem, "archetypeCount": len(hit), "archetypes": hit})
@@ -490,17 +643,25 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             elif jinfo["role"] == "mapper":
                 mappers[fp.stem] = rel
         elif ext == ".py" and is_production_source(rel):
+            if fp.stem.startswith("test_"):
+                continue
+            pinfo = analyze_python_file(txt, rel)
             py_eps = 0
-            if in_ep_scope and not fp.stem.startswith("test_"):
-                pm = _FASTAPI_PREFIX_RE.search(txt)
-                prefix = pm.group(1) if pm else ""
-                for m in _FASTAPI_RE.finditer(txt):
-                    path = "/" + "/".join(p.strip("/") for p in (prefix, m.group(2) or "") if p.strip("/"))
-                    endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
-                    py_eps += 1
+            if in_ep_scope:
+                if pinfo.get("endpoints"):
+                    endpoints.extend(pinfo["endpoints"])
+                    py_eps = len(pinfo["endpoints"])
+                elif pinfo.get("parser") != "ast":
+                    pm = _FASTAPI_PREFIX_RE.search(txt)
+                    prefix = pm.group(1) if pm else ""
+                    for m in _FASTAPI_RE.finditer(txt):
+                        path = "/" + "/".join(p.strip("/") for p in (prefix, m.group(2) or "") if p.strip("/"))
+                        endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                        py_eps += 1
                 if py_eps:
                     controllers[fp.stem] = rel
-            py_items.append((rel, analyze_python_file(txt, rel, has_routes=py_eps > 0)))
+                    pinfo["role"] = "controller"
+            py_items.append((rel, pinfo))
         elif ext == ".go" and is_production_source(rel) and not fp.stem.endswith("_test"):
             go_eps = 0
             if in_ep_scope:
@@ -513,14 +674,47 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     controllers[fp.stem] = rel
             go_items.append((rel, txt, go_eps > 0))
         elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel):
+            if name.endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".d.ts")):
+                continue
             ts_eps = 0
-            if ext == ".ts" and in_ep_scope and "@Controller" in txt:
-                cm = _NEST_CTRL_RE.search(txt)
-                base = (cm.group(1) or "") if cm else ""
-                for m in _NEST_METHOD_RE.finditer(txt):
-                    path = "/" + "/".join(p.strip("/") for p in (base, m.group(2) or "") if p.strip("/"))
-                    endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+            if in_ep_scope:
+                if ext == ".ts" and "@Controller" in txt:
+                    cm = _NEST_CTRL_RE.search(txt)
+                    base = (cm.group(1) or "") if cm else ""
+                    for m in _NEST_METHOD_RE.finditer(txt):
+                        path = "/" + "/".join(p.strip("/") for p in (base, m.group(2) or "") if p.strip("/"))
+                        endpoints.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                        ts_eps += 1
+                m_next_app = _NEXT_APP_ROUTE_RE.search(rel)
+                if m_next_app:
+                    rpath = _fs_segments_to_route(m_next_app.group(1))
+                    clean_ts = strip_comments_preserve_strings(txt)
+                    verbs = list(dict.fromkeys(_NEXT_ROUTE_EXPORT_RE.findall(clean_ts)))
+                    for verb in verbs:
+                        endpoints.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "nextjs"})
+                        ts_eps += 1
+                m_pages_api = _PAGES_API_RE.search(rel)
+                if m_pages_api and not ts_eps:
+                    rpath = _fs_segments_to_route(m_pages_api.group(1), prefix="/api")
+                    endpoints.append({"method": "ANY", "path": rpath, "controller": fp.stem, "file": rel, "parser": "nextjs"})
                     ts_eps += 1
+                m_nuxt_api = _NUXT_SERVER_API_RE.search(rel)
+                if m_nuxt_api and not ts_eps:
+                    raw_sub = m_nuxt_api.group(1)
+                    verb = "ANY"
+                    for mv in ("get", "post", "put", "delete", "patch"):
+                        if raw_sub.lower().endswith("." + mv):
+                            verb = mv.upper()
+                            raw_sub = raw_sub[: -(len(mv) + 1)]
+                            break
+                    rpath = _fs_segments_to_route(raw_sub, prefix="/api")
+                    endpoints.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "nuxt"})
+                    ts_eps += 1
+                if not ts_eps and ext in (".ts", ".js"):
+                    clean_ts = strip_comments_preserve_strings(txt)
+                    for em in _EXPRESS_ROUTE_RE.finditer(clean_ts):
+                        endpoints.append({"method": em.group(1).upper(), "path": em.group(2), "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                        ts_eps += 1
                 if ts_eps:
                     controllers[fp.stem] = rel
             ts_raw.append((rel, txt, ts_eps > 0))
@@ -573,6 +767,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     fe_calls: list[dict[str, str]] = []
     fe_imports: list[tuple[str, str]] = []
     fe_node_meta: dict[str, dict[str, Any]] = {}
+    fe_stores: dict[str, dict[str, Any]] = {}
+    sib_ts_parsed: list[tuple[str, dict[str, Any]]] = []
     for alias, s in sib.items():
         if not s["available"]:
             sib_inv[alias] = {"available": False, "files": set(), "routeKeys": set(), "routePaths": set()}
@@ -596,18 +792,78 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             if p.suffix in (".ts", ".js", ".vue", ".tsx", ".jsx") and not p.name.endswith((".spec.ts", ".test.ts")):
                 frel = p.relative_to(src_root).as_posix()
                 ftxt = read_text(p)
-                for m in _FE_API_CALL_RE.finditer(ftxt):
-                    if len(m.group(1)) > 3:
-                        fe_calls.append({"repo": alias, "file": frel, "raw": m.group(1), "norm": normalize_url(m.group(1), strip)})
-                ts_info = analyze_ts_file(ftxt, frel, frels)
-                for imp_target in ts_info["imports"]:
-                    fe_imports.append((f"fe:{alias}:{frel}", f"fe:{alias}:{imp_target}"))
                 fnode = f"fe:{alias}:{frel}"
-                fmeta: dict[str, Any] = {"file": f"{alias}:{frel}", "role": "fe_view" if frel.endswith((".vue", ".tsx", ".jsx")) else "fe_module"}
+                for m in _FE_API_CALL_RE.finditer(ftxt):
+                    raw_u = m.group(2)
+                    if len(raw_u) > 3:
+                        verb = (m.group(1) or "ANY").upper()
+                        if verb in ("DOWNLOAD", "UPLOAD"):
+                            verb = "POST" if verb == "UPLOAD" else "GET"
+                        fe_calls.append({"srcNode": fnode, "repo": alias, "file": frel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
+                ts_info = analyze_ts_file(ftxt, frel, frels)
+                sib_ts_parsed.append((fnode, ts_info))
+                for imp_target in ts_info["imports"]:
+                    fe_imports.append((fnode, f"fe:{alias}:{imp_target}"))
+                for st_def in ts_info.get("storesDefined", []):
+                    sid = st_def["id"]
+                    fe_stores.setdefault(sid, {"id": sid, "file": f"{alias}:{frel}", "node": fnode, "hook": st_def["hook"], "framework": st_def["framework"]})
+                fmeta: dict[str, Any] = {"file": f"{alias}:{frel}", "role": "fe_view" if frel.endswith((".vue", ".tsx", ".jsx")) else ("fe_store" if ts_info.get("storesDefined") else "fe_module")}
                 if ts_info["fields"]:
                     fmeta["fields"] = ts_info["fields"]
                 fe_node_meta[fnode] = fmeta
         sib_inv[alias] = {"available": True, "files": frels, "routeKeys": keys, "routePaths": paths, "srcRoot": src_root}
+
+    # Pre-analyze TS/JS/Vue in primary repo so Drizzle tables enter `tables` before edge wiring
+    ts_known: set[str] = {r for r, _, _ in ts_raw}
+    ts_parsed: list[tuple[str, dict[str, Any]]] = []
+    drizzle_var_tables: dict[str, str] = {}
+    fe_routes: dict[str, dict[str, Any]] = {}
+    fe_route_cfg = prof.get("frontendRoutes") or {}
+    decl_route_globs = list(fe_route_cfg.get("files") or [
+        "**/router/**/*.{ts,tsx,js,jsx}", "**/routes/**/*.{ts,tsx,js,jsx}",
+        "**/router.{ts,tsx,js,jsx}", "**/routes.{ts,tsx,js,jsx}",
+        "**/App.{tsx,jsx}",
+    ])
+    has_fs_pages_framework = any(
+        (root / cfg).is_file()
+        for cfg in ("next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts", "nuxt.config.js")
+    )
+    for rel, ttxt, has_r in ts_raw:
+        tnid = f"be:ts:{rel}"
+        tinfo = analyze_ts_file(ttxt, rel, ts_known, has_routes=has_r)
+        ts_parsed.append((tnid, tinfo))
+        for tbl_nm, dcols in tinfo.get("drizzleTables", {}).items():
+            tables.setdefault(tbl_nm, set()).update(dcols)
+        for vnm, tbl_nm in tinfo.get("drizzleVarToTable", {}).items():
+            drizzle_var_tables[vnm] = tbl_nm
+        for st_def in tinfo.get("storesDefined", []):
+            sid = st_def["id"]
+            fe_stores.setdefault(sid, {"id": sid, "file": rel, "node": tnid, "hook": st_def["hook"], "framework": st_def["framework"]})
+        if not has_r:
+            for m in _FE_API_CALL_RE.finditer(ttxt):
+                raw_u = m.group(2)
+                if len(raw_u) > 3:
+                    verb = (m.group(1) or "ANY").upper()
+                    if verb in ("DOWNLOAD", "UPLOAD"):
+                        verb = "POST" if verb == "UPLOAD" else "GET"
+                    fe_calls.append({"srcNode": tnid, "repo": "primary", "file": rel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
+        # File-system page routes (Next.js App Router & Pages/Nuxt)
+        m_app_page = _NEXT_APP_PAGE_RE.search(rel)
+        if m_app_page:
+            rpath = _fs_segments_to_route(m_app_page.group(1))
+            fe_routes[rpath] = {"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route"}
+        else:
+            m_pages_view = _PAGES_VIEW_RE.search(rel)
+            if m_pages_view:
+                sub_p = m_pages_view.group(1)
+                fname_only = sub_p.rsplit("/", 1)[-1]
+                is_fs_page_name = has_fs_pages_framework or not fname_only[:1].isupper()
+                if is_fs_page_name and not sub_p.startswith("api/") and "/components/" not in f"/{sub_p}/" and not fname_only.startswith("_"):
+                    rpath = _fs_segments_to_route(sub_p)
+                    fe_routes.setdefault(rpath, {"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route"})
+        if glob_match(rel, decl_route_globs):
+            for dr in parse_declarative_fe_routes(ttxt, rel, ts_known):
+                fe_routes.setdefault(dr["path"], dr)
 
     # ---- code graph edges
     edges: list[dict[str, str]] = []
@@ -631,7 +887,11 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     entity_nodes.update(fe_node_meta)
 
     py_mod_map = {r[:-3].replace("/", "."): f"be:py:{r}" for r, _ in py_items if r.endswith(".py")}
+    for r, _ in py_items:
+        if r.endswith("/__init__.py"):
+            py_mod_map[r[:-12].replace("/", ".")] = f"be:py:{r}"
     py_entity_tables: dict[str, list[str]] = {}
+    py_class_tables: dict[str, list[str]] = {}
     for rel, pinfo in py_items:
         pnid = f"be:py:{rel}"
         pmeta: dict[str, Any] = {"file": rel, "role": pinfo["role"]}
@@ -640,28 +900,41 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         if pinfo["tables"]:
             pmeta["table"] = pinfo["tables"][0]
             py_entity_tables[pnid] = pinfo["tables"]
+            for cls_nm in pinfo.get("classes", []):
+                py_class_tables[cls_nm] = pinfo["tables"]
         entity_nodes[pnid] = pmeta
         for t in pinfo["tables"]:
             if not known_tables or t in known_tables:
                 add(pnid, f"db:table:{t}", "MAPS_TABLE", "EXTRACTED", rel)
     for rel, pinfo in py_items:
         pnid = f"be:py:{rel}"
+        imported_nids: set[str] = set()
         for imp in pinfo["imports"]:
             for mod_key, dst_nid in py_mod_map.items():
-                if dst_nid != pnid and (mod_key == imp or mod_key.endswith("." + imp)):
-                    add(pnid, dst_nid, "DEPENDS_ON", "INFERRED", f"import {imp}")
-                    if pinfo.get("hasWrites") and dst_nid in py_entity_tables:
-                        for t in py_entity_tables[dst_nid]:
-                            if not known_tables or t in known_tables:
-                                add(pnid, f"db:table:{t}", "WRITES_TABLE", "INFERRED", f"ORM write in {rel}")
-    if ts_raw:
-        ts_known = {r for r, _, _ in ts_raw}
+                if dst_nid != pnid and (mod_key == imp or mod_key.endswith("." + imp) or imp.startswith(mod_key + ".")):
+                    conf_imp = "EXTRACTED" if pinfo.get("parser") == "ast" and (mod_key == imp or imp.startswith(mod_key + ".")) else "INFERRED"
+                    add(pnid, dst_nid, "DEPENDS_ON", conf_imp, f"import {imp}")
+                    imported_nids.add(dst_nid)
+        wired_write_tables: set[str] = set()
+        for wsym in pinfo.get("writeSymbols", []):
+            for t in py_class_tables.get(wsym, ()):
+                if not known_tables or t in known_tables:
+                    add(pnid, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"AST ORM write({wsym}) in {rel}")
+                    wired_write_tables.add(t)
+        for rsym in pinfo.get("readSymbols", []):
+            for t in py_class_tables.get(rsym, ()):
+                if not known_tables or t in known_tables:
+                    add(pnid, f"db:table:{t}", "READS_TABLE", "EXTRACTED", f"AST ORM read({rsym}) in {rel}")
+        if pinfo.get("hasWrites") and not wired_write_tables:
+            for dst_nid in imported_nids:
+                if dst_nid in py_entity_tables:
+                    for t in py_entity_tables[dst_nid]:
+                        if not known_tables or t in known_tables:
+                            add(pnid, f"db:table:{t}", "WRITES_TABLE", "INFERRED", f"ORM write in {rel}")
+    if ts_parsed:
         ts_entity_tables: dict[str, list[str]] = {}
-        ts_parsed: list[tuple[str, dict[str, Any]]] = []
-        for rel, ttxt, has_r in ts_raw:
-            tnid = f"be:ts:{rel}"
-            tinfo = analyze_ts_file(ttxt, rel, ts_known, has_routes=has_r)
-            ts_parsed.append((tnid, tinfo))
+        for tnid, tinfo in ts_parsed:
+            rel = tinfo["file"]
             tmeta: dict[str, Any] = {"file": rel, "role": tinfo["role"]}
             if tinfo["fields"]:
                 tmeta["fields"] = tinfo["fields"]
@@ -682,6 +955,25 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                         conf = "EXTRACTED" if cand_t == mapped_t else "INFERRED"
                         add(tnid, f"db:table:{cand_t}", "WRITES_TABLE", conf, f"prisma write in {rel}")
                         break
+            for pm_name in tinfo.get("prismaReadModels", []):
+                mapped_t = prisma_model_map.get(pm_name.lower())
+                cands = ([mapped_t] if mapped_t else []) + [
+                    pm_name, pm_name + "s", pm_name + "es",
+                    (pm_name[:-1] + "ies") if pm_name.endswith("y") else "",
+                ]
+                for cand_t in cands:
+                    if cand_t and cand_t in known_tables:
+                        conf = "EXTRACTED" if cand_t == mapped_t else "INFERRED"
+                        add(tnid, f"db:table:{cand_t}", "READS_TABLE", conf, f"prisma read in {rel}")
+                        break
+            for dvar in tinfo.get("drizzleWriteVars", []):
+                dtbl = drizzle_var_tables.get(dvar)
+                if dtbl and dtbl in known_tables:
+                    add(tnid, f"db:table:{dtbl}", "WRITES_TABLE", "EXTRACTED", f"drizzle write({dvar}) in {rel}")
+            for dvar in tinfo.get("drizzleReadVars", []):
+                dtbl = drizzle_var_tables.get(dvar)
+                if dtbl and dtbl in known_tables:
+                    add(tnid, f"db:table:{dtbl}", "READS_TABLE", "EXTRACTED", f"drizzle read({dvar}) in {rel}")
         for tnid, tinfo in ts_parsed:
             for imp_target in tinfo["imports"]:
                 dst_nid = f"be:ts:{imp_target}"
@@ -689,6 +981,37 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 if tinfo["hasRepoWrites"] and dst_nid in ts_entity_tables:
                     for t in ts_entity_tables[dst_nid]:
                         add(tnid, f"db:table:{t}", "WRITES_TABLE", "INFERRED", f"repo write in {tinfo['file']}")
+    # Wire frontend page routes -> rendered views
+    for rpath, rinfo in sorted(fe_routes.items()):
+        rnid = f"route:{rpath}"
+        entity_nodes[rnid] = {"file": rinfo["file"], "role": "fe_route", "path": rpath, "name": rinfo.get("name", "")}
+        vf = rinfo.get("viewFile") or ""
+        if vf and f"be:ts:{vf}" in entity_nodes:
+            add(rnid, f"be:ts:{vf}", "RENDERS_VIEW", "EXTRACTED", rinfo["file"])
+    # Wire frontend global stores (Pinia / Zustand / Redux) & READS_STORE / WRITES_STORE
+    hook_to_store: dict[str, str] = {}
+    node_to_store: dict[str, str] = {}
+    for sid, sinfo in sorted(fe_stores.items()):
+        snid = f"state:store:{sid}"
+        entity_nodes[snid] = {"file": sinfo["file"], "role": "store", "framework": sinfo["framework"], "hook": sinfo["hook"]}
+        add(sinfo["node"], snid, "MAPS_STORE", "EXTRACTED", sinfo["file"])
+        if sinfo.get("hook"):
+            hook_to_store[sinfo["hook"]] = sid
+        node_to_store[sinfo["node"]] = sid
+    for caller_nid, tinfo in itertools.chain(ts_parsed, sib_ts_parsed):
+        wired_stores: set[str] = set()
+        for hook_nm, is_w in (tinfo.get("usedStoreHooks") or {}).items():
+            sid = hook_to_store.get(hook_nm)
+            if sid and caller_nid != fe_stores[sid]["node"]:
+                add(caller_nid, f"state:store:{sid}", "WRITES_STORE" if is_w else "READS_STORE", "EXTRACTED", f"{hook_nm}() in {tinfo['file']}")
+                wired_stores.add(sid)
+        prefix_kind = "fe:" + caller_nid.split(":", 2)[1] + ":" if caller_nid.startswith("fe:") else "be:ts:"
+        for imp_target in tinfo.get("imports", []):
+            imp_nid = f"{prefix_kind}{imp_target}"
+            sid = node_to_store.get(imp_nid)
+            if sid and sid not in wired_stores and caller_nid != imp_nid:
+                rel_st = "WRITES_STORE" if tinfo.get("hasGenericStoreMutation") else "READS_STORE"
+                add(caller_nid, f"state:store:{sid}", rel_st, "INFERRED", f"import store in {tinfo['file']}")
     for rel, gtxt, has_r in go_items:
         gnid = f"be:go:{rel}"
         entity_nodes[gnid] = {"file": rel, "role": "controller" if has_r else "service"}
@@ -702,17 +1025,22 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         ep["normPath"] = normalize_url(ep["path"], [])
         by_norm[ep["normPath"]].append(ep)
         cnid = ctrl_node_by_file.get(ep["file"], f"be:class:{ep['controller']}")
-        add(f"api:{ep['method']} {ep['path']}", cnid, "HANDLED_BY", "EXTRACTED" if ep["parser"] == "spring" else "INFERRED", ep["file"])
+        add(f"api:{ep['method']} {ep['path']}", cnid, "HANDLED_BY", "EXTRACTED" if ep["parser"] in ("spring", "ast", "nextjs", "nuxt") else "INFERRED", ep["file"])
     for call in fe_calls:
-        src = f"fe:{call['repo']}:{call['file']}"
+        src = call["srcNode"]
         exact = by_norm.get(call["norm"], [])
         if exact:
             for ep in exact:
                 add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "EXTRACTED" if len(exact) <= 2 else "INFERRED", call["raw"])
         else:
             shaped = [ep for ep in endpoints if url_shapes_match(call["norm"], ep["normPath"])]
-            for ep in shaped[:5]:
-                add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "INFERRED", f"template {call['raw']}")
+            if shaped:
+                for ep in shaped[:5]:
+                    add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "INFERRED", f"template {call['raw']}")
+            elif not endpoints:
+                ext_api = f"api:{call['verb']} {call['norm']}"
+                entity_nodes.setdefault(ext_api, {"file": call["file"], "role": "external_api"})
+                add(src, ext_api, "CALLS_HTTP", "EXTRACTED", call["raw"])
     for fsrc, fdst in fe_imports:
         add(fsrc, fdst, "FE_IMPORTS", "EXTRACTED", "module import")
 
@@ -747,6 +1075,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         "bpmns": bpmns,
         "docx": docx,
         "tla": tla,
+        "feRoutes": fe_routes,
+        "feStores": fe_stores,
         "siblings": sib_inv,
         "edges": edges,
         "godNodes": god,
@@ -779,6 +1109,8 @@ def summary(inv: dict[str, Any], top: int = 25) -> dict[str, Any]:
             "bpmns": len(inv["bpmns"]),
             "docxTemplates": len({v for v in inv["docx"].values()}),
             "tlaSpecs": len(inv["tla"]),
+            "feRoutes": len(inv.get("feRoutes", {})),
+            "feStores": len(inv.get("feStores", {})),
             "siblings": {a: {"available": s["available"], "files": len(s["files"])} for a, s in inv["siblings"].items()},
         },
         "edgeStats": {"total": len(inv["edges"]), "byConfidence": dict(conf), "byRelation": dict(rel_counts)},
@@ -790,8 +1122,7 @@ def summary(inv: dict[str, Any], top: int = 25) -> dict[str, Any]:
     }
 
 
-def write_code_graph(graph_dir: Path, inv: dict[str, Any]) -> Path:
-    out = graph_dir / "_meta/code-graph.json"
+def build_code_graph_payload(inv: dict[str, Any]) -> dict[str, Any]:
     nodes: dict[str, dict[str, Any]] = dict(inv.get("entityNodes") or {})
     if not nodes:
         for name, rel in list(inv["controllers"].items()) + list(inv["services"].items()) + list(inv["mappers"].items()):
@@ -799,7 +1130,19 @@ def write_code_graph(graph_dir: Path, inv: dict[str, Any]) -> Path:
         for key, xi in inv["mapperXmls"].items():
             nodes[f"be:xml:{key}"] = {"file": xi["file"]}
     tables_out = {t: sorted(cols) for t, cols in (inv.get("tables") or {}).items()}
-    payload = {"generatedAt": inv["scannedAt"], "nodes": nodes, "edges": inv["edges"], "tables": tables_out}
+    return {
+        "generatedAt": inv["scannedAt"],
+        "nodes": nodes,
+        "edges": inv["edges"],
+        "tables": tables_out,
+        "feRoutes": inv.get("feRoutes", {}),
+        "feStores": inv.get("feStores", {}),
+    }
+
+
+def write_code_graph(graph_dir: Path, inv: dict[str, Any]) -> Path:
+    out = graph_dir / "_meta/code-graph.json"
+    payload = build_code_graph_payload(inv)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     return out

@@ -15,6 +15,10 @@ _BYPASS_OR_ASYNC_RE = re.compile(
     r"(?:Correction|Recovery|Revoke|Restore|Custody|Backfill|Closure|Handoff|Sync|Job|Listener|Consumer|Admin|Schedule)",
     re.I,
 )
+_FE_BYPASS_OR_ASYNC_RE = re.compile(
+    r"(?:^|[/._:-])(?:guard|guards|interceptor|interceptors|middleware|worker|workers|socket|websocket|persist|polling|sync|admin|recovery|backfill)(?:[/._:-]|[A-Z]|$)",
+    re.I,
+)
 
 
 def load_graph(graph_dir: Path, prof: dict[str, Any]) -> dict[str, Any]:
@@ -22,7 +26,8 @@ def load_graph(graph_dir: Path, prof: dict[str, Any]) -> dict[str, Any]:
     rule_id_re = re.compile(prof.get("ruleIdPattern", "RULE-[A-Z0-9][A-Z0-9_-]{2,}"))
     r_ids = [it["id"] for it in prof.get("radar", [])]
     nodes: dict[str, dict[str, Any]] = {}
-    for p in sorted(graph_dir.rglob("*.md")):
+    md_iter = sorted(graph_dir.rglob("*.md")) if graph_dir.is_dir() else []
+    for p in md_iter:
         if any(s.startswith(".") for s in p.relative_to(graph_dir).parts):
             continue
         rel = p.relative_to(graph_dir).as_posix()
@@ -70,6 +75,10 @@ def _entity_nodes(entity: str, idx: dict[str, set[str]]) -> list[str]:
         return sorted(idx.get("path:" + entity.split(":", 2)[2], ()))
     if entity.startswith("db:table:"):
         return sorted(idx.get("table:" + entity[9:], ()))
+    if entity.startswith("state:store:"):
+        return sorted(idx.get("store:" + entity[12:], ()))
+    if entity.startswith("route:"):
+        return sorted(idx.get("route:" + entity[6:], ()))
     if entity.startswith("fe:"):
         _, alias, f = entity.split(":", 2)
         return sorted(idx.get(f"sib:{alias}:{f}", ()))
@@ -79,10 +88,14 @@ def _entity_nodes(entity: str, idx: dict[str, set[str]]) -> list[str]:
 _EDGE_TIER = {
     "IMPLEMENTS": 0, "<-IMPLEMENTS": 0, "BINDS_XML": 0, "<-BINDS_XML": 0,
     "MANAGES_ENTITY": 0, "<-MANAGES_ENTITY": 0, "DEPENDS_ON": 0, "<-DEPENDS_ON": 0,
+    "FE_IMPORTS": 0, "<-FE_IMPORTS": 0, "RENDERS_VIEW": 0, "<-RENDERS_VIEW": 0,
+    "MAPS_STORE": 0, "<-MAPS_STORE": 0,
     "CALLS_REPO_WRITE": 0, "<-CALLS_REPO_WRITE": 0, "CALLS_REPO": 0, "<-CALLS_REPO": 0,
     "CONVERTS_TYPE": 1, "<-CONVERTS_TYPE": 1, "USES_CONVERT": 1, "<-USES_CONVERT": 1,
     "USES_ENTITY": 1, "<-USES_ENTITY": 1, "USES_CONTRACT": 1, "<-USES_CONTRACT": 1,
     "WRITES_TABLE": 1, "<-WRITES_TABLE": 1, "LOCKS_TABLE": 1, "<-LOCKS_TABLE": 1,
+    "WRITES_STORE": 1, "<-WRITES_STORE": 1, "READS_STORE": 1, "<-READS_STORE": 1,
+    "CALLS_HTTP": 1, "<-CALLS_HTTP": 1,
 }
 
 
@@ -233,12 +246,103 @@ def code_neighbors(cg: dict[str, Any], term: str, idx: dict[str, set[str]], dept
     }
 
 
-def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: dict[str, Any]) -> dict[str, Any]:
-    q = target.strip().lower()
-    if q.startswith("db:table:"):
-        q = q[9:]
+def _run_store_writers_query(
+    graph_dir: Path,
+    prof: dict[str, Any],
+    target: str,
+    matched_stores: set[str],
+    cg: dict[str, Any],
+) -> dict[str, Any]:
     nodes_meta = cg.get("nodes", {})
     edges = cg.get("edges", [])
+    s_nodes = {f"state:store:{s}" for s in matched_stores}
+    idx = reverse_index(graph_dir, prof)
+    g = load_graph(graph_dir, prof)
+
+    defs = sorted(e["source"] for e in edges if e["relation"] == "MAPS_STORE" and e["target"] in s_nodes)
+    direct_writers: dict[str, str] = {}
+    readers: list[str] = []
+    for e in edges:
+        if e["target"] in s_nodes:
+            if e["relation"] == "WRITES_STORE":
+                direct_writers[e["source"]] = f"WRITES_STORE -> {e['target']}"
+            elif e["relation"] == "READS_STORE":
+                readers.append(e["source"])
+
+    normal_writers, bypass_writers, uncovered_writers = [], [], []
+    tla_specs: set[str] = set()
+    covering_docs: set[str] = set()
+    for sn in s_nodes:
+        covering_docs.update(_entity_nodes(sn, idx))
+    for dnode in defs:
+        covering_docs.update(_entity_nodes(dnode, idx))
+
+    for w in sorted(direct_writers):
+        meta = nodes_meta.get(w) or {}
+        cov = _entity_nodes(w, idx)
+        covering_docs.update(cov)
+        if not cov:
+            uncovered_writers.append(w)
+        item = {
+            "entity": w,
+            "role": meta.get("role", "unknown"),
+            "file": meta.get("file", ""),
+            "channel": direct_writers[w],
+            "coveredBy": cov,
+        }
+        fstr = meta.get("file", "")
+        if _FE_BYPASS_OR_ASYNC_RE.search(w) or _FE_BYPASS_OR_ASYNC_RE.search(fstr):
+            bypass_writers.append(item)
+        else:
+            normal_writers.append(item)
+
+    for doc_rel in covering_docs:
+        if doc_rel in g["nodes"]:
+            tla_specs.update(g["nodes"][doc_rel]["tlaSpecs"])
+
+    return {
+        "mode": "writers",
+        "targetKind": "store",
+        "target": target,
+        "found": True,
+        "stores": sorted(matched_stores),
+        "storeDefinitions": defs,
+        "normalWriters": normal_writers,
+        "bypassAndAsyncWriters": bypass_writers,
+        "readers": sorted(set(readers)),
+        "uncoveredWriters": uncovered_writers,
+        "tlaSpecs": sorted(tla_specs),
+        "coveringDocNodes": sorted(covering_docs),
+    }
+
+
+def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: dict[str, Any]) -> dict[str, Any]:
+    raw_t = target.strip()
+    q = raw_t.lower()
+    nodes_meta = cg.get("nodes", {})
+    edges = cg.get("edges", [])
+    known_stores = (
+        set((cg.get("feStores") or {}).keys())
+        | {n[12:] for n in nodes_meta if n.startswith("state:store:")}
+        | {e["target"][12:] for e in edges if e["target"].startswith("state:store:")}
+    )
+    force_store = q.startswith("state:store:") or (q.startswith("use") and q.endswith("store"))
+    q_store = q[12:] if q.startswith("state:store:") else re.sub(r"^use(.+)store$", r"\1", q)
+    matched_stores: set[str] = set()
+    if q_store in known_stores:
+        matched_stores.add(q_store)
+    else:
+        for sid, smeta in (cg.get("feStores") or {}).items():
+            if smeta.get("hook", "").lower() == q or sid.lower().replace("-", "_") == q_store.replace("-", "_"):
+                matched_stores.add(sid)
+        if not matched_stores and force_store:
+            matched_stores.update(s for s in known_stores if q_store in s.lower())
+
+    if force_store and matched_stores:
+        return _run_store_writers_query(graph_dir, prof, target, matched_stores, cg)
+
+    if q.startswith("db:table:"):
+        q = q[9:]
     known_tables = set(cg.get("tables", {})) | {e["target"][9:] for e in edges if e["target"].startswith("db:table:")}
 
     matched_tables: set[str] = set()
@@ -253,7 +357,12 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
             matched_tables.update(t for t in known_tables if q in t)
 
     if not matched_tables:
-        return {"mode": "writers", "target": target, "found": False, "tables": [], "hint": "No matching table or mapped entity found"}
+        if not matched_stores:
+            matched_stores.update(s for s in known_stores if q_store in s.lower())
+        if matched_stores:
+            return _run_store_writers_query(graph_dir, prof, target, matched_stores, cg)
+        return {"mode": "writers", "target": target, "found": False, "tables": [], "stores": [],
+                "hint": "No matching database table, mapped entity, or frontend store found"}
 
     t_nodes = {f"db:table:{t}" for t in matched_tables}
     idx = reverse_index(graph_dir, prof)
@@ -359,6 +468,10 @@ def run_field_query(graph_dir: Path, prof: dict[str, Any], field_spec: str, cg: 
     else:
         qual, fpart = "", raw
     qual_l = qual.strip().lower()
+    qual_stem = (
+        (qual_l[:-3] + "y") if qual_l.endswith("ies") and len(qual_l) > 4
+        else (qual_l[:-1] if qual_l.endswith("s") and len(qual_l) > 3 else qual_l)
+    )
     fpart = fpart.strip()
     col_snake = camel_to_snake(fpart)
     prop_camel = snake_to_camel(col_snake)
@@ -397,21 +510,34 @@ def run_field_query(graph_dir: Path, prof: dict[str, Any], field_spec: str, cg: 
 
     contract_hits = []
     for nid, meta in sorted(nodes_meta.items()):
-        if meta.get("role") not in ("vo", "fe_module", "ts_module"):
+        if meta.get("role") not in ("vo", "fe_module", "fe_api", "fe_store", "fe_view", "ts_module"):
             continue
-        if qual_l and not domain_scope and qual_l not in nid.lower() and qual_l not in meta.get("file", "").lower():
+        nid_l = nid.lower()
+        file_l = meta.get("file", "").lower()
+        f_list = meta.get("fields", [])
+        owner_matches = bool(qual_l) and any(
+            qual_l in (f.get("owner") or "").lower() or qual_stem in (f.get("owner") or "").lower()
+            for f in f_list
+        )
+        name_matches_qual = (bool(qual_l) and (qual_l in nid_l or qual_l in file_l or qual_stem in nid_l or qual_stem in file_l)) or owner_matches
+        if qual_l and not domain_scope and not name_matches_qual:
             continue
-        if domain_scope and nid not in domain_scope and qual_l not in nid.lower():
+        if domain_scope and nid not in domain_scope and not name_matches_qual:
             continue
-        for f in meta.get("fields", []):
+        for f in f_list:
+            if owner_matches and qual_l and f.get("owner") and qual_l not in f["owner"].lower() and qual_stem not in f["owner"].lower():
+                continue
             if f["column"] == col_snake or f["name"].lower() == prop_l:
-                contract_hits.append({
+                hit_obj: dict[str, Any] = {
                     "entity": nid,
                     "role": meta.get("role"),
                     "file": meta.get("file", ""),
                     "field": f["name"],
                     "inDomainNeighborhood": bool(nid in domain_scope) if domain_scope else None,
-                })
+                }
+                if f.get("owner"):
+                    hit_obj["owner"] = f["owner"]
+                contract_hits.append(hit_obj)
 
     convert_hits = []
     for nid, meta in sorted(nodes_meta.items()):

@@ -23,14 +23,18 @@ DEFAULT_PROFILE: dict[str, Any] = {
     # Watermark scope (fingerprint spec v1). Gate files / graph dir must NOT be listed here.
     "monitoredDirs": [],
     "monitoredFiles": [],
-    "monitoredExtensions": [".java", ".kt", ".py", ".go", ".ts", ".tsx", ".vue", ".xml", ".sql",
+    "monitoredExtensions": [".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql",
                             ".yaml", ".yml", ".json", ".md", ".docx", ".properties", ".prisma"],
     "exemptPrefixes": [],
+    "watermarkMode": "strict-tree",
+    "structuralExtensions": [".sql", ".prisma", ".tla", ".bpmn", ".docx"],
     # Sibling repos: alias -> {path, readOnly, optional, srcBase, monitoredPrefixes, routes}
     "siblingRepos": {},
     # Anchor prefix family -> sibling alias (e.g. `@web-vue:` resolves inside sibling `web`).
     "anchorRepos": {"web": "web", "adm": "admin"},
     "requireSiblings": True,
+    "frontendUrlStripPrefixes": [],
+    "frontendRoutes": {},
     "radar": DEFAULT_RADAR,
     "radarNodePrefixes": ["lineage/"],
     "portPathMarkers": ["/api/", ".api."],

@@ -20,6 +20,17 @@ UNIVERSAL_RADAR = [
     {"id": "⑩", "name": "Architecture gates, TLA+ specs & frontend sync"},
 ]
 
+FRONTEND_RADAR = [
+    {"id": "①", "name": "Route guards, menu visibility & button permission codes"},
+    {"id": "②", "name": "Global store, URL query & browser storage state sync"},
+    {"id": "③", "name": "Form validation rules vs backend DTO field contract drift"},
+    {"id": "④", "name": "KeepAlive / query-cache invalidation & back-navigation refresh"},
+    {"id": "⑤", "name": "Concurrent request race cancellation & double-submit locks"},
+    {"id": "⑥", "name": "Optimistic update rollback & error / empty state fallbacks"},
+    {"id": "⑦", "name": "Modal / drawer multi-entry reuse & dirty-state reset"},
+    {"id": "⑧", "name": "Watermark gate, E2E specs & API contract handoff"},
+]
+
 PRESETS: dict[str, dict[str, Any]] = {
     "spring-mybatis-vue": {
         "monitoredExtensions": [".java", ".kt", ".xml", ".sql", ".yaml", ".yml", ".json", ".md", ".docx", ".properties"],
@@ -87,6 +98,61 @@ PRESETS: dict[str, dict[str, Any]] = {
             "t0Globs": ["**/*.spec.ts", "**/*.e2e-spec.ts", "**/*.test.ts", "test/**"],
             "t0Except": [],
             "t2Globs": ["**/prisma/schema.prisma", "**/prisma/migrations/**", "**/migrations/**", "docs/contracts/**"],
+            "t2WhenNodeHasTla": True,
+            "t2WhenStateHotspot": True,
+            "t2WhenSiblingChanged": True,
+        },
+    },
+    "vue": {
+        "monitoredExtensions": [".vue", ".ts", ".tsx", ".js", ".jsx", ".json", ".yaml", ".yml"],
+        "requireSiblings": False,
+        "frontendUrlStripPrefixes": ["/admin-api", "/app-api", "/api"],
+        "radar": FRONTEND_RADAR,
+        "coverage": [
+            {"id": "fe-routes", "code": "UNCOVERED_FE_ROUTE", "type": "feRoutes"},
+            {"id": "fe-stores", "code": "UNCOVERED_FE_STORE", "type": "feStores"},
+        ],
+        "triage": {
+            "t0Globs": ["**/*.spec.ts", "**/*.test.ts", "**/__tests__/**", "**/i18n/**", "**/locales/**"],
+            "t0Except": [],
+            "t2Globs": ["**/router/**", "**/routes/**", "**/stores/**", "**/store/**", "**/api/**", "docs/contracts/**"],
+            "t2WhenNodeHasTla": True,
+            "t2WhenStateHotspot": True,
+            "t2WhenSiblingChanged": True,
+        },
+    },
+    "react": {
+        "monitoredExtensions": [".tsx", ".ts", ".jsx", ".js", ".json", ".yaml", ".yml"],
+        "requireSiblings": False,
+        "frontendUrlStripPrefixes": ["/admin-api", "/app-api", "/api"],
+        "radar": FRONTEND_RADAR,
+        "coverage": [
+            {"id": "fe-routes", "code": "UNCOVERED_FE_ROUTE", "type": "feRoutes"},
+            {"id": "fe-stores", "code": "UNCOVERED_FE_STORE", "type": "feStores"},
+        ],
+        "triage": {
+            "t0Globs": ["**/*.spec.ts", "**/*.spec.tsx", "**/*.test.ts", "**/*.test.tsx", "**/__tests__/**", "**/i18n/**", "**/locales/**"],
+            "t0Except": [],
+            "t2Globs": ["**/router/**", "**/routes/**", "**/stores/**", "**/store/**", "**/api/**", "docs/contracts/**"],
+            "t2WhenNodeHasTla": True,
+            "t2WhenStateHotspot": True,
+            "t2WhenSiblingChanged": True,
+        },
+    },
+    "nextjs": {
+        "monitoredExtensions": [".tsx", ".ts", ".jsx", ".js", ".vue", ".prisma", ".sql", ".json", ".yaml", ".yml"],
+        "requireSiblings": False,
+        "frontendUrlStripPrefixes": [],
+        "coverage": [
+            {"id": "fe-routes", "code": "UNCOVERED_FE_ROUTE", "type": "feRoutes"},
+            {"id": "endpoints", "code": "UNCOVERED_ENDPOINT", "type": "endpoints"},
+            {"id": "fe-stores", "code": "UNCOVERED_FE_STORE", "type": "feStores"},
+            {"id": "tla", "type": "tla", "requireAllInvariants": True},
+        ],
+        "triage": {
+            "t0Globs": ["**/*.spec.ts", "**/*.spec.tsx", "**/*.test.ts", "**/*.test.tsx", "**/__tests__/**"],
+            "t0Except": [],
+            "t2Globs": ["**/prisma/schema.prisma", "**/prisma/migrations/**", "**/migrations/**", "**/app/api/**", "**/server/api/**", "**/stores/**", "docs/contracts/**"],
             "t2WhenNodeHasTla": True,
             "t2WhenStateHotspot": True,
             "t2WhenSiblingChanged": True,

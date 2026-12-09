@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -17,6 +18,7 @@ STATE_REL = "_meta/graph-state.json"
 GRAPH_GENERATED = {"_meta/graph-state.json", "_meta/code-graph.json", "_meta/scan-cache.json"}
 GRAPH_EXTS = {".md", ".json"}
 GATE_EXTS = {".py", ".html", ".json"}
+DEFAULT_STRUCTURAL_EXTS = (".sql", ".prisma", ".tla", ".bpmn", ".docx")
 WEAK_ACK_REASONS = {"ok", "none", "n/a", "na", "no change", "unchanged", "pass", "skip", "无影响", "无需修改", "无需更新", "不涉及"}
 
 
@@ -79,13 +81,62 @@ def graph_rels(root: Path, prof: dict[str, Any]) -> list[str]:
     return [r for r in fp_walk(root, g) if _ext(r) in GRAPH_EXTS and r[len(g) + 1:] not in GRAPH_GENERATED]
 
 
-def compute_fingerprints(root: Path, prof: dict[str, Any]) -> dict[str, Any]:
+def compute_structural_surface_fingerprint(inv: dict[str, Any]) -> str:
+    """Hash only the architectural contract surface so internal logic edits do not conflict on PRs."""
+    from .scan import normalize_url
+    lines: set[str] = set()
+    for ep in inv.get("endpoints", []):
+        lines.add(f"ep:{ep['method']} {normalize_url(ep['path'], [])}\t{ep['file']}")
+    for rpath, rinfo in sorted((inv.get("feRoutes") or {}).items()):
+        lines.add(f"fe_route:{rpath}\t{rinfo.get('viewFile', '')}\t{rinfo.get('name', '')}")
+    for t, cols in sorted((inv.get("tables") or {}).items()):
+        lines.add(f"table:{t}\t{','.join(sorted(cols))}")
+    for v in sorted(inv.get("views") or ()):
+        lines.add(f"view:{v}")
+    for sid, sinfo in sorted((inv.get("feStores") or {}).items()):
+        lines.add(f"store:{sid}\t{sinfo.get('framework', '')}:{sinfo.get('hook', '')}:{sinfo.get('file', '')}")
+    for nid, meta in sorted((inv.get("entityNodes") or {}).items()):
+        role = meta.get("role", "")
+        if role in ("entity", "vo", "fe_store", "fe_api", "fe_module") and meta.get("fields"):
+            flds = ",".join(sorted(f"{f['name']}={f['column']}" for f in meta["fields"]))
+            lines.add(f"fields:{nid}\t{role}\t{meta.get('table', '')}\t{flds}")
+    for e in inv.get("edges", []):
+        if e["relation"] in ("WRITES_TABLE", "LOCKS_TABLE", "MAPS_TABLE", "WRITES_STORE", "MAPS_STORE", "CALLS_HTTP", "HANDLED_BY"):
+            lines.add(f"edge:{e['source']}\t{e['relation']}\t{e['target']}")
+    for tname, ti in sorted((inv.get("tla") or {}).items()):
+        lines.add(f"tla:{tname}\t{','.join(sorted(ti.get('invariants') or ()))}")
+    payload = "\n".join(sorted(lines)).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def compute_fingerprints(
+    root: Path,
+    prof: dict[str, Any],
+    sib: dict[str, dict[str, Any]] | None = None,
+    inv: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    mode = prof.get("watermarkMode", "strict-tree")
     mon, gra, gat = monitored_rels(root, prof), graph_rels(root, prof), gate_rels(root, prof)
-    return {
-        "monitoredTreeFingerprint": fingerprint(root, mon), "monitoredFileCount": len(mon),
-        "graphContentFingerprint": fingerprint(root, gra), "graphFileCount": len(gra),
-        "gateFingerprint": fingerprint(root, gat), "gateFileDigests": {r: file_digest(root / r) for r in gat},
+    struct_exts = {e.lower() for e in (prof.get("structuralExtensions") or DEFAULT_STRUCTURAL_EXTS)}
+    contract_rels = [r for r in mon if _ext(r) in struct_exts]
+    out: dict[str, Any] = {
+        "watermarkMode": mode,
+        "monitoredTreeFingerprint": fingerprint(root, mon),
+        "monitoredFileCount": len(mon),
+        "contractFilesFingerprint": fingerprint(root, contract_rels),
+        "contractFileCount": len(contract_rels),
+        "graphContentFingerprint": fingerprint(root, gra),
+        "graphFileCount": len(gra),
+        "gateFingerprint": fingerprint(root, gat),
+        "gateFileDigests": {r: file_digest(root / r) for r in gat},
     }
+    if mode == "structural":
+        if inv is None:
+            from .profile import siblings as load_sibs
+            from .scan import scan
+            inv = scan(root, prof, sib if sib is not None else load_sibs(root, prof), use_cache=True)
+        out["structuralSurfaceFingerprint"] = compute_structural_surface_fingerprint(inv)
+    return out
 
 
 def node_hashes(graph_dir: Path) -> dict[str, str]:
@@ -121,16 +172,21 @@ def reverse_index(graph_dir: Path, prof: dict[str, Any]) -> dict[str, set[str]]:
     slugs = prof.get("slugExpansions", {})
     fam = prof.get("anchorRepos", {})
     idx: dict[str, set[str]] = collections.defaultdict(set)
-    for md in sorted(graph_dir.rglob("*.md")):
+    for md in (sorted(graph_dir.rglob("*.md")) if graph_dir.is_dir() else []):
         rel = md.relative_to(graph_dir).as_posix()
         for m in a_re.finditer(read_text(md)):
             kind, spec = m.group(1), m.group(2).strip()
             base = spec.split("#", 1)[0].split("(", 1)[0].strip()
             if kind in ("be-java", "be-port", "be-gate"):
                 idx["cls:" + re.split(r"[./]", base)[-1]].add(rel)
-            elif kind in ("be-xml", "be-docx", "be-py", "be-go", "be-ts"):
+            elif kind in ("be-xml", "be-docx", "be-py", "be-go", "be-ts", "fe-view", "fe-file", "fe-api"):
                 for x in expand_slugs(base, slugs):
                     idx["path:" + x].add(rel)
+            elif kind == "fe-store":
+                idx["store:" + base].add(rel)
+                idx["path:" + base].add(rel)
+            elif kind == "fe-route":
+                idx["route:" + base].add(rel)
             elif kind == "be-db":
                 idx["table:" + base.split(".", 1)[0].lower()].add(rel)
             elif kind == "be-bpmn":
@@ -180,18 +236,30 @@ def impacted_nodes(root: Path, changed_primary: list[str], changed_sib: dict[str
     return {n: sorted(v) for n, v in sorted(hits.items())}
 
 
-def status(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    fps = compute_fingerprints(root, prof)
+def status(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, dict[str, Any]],
+           inv: dict[str, Any] | None = None) -> dict[str, Any]:
+    mode = prof.get("watermarkMode", "strict-tree")
+    fps = compute_fingerprints(root, prof, sib=sib, inv=inv)
     state = load_state(graph_dir)
     head, branch = git_head(root)
     if state is None:
-        return {"aligned": False, "reason": "MISSING_STATE_FILE", "live": {k: v for k, v in fps.items() if k != "gateFileDigests"}}
+        return {"aligned": False, "watermarkMode": mode, "reason": "MISSING_STATE_FILE",
+                "live": {k: v for k, v in fps.items() if k != "gateFileDigests"}}
     prim = _primary_state(state)
-    checks = {
-        "monitored": prim.get("monitoredTreeFingerprint") == fps["monitoredTreeFingerprint"],
-        "graphContent": state.get("graphContentFingerprint") == fps["graphContentFingerprint"],
-        "gate": state.get("gateFingerprint") == fps["gateFingerprint"],
-    }
+    if mode == "structural":
+        checks = {
+            "watermarkMode": state.get("watermarkMode", "strict-tree") == "structural",
+            "contractFiles": prim.get("contractFilesFingerprint") == fps["contractFilesFingerprint"],
+            "structuralSurface": prim.get("structuralSurfaceFingerprint") == fps.get("structuralSurfaceFingerprint"),
+            "graphContent": state.get("graphContentFingerprint") == fps["graphContentFingerprint"],
+            "gate": state.get("gateFingerprint") == fps["gateFingerprint"],
+        }
+    else:
+        checks = {
+            "monitored": prim.get("monitoredTreeFingerprint") == fps["monitoredTreeFingerprint"],
+            "graphContent": state.get("graphContentFingerprint") == fps["graphContentFingerprint"],
+            "gate": state.get("gateFingerprint") == fps["gateFingerprint"],
+        }
     notes: list[str] = []
     if state.get("schemaVersion", 1) < STATE_SCHEMA_VERSION:
         notes.append("LEGACY_STATE: written by engine v1; run advance with --repin-gate once to migrate")
@@ -244,11 +312,21 @@ def status(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, dic
             tla_specs.update(files_map.get(cf, {}).get("models", []))
     return {
         "aligned": all(checks.values()) and sib_ok,
+        "watermarkMode": mode,
         "checks": checks,
         "notes": notes,
-        "primary": {"branch": branch, "baseCommitSha": base, "currentHeadSha": head,
-                    "savedFingerprint": prim.get("monitoredTreeFingerprint", ""), "liveFingerprint": fps["monitoredTreeFingerprint"],
-                    "monitoredFileCount": fps["monitoredFileCount"], "changedSinceWatermark": changed},
+        "primary": {
+            "branch": branch,
+            "baseCommitSha": base,
+            "currentHeadSha": head,
+            "savedFingerprint": prim.get("monitoredTreeFingerprint", ""),
+            "liveFingerprint": fps["monitoredTreeFingerprint"],
+            "savedStructuralSurface": prim.get("structuralSurfaceFingerprint", ""),
+            "liveStructuralSurface": fps.get("structuralSurfaceFingerprint", ""),
+            "monitoredFileCount": fps["monitoredFileCount"],
+            "contractFileCount": fps["contractFileCount"],
+            "changedSinceWatermark": changed,
+        },
         "siblings": sib_rep,
         "impactedGraphNodes": sorted(imp),
         "impactEvidence": imp,
@@ -270,18 +348,20 @@ def parse_acks(raw: list[str]) -> dict[str, str]:
 
 
 def advance(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, dict[str, Any]],
-            acks: dict[str, str], repin_reason: str | None, verify_result: dict[str, Any]) -> dict[str, Any]:
+            acks: dict[str, str], repin_reason: str | None, verify_result: dict[str, Any],
+            inv: dict[str, Any] | None = None) -> dict[str, Any]:
     if not verify_result["ok"] or verify_result["degraded"]:
         return {"ok": False, "action": "ADVANCE_WATERMARK_REJECTED",
                 "reason": "STRICT_VERIFY_FAILED" if not verify_result["ok"] else "DEGRADED_RUN",
                 "errorCount": len(verify_result["errors"]), "sampleErrors": verify_result["errors"][:30]}
     prev = load_state(graph_dir)
-    fps = compute_fingerprints(root, prof)
+    mode = prof.get("watermarkMode", "strict-tree")
+    fps = compute_fingerprints(root, prof, sib=sib, inv=inv)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     prev_gate = (prev or {}).get("gateFingerprint")
     gate_changed = prev_gate != fps["gateFingerprint"]
     if gate_changed and not repin_reason:
-        st = status(root, prof, graph_dir, sib) if prev else {"gateChangedFiles": sorted(fps["gateFileDigests"])}
+        st = status(root, prof, graph_dir, sib, inv=inv) if prev else {"gateChangedFiles": sorted(fps["gateFileDigests"])}
         return {"ok": False, "action": "ADVANCE_WATERMARK_REJECTED",
                 "reason": "GATE_CHANGED_REQUIRES_REPIN" if prev_gate else "BOOTSTRAP_REQUIRES_REPIN",
                 "gateChangedFiles": st.get("gateChangedFiles", []),
@@ -291,7 +371,7 @@ def advance(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, di
     impacted: list[str] = []
     now_hashes = node_hashes(graph_dir)
     if prev and prev.get("nodeHashes"):
-        st = status(root, prof, graph_dir, sib)
+        st = status(root, prof, graph_dir, sib, inv=inv)
         impacted = st["impactedGraphNodes"]
         prev_hashes = prev["nodeHashes"]
         updated = [n for n in impacted if now_hashes.get(n) != prev_hashes.get(n)]
@@ -306,10 +386,19 @@ def advance(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, di
     if ack_warnings and prof.get("rejectWeakAcks", False):
         return {"ok": False, "action": "ADVANCE_WATERMARK_REJECTED", "reason": "WEAK_ACK_REJECTED", "ackWarnings": ack_warnings}
     head, branch = git_head(root)
-    repos: dict[str, Any] = {"primary": {"path": ".", "branch": branch, "baseCommitSha": head,
-                                         "monitoredTreeFingerprint": fps["monitoredTreeFingerprint"],
-                                         "monitoredFileCount": fps["monitoredFileCount"],
-                                         "dirtyAtAdvance": dirty_snapshot(root, prof, head)}}
+    prim_entry: dict[str, Any] = {
+        "path": ".",
+        "branch": branch,
+        "baseCommitSha": head,
+        "monitoredTreeFingerprint": fps["monitoredTreeFingerprint"],
+        "monitoredFileCount": fps["monitoredFileCount"],
+        "contractFilesFingerprint": fps["contractFilesFingerprint"],
+        "contractFileCount": fps["contractFileCount"],
+        "dirtyAtAdvance": dirty_snapshot(root, prof, head),
+    }
+    if mode == "structural" and "structuralSurfaceFingerprint" in fps:
+        prim_entry["structuralSurfaceFingerprint"] = fps["structuralSurfaceFingerprint"]
+    repos: dict[str, Any] = {"primary": prim_entry}
     for alias, s in sib.items():
         s_head, s_br = git_head(s["abs"]) if s["available"] else ("", "")
         repos[alias] = {"path": s["path"], "readOnly": s["readOnly"], "branch": s_br, "lastSyncedSha": s_head or None}
@@ -318,6 +407,7 @@ def advance(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, di
         history.append({"at": now, "from": prev_gate, "to": fps["gateFingerprint"], "engineVersion": __version__, "reason": repin_reason})
     payload = {
         "schemaVersion": STATE_SCHEMA_VERSION,
+        "watermarkMode": mode,
         "engine": {"name": ENGINE_NAME, "version": __version__, "fingerprintAlgo": FINGERPRINT_ALGO},
         "updatedAt": now,
         "antiCircularPolicy": "Alignment = content fingerprints only (monitored tree, graph content, gate engine). "

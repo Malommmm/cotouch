@@ -832,6 +832,338 @@ class EngineTest(unittest.TestCase):
         detected = detect_graph_birth(leg, leg / "docs/deep-graph", None)
         self.assertEqual(detected["commit"], birth_sha)
 
+    # ---------------------------------------------------------------- v2.6.0
+    def test_v260_vue_standalone_frontend_routes_stores_writers_and_verify(self):
+        from deep_graph.assist import run_doctor
+
+        fe = Path(self._tmp.name) / "vue_standalone"
+        _w(fe / "src/stores/cart.ts", (
+            "import { defineStore } from 'pinia';\n"
+            "export const useCartStore = defineStore('cart', {\n"
+            "  state: () => ({ itemCount: 0, couponCode: '' }),\n"
+            "  actions: { addItem() { this.itemCount++; } },\n"
+            "});\n"
+        ))
+        _w(fe / "src/api/orders.ts", (
+            "import axios from 'axios';\n"
+            "export interface CheckoutForm {\n"
+            "  totalAmount: number;\n"
+            "  couponCode?: string;\n"
+            "}\n"
+            "export function submitCheckout(data: CheckoutForm) {\n"
+            "  return axios.post('/api/orders/checkout', data);\n"
+            "}\n"
+        ))
+        _w(fe / "src/views/orders/OrderList.vue", (
+            "<script setup lang='ts'>\n"
+            "import { useCartStore } from '@/stores/cart';\n"
+            "const cart = useCartStore();\n"
+            "console.log(cart.itemCount);\n"
+            "</script>\n"
+        ))
+        _w(fe / "src/views/orders/OrderDetail.vue", (
+            "<script setup lang='ts'>\n"
+            "import { useCartStore } from '@/stores/cart';\n"
+            "import { submitCheckout } from '@/api/orders';\n"
+            "const cart = useCartStore();\n"
+            "function buy() { cart.addItem(); submitCheckout({ totalAmount: 100 }); }\n"
+            "</script>\n"
+        ))
+        _w(fe / "src/router/guard.ts", (
+            "import { useCartStore } from '@/stores/cart';\n"
+            "export function registerAuthGuard(router: any) {\n"
+            "  router.beforeEach(() => { const cart = useCartStore(); cart.$reset(); });\n"
+            "}\n"
+        ))
+        _w(fe / "src/router/index.ts", (
+            "export const routes = [\n"
+            "  {\n"
+            "    path: '/orders',\n"
+            "    name: 'OrderRoot',\n"
+            "    component: () => import('@/views/orders/OrderList.vue'),\n"
+            "    children: [\n"
+            "      { path: ':id', name: 'OrderDetail', component: () => import('@/views/orders/OrderDetail.vue') },\n"
+            "    ],\n"
+            "  },\n"
+            "];\n"
+        ))
+
+        doc = run_doctor(fe, fe / "docs/deep-graph")
+        self.assertEqual(doc["recommendedPreset"], "vue")
+        self.assertEqual(doc["signals"]["feRoutes"], 2)
+        self.assertEqual(doc["signals"]["feStores"], 1)
+
+        self.assertEqual(cli.main(["init", "--root", str(fe), "--preset", "auto"]), 0)
+        fg, fprof, fsib = ctx(fe)
+        self.assertEqual(fprof["preset"], "vue")
+        self.assertEqual(len(fprof["radar"]), 8)
+
+        dres = draft_nodes(fe, fprof, fg, fsib, write_to_graph=True)
+        self.assertTrue(dres["writtenFiles"])
+        _w(fg / "README.md", (fg / "README.md").read_text(encoding="utf-8") + "\n".join(f"- [[{f[:-3]}]]" for f in dres["writtenFiles"]) + "\n")
+
+        finv = scan(fe, fprof, fsib, use_cache=False)
+        write_code_graph(fg, finv)
+        fcg = load_code_graph(fg)
+        edge_set = {(e["source"], e["relation"], e["target"]) for e in finv["edges"]}
+        self.assertIn(("route:/orders/{id}", "RENDERS_VIEW", "be:ts:src/views/orders/OrderDetail.vue"), edge_set)
+        self.assertIn(("be:ts:src/api/orders.ts", "CALLS_HTTP", "api:POST /orders/checkout"), edge_set)
+
+        sw = run_query(fg, fprof, writers="useCartStore", code_graph=fcg)
+        self.assertTrue(sw["found"])
+        self.assertEqual(sw["targetKind"], "store")
+        self.assertIn("be:ts:src/views/orders/OrderDetail.vue", [x["entity"] for x in sw["normalWriters"]])
+        self.assertIn("be:ts:src/router/guard.ts", [x["entity"] for x in sw["bypassAndAsyncWriters"]])
+        self.assertIn("be:ts:src/views/orders/OrderList.vue", sw["readers"])
+
+        fq = run_query(fg, fprof, field="CheckoutForm.totalAmount", code_graph=fcg)
+        self.assertTrue(any(h["file"] == "src/api/orders.ts" and h["field"] == "totalAmount" for h in fq["contractFields"]))
+
+        vres = verify(fe, fprof, fg, fsib, stage="strict", inv=finv)
+        self.assertTrue(vres["ok"], vres["errors"])
+
+        # Breaking an @fe-route or @fe-store anchor fails strict verify cleanly
+        cap_md = fg / dres["writtenFiles"][0]
+        orig_txt = cap_md.read_text(encoding="utf-8")
+        _w(cap_md, orig_txt + "\n- `@fe-route:/nonexistent` `@fe-store:ghostStore`\n")
+        bad_res = verify(fe, fprof, fg, fsib, stage="strict", inv=finv)
+        self.assertFalse(bad_res["ok"])
+        self.assertTrue(any("DEAD_FE_ROUTE" in e for e in bad_res["errors"]))
+        self.assertTrue(any("DEAD_FE_STORE" in e for e in bad_res["errors"]))
+
+    def test_v260_nextjs_fullstack_drizzle_zod_and_route_handlers(self):
+        from deep_graph.assist import run_doctor
+
+        nx = Path(self._tmp.name) / "nextjs_app"
+        _w(nx / "next.config.mjs", "export default {};\n")
+        _w(nx / "src/db/schema.ts", (
+            "import { pgTable, serial, integer } from 'drizzle-orm/pg-core';\n"
+            "export const orders = pgTable('orders', {\n"
+            "  id: serial('id'),\n"
+            "  totalCents: integer('total_cents'),\n"
+            "});\n"
+        ))
+        _w(nx / "src/schemas/order.schema.ts", (
+            "import { z } from 'zod';\n"
+            "export const OrderInputSchema = z.object({\n"
+            "  totalCents: z.number(),\n"
+            "  buyerEmail: z.string(),\n"
+            "});\n"
+        ))
+        _w(nx / "src/stores/checkout.ts", (
+            "import { create } from 'zustand';\n"
+            "export const useCheckoutStore = create((set) => ({\n"
+            "  step: 1,\n"
+            "  setStep: (s: number) => set({ step: s }),\n"
+            "}));\n"
+        ))
+        _w(nx / "src/app/api/orders/[id]/route.ts", (
+            "import { orders } from '@/db/schema';\n"
+            "export async function GET(req: Request, db: any) {\n"
+            "  return db.select().from(orders);\n"
+            "}\n"
+            "export async function POST(req: Request, db: any) {\n"
+            "  return db.update(orders);\n"
+            "}\n"
+        ))
+        _w(nx / "src/app/(shop)/orders/[id]/page.tsx", (
+            "import { useCheckoutStore } from '@/stores/checkout';\n"
+            "export default function OrderPage({ id }: { id: string }) {\n"
+            "  const store = useCheckoutStore();\n"
+            "  store.setStep(2);\n"
+            "  fetch(`/api/orders/${id}`);\n"
+            "  return <div />;\n"
+            "}\n"
+        ))
+
+        doc = run_doctor(nx, nx / "docs/deep-graph")
+        self.assertEqual(doc["recommendedPreset"], "nextjs")
+        self.assertEqual(cli.main(["init", "--root", str(nx), "--preset", "nextjs"]), 0)
+        ng, nprof, nsib = ctx(nx)
+        ninv = scan(nx, nprof, nsib, use_cache=False)
+        self.assertIn("/orders/{id}", ninv["feRoutes"])
+        self.assertIn("orders", ninv["tables"])
+        self.assertIn("total_cents", ninv["tables"]["orders"])
+        ep_set = {(e["method"], e["path"], e["parser"]) for e in ninv["endpoints"]}
+        self.assertIn(("GET", "/api/orders/{id}", "nextjs"), ep_set)
+        self.assertIn(("POST", "/api/orders/{id}", "nextjs"), ep_set)
+
+        edges = {(e["source"], e["relation"], e["target"]) for e in ninv["edges"]}
+        self.assertIn(("be:ts:src/app/api/orders/[id]/route.ts", "WRITES_TABLE", "db:table:orders"), edges)
+        self.assertIn(("be:ts:src/app/api/orders/[id]/route.ts", "READS_TABLE", "db:table:orders"), edges)
+        self.assertIn(("be:ts:src/app/(shop)/orders/[id]/page.tsx", "CALLS_HTTP", "api:GET /api/orders/{id}"), edges)
+        self.assertIn(("be:ts:src/app/(shop)/orders/[id]/page.tsx", "WRITES_STORE", "state:store:checkout"), edges)
+
+        ncg = load_code_graph(ng) or {"nodes": ninv["entityNodes"], "edges": ninv["edges"], "tables": {k: sorted(v) for k, v in ninv["tables"].items()}}
+        fq = run_query(ng, nprof, field="orders.total_cents", code_graph=ncg)
+        self.assertEqual(fq["dbColumns"], [{"table": "orders", "column": "total_cents"}])
+        self.assertTrue(any(h["file"] == "src/schemas/order.schema.ts" for h in fq["contractFields"]))
+
+    def test_v260_monorepo_cross_package_imports_and_python_ast(self):
+        mono = Path(self._tmp.name) / "fullstack_monorepo"
+        _w(mono / "apps/api/src/billing/__init__.py", "")
+        _w(mono / "apps/api/src/billing/models.py", (
+            "from sqlalchemy import Column, Integer\n"
+            "class Invoice:\n"
+            "    __tablename__ = 'invoices'\n"
+            "    id = Column(Integer)\n"
+            "    amount_cents = Column('total_cents', Integer)\n"
+        ))
+        _w(mono / "apps/api/src/billing/schemas.py", (
+            "from dataclasses import dataclass\n"
+            "@dataclass\n"
+            "class InvoiceOut:\n"
+            "    total_cents: int\n"
+        ))
+        _w(mono / "apps/api/src/billing/service.py", (
+            "from .models import Invoice\n"
+            "def create_invoice(session):\n"
+            "    session.add(Invoice())\n"
+        ))
+        _w(mono / "apps/api/src/billing/router.py", (
+            "from fastapi import APIRouter\n"
+            "from .service import create_invoice\n"
+            "router = APIRouter(prefix='/invoices')\n"
+            "@router.get('/{invoice_id}')\n"
+            "async def get_invoice(invoice_id: str):\n"
+            "    return {}\n"
+        ))
+        _w(mono / "apps/web/src/api/invoices.ts", (
+            "import axios from 'axios';\n"
+            "export const fetchInvoice = (id: string) => axios.get(`/api/invoices/${id}`);\n"
+        ))
+        _w(mono / "apps/web/src/pages/InvoiceView.tsx", (
+            "import { fetchInvoice } from '@/api/invoices';\n"
+            "export default function InvoiceView() { fetchInvoice('1'); return <div />; }\n"
+        ))
+        _w(mono / "apps/web/src/App.tsx", (
+            "import InvoiceView from '@/pages/InvoiceView';\n"
+            "export function App() {\n"
+            "  return <Routes><Route path='/invoices/:id' element={<InvoiceView />} /></Routes>;\n"
+            "}\n"
+        ))
+
+        self.assertEqual(cli.main(["init", "--root", str(mono), "--preset", "fastapi"]), 0)
+        mg, mprof, msib = ctx(mono)
+        mprof["frontendUrlStripPrefixes"] = ["/api"]
+        mprof["monitoredExtensions"] = [".py", ".ts", ".tsx", ".sql"]
+        minv = scan(mono, mprof, msib, use_cache=False)
+
+        edges = {(e["source"], e["relation"], e["target"], e["confidence"]) for e in minv["edges"]}
+        self.assertIn(("be:py:apps/api/src/billing/service.py", "DEPENDS_ON", "be:py:apps/api/src/billing/models.py", "EXTRACTED"), edges)
+        self.assertIn(("be:py:apps/api/src/billing/service.py", "WRITES_TABLE", "db:table:invoices", "EXTRACTED"), edges)
+        self.assertIn(("be:ts:apps/web/src/pages/InvoiceView.tsx", "DEPENDS_ON", "be:ts:apps/web/src/api/invoices.ts", "EXTRACTED"), edges)
+        self.assertIn(("route:/invoices/{id}", "RENDERS_VIEW", "be:ts:apps/web/src/pages/InvoiceView.tsx", "EXTRACTED"), edges)
+        self.assertTrue(any(
+            e["source"] == "be:ts:apps/web/src/api/invoices.ts" and e["relation"] == "CALLS_HTTP" and e["target"] == "api:GET /invoices/{invoice_id}"
+            for e in minv["edges"]
+        ))
+
+    def test_v260_zero_doc_mode_and_brief_command_no_workspace_pollution(self):
+        import io
+        from contextlib import redirect_stdout
+
+        bare = Path(self._tmp.name) / "bare_zero_doc"
+        _w(bare / "db/migration/V1__init.sql", "CREATE TABLE orders (id BIGINT PRIMARY KEY, total_cents BIGINT);\n")
+        _w(bare / "src/orders/models.py", (
+            "from sqlalchemy import Column, Integer\n"
+            "class Order:\n"
+            "    __tablename__ = 'orders'\n"
+            "    total_cents = Column(Integer)\n"
+        ))
+        _w(bare / "src/orders/service.py", (
+            "from .models import Order\n"
+            "def capture_order(session):\n"
+            "    session.add(Order())\n"
+        ))
+        _w(bare / "src/orders/recovery_job.py", (
+            "from .models import Order\n"
+            "def run_recovery(session):\n"
+            "    session.add(Order())\n"
+        ))
+        git(bare, "init", "-q")
+        git(bare, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(bare, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init bare")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(cli.main(["query", "--root", str(bare), "--writers", "orders"]), 0)
+        w_out = json.loads(buf.getvalue())
+        self.assertTrue(w_out["found"])
+        self.assertIn("be:py:src/orders/service.py", [x["entity"] for x in w_out["normalWriters"]])
+        self.assertIn("be:py:src/orders/recovery_job.py", [x["entity"] for x in w_out["bypassAndAsyncWriters"]])
+
+        # Modify a file so `brief --diff` picks it up automatically
+        _w(bare / "src/orders/service.py", (bare / "src/orders/service.py").read_text(encoding="utf-8") + "# tweak\n")
+        buf_md = io.StringIO()
+        with redirect_stdout(buf_md):
+            self.assertEqual(cli.main(["brief", "--root", str(bare), "--diff"]), 0)
+        md_text = buf_md.getvalue()
+        self.assertIn("deep-graph Guardrail Brief (zero-doc", md_text)
+        self.assertIn("recovery_job.py", md_text)
+
+        html_out = Path(self._tmp.name) / "zero_doc_graph.html"
+        buf_exp = io.StringIO()
+        with redirect_stdout(buf_exp):
+            self.assertEqual(cli.main(["export", "--root", str(bare), "--out", str(html_out)]), 0)
+        exp_res = json.loads(buf_exp.getvalue())
+        self.assertEqual(exp_res["mode"], "zero-doc-code-graph")
+        self.assertGreater(exp_res["nodeCount"], 0)
+        self.assertTrue(html_out.is_file())
+
+        # Crucial guarantee: Zero-Doc mode never creates docs/deep-graph inside a bare repository
+        self.assertFalse((bare / "docs/deep-graph").exists())
+
+    def test_v260_structural_watermark_mode_pr_safe_and_native_gates(self):
+        import os
+
+        p_path = self.root / "docs/deep-graph/_meta/project-profile.json"
+        raw_p = json.loads(p_path.read_text(encoding="utf-8"))
+        raw_p["watermarkMode"] = "structural"
+        _w(p_path, json.dumps(raw_p, indent=2) + "\n")
+
+        git(self.root, "init", "-q")
+        git(self.root, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(self.root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "enable structural mode")
+
+        g, prof, sib = ctx(self.root)
+        inv0 = scan(self.root, prof, sib, use_cache=False)
+        adv0 = wm.advance(self.root, prof, g, sib, {}, "enable structural watermark mode", verify(self.root, prof, g, sib, inv=inv0), inv=inv0)
+        self.assertTrue(adv0["ok"], adv0)
+        st0 = wm.status(self.root, prof, g, sib)
+        self.assertTrue(st0["aligned"], st0)
+
+        # 1. Internal implementation edit (no route/DTO/SQL/write-target change) stays aligned with 0 state churn
+        ctrl_file = self.root / "svc/src/main/java/demo/OrderController.java"
+        orig_ctrl = ctrl_file.read_text(encoding="utf-8")
+        _w(ctrl_file, orig_ctrl.replace("class OrderController {", "class OrderController {\n  private int helperCalc() { return 42; }"))
+        st_internal = wm.status(self.root, prof, g, sib, inv=scan(self.root, prof, sib, use_cache=False))
+        self.assertTrue(st_internal["aligned"], st_internal)
+
+        # Pytest and Node/Vitest native gates both pass on internal edit in structural mode
+        import shutil
+        env_copy = dict(os.environ, DEEP_GRAPH_ROOT=str(self.root))
+        gate_py = ENGINE.parent / "gates/pytest/test_deep_graph_gate.py"
+        py_proc = subprocess.run([sys.executable, str(gate_py)], env=env_copy, capture_output=True, text=True)
+        self.assertEqual(py_proc.returncode, 0, py_proc.stderr)
+        if shutil.which("node"):
+            gate_mjs = ENGINE.parent / "gates/vitest/deepGraphGate.mjs"
+            node_proc = subprocess.run(["node", "--test", str(gate_mjs)], env=env_copy, capture_output=True, text=True)
+            self.assertEqual(node_proc.returncode, 0, node_proc.stderr)
+
+        # 2. Adding a new endpoint mutates structuralSurfaceFingerprint -> misaligned!
+        _w(ctrl_file, orig_ctrl.replace("class OrderController {", "class OrderController {\n  @PostMapping(\"/cancel\") void cancel() {}"))
+        st_surface = wm.status(self.root, prof, g, sib, inv=scan(self.root, prof, sib, use_cache=False))
+        self.assertFalse(st_surface["aligned"])
+        self.assertFalse(st_surface["checks"]["structuralSurface"])
+        _w(ctrl_file, orig_ctrl)
+
+        # 3. Editing a SQL migration mutates contractFilesFingerprint -> caught by zero-process native gate too!
+        sql_file = self.root / "db/migration/V3__idx.sql"
+        _w(sql_file, "-- new migration\n")
+        py_proc_fail = subprocess.run([sys.executable, str(gate_py)], env=env_copy, capture_output=True, text=True)
+        self.assertNotEqual(py_proc_fail.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

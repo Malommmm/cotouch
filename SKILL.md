@@ -15,7 +15,7 @@ description: >-
 
 ```bash
 # 下文 CLI 指本技能目录下的 scripts/deep_graph_cli.py（勿写死绝对路径）
-python <skill>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anchors|sync|query|triage|eval|export-html|fingerprint|vendor> [--root .]
+python <skill>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anchors|sync|query|triage|brief|eval|export|fingerprint|vendor> [--root .]
 ```
 
 项目内一律通过 vendored 副本调用（例：`python scripts/docs/sync_deep_graph.py ...`），**禁止手改 vendored 引擎**；
@@ -32,7 +32,7 @@ python <skill>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anch
 
 | 判定 | 模式 |
 | --- | --- |
-| 用户只是提问、做 E2E、看图谱 | **Mode D 只读消费**：只用 `query`/`triage`，不推进水位、不改节点 |
+| 用户只是提问、做 E2E、看图谱，或目标仓尚未建 `docs/deep-graph/` | **Mode D / Level-0 零文档消费**：直接跑 `brief`/`query`/`triage`/`export`（零配置内存构图，不污染工作区、不推进水位） |
 | 无 `docs/deep-graph/`，用户要求建图 | 先过 **Mode 0 值不值得建**，再 **Mode A** |
 | 有图谱，`graph-state.json` 的 `engine.version` ≠ 当前引擎，或无 `project-profile.json`，或 `sync --status` 大面积失配 | **Mode C 迁移/修复** |
 | 有图谱且有项目级图谱技能 | 服从项目技能；本技能仅作引擎/升级 |
@@ -42,9 +42,9 @@ python <skill>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anch
 
 ## 1. Mode A：新建
 
-1. `doctor` → `init [--preset auto|spring-mybatis-vue|fastapi|nestjs|go] [--dry-run]`：生成目录、技术栈预设 profile、账本、`.gitignore`（`.obsidian/`、`graph.html`、`code-graph.json`）。
-2. `scan --out <scratch>/seed.json --write-code-graph` + `draft --out-dir <scratch>/drafts`：自动按代码图聚类起草能力域与跨模块共享表血缘骨架（预填真实端点、服务、表、XML 与前端调用），大幅减少手敲锚点开销。
-   扫描说明要如实：Spring 路由是结构化注解解析；其他框架与前端调用是启发式（INFERRED）。
+1. `doctor` → `init [--preset auto|spring-mybatis-vue|spring-mybatis|fastapi|nestjs|nextjs|vue|react|go] [--dry-run]`：生成目录、技术栈预设 profile（纯前端自动装配 8 项 `FRONTEND_RADAR` 与 `feRoutes`/`feStores` 分母）、账本、`.gitignore`。多人并行提 PR 的团队可在 profile 中设置 `"watermarkMode": "structural"`（仅锁定路由/表/DTO/Store/TLA+ 契约表面，避免普通内部逻辑改动冲突 `graph-state.json`）。
+2. `scan --out <scratch>/seed.json --write-code-graph` + `draft --out-dir <scratch>/drafts`：自动按代码图聚类起草能力域与跨模块共享表血缘骨架（预填真实端点、前端页面路由、Store、服务、表、XML 与前端调用），大幅减少手敲锚点开销。
+   扫描说明要如实：Spring 路由、Python AST、Next.js/Vue/React 路由与 Drizzle/DDL/XML 为结构化解析（`EXTRACTED`）；动态 URL 形状与正则路由为启发式（`INFERRED`）。
 3. 编辑 profile：`monitoredDirs`、`siblingRepos`（只读/可选/`monitoredPrefixes`）、`coverage` 规则、`radar`（6–10 项，**写项目真实漏改陷阱**）、
    `tla.dirs`、`triage`。项目事实只能写在 profile，不得改引擎。
 4. **停下来请用户确认**：读写边界、节点粒度（20–60 个高内聚节点，用骨架+差异表，不做 M×N 文件）、`[AMBIGUOUS:AMB-xxx]` 清单、雷达条目。
@@ -58,9 +58,10 @@ python <skill>/scripts/deep_graph_cli.py <doctor|init|scan|draft|verify|fix-anch
    - **T0**（测试/文档/样式、或不在监控树）：不走雷达。
    - **T1**：读受影响节点，只核对这些节点列出的雷达行。
    - **T2**（命中 `t2Globs`、TLA 锚点节点、状态机热点、兄弟仓契约）：全量雷达清单 + TLA+ 状态机形式化校验（把全部写入通道/旁路送进 `.tla` 的 `Next` 并跑通 `tlc2.TLC` 0 违例；如已安装 `tla-state-audit` 技能则自动加载）+ 前端回执。
-2. **查爆炸半径、写入通道与字段血缘**：
-   - `query --impact <类|VO|DO|表|端点|文件>`：同时看 `docNodes`（未直接锚定的 VO/DO/规则类会自动经 1 跳代码图桥接到所属业务节点，聚焦节点优先于目录节点）和 `codeGraph`（含 1:1 接口/实现与 Mapper/XML 零跳配对及上帝节点阻尼）。
-   - `query --writers <表|实体>`：从代码图机械导出改写该表的全部 XML 写语句、常规服务及旁路/定时任务写入方（直接喂给 TLA+ `.tla` 模型的 `Next` 动作集，可选配合 `tla-state-audit`）。
+2. **查爆炸半径、写入通道、字段血缘与一键交底单**：
+   - `brief [<类|文件|表|Store> | --diff]`：一条命令合并 `triage` + 耦合触点 + 表/Store 正常与旁路写入方 + 命中 `RULE-*` + 雷达清单，直接输出高信噪比 Markdown 防漏改交底单（有无 `docs/deep-graph/` 均可运行）。
+   - `query --impact <类|VO|DO|表|Store|端点|路由|文件>`：同时看 `docNodes` 与 `codeGraph`。
+   - `query --writers <表|实体|前端Store>`：机械导出改写目标数据库表（XML/ORM/定时任务）或前端全局 Store（Pinia/Zustand/Redux 常规组件 vs 路由守卫/拦截器异步写点）的全部写入通道。
    - `query --field <[表或类.]字段名>`：跨数据库列、`DO/Entity`、`ReqVO/RespVO/DTO`、`Convert`、Mapper XML 与文档节点追踪字段血缘。
    - `query --rule <RULE-ID|关键词>`：检索结构化业务规则行（`RULE-* | 规则 | 应然来源 | 实然锚点 | 状态`）。
 3. **编码后**：如有类/文件/列重命名，先跑 `fix-anchors [--apply]` 自动修复重构断链 → 更新受影响节点 → `verify --strict-100` → `sync --advance-watermark`。

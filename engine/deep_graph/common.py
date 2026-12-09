@@ -15,7 +15,8 @@ VALID_STATUSES = {
 
 BASE_ANCHOR_KINDS = [
     "be-java", "be-port", "be-gate", "be-py", "be-go", "be-ts", "be-api", "be-xml", "be-db",
-    "be-bpmn", "be-docx", "web-route", "web-vue", "web-tsx", "web-api", "web-contract", "web-ts",
+    "be-bpmn", "be-docx", "fe-route", "fe-view", "fe-store", "fe-api", "fe-file",
+    "web-route", "web-vue", "web-tsx", "web-api", "web-contract", "web-ts",
     "adm-route", "adm-vue", "adm-api", "tla-spec",
 ]
 
@@ -129,6 +130,15 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
         elif pattern[i] == "?":
             out.append("[^/]")
             i += 1
+        elif pattern[i] == "{":
+            close = pattern.find("}", i + 1)
+            if close != -1 and "/" not in pattern[i + 1:close]:
+                alts = [re.escape(x.strip()) for x in pattern[i + 1:close].split(",") if x.strip()]
+                out.append("(?:" + "|".join(alts) + ")" if alts else r"\{\}")
+                i = close + 1
+            else:
+                out.append(re.escape(pattern[i]))
+                i += 1
         else:
             out.append(re.escape(pattern[i]))
             i += 1

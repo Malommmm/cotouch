@@ -79,12 +79,24 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
                 ext_counts[ext] += 1
 
     stacks: list[str] = []
+    has_next_or_nuxt = any(
+        (root / cfg).is_file()
+        for cfg in ("next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts", "nuxt.config.js")
+    ) or any("/app/" in f"/{r}" and r.endswith(("/page.tsx", "/page.jsx", "/route.ts", "/route.js")) for r in inv["primaryRels"])
+    has_nest_ctrl = any(
+        r.endswith(".ts") and (root / r).is_file() and "@Controller" in read_text(root / r)
+        for r in inv["primaryRels"][:400]
+    )
     if ext_counts[".java"] or ext_counts[".kt"]:
         stacks.append("spring-mybatis" if inv["mapperXmls"] else "jvm-spring")
     if ext_counts[".py"]:
         stacks.append("python")
+    if has_next_or_nuxt:
+        stacks.append("nextjs")
     if ext_counts[".ts"] or ext_counts[".tsx"]:
         stacks.append("typescript")
+    if (ext_counts[".tsx"] or ext_counts[".jsx"]) and not ext_counts[".vue"]:
+        stacks.append("react")
     if ext_counts[".vue"]:
         stacks.append("vue")
     if ext_counts[".go"]:
@@ -98,6 +110,8 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
     multi_q = len(inv["multiQueryTables"])
     hotspots = len(inv["stateHotspots"])
     tla_cnt = len(inv["tla"])
+    fe_route_cnt = len(inv.get("feRoutes", {}))
+    fe_store_cnt = len(inv.get("feStores", {}))
 
     score = 0
     reasons: list[str] = []
@@ -116,6 +130,18 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
     elif multi_q >= 1:
         score += 1
         reasons.append(f"{multi_q} shared multi-XML table(s)")
+    if fe_route_cnt >= 10:
+        score += 2
+        reasons.append(f"{fe_route_cnt} frontend page routes")
+    elif fe_route_cnt >= 3:
+        score += 1
+        reasons.append(f"{fe_route_cnt} frontend page routes")
+    if fe_store_cnt >= 3:
+        score += 2
+        reasons.append(f"{fe_store_cnt} shared frontend state stores")
+    elif fe_store_cnt >= 1:
+        score += 1
+        reasons.append(f"{fe_store_cnt} shared frontend state store(s)")
     if hotspots >= 5:
         score += 2
         reasons.append(f"{hotspots} implicit state-machine hotspot files")
@@ -128,20 +154,25 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
 
     if score <= 1:
         verdict = "SKIP_OR_README_ONLY"
-        advice = "Project is compact with low cross-layer coupling. A single ARCHITECTURE.md is more cost-effective than a multi-node watermarked graph."
+        advice = "Project is compact with low cross-layer coupling. Run Zero-Doc `query`/`brief`/`export` directly without maintaining Markdown nodes."
     elif score <= 3:
         verdict = "LITE"
-        advice = "Moderate complexity. Use `init` + `scan --write-code-graph` + 6-15 focused flow/lineage nodes for `query`/`triage`/`eval` without strict 100% file denominators."
+        advice = "Moderate complexity. Use Zero-Doc `brief`/`query` or `init --preset auto` + 6-15 focused flow/lineage nodes."
     else:
         verdict = "FULL"
-        advice = "High cross-layer/multi-repo coupling. Full Mode A recommended (20-60 cohesive nodes + Blast-Radius Radar + three-fingerprint native gate)."
+        advice = "High cross-layer/multi-repo coupling. Full Mode A recommended (20-60 cohesive nodes + Blast-Radius Radar + watermark gate)."
 
     preset = (
         "spring-mybatis-vue" if ("spring-mybatis" in stacks and "vue" in stacks) else
         "spring-mybatis" if "spring-mybatis" in stacks else
         "fastapi" if "python" in stacks else
+        "go" if "go" in stacks else
+        "nextjs" if ("nextjs" in stacks or (fe_route_cnt and inv["endpoints"] and not has_nest_ctrl)) else
+        "nestjs" if has_nest_ctrl else
+        "vue" if "vue" in stacks else
+        "react" if "react" in stacks else
         "nestjs" if "typescript" in stacks else
-        "go" if "go" in stacks else "generic"
+        "generic"
     )
     return {
         "ok": True,
@@ -158,6 +189,8 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
             "siblingReposAvailable": avail_sibs,
             "siblingProductionFiles": sib_prod_files,
             "endpoints": len(inv["endpoints"]),
+            "feRoutes": fe_route_cnt,
+            "feStores": fe_store_cnt,
             "tables": len(inv["tables"]),
             "mapperXmls": len(inv["mapperXmls"]),
             "multiQueryTables": multi_q,
@@ -302,7 +335,7 @@ def fix_anchors(
                         if cand:
                             new_cls = cls_part.strip()[:-len(simple)] + cand
                             replacements[full_tok] = (f"`@{kind}:{new_cls}{sep}{member}`", "INFERRED", f"fuzzy({ratio:.2f})")
-            elif kind in ("be-py", "be-go", "be-ts"):
+            elif kind in ("be-py", "be-go", "be-ts", "fe-view", "fe-file", "fe-api"):
                 fpart, sep, sym = spec.partition("#")
                 fp_clean = fpart.strip()
                 if not (root / fp_clean).is_file():
@@ -312,6 +345,26 @@ def fix_anchors(
                         cand, ratio = _best_fuzzy(fp_clean, inv["primaryRels"])
                         if cand:
                             replacements[full_tok] = (f"`@{kind}:{cand}{sep}{sym}`", "INFERRED", f"fuzzy({ratio:.2f})")
+            elif kind == "fe-store":
+                spart, sep, sym = spec.partition("#")
+                sclean = spart.strip()
+                fe_stores = inv.get("feStores", {})
+                if sclean not in fe_stores and not (root / sclean).is_file():
+                    if sclean in rename_code and (root / rename_code[sclean]).is_file():
+                        replacements[full_tok] = (f"`@fe-store:{rename_code[sclean]}{sep}{sym}`", "EXTRACTED", "git-rename")
+                    else:
+                        cand, ratio = _best_fuzzy(sclean, list(fe_stores.keys()) + list(inv["primaryRels"]))
+                        if cand:
+                            replacements[full_tok] = (f"`@fe-store:{cand}{sep}{sym}`", "INFERRED", f"fuzzy({ratio:.2f})")
+            elif kind == "fe-route":
+                raw_rp = spec.split("(", 1)[0].strip()
+                norm_rp = re.sub(r":([A-Za-z_]\w*)", r"{\1}", raw_rp)
+                norm_rp = re.sub(r"/+", "/", norm_rp).rstrip("/") or "/"
+                fe_routes = inv.get("feRoutes", {})
+                if fe_routes and norm_rp not in fe_routes and not norm_rp.endswith("/*"):
+                    cand, ratio = _best_fuzzy(norm_rp, fe_routes.keys(), min_ratio=0.82)
+                    if cand:
+                        replacements[full_tok] = (f"`@fe-route:{cand}`", "INFERRED", f"fuzzy({ratio:.2f})")
             elif kind == "be-xml":
                 xpart, sep, sql_id = spec.partition("#")
                 xclean = xpart.strip()
@@ -443,12 +496,13 @@ def draft_nodes(
 
     clusters: dict[str, dict[str, Any]] = collections.defaultdict(
         lambda: {"controllers": set(), "services": set(), "components": set(), "entities": set(),
-                 "xmls": set(), "tables": set(), "endpoints": set(), "feFiles": set(), "hotspots": set()}
+                 "xmls": set(), "tables": set(), "endpoints": set(), "feFiles": set(),
+                 "feViews": set(), "feApis": set(), "feRoutes": set(), "feStores": set(), "hotspots": set()}
     )
     ent_cap: dict[str, str] = {}
     xml_bound_cap: dict[str, str] = {}
     for nid, meta in nodes_meta.items():
-        if nid.startswith("fe:") or meta.get("role") == "mapper_xml":
+        if nid.startswith(("fe:", "route:", "state:store:", "api:")) or meta.get("role") == "mapper_xml":
             continue
         f = meta.get("file", "")
         if not f:
@@ -467,6 +521,20 @@ def draft_nodes(
             c["entities"].add(nid)
             if meta.get("table"):
                 c["tables"].add(meta["table"])
+        elif role == "fe_view":
+            c["feViews"].add(f)
+        elif role == "fe_api":
+            c["feApis"].add(f)
+        elif role == "fe_store":
+            c["feStores"].add(f)
+
+    for rpath, rinfo in (inv.get("feRoutes") or {}).items():
+        rcap = _infer_capability(rinfo.get("viewFile") or rinfo["file"])
+        clusters[rcap]["feRoutes"].add(rpath)
+    for sid, sinfo in (inv.get("feStores") or {}).items():
+        if ":" not in sinfo["file"]:
+            scap = _infer_capability(sinfo["file"])
+            clusters[scap]["feStores"].add(sid)
 
     for e in edges:
         if e["relation"] == "BINDS_XML" and e["source"] in ent_cap:
@@ -522,7 +590,14 @@ def draft_nodes(
 
     ranked_caps = sorted(
         clusters.items(),
-        key=lambda kv: -(len(kv[1]["endpoints"]) * 2 + len(kv[1]["services"]) + len(kv[1]["tables"])),
+        key=lambda kv: -(
+            len(kv[1]["endpoints"]) * 2
+            + len(kv[1]["feRoutes"]) * 2
+            + len(kv[1]["services"])
+            + len(kv[1]["feViews"])
+            + len(kv[1]["tables"])
+            + len(kv[1]["feStores"])
+        ),
     )[:max_nodes]
 
     truth_default = f"{prof['graphDir'].strip('/')}/README.md"
@@ -540,6 +615,9 @@ def draft_nodes(
             "suggestedNode": rel_md,
             "controllers": len(info["controllers"]),
             "endpoints": len(info["endpoints"]),
+            "feRoutes": len(info["feRoutes"]),
+            "feViews": len(info["feViews"]),
+            "feStores": len(info["feStores"]),
             "services": len(info["services"]),
             "entities": len(info["entities"]),
             "xmls": len(info["xmls"]),
@@ -610,7 +688,11 @@ def _fmt_cls(nid: str) -> str:
 def _fmt_hotspot(file_rel: str, sym: str) -> str:
     if file_rel.endswith(".py"):
         return f"`@be-py:{file_rel}`"
-    if file_rel.endswith((".ts", ".tsx")):
+    if file_rel.endswith(".vue"):
+        return f"`@fe-view:{file_rel}`"
+    if file_rel.endswith((".tsx", ".jsx")):
+        return f"`@fe-view:{file_rel}`"
+    if file_rel.endswith((".ts", ".js")):
         return f"`@be-ts:{file_rel}`"
     if file_rel.endswith(".go"):
         return f"`@be-go:{file_rel}`"
@@ -660,6 +742,16 @@ def _render_cap_draft(slug: str, cap: str, info: dict[str, Any], truth_default: 
         lines.append(f"- `@be-db:{t}`")
     for x in sorted(info["xmls"])[:30]:
         lines.append(f"- `@be-xml:{x}`")
+    if info["feRoutes"] or info["feViews"] or info["feStores"] or info["feApis"]:
+        lines += ["", "## 3b. Primary Frontend Routes, Views & Stores (`[EXTRACTED]`)", ""]
+        for rp in sorted(info["feRoutes"])[:40]:
+            lines.append(f"- `@fe-route:{rp}`")
+        for st in sorted(info["feStores"])[:20]:
+            lines.append(f"- `@fe-store:{st}`")
+        for vw in sorted(info["feViews"])[:30]:
+            lines.append(f"- `@fe-view:{vw}`")
+        for fa in sorted(info["feApis"])[:20]:
+            lines.append(f"- `@fe-api:{fa}`")
     if info["feFiles"]:
         lines += ["", "## 4. Connected Frontend Modules (`[INFERRED]`)", ""]
         for fn in sorted(info["feFiles"])[:30]:
