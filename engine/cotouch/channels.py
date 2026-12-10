@@ -116,6 +116,97 @@ _TS_STORAGE_READ_RE = re.compile(
     r"""|\bCookies\s*\.\s*get\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
 )
 
+# TanStack Query / SWR / RTK Query / Nuxt Server-State Cache Channels
+_TS_QUERY_READ_CALL_RE = re.compile(
+    r"\b(?:useQuery|useInfiniteQuery|useSuspenseQuery|useSuspenseInfiniteQuery|prefetchQuery|fetchQuery|ensureQueryData|getQueryData)\s*\(([\s\S]{1,320}?)\)"
+)
+_TS_QUERY_EVICT_CALL_RE = re.compile(
+    r"\b(?:invalidateQueries|setQueryData|setQueriesData|removeQueries|refetchQueries|resetQueries)\s*\(([\s\S]{1,260}?)\)"
+)
+_TS_QUERY_KEY_PROP_LIT_RE = re.compile(r"""\bqueryKey\s*:\s*\[\s*['"]([A-Za-z0-9_./:-]{2,80})['"]""")
+_TS_QUERY_KEY_PROP_FAC_RE = re.compile(r"""\bqueryKey\s*:\s*([A-Za-z_$][\w$]*Keys|[A-Z][A-Z0-9_]*_KEYS?)\b""")
+_TS_QUERY_ARG0_LIT_RE = re.compile(r"""^\s*\[\s*['"]([A-Za-z0-9_./:-]{2,80})['"]""")
+_TS_QUERY_ARG0_FAC_RE = re.compile(r"""^\s*([A-Za-z_$][\w$]*Keys|[A-Z][A-Z0-9_]*_KEYS?)\b""")
+_TS_SWR_READ_RE = re.compile(
+    r"""\b(?:useSWR|useSWRImmutable|useSWRInfinite|useAsyncData|useLazyAsyncData)\s*\(\s*(?:\[\s*)?['"]([A-Za-z0-9_./:-]{2,80})['"]"""
+)
+_TS_SWR_EVICT_RE = re.compile(
+    r"""\b(?:mutate|useSWRMutation|refreshNuxtData|clearNuxtData)\s*\(\s*(?:\[\s*)?['"]([A-Za-z0-9_./:-]{2,80})['"]"""
+)
+_TS_RTK_PROVIDES_RE = re.compile(
+    r"""\bprovidesTags\s*:\s*(?:\([^)]*\)\s*=>\s*)?\[\s*(?:\{\s*type\s*:\s*)?['"]([A-Za-z0-9_:-]{2,60})['"]"""
+)
+_TS_RTK_INVALIDATES_RE = re.compile(
+    r"""\binvalidatesTags\s*:\s*(?:\([^)]*\)\s*=>\s*)?\[\s*(?:\{\s*type\s*:\s*)?['"]([A-Za-z0-9_:-]{2,60})['"]"""
+)
+
+# Cross-stack RBAC Permission Codes & Config / Feature-Flag Keys
+_PERM_CODE_IN_STR_RE = re.compile(r"""['"]([A-Za-z0-9_-]{2,}(?::[A-Za-z0-9_*-]{1,})+)['"]""")
+_PERM_SCHEME_BLACKLIST = {
+    "http", "https", "ws", "wss", "mailto", "tel", "file", "data", "blob", "javascript", "urn", "jdbc", "redis", "amqp",
+}
+_JVM_PERM_ANNOT_RE = re.compile(
+    r"@(?:PreAuthorize|SaCheckPermission|RequiresPermissions|Permissions|RequirePermission)\s*\(([^)\n]{3,240}(?:\)[^)\n]{0,120})?)\)"
+)
+_JVM_CONFIG_ANNOT_RE = re.compile(
+    r'@Value\s*\(\s*"\$\{\s*([A-Za-z0-9_.-]{4,80}?)\s*(?::[^}]*)?\}"\s*\)'
+    r'|@ConfigurationProperties\s*\(\s*(?:(?:prefix|value)\s*=\s*)?"([A-Za-z0-9_.-]{3,60})"'
+)
+_JVM_CONFIG_CALL_RE = re.compile(
+    r"\b(?:selectConfigByKey|getConfigByKey|getConfigValue|isFeatureEnabled)\s*\(\s*([^,;)]{3,100})\)"
+)
+_JVM_FRAMEWORK_CONFIG_PREFIXES = (
+    "spring.", "server.", "management.", "logging.", "mybatis.", "mybatis-plus.", "knife4j.", "springdoc.", "swagger.",
+)
+_TS_PERM_DIRECTIVE_OR_CALL_RE = re.compile(
+    r"""\bv-(?:hasPermi|hasAnyPermi|auth|permission|has|perms)\s*=\s*"([^"]{3,220})" """.strip()
+    + r"""|\b(?:hasAuth|hasPerms|hasPermi|hasAnyPermi|checkPermi|hasPermission|canAccess)\s*\(([^)]{3,220})\)"""
+    + r"""|@(?:Permissions|RequirePermissions|AuthPerm)\s*\(([^)]{3,220})\)"""
+    + r"""|<(?:AuthGuard|Permission|Access)\b[^>]*(?:perm|permission|auth|code)\s*=\s*([{'"][^>]{3,160})"""
+)
+_TS_ENV_CONFIG_RE = re.compile(
+    r"\b(?:import\.meta\.env|process\.env)\s*\.\s*((?:VITE|NEXT_PUBLIC|NUXT_PUBLIC|REACT_APP|VUE_APP)_[A-Z0-9_]{2,60})\b"
+)
+_PY_IGNORE_ENV_KEYS = {
+    "PATH", "HOME", "USER", "TEMP", "TMP", "PORT", "HOST", "DEBUG", "PYTHONPATH",
+    "TZ", "LANG", "CI", "ENV", "ENVIRONMENT", "NODE_ENV",
+}
+
+# Go stdlib struct fields & functions
+_GO_FUNC_HDR_RE = re.compile(r"\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\([^)]*\)[^{;]*$")
+_GO_STRUCT_BLOCK_RE = re.compile(r"\btype\s+([A-Z]\w*)\s+struct\s*\{([^}]{1,4000})\}", re.S)
+_GO_STRUCT_FIELD_LINE_RE = re.compile(r"^\s*([A-Z]\w*)\s+([*\[\]\w.]+)(?:\s+`([^`]+)`)?", re.M)
+_GO_JSON_TAG_RE = re.compile(r'\bjson:"([^",]+)')
+_GO_GORM_COL_RE = re.compile(r'\bcolumn:([A-Za-z0-9_]+)')
+
+
+def extract_permission_codes_from_text(snippet: str) -> list[str]:
+    out: list[str] = []
+    for m in _PERM_CODE_IN_STR_RE.finditer(snippet):
+        code = m.group(1).strip()
+        head = code.split(":", 1)[0].lower()
+        if head in _PERM_SCHEME_BLACKLIST or len(code) < 5 or len(code) > 80:
+            continue
+        if code not in out:
+            out.append(code)
+    return out
+
+
+def _extract_ts_query_keys(arg_body: str) -> list[str]:
+    out: list[str] = []
+    for rx in (_TS_QUERY_KEY_PROP_LIT_RE, _TS_QUERY_ARG0_LIT_RE):
+        for m in rx.finditer(arg_body):
+            k = m.group(1).strip()
+            if k and k not in out:
+                out.append(k)
+    if not out:
+        for rx in (_TS_QUERY_KEY_PROP_FAC_RE, _TS_QUERY_ARG0_FAC_RE):
+            m = rx.search(arg_body)
+            if m:
+                out.append(m.group(1).strip())
+                break
+    return out
+
 
 class LineIndex:
     """Fast O(log L) character-offset to 1-based line number converter."""
@@ -469,6 +560,32 @@ def extract_jvm_channels(
         for tok in _extract_key_tokens_from_expr(expr, stem, local_key_vars=local_key_vars, require_namespace_for_literal=True):
             locks.append({"token": tok, "method": meth})
 
+    # 5. RBAC Permission Checks & Dynamic Config / Feature Flags
+    perms_check: list[dict[str, str]] = []
+    configs_read: list[dict[str, str]] = []
+    for m in _JVM_PERM_ANNOT_RE.finditer(clean):
+        body = m.group(1)
+        ln = lidx.line_of(m.end())
+        meth = _enclosing_method_at(ln, method_spans) or _enclosing_method_at(ln + 2, method_spans)
+        codes = extract_permission_codes_from_text(body)
+        if codes:
+            for c in codes:
+                perms_check.append({"token": f"lit:{c}", "method": meth})
+        else:
+            for tok in _extract_key_tokens_from_expr(body, stem, require_namespace_for_literal=True):
+                if tok.startswith("const:"):
+                    perms_check.append({"token": tok, "method": meth})
+
+    for m in _JVM_CONFIG_ANNOT_RE.finditer(clean):
+        cfg_k = (m.group(1) or m.group(2) or "").strip()
+        if cfg_k and not cfg_k.lower().startswith(_JVM_FRAMEWORK_CONFIG_PREFIXES):
+            meth = _enclosing_method_at(lidx.line_of(m.start()), method_spans)
+            configs_read.append({"token": f"lit:{cfg_k}", "method": meth})
+    for m in _JVM_CONFIG_CALL_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), method_spans)
+        for tok in _extract_key_tokens_from_expr(m.group(1), stem, require_namespace_for_literal=True):
+            configs_read.append({"token": tok, "method": meth})
+
     def _dedup(items: list[dict[str, str]]) -> list[dict[str, str]]:
         seen_k: set[tuple[str, ...]] = set()
         res: list[dict[str, str]] = []
@@ -485,6 +602,8 @@ def extract_jvm_channels(
         "cachesRead": _dedup(caches_read),
         "cachesEvict": _dedup(caches_evict),
         "locks": _dedup(locks),
+        "permsCheck": _dedup(perms_check),
+        "configsRead": _dedup(configs_read),
         "dlxForwards": sorted(set(dlx_forwards)),
     }
 
@@ -498,6 +617,8 @@ def extract_python_channels_and_spans(tree: ast.AST, rel: str) -> dict[str, Any]
     caches_read: list[dict[str, str]] = []
     caches_evict: list[dict[str, str]] = []
     locks: list[dict[str, str]] = []
+    perms_check: list[dict[str, str]] = []
+    configs_read: list[dict[str, str]] = []
 
     def _ast_full_name(n: ast.AST) -> str:
         if isinstance(n, ast.Name):
@@ -585,6 +706,23 @@ def extract_python_channels_and_spans(tree: ast.AST, rel: str) -> dict[str, Any]
                     caches_evict.append({"token": key_tok, "method": meth})
                 elif attr == "lock":
                     locks.append({"token": key_tok, "method": meth})
+        elif cname in ("os.getenv", "os.environ.get") and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            env_k = node.args[0].value.strip()
+            if len(env_k) >= 4 and env_k not in _PY_IGNORE_ENV_KEYS:
+                configs_read.append({"token": f"lit:{env_k}", "method": meth})
+        elif attr in ("require_permission", "require_perm", "check_permission", "has_perm", "PermissionChecker"):
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                for pc in extract_permission_codes_from_text(f"'{node.args[0].value}'"):
+                    perms_check.append({"token": f"lit:{pc}", "method": meth})
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("require_permission", "require_perm", "check_permission", "has_perm", "PermissionChecker"):
+                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    ln = getattr(node, "lineno", 0)
+                    meth = _enclosing_method_at(ln, spans) if ln else ""
+                    for pc in extract_permission_codes_from_text(f"'{node.args[0].value}'"):
+                        perms_check.append({"token": f"lit:{pc}", "method": meth})
 
     return {
         "methodSpans": spans[:160],
@@ -594,20 +732,23 @@ def extract_python_channels_and_spans(tree: ast.AST, rel: str) -> dict[str, Any]
         "cachesRead": caches_read,
         "cachesEvict": caches_evict,
         "locks": locks,
+        "permsCheck": perms_check,
+        "configsRead": configs_read,
     }
 
 
-def extract_ts_methods_and_channels(clean: str) -> dict[str, Any]:
-    """Extract TS/JS/Vue function spans `[startLine, endLine]`, per-function identifier calls, EventBus, and WebStorage channels."""
+def extract_ts_methods_and_channels(clean: str, is_backend_controller: bool = False) -> dict[str, Any]:
+    """Extract TS/JS/Vue function spans, module-level reactive text, EventBus, WebStorage, Query-Cache, Perm & Config channels."""
     lidx = LineIndex(clean)
     spans: list[dict[str, Any]] = []
     fn_calls: dict[str, list[str]] = {}
+    top_level_chunks: list[str] = []
+    top_cursor = 0
 
     brace_depth = 0
     paren_depth = 0
     stmt_start = 0
-    # Support both top-level functions (depth 0 -> 1) and class/object methods (depth 1 -> 2)
-    active_fn: tuple[int, str, int] | None = None  # (target_close_depth, fn_name, start_off)
+    active_fn: tuple[int, str, int] | None = None
 
     for m in _SCAN_TOKENS_RE.finditer(clean):
         tok = m.group()
@@ -621,6 +762,8 @@ def extract_ts_methods_and_channels(clean: str) -> dict[str, Any]:
             if brace_depth in (0, 1) and active_fn is None:
                 stmt_start = m.end()
         elif tok == "{" and paren_depth == 0:
+            if brace_depth == 0:
+                top_level_chunks.append(clean[top_cursor : m.start()])
             if brace_depth in (0, 1) and active_fn is None:
                 raw_hdr = clean[stmt_start : m.start()]
                 last_chunk = raw_hdr.rsplit("\n\n", 1)[-1].strip()
@@ -633,6 +776,8 @@ def extract_ts_methods_and_channels(clean: str) -> dict[str, Any]:
             brace_depth += 1
         elif tok == "}" and paren_depth == 0:
             brace_depth = max(0, brace_depth - 1)
+            if brace_depth == 0:
+                top_cursor = m.end()
             if active_fn is not None and brace_depth == active_fn[0]:
                 _, fn_nm, h_off = active_fn
                 active_fn = None
@@ -644,11 +789,17 @@ def extract_ts_methods_and_channels(clean: str) -> dict[str, Any]:
                 fn_calls[fn_nm] = sorted(set(fn_calls.get(fn_nm, ())) | set(used))
             if brace_depth in (0, 1) and active_fn is None:
                 stmt_start = m.end()
+    if brace_depth == 0 and top_cursor < len(clean):
+        top_level_chunks.append(clean[top_cursor:])
+    module_top_level_text = "\n".join(top_level_chunks)
 
     events_pub: list[dict[str, str]] = []
     events_sub: list[dict[str, str]] = []
     caches_read: list[dict[str, str]] = []
     caches_evict: list[dict[str, str]] = []
+    perms_check: list[dict[str, str]] = []
+    perms_guard: list[dict[str, str]] = []
+    configs_read: list[dict[str, str]] = []
 
     for m in _TS_EVENT_EMIT_RE.finditer(clean):
         ev_k = (m.group(1) or m.group(2) or "").strip()
@@ -671,14 +822,119 @@ def extract_ts_methods_and_channels(clean: str) -> dict[str, Any]:
             meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
             caches_read.append({"token": f"fe_storage:{sk}", "method": meth})
 
+    for m in _TS_QUERY_READ_CALL_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+        for qk in _extract_ts_query_keys(m.group(1)):
+            caches_read.append({"token": f"query:{qk}", "method": meth})
+    for m in _TS_QUERY_EVICT_CALL_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+        for qk in _extract_ts_query_keys(m.group(1)):
+            caches_evict.append({"token": f"query:{qk}", "method": meth})
+    for m in _TS_SWR_READ_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+        caches_read.append({"token": f"query:{m.group(1).strip()}", "method": meth})
+    for m in _TS_SWR_EVICT_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+        caches_evict.append({"token": f"query:{m.group(1).strip()}", "method": meth})
+    for m in _TS_RTK_PROVIDES_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+        caches_read.append({"token": f"query:{m.group(1).strip()}", "method": meth})
+    for m in _TS_RTK_INVALIDATES_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+        caches_evict.append({"token": f"query:{m.group(1).strip()}", "method": meth})
+
+    for m in _TS_PERM_DIRECTIVE_OR_CALL_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+        is_nest_decorator = bool(m.group(3)) or is_backend_controller
+        snippet = m.group(1) or m.group(2) or m.group(3) or m.group(4) or ""
+        bucket = perms_check if is_nest_decorator else perms_guard
+        for pc in extract_permission_codes_from_text(snippet):
+            bucket.append({"token": f"lit:{pc}", "method": meth})
+    for m in _TS_ENV_CONFIG_RE.finditer(clean):
+        meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+        configs_read.append({"token": f"lit:{m.group(1)}", "method": meth})
+
     return {
         "functions": list(dict.fromkeys(s["name"] for s in spans))[:160],
         "methodSpans": spans[:160],
         "functionCalls": fn_calls,
+        "moduleTopLevelText": module_top_level_text,
         "eventsPub": events_pub,
         "eventsSub": events_sub,
         "cachesRead": caches_read,
         "cachesEvict": caches_evict,
+        "permsCheck": perms_check,
+        "permsGuard": perms_guard,
+        "configsRead": configs_read,
+    }
+
+
+def extract_go_methods_and_fields(clean: str, camel_to_snake_fn: Any) -> dict[str, Any]:
+    """Zero-dependency Go function span & struct field (`json` / `gorm`) extractor."""
+    lidx = LineIndex(clean)
+    spans: list[dict[str, Any]] = []
+    fn_calls: dict[str, list[str]] = {}
+    brace_depth = 0
+    paren_depth = 0
+    stmt_start = 0
+    active_fn: tuple[str, int] | None = None
+
+    for m in _SCAN_TOKENS_RE.finditer(clean):
+        tok = m.group()
+        if len(tok) > 1:
+            continue
+        if tok == "(":
+            paren_depth += 1
+        elif tok == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif tok == "{" and paren_depth == 0:
+            if brace_depth == 0:
+                hdr = clean[stmt_start : m.start()].strip()
+                fm = _GO_FUNC_HDR_RE.search(hdr)
+                if fm:
+                    fn_nm = fm.group(1)
+                    fn_pos = clean.find("func", stmt_start)
+                    active_fn = (fn_nm, fn_pos if fn_pos != -1 else stmt_start)
+            brace_depth += 1
+        elif tok == "}" and paren_depth == 0:
+            brace_depth = max(0, brace_depth - 1)
+            if brace_depth == 0:
+                if active_fn is not None:
+                    fn_nm, h_off = active_fn
+                    active_fn = None
+                    sl = lidx.line_of(h_off)
+                    el = lidx.line_of(m.end())
+                    chunk = clean[h_off : m.end()]
+                    used = sorted(set(_IDENT_RE.findall(chunk)) - {fn_nm, "func", "return", "var", "if", "else", "for", "err", "nil"})
+                    spans.append({"name": fn_nm, "startLine": sl, "endLine": el})
+                    fn_calls[fn_nm] = used
+                stmt_start = m.end()
+
+    fields: list[dict[str, Any]] = []
+    seen_f: set[str] = set()
+    for sm in _GO_STRUCT_BLOCK_RE.finditer(clean):
+        owner, body = sm.group(1), sm.group(2)
+        for fm in _GO_STRUCT_FIELD_LINE_RE.finditer(body):
+            fname, ftype, ftag = fm.group(1), fm.group(2), fm.group(3) or ""
+            if f"{owner}.{fname}" in seen_f:
+                continue
+            seen_f.add(f"{owner}.{fname}")
+            gm = _GO_GORM_COL_RE.search(ftag)
+            jm = _GO_JSON_TAG_RE.search(ftag)
+            col = (gm.group(1) if gm else (jm.group(1) if (jm and jm.group(1) != "-") else camel_to_snake_fn(fname))).lower()
+            fields.append({
+                "name": jm.group(1) if (jm and jm.group(1) != "-") else fname,
+                "column": col,
+                "persisted": True,
+                "type": ftype[:40],
+                "owner": owner,
+            })
+
+    return {
+        "functions": list(dict.fromkeys(s["name"] for s in spans))[:160],
+        "methodSpans": spans[:160],
+        "functionCalls": fn_calls,
+        "fields": fields[:80],
     }
 
 
@@ -703,7 +959,7 @@ def wire_invisible_channels(
     def _resolve_tok(tok: str, kind_hint: str = "") -> list[str]:
         if tok.startswith("cls:"):
             return [tok[4:]]
-        if tok.startswith(("pytask:", "pysig:", "fe_storage:")):
+        if tok.startswith(("pytask:", "pysig:", "fe_storage:", "query:")):
             return [tok]
         if tok.startswith("lit:"):
             val = tok[4:]
@@ -787,7 +1043,29 @@ def wire_invisible_channels(
                 ev = f"{file_rel}#{lk['method']}" if lk.get("method") else file_rel
                 add_edge(nid, vid, "LOCKS_KEY", "EXTRACTED", ev, [key])
                 _register_fn_sym(nid, lk.get("method", ""), key)
+        for pc in (ch.get("permsCheck") or ()):
+            for key in _resolve_tok(pc["token"], "perm"):
+                if ":" not in key:
+                    continue
+                vid = f"perm:{key}"
+                entity_nodes.setdefault(vid, {"file": "", "role": "permission_code", "channelKey": key})
+                ev = f"{file_rel}#{pc['method']}" if pc.get("method") else file_rel
+                add_edge(nid, vid, "CHECKS_PERMISSION", "EXTRACTED", ev, [key])
+                _register_fn_sym(nid, pc.get("method", ""), key)
+        for pg in (ch.get("permsGuard") or ()):
+            for key in _resolve_tok(pg["token"], "perm"):
+                if ":" not in key:
+                    continue
+                vid = f"perm:{key}"
+                entity_nodes.setdefault(vid, {"file": "", "role": "permission_code", "channelKey": key})
+                ev = f"{file_rel}#{pg['method']}" if pg.get("method") else file_rel
+                add_edge(nid, vid, "GUARDS_UI_PERMISSION", "EXTRACTED", ev, [key])
+                _register_fn_sym(nid, pg.get("method", ""), key)
+        for cfg in (ch.get("configsRead") or ()):
+            for key in _resolve_tok(cfg["token"], "config"):
+                pending_configs[key].append((nid, file_rel, cfg.get("method", "")))
 
+    pending_configs: dict[str, list[tuple[str, str, str]]] = collections.defaultdict(list)
     for it in jvm_items:
         nid = it.get("nodeId")
         if nid and nid in entity_nodes:
@@ -799,3 +1077,13 @@ def wire_invisible_channels(
     for tnid, tinfo in ts_all:
         if tnid in entity_nodes:
             _emit_for_node(tnid, tinfo["file"], tinfo)
+
+    for cfg_key, usages in sorted(pending_configs.items()):
+        distinct_nids = {u[0] for u in usages}
+        if 2 <= len(distinct_nids) <= 12:
+            vid = f"config:{cfg_key}"
+            entity_nodes.setdefault(vid, {"file": "", "role": "config_key", "channelKey": cfg_key})
+            for nid, file_rel, meth in usages:
+                ev = f"{file_rel}#{meth}" if meth else file_rel
+                add_edge(nid, vid, "READS_CONFIG", "EXTRACTED", ev, [cfg_key])
+                _register_fn_sym(nid, meth, cfg_key)

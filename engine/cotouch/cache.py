@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 9
-FILE_RECORDS_FORMAT_VERSION = 2
+CACHE_FORMAT_VERSION = 10
+FILE_RECORDS_FORMAT_VERSION = 3
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
@@ -91,11 +92,14 @@ def compute_git_fast_stamp(root: Path) -> str | None:
 
 def _profile_scan_digest(prof: dict[str, Any]) -> str:
     relevant = {
-        k: prof.get(k)
-        for k in (
-            "endpointScan", "database", "docxBases", "tla", "siblingRepos",
-            "frontendUrlStripPrefixes", "frontendRoutes", "hotspotExclude", "stateArchetypes",
-        )
+        "_astBackend": ast_backend_status()["signature"],
+        **{
+            k: prof.get(k)
+            for k in (
+                "endpointScan", "database", "docxBases", "tla", "siblingRepos",
+                "frontendUrlStripPrefixes", "frontendRoutes", "hotspotExclude", "stateArchetypes",
+            )
+        },
     }
     raw = json.dumps(relevant, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()

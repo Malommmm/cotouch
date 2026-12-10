@@ -29,6 +29,7 @@ from .cache import (
 from .common import glob_match, read_text, walk_source
 from .channels import wire_invisible_channels
 from .contracts import (
+    analyze_go_file,
     analyze_jvm_file,
     analyze_python_file,
     analyze_ts_file,
@@ -37,6 +38,7 @@ from .contracts import (
     strip_comments_preserve_strings,
     wire_jvm_and_xml_edges,
 )
+from .ts_ast import ast_backend_status
 
 # ----------------------------------------------------------------------------- Spring parser
 # Ported from a production-proven, stdlib-only exporter: no regex guessing of routes.
@@ -676,7 +678,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     jvm_items: list[dict[str, Any]] = []
     py_items: list[tuple[str, dict[str, Any]]] = []
     ts_parsed: list[tuple[str, dict[str, Any]]] = []
-    go_parsed: list[tuple[str, bool, list[str], list[str]]] = []
+    go_parsed: list[tuple[str, bool, list[str], list[str], dict[str, Any]]] = []
     mapper_xmls: dict[str, dict[str, Any]] = {}
     bpmns: dict[str, str] = {}
     docx_files: list[str] = []
@@ -791,6 +793,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     t for t in sql_refs
                     if re.search(rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{re.escape(t)}\b", txt, re.I)
                 )
+                ginfo = analyze_go_file(txt, rel, has_routes=bool(eps_go))
                 rec = {
                     "kind": "go",
                     "hotspot": rec_hotspot,
@@ -800,6 +803,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     "hasRoutes": bool(eps_go),
                     "sqlRefs": sql_refs,
                     "sqlWrites": sql_writes,
+                    "go": ginfo,
                 }
             elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and rel in ts_known:
                 eps_ts: list[dict[str, Any]] = []
@@ -908,7 +912,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         elif rkind == "py":
             py_items.append((rel, dict(rec["py"])))
         elif rkind == "go":
-            go_parsed.append((rel, bool(rec["hasRoutes"]), list(rec["sqlRefs"]), list(rec["sqlWrites"])))
+            go_parsed.append((rel, bool(rec["hasRoutes"]), list(rec["sqlRefs"]), list(rec["sqlWrites"]), dict(rec.get("go") or {})))
         elif rkind == "ts":
             ts_parsed.append((f"be:ts:{rel}", dict(rec["ts"])))
             primary_fe_calls.extend(rec.get("feCalls") or ())
@@ -1232,10 +1236,23 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         vf = rinfo.get("viewFile") or ""
         if vf and f"be:ts:{vf}" in entity_nodes:
             add(rnid, f"be:ts:{vf}", "RENDERS_VIEW", "EXTRACTED", rinfo["file"])
-    # Wire frontend global stores (Pinia / Zustand / Redux) & READS_STORE / WRITES_STORE
+    # Wire frontend global stores (Pinia / Zustand / Redux) + singleton stateful composables & atomic stores
+    all_virtual_stores: dict[str, dict[str, Any]] = dict(fe_stores)
+    for owner_nid, tinfo in itertools.chain(ts_parsed, sib_ts_parsed):
+        owner_file = entity_nodes.get(owner_nid, {}).get("file", tinfo["file"])
+        for st_def in tinfo.get("singletonStoresDefined", ()):
+            sid = st_def["id"]
+            all_virtual_stores.setdefault(sid, {
+                "id": sid,
+                "file": owner_file,
+                "node": owner_nid,
+                "hook": st_def["hook"],
+                "framework": st_def["framework"],
+            })
+
     hook_to_store: dict[str, str] = {}
     node_to_store: dict[str, str] = {}
-    for sid, sinfo in sorted(fe_stores.items()):
+    for sid, sinfo in sorted(all_virtual_stores.items()):
         snid = f"state:store:{sid}"
         entity_nodes[snid] = {"file": sinfo["file"], "role": "store", "framework": sinfo["framework"], "hook": sinfo["hook"]}
         add(sinfo["node"], snid, "MAPS_STORE", "EXTRACTED", sinfo["file"])
@@ -1244,10 +1261,13 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         node_to_store[sinfo["node"]] = sid
     for caller_nid, tinfo in itertools.chain(ts_parsed, sib_ts_parsed):
         wired_stores: set[str] = set()
-        for hook_nm, is_w in (tinfo.get("usedStoreHooks") or {}).items():
+        merged_hooks: dict[str, bool] = dict(tinfo.get("usedStoreHooks") or {})
+        for chook, is_cw in (tinfo.get("usedComposableHooks") or {}).items():
+            merged_hooks[chook] = merged_hooks.get(chook, False) or is_cw
+        for hook_nm, is_w in merged_hooks.items():
             sid = hook_to_store.get(hook_nm)
-            if sid and caller_nid != fe_stores[sid]["node"]:
-                add(caller_nid, f"state:store:{sid}", "WRITES_STORE" if is_w else "READS_STORE", "EXTRACTED", f"{hook_nm}() in {tinfo['file']}")
+            if sid and caller_nid != all_virtual_stores[sid]["node"]:
+                add(caller_nid, f"state:store:{sid}", "WRITES_STORE" if is_w else "READS_STORE", "EXTRACTED", f"{hook_nm}() in {tinfo['file']}", [hook_nm])
                 wired_stores.add(sid)
         prefix_kind = "fe:" + caller_nid.split(":", 2)[1] + ":" if caller_nid.startswith("fe:") else "be:ts:"
         for imp_target in tinfo.get("imports", []):
@@ -1256,9 +1276,18 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             if sid and sid not in wired_stores and caller_nid != imp_nid:
                 rel_st = "WRITES_STORE" if tinfo.get("hasGenericStoreMutation") else "READS_STORE"
                 add(caller_nid, f"state:store:{sid}", rel_st, "INFERRED", f"import store in {tinfo['file']}")
-    for rel, has_r, sql_refs, sql_writes in go_parsed:
+    for rel, has_r, sql_refs, sql_writes, ginfo in go_parsed:
         gnid = f"be:go:{rel}"
-        entity_nodes[gnid] = {"file": rel, "role": "controller" if has_r else "service"}
+        gmeta: dict[str, Any] = {"file": rel, "role": ginfo.get("role") or ("controller" if has_r else "service")}
+        if ginfo.get("fields"):
+            gmeta["fields"] = ginfo["fields"]
+        if ginfo.get("functions"):
+            gmeta["functions"] = ginfo["functions"]
+        if ginfo.get("methodSpans"):
+            gmeta["methodSpans"] = ginfo["methodSpans"]
+        if ginfo.get("functionCalls"):
+            gmeta["functionCalls"] = ginfo["functionCalls"]
+        entity_nodes[gnid] = gmeta
         w_set = set(sql_writes)
         for t in set(sql_refs) & known_tables:
             rel_t = "WRITES_TABLE" if t in w_set else "READS_TABLE"
@@ -1301,7 +1330,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     deg_out: collections.Counter[str] = collections.Counter(e["source"] for e in edges)
     god = sorted(
         ({"entity": n, "inDegree": deg_in[n], "outDegree": deg_out[n], "hubScore": deg_in[n] * 2 + deg_out[n]}
-         for n in set(deg_in) | set(deg_out) if not n.startswith(("api:", "event:", "cache:", "lock:"))),
+         for n in set(deg_in) | set(deg_out) if not n.startswith(("api:", "event:", "cache:", "lock:", "perm:", "config:"))),
         key=lambda x: (-x["hubScore"], x["entity"]),
     )
     multi = sorted(({"table": t, "xmlCount": len(x), "xmlFiles": sorted(x)} for t, x in table_xmls.items() if len(x) >= 3),
@@ -1313,6 +1342,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
 
     result = {
         "scannedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "astBackend": ast_backend_status(),
         "cacheHit": False,
         "incrementalDelta": bool(reused_files_count > 0),
         "reusedCachedFiles": reused_files_count,

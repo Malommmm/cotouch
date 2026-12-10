@@ -355,7 +355,7 @@ def _collect_brief_invisible_channels(
 
     touched_virt: set[str] = set()
     for e in edges:
-        if e["source"] in seed_set and e["target"].startswith(("event:", "cache:", "lock:")):
+        if e["source"] in seed_set and e["target"].startswith(("event:", "cache:", "lock:", "perm:", "config:")):
             v = e["target"]
             ckey = (nodes.get(v) or {}).get("channelKey") or v.split(":", 1)[-1]
             if allowed_keys is not None and ckey not in allowed_keys:
@@ -363,7 +363,7 @@ def _collect_brief_invisible_channels(
             touched_virt.add(v)
 
     if not touched_virt:
-        return {"events": [], "caches": [], "locks": []}
+        return {"events": [], "caches": [], "locks": [], "permissions": [], "configs": []}
 
     by_virt: dict[str, list[dict[str, Any]]] = {}
     for e in edges:
@@ -373,6 +373,8 @@ def _collect_brief_invisible_channels(
     ev_rows: list[dict[str, Any]] = []
     ck_rows: list[dict[str, Any]] = []
     lk_rows: list[dict[str, Any]] = []
+    pm_rows: list[dict[str, Any]] = []
+    cf_rows: list[dict[str, Any]] = []
     for vid in sorted(touched_virt):
         vmeta = nodes.get(vid) or {}
         key = vmeta.get("channelKey") or vid.split(":", 1)[-1]
@@ -388,7 +390,22 @@ def _collect_brief_invisible_channels(
         elif vid.startswith("lock:"):
             holders = sorted({e["source"] for e in ves if e["relation"] == "LOCKS_KEY"})
             lk_rows.append({"channel": vid, "key": key, "holders": holders})
-    return {"events": ev_rows[:6], "caches": ck_rows[:6], "locks": lk_rows[:6]}
+        elif vid.startswith("perm:"):
+            checkers = sorted({e["source"] for e in ves if e["relation"] == "CHECKS_PERMISSION"})
+            guards = sorted({e["source"] for e in ves if e["relation"] == "GUARDS_UI_PERMISSION"})
+            if len(checkers) + len(guards) >= 2 or (checkers and guards):
+                pm_rows.append({"channel": vid, "key": key, "backendCheckers": checkers, "frontendGuards": guards})
+        elif vid.startswith("config:"):
+            readers_c = sorted({e["source"] for e in ves if e["relation"] == "READS_CONFIG"})
+            if len(readers_c) >= 2:
+                cf_rows.append({"channel": vid, "key": key, "readers": readers_c})
+    return {
+        "events": ev_rows[:6],
+        "caches": ck_rows[:6],
+        "locks": lk_rows[:6],
+        "permissions": pm_rows[:6],
+        "configs": cf_rows[:6],
+    }
 
 
 def build_brief(
@@ -657,8 +674,8 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
             lines.append(f"- **Store `{st}`** — normal writers: {norm}; guard/interceptor/async writers: {byp}")
 
     inv_ch = d.get("invisibleChannels") or {}
-    if inv_ch.get("events") or inv_ch.get("caches") or inv_ch.get("locks"):
-        lines.append("\n## Async Event/MQ, Cache & Lock Channels")
+    if any(inv_ch.get(k) for k in ("events", "caches", "locks", "permissions", "configs")):
+        lines.append("\n## Async Event/MQ, Cache, Permission & Lock Channels")
         for ev in inv_ch.get("events", []):
             pubs = ", ".join(f"`{_pretty_entity_name(p)}`" for p in ev.get("publishers", [])[:5]) or "_none_"
             subs = ", ".join(f"`{_pretty_entity_name(s)}`" for s in ev.get("consumers", [])[:5]) or "_none_"
@@ -670,6 +687,13 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         for lk in inv_ch.get("locks", []):
             hds = ", ".join(f"`{_pretty_entity_name(h)}`" for h in lk.get("holders", [])[:6]) or "_none_"
             lines.append(f"- **Distributed Lock `{lk['key']}`** — competing holders: {hds}")
+        for pm in inv_ch.get("permissions", []):
+            bcs = ", ".join(f"`{_pretty_entity_name(b)}`" for b in pm.get("backendCheckers", [])[:5]) or "_none_"
+            fgs = ", ".join(f"`{_pretty_entity_name(g)}`" for g in pm.get("frontendGuards", [])[:5]) or "_none_"
+            lines.append(f"- **Permission `{pm['key']}`** — backend endpoints: {bcs}; frontend UI guards: {fgs}")
+        for cf in inv_ch.get("configs", []):
+            rds_c = ", ".join(f"`{_pretty_entity_name(r)}`" for r in cf.get("readers", [])[:6]) or "_none_"
+            lines.append(f"- **Config `{cf['key']}`** — coupled readers: {rds_c}")
 
     if d.get("rules"):
         lines.append("\n## Enforced Domain Rules (Ought vs Is)")

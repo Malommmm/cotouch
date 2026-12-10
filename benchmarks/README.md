@@ -40,14 +40,14 @@ Committed raw JSON artifacts:
 
 ## 1. Repository & Extraction Overview Across 3 Ecosystems
 
-| Repository (`Pinned Commit`) | Ecosystem & Split | Prod Files | Extracted Assets (`Endpoints / FE Routes / Stores / Tables / XMLs / Methods`) | Invisible Channels (`Event·MQ / Cache / Lock`) | `cotouch` Cold → Warm Cache | `codebase-memory-mcp` Code→Table Edges |
+| Repository (`Pinned Commit`) | Ecosystem & Split | Prod Files | Extracted Assets (`Endpoints / FE Routes / Virtual Stores / Tables / XMLs / Methods`) | Invisible Channels (`Event·MQ / Cache / Lock / Perm / Config`) | `cotouch` Cold → Warm Cache | `codebase-memory-mcp` Code→Table Edges |
 | --- | --- | ---: | :---: | :---: | :---: | :---: |
-| **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)** (`909c80430912`) | Java + Vue 3 Monorepo · **v2.8 Blind Holdout** | 1,838 | `932 / 178 / 11 / 174 / 74 / 7,705` | `52 / 22 / 0` | `21.58 s` → **`0.17 s`** | **0** |
-| **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)** (`dd2837e82a0b`) | Python FastAPI + SQLAlchemy · **v2.8 Blind Holdout** | 1,214 | `290 / 83 / 0 / 8 / 0 / 2,590` | `29 / 6 / 0` | `4.56 s` → **`0.12 s`** | **0** |
-| **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)** (`02d4399d7c0f`) | Pure Vue 3 + Pinia + TS · **v2.8 Blind Holdout** | 462 | `0 / 121 / 6 / 0 / 0 / 618` | `10 / 0 / 0` | `2.06 s` → **`0.11 s`** | **0** |
-| **[`macrozheng/mall`](https://github.com/macrozheng/mall)** (`dcaa93b31503`) | Java Spring + MyBatis XML · Dev Benchmark | 625 | `246 / 0 / 0 / 76 / 104 / 3,945` | `1 / 4 / 0` | `2.60 s` → **`0.13 s`** | **0** |
-| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)** (`8a508568ae57`) | Java Spring + MyBatis-Plus · Dev Benchmark | 7,331 | `3,619 / 0 / 0 / 443 / 29 / 25,756` | `25 / 26 / 4` | `27.34 s` → **`0.40 s`** | **0** |
-| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)** (`835246ebeb7b`) | Java + `BaseMapperPlus<T,V>` · Dev Benchmark | 731 | `292 / 0 / 0 / 82 / 32 / 3,090` | `12 / 21 / 0` | `2.70 s` → **`0.14 s`** | **0** |
+| **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)** (`909c80430912`) | Java + Vue 3 Monorepo · **v2.8 Blind Holdout** | 1,838 | `932 / 178 / 22 (11 Pinia + 11 Composable) / 174 / 74 / 7,705` | `52 / 22 / 0 / 277 / 6` | `27.73 s` → **`0.19 s`** | **0** |
+| **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)** (`dd2837e82a0b`) | Python FastAPI + SQLAlchemy · **v2.8 Blind Holdout** | 1,214 | `290 / 83 / 0 / 8 / 0 / 2,590` | `29 / 6 / 0 / 0 / 4` | `5.26 s` → **`0.12 s`** | **0** |
+| **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)** (`02d4399d7c0f`) | Pure Vue 3 + Pinia + TS · **v2.8 Blind Holdout** | 462 | `0 / 121 / 7 (6 Pinia + 1 Composable) / 0 / 0 / 618` | `10 / 0 / 0 / 3 / 0` | `2.73 s` → **`0.13 s`** | **0** |
+| **[`macrozheng/mall`](https://github.com/macrozheng/mall)** (`dcaa93b31503`) | Java Spring + MyBatis XML · Dev Benchmark | 625 | `246 / 0 / 0 / 76 / 104 / 3,945` | `1 / 4 / 0 / 0 / 8` | `2.64 s` → **`0.13 s`** | **0** |
+| **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)** (`8a508568ae57`) | Java Spring + MyBatis-Plus · Dev Benchmark | 7,331 | `3,619 / 0 / 0 / 443 / 29 / 25,756` | `25 / 26 / 4 / 1,481 / 3` | `28.23 s` → **`0.43 s`** | **0** |
+| **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)** (`835246ebeb7b`) | Java + `BaseMapperPlus<T,V>` · Dev Benchmark | 731 | `292 / 0 / 0 / 82 / 32 / 3,090` | `12 / 21 / 0 / 140 / 0` | `2.76 s` → **`0.15 s`** | **0** |
 
 ---
 
@@ -57,14 +57,14 @@ Committed raw JSON artifacts:
 
 | Repository | `cbm` Native `trace_path` (`R@10 / R@38`) | `cbm` Exported Graph + AA (`R@10 / R@38 / R@71`) | `untyped_import` + AA (`R@10 / R@38 / R@71`) | **`cotouch` Static (`RRF(PPR, BFS)`)** (`R@10 / R@38 / R@71`) |
 | --- | :---: | :---: | :---: | :---: |
-| **`JeecgBoot`** *(Java+Vue3 Blind)* | 16.53% / 28.93% | 29.82% / **47.94%** / **56.60%** | 29.20% / 39.60% / 42.27% | **30.34%** / 45.42% / 54.04% |
-| **`vue-pure-admin`** *(Vue3+Pinia Blind)* | 11.82% / 24.20% | 22.14% / 41.29% / 47.73% | **32.33%** / 51.26% / 55.39% | 31.19% / **53.93%** / **64.80%** |
-| **`Netflix/dispatch`** *(FastAPI Blind)* | 17.22% / 28.14% | **22.21%** / 39.86% / 48.49% | 21.63% / **41.63%** / 49.04% | 20.58% / 41.30% / **50.48%** |
-| **`macrozheng/mall`** *(Java+XML)* | 14.38% / 23.73% | 30.75% / 49.62% / 58.34% | 34.56% / 46.58% / 49.69% | **42.18% / 61.97% / 69.85%** |
-| **`ruoyi-vue-pro`** *(Java Large)* | 11.02% / 18.73% | 21.10% / 37.93% / 48.36% | 24.90% / 45.44% / 52.27% | **27.58% / 50.84% / 63.24%** |
-| **`RuoYi-Vue-Plus`** *(Java Custom Base)* | 15.90% / 32.13% | 30.55% / 53.35% / 66.01% | 31.61% / 54.74% / 63.61% | **33.50% / 56.85% / 68.33%** |
+| **`JeecgBoot`** *(Java+Vue3 Blind)* | 16.53% / 28.93% | 29.82% / **47.94%** / **56.60%** | 29.20% / 39.60% / 42.27% | **30.17%** / 44.84% / 54.19% |
+| **`vue-pure-admin`** *(Vue3+Pinia Blind)* | 11.82% / 24.20% | 22.14% / 41.29% / 47.73% | **32.33%** / 51.26% / 55.39% | 31.29% / **53.98%** / **64.83%** |
+| **`Netflix/dispatch`** *(FastAPI Blind)* | 17.22% / 28.14% | **22.21%** / 39.86% / 48.49% | 21.63% / **41.63%** / 49.04% | 20.52% / 41.31% / **50.52%** |
+| **`macrozheng/mall`** *(Java+XML)* | 14.38% / 23.73% | 30.75% / 49.62% / 58.34% | 34.56% / 46.58% / 49.69% | **42.86% / 63.00% / 70.26%** |
+| **`ruoyi-vue-pro`** *(Java Large)* | 11.02% / 18.73% | 21.10% / 37.93% / 48.36% | 24.90% / 45.44% / 52.27% | **27.51% / 50.88% / 63.31%** |
+| **`RuoYi-Vue-Plus`** *(Java Custom Base)* | 15.90% / 32.13% | 30.55% / 53.35% / 66.01% | 31.61% / 54.74% / 63.61% | **33.34% / 56.80% / 68.45%** |
 
-- Replacing hard 2-hop BFS pruning with **Typed Local-Push PPR + Smart-BFS RRF + Event/MQ/Cache/Lock channels** eliminates the previous large-budget recall drop: **with zero Git history**, `cotouch_static` beats `untyped_import_2hop_connectivity` at every `k ∈ {10, 38, 71}` across **all 4 Java repositories** and at `k ∈ {38, 71}` on `vue-pure-admin` (`+9.41pp` over `untyped_import` on `vue-pure-admin @71`).
+- Replacing hard 2-hop BFS pruning with **Typed Local-Push PPR + Smart-BFS RRF + Event/MQ/Cache/Permission/Config/Lock channels** eliminates the previous large-budget recall drop: **with zero Git history**, `cotouch_static` beats `untyped_import_2hop_connectivity` at every `k ∈ {10, 38, 71}` across **all 4 Java repositories** and at `k ∈ {38, 71}` on `vue-pure-admin` (`+9.44pp` over `untyped_import` on `vue-pure-admin @71`, `+16.42pp` on `mall @38`).
 
 ### B. Full Production Mode: Past Git History + Post-Pinning Delivered `brief` (`cotouch_delivered_brief_hybrid`)
 
@@ -72,12 +72,12 @@ Both raw RRF (`cotouch_hybrid`) and the **exact user-facing `cotouch brief` outp
 
 | Repository | `import + Git history` `R@10 / R@38` | `cotouch` Raw Hybrid `R@10` | **`cotouch` Delivered `brief` `R@10`** *(All / Focused `2..10`f)* | **`cotouch` Delivered `brief` `R@38 / R@71`** | `MapperXML` Recall (`@38`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| **`JeecgBoot`** *(Java+Vue3 Blind)* | 32.30% / 42.00% | **33.31%** | **32.86%** / **44.28%** | **47.58% / 55.78%** | — |
-| **`vue-pure-admin`** *(Vue3+Pinia Blind)* | **37.89%** / 56.60% | 37.25% | 37.22% / **45.06%** | **59.27% / 68.73%** | — |
-| **`Netflix/dispatch`** *(FastAPI Blind)* | **30.25%** / **51.40%** | 28.54% | 27.41% / 32.93% | 49.47% / **60.36%** | — |
-| **`macrozheng/mall`** *(Java+XML)* | 41.35% / 53.49% | **43.94%** | **43.68%** / **59.69%** | **65.45% / 72.80%** | **63.25%** *(cbm: 0.29%)* |
-| **`ruoyi-vue-pro`** *(Java Large)* | **33.42%** / 56.51% | 32.31% | 31.98% / **40.29%** | **57.36% / 69.59%** | **68.25%** *(cbm: 0.00%)* |
-| **`RuoYi-Vue-Plus`** *(Java Custom Base)* | **40.25%** / 58.98% | 40.18% | 39.47% / **53.07%** | **61.44% / 70.97%** | **36.00%** *(cbm: 0.00%)* |
+| **`JeecgBoot`** *(Java+Vue3 Blind)* | 32.30% / 42.00% | **32.92%** | **32.42%** / **43.52%** | **47.21% / 56.11%** | — |
+| **`vue-pure-admin`** *(Vue3+Pinia Blind)* | **37.89%** / 56.60% | 37.27% | 37.23% / **45.05%** | **59.34% / 68.83%** | — |
+| **`Netflix/dispatch`** *(FastAPI Blind)* | **30.25%** / **51.40%** | 28.48% | 27.35% / 32.85% | 49.44% / **60.40%** | — |
+| **`macrozheng/mall`** *(Java+XML)* | 41.35% / 53.49% | **44.77%** | **44.47%** / **60.76%** | **66.20% / 73.10%** | **62.96%** *(cbm: 0.29%)* |
+| **`ruoyi-vue-pro`** *(Java Large)* | **33.42%** / 56.51% | 32.29% | 31.95% / **40.29%** | **57.45% / 69.70%** | **68.25%** *(cbm: 0.00%)* |
+| **`RuoYi-Vue-Plus`** *(Java Custom Base)* | **40.25%** / 58.98% | 40.06% | 39.46% / **53.09%** | **61.44% / 71.03%** | **36.00%** *(cbm: 0.00%)* |
 
 - **Honest Cross-Stack Observation**: At `@10`, `cotouch`'s delivered `brief` performs on par (`±1.5pp` on Java/Vue) with `import_2hop_plus_evo` while surfacing true `@Scheduled` / MQ / `@EventListener` bypass writers (capped at `<= 3` slots so core Mappers, Entities, and DTOs are never crowded out) and leading across all 5 Java & Vue repositories at `@38` (`+11.78pp` on `mall`, `+5.35pp` on `JeecgBoot`, `+2.66pp` on `vue-pure-admin`, `+2.15pp` on `RuoYi-Vue-Plus`). On `Netflix/dispatch`—where FastAPI `views.py`, `service.py`, `models.py`, and `flows.py` sit in one folder and directly `import` each other—plain Python imports + Git history (`51.40% @38`) perform slightly ahead of `cotouch` (`49.11% @38`), while `cotouch` contributes AST-level FastAPI endpoint topology (`290` endpoints) and SQLAlchemy `WRITES_TABLE` channel separation.
 

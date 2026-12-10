@@ -2141,6 +2141,350 @@ class EngineTest(unittest.TestCase):
         self.assertIn("OrderAuditListener", br_slice["markdown"])
         self.assertIn("lock:bill:order", br_slice["markdown"])
 
+    def test_phase3_tanstack_query_swr_singleton_composables_and_jotai_atoms(self):
+        from cotouch.brief import build_brief
+        from cotouch.query import run_writers_query
+        from cotouch.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "phase3_fe_state"
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+
+        # 1. TanStack Query (inline array key + TkDodo queryKey factory) + SWR + RTK Query
+        _w(repo / "src/queries/orderKeys.ts", (
+            "export const orderKeys = {\n"
+            "  all: ['orders'] as const,\n"
+            "  detail: (id: string) => [...orderKeys.all, id] as const,\n"
+            "};\n"
+        ))
+        _w(repo / "src/views/OrderTable.tsx", (
+            "import { orderKeys } from '../queries/orderKeys';\n"
+            "export function OrderTable() {\n"
+            "  const q1 = useQuery({ queryKey: ['invoices', 1] });\n"
+            "  const q2 = useSuspenseQuery({ queryKey: orderKeys.detail('42') });\n"
+            "  const q3 = useSWR('/api/shipping/rates');\n"
+            "  return null;\n"
+            "}\n"
+        ))
+        _w(repo / "src/views/OrderRefundModal.tsx", (
+            "import { orderKeys } from '../queries/orderKeys';\n"
+            "export function OrderRefundModal(queryClient: any) {\n"
+            "  function submitRefund() {\n"
+            "    queryClient.invalidateQueries({ queryKey: ['invoices'] });\n"
+            "    queryClient.setQueryData({ queryKey: orderKeys.all }, []);\n"
+            "    mutate('/api/shipping/rates');\n"
+            "  }\n"
+            "  return null;\n"
+            "}\n"
+        ))
+        _w(repo / "src/services/rtkBillingApi.ts", (
+            "export const billingApi = {\n"
+            "  list: { providesTags: ['BillingLedger'] },\n"
+            "};\n"
+        ))
+        _w(repo / "src/services/rtkBillingMutation.ts", (
+            "export const billingMut = {\n"
+            "  charge: { invalidatesTags: [{ type: 'BillingLedger' }] },\n"
+            "};\n"
+        ))
+
+        # 2. Singleton stateful composable (`ref` at module scope) vs stateless helper composable + Jotai atom
+        _w(repo / "src/composables/useUserSession.ts", (
+            "import { ref } from 'vue';\n"
+            "const sessionToken = ref('');\n"
+            "export function useUserSession() {\n"
+            "  function setToken(t: string) { sessionToken.value = t; }\n"
+            "  function resetSession() { sessionToken.value = ''; }\n"
+            "  return { sessionToken, setToken, resetSession };\n"
+            "}\n"
+        ))
+        _w(repo / "src/composables/useStatelessFmt.ts", (
+            "export function useStatelessFmt() {\n"
+            "  const prefix = 'USD';\n"
+            "  return { fmt: (n: number) => prefix + n };\n"
+            "}\n"
+        ))
+        _w(repo / "src/atoms/checkoutAtom.ts", (
+            "import { atom } from 'jotai';\n"
+            "export const checkoutDraftAtom = atom<string[]>([]);\n"
+        ))
+        _w(repo / "src/views/HeaderAvatar.vue", (
+            "<script setup lang='ts'>\n"
+            "import { useUserSession } from '../composables/useUserSession';\n"
+            "import { useStatelessFmt } from '../composables/useStatelessFmt';\n"
+            "const { sessionToken } = useUserSession();\n"
+            "const { fmt } = useStatelessFmt();\n"
+            "</script>\n"
+        ))
+        _w(repo / "src/views/LoginDialog.vue", (
+            "<script setup lang='ts'>\n"
+            "import { useUserSession } from '../composables/useUserSession';\n"
+            "import { checkoutDraftAtom } from '../atoms/checkoutAtom';\n"
+            "function doLogin() {\n"
+            "  const { setToken } = useUserSession();\n"
+            "  setToken('jwt-123');\n"
+            "  const setDraft = useSetAtom(checkoutDraftAtom);\n"
+            "  setDraft(['sku-1']);\n"
+            "}\n"
+            "</script>\n"
+        ))
+        _w(repo / "src/router/sessionGuard.ts", (
+            "import { useUserSession } from '../composables/useUserSession';\n"
+            "export function installGuard() {\n"
+            "  const { resetSession } = useUserSession();\n"
+            "  resetSession();\n"
+            "}\n"
+        ))
+
+        inv = scan(repo, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # Stateless composable must NOT pollute virtual stores
+        self.assertNotIn("state:store:stateless-fmt", cg["nodes"])
+        self.assertIn("state:store:user-session", cg["nodes"])
+        self.assertIn("state:store:checkoutDraftAtom", cg["nodes"])
+
+        # Singleton composable writers vs readers vs route-guard bypass
+        w_sess = run_writers_query(repo / "docs/cotouch", prof, "useUserSession", cg)
+        self.assertTrue(w_sess["found"])
+        self.assertEqual(w_sess["targetKind"], "store")
+        self.assertIn("be:ts:src/views/LoginDialog.vue", [x["entity"] for x in w_sess["normalWriters"]])
+        self.assertIn("be:ts:src/router/sessionGuard.ts", [x["entity"] for x in w_sess["bypassAndAsyncWriters"]])
+        self.assertIn("be:ts:src/views/HeaderAvatar.vue", w_sess["readers"])
+
+        # Jotai atom writer resolution
+        w_atom = run_writers_query(repo / "docs/cotouch", prof, "checkoutDraftAtom", cg)
+        self.assertTrue(w_atom["found"])
+        self.assertIn("be:ts:src/views/LoginDialog.vue", [x["entity"] for x in w_atom["normalWriters"]])
+
+        # TanStack Query + SWR + RTK Query server-state cache linking
+        br_tbl = build_brief(repo, prof, repo / "docs/cotouch", {}, ["src/views/OrderTable.tsx"], cg)
+        must_files = {x["file"]: " | ".join(x["reasons"]) for x in br_tbl["mustCheckTouchpoints"]}
+        self.assertIn("src/views/OrderRefundModal.tsx", must_files)
+        self.assertIn("query:invoices", must_files["src/views/OrderRefundModal.tsx"])
+        self.assertIn("query:/api/shipping/rates", must_files["src/views/OrderRefundModal.tsx"])
+        w_qfac = run_writers_query(repo / "docs/cotouch", prof, "query:orderKeys", cg)
+        self.assertTrue(w_qfac["found"])
+        self.assertIn("be:ts:src/views/OrderRefundModal.tsx", [x["entity"] for x in w_qfac["producersOrEvictors"]])
+        self.assertIn("be:ts:src/views/OrderTable.tsx", [x["entity"] for x in w_qfac["consumersOrReaders"]])
+
+        w_rtk = run_writers_query(repo / "docs/cotouch", prof, "query:BillingLedger", cg)
+        self.assertTrue(w_rtk["found"])
+        self.assertIn("be:ts:src/services/rtkBillingMutation.ts", [x["entity"] for x in w_rtk["producersOrEvictors"]])
+        self.assertIn("be:ts:src/services/rtkBillingApi.ts", [x["entity"] for x in w_rtk["consumersOrReaders"]])
+
+    def test_phase3_cross_stack_permissions_shared_configs_go_structs_and_check_diff(self):
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.query import run_field_query, run_writers_query
+        from cotouch.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "phase3_perm_go"
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+
+        _w(repo / "backend/src/main/java/acme/sys/SysAccountController.java", (
+            "package acme.sys;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping(\"/sys/account\")\n"
+            "public class SysAccountController {\n"
+            "  @Value(\"${pay.webhook.signing-secret}\")\n"
+            "  private String webhookSecret;\n"
+            "  @Value(\"${single.file.only.flag}\")\n"
+            "  private String soloFlag;\n"
+            "  @PostMapping(\"/reset-pwd\")\n"
+            "  @PreAuthorize(\"@ss.hasPermi('system:account:resetPwd')\")\n"
+            "  public void resetPwd() {}\n"
+            "}\n"
+        ))
+        _w(repo / "backend/src/main/java/acme/sys/WebhookVerifier.java", (
+            "package acme.sys;\n"
+            "public class WebhookVerifier {\n"
+            "  @Value(\"${pay.webhook.signing-secret}\")\n"
+            "  private String secret;\n"
+            "}\n"
+        ))
+        _w(repo / "frontend/src/views/sys/AccountManage.vue", (
+            "<template>\n"
+            "  <button v-hasPermi=\"['system:account:resetPwd']\">Reset</button>\n"
+            "</template>\n"
+            "<script setup lang='ts'>\n"
+            "const canExport = hasAuth('system:account:export');\n"
+            "</script>\n"
+        ))
+        _w(repo / "db/V1__orders.sql", "CREATE TABLE ledger_entries (id BIGINT PRIMARY KEY, total_cents BIGINT);\n")
+        _w(repo / "go-svc/ledger/handler.go", (
+            "package ledger\n\n"
+            "type LedgerEntryDTO struct {\n"
+            "    ID int64 `json:\"id\"`\n"
+            "    TotalAmount int64 `json:\"totalAmount\" gorm:\"column:total_cents\"`\n"
+            "}\n\n"
+            "func HealthCheck() string {\n"
+            "    return \"ok\"\n"
+            "}\n\n"
+            "func SettleEntry(db any) error {\n"
+            "    _ = \"UPDATE ledger_entries SET total_cents = 100\"\n"
+            "    return nil\n"
+            "}\n"
+        ))
+
+        git(repo, "init", "-q")
+        git(repo, "config", "user.email", "test@example.com")
+        git(repo, "config", "user.name", "Tester")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "init perm & go")
+
+        inv = scan(repo, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. Shared config materialized (`>=2` nodes), 1-off config omitted (`0` clutter)
+        self.assertIn("config:pay.webhook.signing-secret", cg["nodes"])
+        self.assertNotIn("config:single.file.only.flag", cg["nodes"])
+
+        # 2. Backend `@PreAuthorize` bridges directly to Vue `v-hasPermi` even with zero HTTP URL in the Vue component!
+        br_ctrl = build_brief(repo, prof, repo / "docs/cotouch", {}, ["SysAccountController"], cg)
+        must_map = {x["file"]: " | ".join(x["reasons"]) for x in br_ctrl["mustCheckTouchpoints"]}
+        self.assertIn("frontend/src/views/sys/AccountManage.vue", must_map)
+        self.assertIn("system:account:resetPwd", must_map["frontend/src/views/sys/AccountManage.vue"])
+        self.assertIn("backend/src/main/java/acme/sys/WebhookVerifier.java", must_map)
+
+        pw = run_writers_query(repo / "docs/cotouch", prof, "system:account:resetPwd", cg)
+        self.assertTrue(pw["found"])
+        self.assertEqual(pw["targetKind"], "permission")
+
+        # 3. Go struct `gorm:"column:total_cents"` field lineage + `file.go:line` function slicing
+        fq = run_field_query(repo / "docs/cotouch", prof, "ledger_entries.total_cents", cg)
+        self.assertTrue(any(h["file"] == "go-svc/ledger/handler.go" for h in fq["contractFields"]))
+        br_go = build_brief(repo, prof, repo / "docs/cotouch", {}, ["go-svc/ledger/handler.go:13"], cg)
+        self.assertEqual(br_go["methodSlices"][0]["method"], "SettleEntry")
+
+        # 4. Rename permission code on backend controller without updating Vue `v-hasPermi` -> HIGH PERMISSION_CODE_UNSYNCED!
+        ctrl_fp = repo / "backend/src/main/java/acme/sys/SysAccountController.java"
+        _w(ctrl_fp, ctrl_fp.read_text(encoding="utf-8").replace("system:account:resetPwd", "system:account:changePassword"))
+        cg_after = build_code_graph_payload(scan(repo, prof, {}, use_cache=True))
+        cd = run_check_diff(repo, prof, repo / "docs/cotouch", cg_after)
+        perm_findings = [f for f in cd["findings"] if f["code"] == "PERMISSION_CODE_UNSYNCED"]
+        self.assertEqual(len(perm_findings), 1)
+        self.assertEqual(perm_findings[0]["severity"], "HIGH")
+        self.assertEqual(perm_findings[0]["missingFile"], "frontend/src/views/sys/AccountManage.vue")
+
+    def test_phase3_progressive_treesitter_ast_walkers_and_cache_signature_coherence(self):
+        from cotouch.assist import run_doctor
+        from cotouch.cache import _profile_scan_digest
+        from cotouch.contracts import camel_to_snake
+        from cotouch.ts_ast import (
+            ast_backend_status,
+            enrich_go_with_ast,
+            enrich_java_with_ast,
+            enrich_ts_with_ast,
+            reset_ast_cache,
+        )
+
+        class FakeNode:
+            def __init__(self, ntype: str, text: str = "", start_line: int = 0, end_line: int = 0, children=None, fields=None):
+                self.type = ntype
+                self.text = text.encode("utf-8") if text else b""
+                self.start_point = (start_line, 0)
+                self.end_point = (end_line, 0)
+                self.children = list(children or ())
+                self.fields = dict(fields or {})
+
+            def child_by_field_name(self, k: str):
+                return self.fields.get(k)
+
+        # 1. Verify Java AST walker resolves parameter & local-variable receiver calls (`helper.releaseStock`, `orderRepo.saveOrder`)
+        j_field = FakeNode(
+            "field_declaration",
+            fields={"type": FakeNode("type_identifier", "OrderRepository")},
+            children=[FakeNode("variable_declarator", fields={"name": FakeNode("identifier", "orderRepo")})],
+        )
+        j_param = FakeNode(
+            "formal_parameter",
+            fields={"type": FakeNode("type_identifier", "StockReleaseHelper"), "name": FakeNode("identifier", "helper")},
+        )
+        j_inv_repo = FakeNode(
+            "method_invocation",
+            fields={"object": FakeNode("identifier", "this.orderRepo"), "name": FakeNode("identifier", "saveOrder")},
+        )
+        j_inv_param = FakeNode(
+            "method_invocation",
+            fields={"object": FakeNode("identifier", "helper"), "name": FakeNode("identifier", "releaseStock")},
+        )
+        j_meth = FakeNode(
+            "method_declaration",
+            start_line=9,
+            end_line=18,
+            fields={"name": FakeNode("identifier", "cancelWithHelper")},
+            children=[j_param, j_inv_repo, j_inv_param],
+        )
+        j_root = FakeNode("program", children=[j_field, j_meth])
+        j_out = enrich_java_with_ast("", "OrderFacade", tree_root=j_root)
+        self.assertIsNotNone(j_out)
+        self.assertEqual(j_out["methods"], [{"name": "cancelWithHelper", "startLine": 10, "endLine": 19}])
+        self.assertEqual(j_out["methodMapperCalls"]["cancelWithHelper"], {"OrderRepository": ["saveOrder"]})
+        self.assertEqual(j_out["methodCollabCalls"]["cancelWithHelper"], {"StockReleaseHelper": ["releaseStock"]})
+
+        # 2. Verify TS AST walker (arrow function declarator + function declaration)
+        ts_arrow = FakeNode(
+            "variable_declarator",
+            start_line=4,
+            end_line=8,
+            fields={
+                "name": FakeNode("identifier", "submitOrder"),
+                "value": FakeNode("arrow_function", children=[FakeNode("identifier", "cancelOrderApi")]),
+            },
+            children=[FakeNode("identifier", "cancelOrderApi")],
+        )
+        ts_out = enrich_ts_with_ast("", ".ts", tree_root=FakeNode("program", children=[ts_arrow]))
+        self.assertIsNotNone(ts_out)
+        self.assertEqual(ts_out["methodSpans"], [{"name": "submitOrder", "startLine": 5, "endLine": 9}])
+        self.assertIn("cancelOrderApi", ts_out["functionCalls"]["submitOrder"])
+
+        # 3. Verify Go AST walker (struct json/gorm tags + method spans)
+        go_field = FakeNode(
+            "field_declaration",
+            children=[
+                FakeNode("field_identifier", "PayAmount"),
+                FakeNode("raw_string_literal", '`json:"payAmount" gorm:"column:pay_cents"`'),
+            ],
+        )
+        go_struct = FakeNode(
+            "type_spec",
+            fields={"name": FakeNode("type_identifier", "PayRecord"), "type": FakeNode("struct_type", children=[go_field])},
+        )
+        go_fn = FakeNode(
+            "function_declaration",
+            start_line=11,
+            end_line=16,
+            fields={"name": FakeNode("identifier", "HandlePay")},
+            children=[FakeNode("identifier", "PayRecord")],
+        )
+        go_out = enrich_go_with_ast("", camel_to_snake, tree_root=FakeNode("source_file", children=[go_struct, go_fn]))
+        self.assertIsNotNone(go_out)
+        self.assertEqual(go_out["fields"][0]["column"], "pay_cents")
+        self.assertEqual(go_out["methodSpans"], [{"name": "HandlePay", "startLine": 12, "endLine": 17}])
+
+        # 4. Verify `COTOUCH_DISABLE_TREESITTER=1` fallback & doctor/scan `astBackend` metadata
+        import os
+
+        prev_env = os.environ.get("COTOUCH_DISABLE_TREESITTER")
+        try:
+            os.environ["COTOUCH_DISABLE_TREESITTER"] = "1"
+            reset_ast_cache()
+            st_disabled = ast_backend_status()
+            self.assertFalse(st_disabled["available"])
+            self.assertEqual(st_disabled["signature"], "stdlib")
+            repo = Path(self._tmp.name) / "phase3_doc"
+            _w(repo / "app.py", "def hello(): return 1\n")
+            doc_res = run_doctor(repo, repo / "docs/cotouch")
+            self.assertEqual(doc_res["astBackend"]["signature"], "stdlib")
+            prof = load_profile(repo, repo / "docs/cotouch", required=False)
+            self.assertTrue(len(_profile_scan_digest(prof)) == 64)
+        finally:
+            if prev_env is None:
+                os.environ.pop("COTOUCH_DISABLE_TREESITTER", None)
+            else:
+                os.environ["COTOUCH_DISABLE_TREESITTER"] = prev_env
+            reset_ast_cache()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

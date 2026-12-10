@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from .channels import (
+    extract_go_methods_and_fields,
     extract_jvm_channels,
     extract_jvm_const_strings,
     extract_jvm_methods,
     extract_python_channels_and_spans,
     extract_ts_methods_and_channels,
 )
+from .ts_ast import enrich_go_with_ast, enrich_java_with_ast, enrich_ts_with_ast
 
 _TOKEN_COMMENT_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 _JVM_PKG_RE = re.compile(r"^\s*package\s+([A-Za-z_][\w.]*)\s*;", re.M)
@@ -139,6 +141,24 @@ _TS_REDUX_SLICE_RE = re.compile(
 _TS_USE_STORE_CALL_RE = re.compile(r"""(?:(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*)?\b(use[A-Z][A-Za-z0-9_]*Store)\s*\(""")
 _TS_STORE_MUTATION_RE = re.compile(
     r"""\.\$patch\s*\(|\.\$reset\s*\(|\.setState\s*\(|\bdispatch\s*\("""
+)
+_TS_SHARED_COMPOSABLE_DEF_RE = re.compile(
+    r"""export\s+const\s+(use([A-Z][A-Za-z0-9_]*))\s*=\s*(?:createGlobalState|createSharedComposable)\s*\("""
+)
+_TS_ATOMIC_STORE_DEF_RE = re.compile(
+    r"""export\s+const\s+([a-zA-Z_$][\w$]*(?:Atom|State))\s*=\s*(?:atom|atomWithStorage|persistentAtom|map|proxy)\s*[<(]"""
+)
+_TS_EXPORTED_COMPOSABLE_FN_RE = re.compile(
+    r"""export\s+(?:async\s+)?function\s+(use([A-Z][A-Za-z0-9_]*))\s*\(|export\s+const\s+(use([A-Z][A-Za-z0-9_]*))\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"""
+)
+_TS_MODULE_REACTIVE_STATE_RE = re.compile(
+    r"""\b(?:const|let)\s+[A-Za-z_$][\w$]*\s*=\s*(?:ref|reactive|shallowRef|shallowReactive|useStorage|useLocalStorage|useSessionStorage|BehaviorSubject|ReplaySubject)\s*[<(]"""
+)
+_TS_USE_COMPOSABLE_CALL_RE = re.compile(
+    r"""(?:(?:const|let)\s+(\{[^}]{1,200}\}|[a-zA-Z_$][\w$]*)\s*=\s*)?\b(use[A-Z][A-Za-z0-9_]*)\s*\("""
+)
+_TS_JOTAI_ATOM_CALL_RE = re.compile(
+    r"""(?:(?:const|let)\s+(\[[^\]]{1,120}\]|[a-zA-Z_$][\w$]*)\s*=\s*)?\b(useAtom|useSetAtom|useAtomValue|useStore)\s*\(\s*([A-Za-z_$][\w$]*)\s*\)"""
 )
 
 _IGNORE_IMPORT_PREFIXES = (
@@ -493,6 +513,27 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         clean, kind, stem, mapper_vars, collab_vars, inherited_mappers,
         _MP_ISERVICE_WRITE_CALL_RE, _MP_LAMBDA_WRITE_RE, _extract_jvm_sql_sinks,
     )
+    ast_jvm = enrich_java_with_ast(txt, stem)
+    if ast_jvm is not None:
+        if ast_jvm["methods"]:
+            m_data["methods"] = ast_jvm["methods"]
+            m_data["functions"] = ast_jvm["functions"]
+        for mn, syms in ast_jvm["functionCalls"].items():
+            m_data["functionCalls"][mn] = sorted(set(m_data["functionCalls"].get(mn, ())) | set(syms))
+        for mtype, ms in ast_jvm["mapperCalls"].items():
+            mapper_calls[mtype].update(ms)
+        for ctype, ms in ast_jvm["collabCalls"].items():
+            if ctype not in _JAVA_IGNORE_COLLAB_TYPES:
+                collab_calls[ctype].update(ms)
+        for mn, mp in ast_jvm["methodMapperCalls"].items():
+            dst_mp = m_data["methodMapperCalls"].setdefault(mn, {})
+            for mtype, ms in mp.items():
+                dst_mp[mtype] = sorted(set(dst_mp.get(mtype, ())) | set(ms))
+        for mn, cp in ast_jvm["methodCollabCalls"].items():
+            dst_cp = m_data["methodCollabCalls"].setdefault(mn, {})
+            for ctype, ms in cp.items():
+                if ctype not in _JAVA_IGNORE_COLLAB_TYPES:
+                    dst_cp[ctype] = sorted(set(dst_cp.get(ctype, ())) | set(ms))
     ch_data = extract_jvm_channels(clean, stem, super_clause, m_data["methods"])
     fqcn = f"{pkg}.{stem}" if pkg else stem
     return {
@@ -532,6 +573,8 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "cachesRead": ch_data["cachesRead"],
         "cachesEvict": ch_data["cachesEvict"],
         "locks": ch_data["locks"],
+        "permsCheck": ch_data["permsCheck"],
+        "configsRead": ch_data["configsRead"],
         "dlxForwards": ch_data["dlxForwards"],
         "tokens": tokens,
     }
@@ -673,6 +716,7 @@ def _analyze_python_regex_fallback(txt: str, rel: str, has_routes: bool = False)
         "classes": [c[0] for c in classes], "hasWrites": has_writes, "hasReads": False,
         "writeSymbols": [], "readSymbols": [], "rawSqlWriteTables": [], "rawSqlReadTables": [],
         "eventsPub": [], "eventsSub": [], "cachesRead": [], "cachesEvict": [], "locks": [],
+        "permsCheck": [], "configsRead": [],
         "endpoints": [], "parser": "heuristic",
     }
 
@@ -956,6 +1000,8 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         "cachesRead": py_ch["cachesRead"],
         "cachesEvict": py_ch["cachesEvict"],
         "locks": py_ch["locks"],
+        "permsCheck": py_ch["permsCheck"],
+        "configsRead": py_ch["configsRead"],
         "endpoints": endpoints,
         "parser": "ast",
     }
@@ -1131,7 +1177,81 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "fe_api" if "/api/" in low_rel else
         "service" if rel.endswith(".service.ts") else "ts_module"
     )
-    ts_ch = extract_ts_methods_and_channels(clean)
+    ts_ch = extract_ts_methods_and_channels(clean, is_backend_controller=has_routes)
+    ast_ts = enrich_ts_with_ast(txt, Path(rel).suffix.lower())
+    if ast_ts is not None and ast_ts["methodSpans"]:
+        ts_ch["methodSpans"] = ast_ts["methodSpans"]
+        ts_ch["functions"] = ast_ts["functions"]
+        for fn_k, syms in ast_ts["functionCalls"].items():
+            ts_ch["functionCalls"][fn_k] = sorted(set(ts_ch["functionCalls"].get(fn_k, ())) | set(syms))
+
+    # Singleton stateful Vue/React composables (`createGlobalState`, module-level `ref`/`reactive` + `export function useXxx`) & Jotai/Valtio atoms
+    singleton_stores_defined: list[dict[str, str]] = []
+    seen_singleton_ids: set[str] = set(seen_stores)
+    for scm in _TS_SHARED_COMPOSABLE_DEF_RE.finditer(clean):
+        hook_nm, core_raw = scm.group(1), scm.group(2)
+        sid = camel_to_snake(core_raw).replace("_", "-") or hook_nm
+        if sid not in seen_singleton_ids:
+            seen_singleton_ids.add(sid)
+            singleton_stores_defined.append({"id": sid, "hook": hook_nm, "framework": "composable"})
+    if not rel.endswith((".vue", ".tsx", ".jsx")) and _TS_MODULE_REACTIVE_STATE_RE.search(ts_ch["moduleTopLevelText"]):
+        for ecm in _TS_EXPORTED_COMPOSABLE_FN_RE.finditer(clean):
+            hook_nm = ecm.group(1) or ecm.group(3) or ""
+            core_raw = ecm.group(2) or ecm.group(4) or ""
+            if not hook_nm or hook_nm.endswith("Store"):
+                continue
+            sid = camel_to_snake(core_raw).replace("_", "-") or hook_nm
+            if sid not in seen_singleton_ids:
+                seen_singleton_ids.add(sid)
+                singleton_stores_defined.append({"id": sid, "hook": hook_nm, "framework": "composable"})
+    for atm in _TS_ATOMIC_STORE_DEF_RE.finditer(clean):
+        atom_nm = atm.group(1)
+        if atom_nm not in seen_singleton_ids:
+            seen_singleton_ids.add(atom_nm)
+            singleton_stores_defined.append({"id": atom_nm, "hook": atom_nm, "framework": "atomic"})
+
+    # Composable & Atomic store usage classification (only wired later if hook matches a defined store/singleton)
+    used_composable_hooks: dict[str, bool] = {}
+    mut_verb_re = re.compile(
+        r"^(?:set|add|update|remove|delete|clear|reset|toggle|push|splice|increment|decrement|apply|submit|save|mutate|patch|login|logout|refresh|revoke)[A-Z0-9_]|^(?:set|add|update|remove|delete|clear|reset|toggle|save|mutate|patch|login|logout)$"
+    )
+    for cm in _TS_USE_COMPOSABLE_CALL_RE.finditer(clean):
+        lhs, hook_nm = (cm.group(1) or "").strip(), cm.group(2)
+        if hook_nm.endswith("Store"):
+            continue
+        is_cw = False
+        if lhs.startswith("{") and lhs.endswith("}"):
+            bound_syms = [
+                p.split(":")[-1].split("=")[0].strip()
+                for p in lhs[1:-1].split(",")
+                if p.strip() and not p.strip().startswith("...")
+            ]
+            for bsym in bound_syms:
+                if not bsym:
+                    continue
+                if mut_verb_re.search(bsym) and re.search(rf"\b{re.escape(bsym)}\s*\(", clean):
+                    is_cw = True
+                    break
+                if re.search(rf"\b{re.escape(bsym)}\s*\.\s*value\s*=(?!=)", clean):
+                    is_cw = True
+                    break
+        elif lhs:
+            if re.search(
+                rf"\b{re.escape(lhs)}\s*\.\s*(?:(?:set|add|update|remove|delete|clear|reset|toggle|push|splice|increment|decrement|apply|submit|save|mutate|patch|login|logout)[A-Za-z0-9_]*\s*\(|[a-zA-Z_]\w*\s*(?:\.\s*value\s*)?=(?!=))",
+                clean,
+            ):
+                is_cw = True
+        used_composable_hooks[hook_nm] = used_composable_hooks.get(hook_nm, False) or is_cw
+
+    for jm in _TS_JOTAI_ATOM_CALL_RE.finditer(clean):
+        lhs, jhook, atom_nm = (jm.group(1) or "").strip(), jm.group(2), jm.group(3)
+        is_aw = jhook == "useSetAtom"
+        if jhook == "useAtom" and lhs.startswith("[") and "," in lhs:
+            setter = lhs.strip("[]").split(",", 1)[1].strip()
+            if setter and re.search(rf"\b{re.escape(setter)}\s*\(", clean):
+                is_aw = True
+        used_composable_hooks[atom_nm] = used_composable_hooks.get(atom_nm, False) or is_aw
+
     return {
         "file": rel,
         "role": role,
@@ -1147,7 +1267,9 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "hasRepoWrites": has_repo_writes,
         "fields": fields[:80],
         "storesDefined": stores_defined,
+        "singletonStoresDefined": singleton_stores_defined,
         "usedStoreHooks": used_store_hooks,
+        "usedComposableHooks": used_composable_hooks,
         "hasGenericStoreMutation": has_generic_store_mut,
         "functions": ts_ch["functions"],
         "methodSpans": ts_ch["methodSpans"],
@@ -1156,6 +1278,30 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "eventsSub": ts_ch["eventsSub"],
         "cachesRead": ts_ch["cachesRead"],
         "cachesEvict": ts_ch["cachesEvict"],
+        "permsCheck": ts_ch["permsCheck"],
+        "permsGuard": ts_ch["permsGuard"],
+        "configsRead": ts_ch["configsRead"],
+    }
+
+
+def analyze_go_file(txt: str, rel: str, has_routes: bool = False) -> dict[str, Any]:
+    clean = strip_comments_preserve_strings(txt)
+    go_data = extract_go_methods_and_fields(clean, camel_to_snake)
+    ast_go = enrich_go_with_ast(txt, camel_to_snake)
+    if ast_go is not None:
+        if ast_go["methodSpans"]:
+            go_data["methodSpans"] = ast_go["methodSpans"]
+            go_data["functions"] = ast_go["functions"]
+            go_data["functionCalls"] = ast_go["functionCalls"]
+        if ast_go["fields"]:
+            go_data["fields"] = ast_go["fields"]
+    return {
+        "file": rel,
+        "role": "controller" if has_routes else ("vo" if go_data["fields"] and not go_data["functions"] else "service"),
+        "fields": go_data["fields"],
+        "functions": go_data["functions"],
+        "methodSpans": go_data["methodSpans"],
+        "functionCalls": go_data["functionCalls"],
     }
 
 

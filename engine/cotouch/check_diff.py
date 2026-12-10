@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .channels import extract_permission_codes_from_text
 from .common import is_git_repo, read_text
 from .contracts import camel_to_snake, snake_to_camel, strip_comments_preserve_strings
 from .query import run_writers_query
@@ -785,6 +786,51 @@ def run_check_diff(
                                 f"Event payload `{estem}` (`{rel}`) changed, while `@EventListener` consumer `{_pretty_ent(cnid)}` (`{cfile}`) was untouched.",
                                 {"eventChannel": estem},
                             )
+
+    # ------------------------------------------------------------------
+    # Rule 9: PERMISSION_CODE_UNSYNCED (Backend @PreAuthorize/@SaCheckPermission <-> Frontend v-hasPermi/hasAuth drift)
+    # ------------------------------------------------------------------
+    perm_guard_markers = (
+        "PreAuthorize", "SaCheckPermission", "RequiresPermissions", "RequirePermission", "@Permissions",
+        "v-hasPermi", "v-auth", "v-permission", "v-has", "v-perms", "hasAuth", "hasPerms", "hasPermi",
+        "checkPermi", "hasPermission", "canAccess", "require_permission", "require_perm",
+    )
+    for rel, delta in deltas.items():
+        if delta["isDeleted"]:
+            continue
+        rem_perm_lines = [ln for ln in delta["removed"] if not _is_comment_or_blank(ln) and any(m in ln for m in perm_guard_markers)]
+        add_perm_lines = [ln for ln in delta["added"] if not _is_comment_or_blank(ln) and any(m in ln for m in perm_guard_markers)]
+        if not rem_perm_lines and not add_perm_lines:
+            continue
+        rem_codes = set(extract_permission_codes_from_text("\n".join(rem_perm_lines)))
+        add_codes = set(extract_permission_codes_from_text("\n".join(add_perm_lines)))
+        dropped_codes = sorted(rem_codes - add_codes)
+        if not dropped_codes:
+            continue
+        # Look for untouched peer files in the current graph that still reference `perm:<old_code>`
+        for old_c in dropped_codes[:4]:
+            pnode = f"perm:{old_c}"
+            peers = sorted({
+                ie["source"] for ie in in_edges.get(pnode, ())
+                if ie["relation"] in ("CHECKS_PERMISSION", "GUARDS_UI_PERMISSION")
+            })
+            for pnid in peers[:3]:
+                pfile = (nodes.get(pnid) or {}).get("file", "")
+                if not pfile or pfile == rel or pfile in changed_set:
+                    continue
+                # Strip sibling `alias:` prefix if present when checking production source
+                raw_pf = pfile.split(":", 1)[1] if (":" in pfile and not Path(pfile).drive) else pfile
+                if not is_production_source(raw_pf):
+                    continue
+                new_hint = f" (new code(s): `{', '.join(sorted(add_codes - rem_codes)[:2])}`)" if (add_codes - rem_codes) else ""
+                emit(
+                    "PERMISSION_CODE_UNSYNCED",
+                    "HIGH",
+                    rel,
+                    pfile,
+                    f"`{Path(rel).name}` removed/renamed permission code `{old_c}`{new_hint}, while coupled permission peer `{_pretty_ent(pnid)}` (`{pfile}`) still references `{old_c}` and was untouched.",
+                    {"permissionCode": old_c},
+                )
 
     findings.sort(key=lambda f: (0 if f["severity"] == "HIGH" else 1, f["code"], f["editedFile"], f["missingFile"]))
     high_cnt = sum(1 for f in findings if f["severity"] == "HIGH")

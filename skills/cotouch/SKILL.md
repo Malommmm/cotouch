@@ -36,16 +36,16 @@ Whenever you are **about to modify** a service, mapper/repository, database tabl
    python <plugin-root>/scripts/cotouch_cli.py brief --root <repo> --diff
    ```
    Review `Must-Check Coupled Files` (paired interfaces, MyBatis `.xml` mappers, DTOs, **pinned bypass writers** such as `@Scheduled` jobs, MQ/event listeners, back-office services, or route guards, plus **Async Event/MQ, Cache & Distributed Lock channels**).
-2. **Targeted table/store/event/cache/lock writer or field-rename check (`query`)**:
+2. **Targeted table/store/event/cache/lock/permission writer or field-rename check (`query`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py query --root <repo> --writers <table | store | cache_key | event_or_mq_topic | lock_key>
+   python <plugin-root>/scripts/cotouch_cli.py query --root <repo> --writers <table | store_or_composable | cache_or_queryKey | event_or_mq_topic | lock_key | perm_code>
    python <plugin-root>/scripts/cotouch_cli.py query --root <repo> --field <[TableOrClass.]field_name>
    ```
 3. **Post-edit cross-layer omission check (`check-diff` — run AFTER editing, before finishing)**:
    ```bash
    python <plugin-root>/scripts/cotouch_cli.py check-diff --root <repo>
    ```
-   Catches unbound MyBatis `Mapper -> .xml` methods, new `.sql` DDL / Entity fields missing from `<resultMap>` or Entities, new `Enum` states missing in `@Scheduled` jobs, method-scoped untouched same-table/store bypass writers, and untouched async Event/MQ consumers or Cache readers/evictors.
+   Catches unbound MyBatis `Mapper -> .xml` methods, new `.sql` DDL / Entity fields missing from `<resultMap>` or Entities, new `Enum` states missing in `@Scheduled` jobs, method-scoped untouched same-table/store bypass writers, untouched async Event/MQ consumers or Cache/QueryKey readers/evictors, and unsynced backend `@PreAuthorize`/`@SaCheckPermission` ↔ frontend `v-hasPermi`/`hasAuth` permission codes (`PERMISSION_CODE_UNSYNCED`).
 4. **Optional zero-turn automatic hooks & interactive HTML explorer**:
    ```bash
    python <plugin-root>/scripts/cotouch_cli.py install-hooks --root <repo> --target all

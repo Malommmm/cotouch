@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from .common import WIKILINK_RE, _git, anchor_regex, is_git_repo, read_text, walk_source
 from .profile import load_profile, siblings
 from .scan import is_production_source, scan
+from .ts_ast import ast_backend_status
 from .verify import _ApiIndex, expand_slugs
 from .watermark import _primary_state, load_state
 
@@ -182,6 +183,7 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
         "recommendedPreset": preset,
         "existingGraphDetected": (graph_dir / "README.md").is_file(),
         "existingProfileDetected": has_profile,
+        "astBackend": ast_backend_status(),
         "detectedStacks": stacks,
         "signals": {
             "primaryProductionFiles": prod_files,
