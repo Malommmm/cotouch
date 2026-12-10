@@ -1,15 +1,37 @@
 {
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cotouch",
-  "displayName": "CoTouch — Code Knowledge Graph & Full-Stack Blast Radius Guard",
   "version": "3.0.0",
-  "license": "MIT",
   "description": "Zero-token code knowledge graph, full-stack blast radius & cross-repo frontend-backend contract guard (Spring/MyBatis, FastAPI, Vue/Pinia). Traces DTO-to-Vue field lineage, MyBatis XMLs, and @Scheduled/MQ/route-guard bypass writers across single or separated Git repos.",
-  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Malommmm",
+    "url": "https://github.com/Malommmm"
+  },
+  "license": "MIT",
   "homepage": "https://github.com/Malommmm/cotouch",
   "repository": "https://github.com/Malommmm/cotouch",
-  "suggestedPrompts": [
-    "Before editing OrderService, use cotouch brief to check coupled XMLs, DTOs, and other writers of the same DB tables",
-    "Use cotouch query --writers to find every service, @Scheduled job, and listener mutating our order or user table",
-    "Export an interactive cotouch HTML lineage explorer for this repository"
-  ]
+  "keywords": [
+    "code-knowledge-graph",
+    "blast-radius",
+    "impact-analysis",
+    "multi-repo",
+    "contract-testing",
+    "spring-boot",
+    "mybatis",
+    "fastapi",
+    "vue3",
+    "pinia",
+    "mcp"
+  ],
+  "extensions": {
+    "com.github.copilot": {
+      "displayName": "CoTouch — Code Knowledge Graph & Full-Stack Blast Radius Guard",
+      "logo": "assets/logo.svg",
+      "suggestedPrompts": [
+        "Before editing OrderService, use cotouch brief to check coupled XMLs, DTOs, and other writers of the same DB tables",
+        "Use cotouch query --writers to find every service, @Scheduled job, and listener mutating our order or user table",
+        "Export an interactive cotouch HTML lineage explorer for this repository"
+      ]
+    }
+  }
 }

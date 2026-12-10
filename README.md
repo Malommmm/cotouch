@@ -20,6 +20,8 @@
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
   <img src="https://img.shields.io/badge/Indexing%20Tokens-0%20(100%25%20Local)-8B5CF6" alt="Zero LLM Tokens"/>
+  <a href="https://skills.sh/malommmm/cotouch"><img src="https://img.shields.io/badge/skills.sh-Malommmm%2Fcotouch-0f172a" alt="Agent Skill on skills.sh"/></a>
+  <a href="https://glama.ai/mcp/servers/Malommmm/cotouch"><img src="https://glama.ai/mcp/servers/Malommmm/cotouch/badges/score.svg" alt="Malommmm/cotouch MCP server"/></a>
 </p>
 
 ---
@@ -90,10 +92,13 @@ Once installed, your agent automatically runs the underlying engine whenever you
 | **Claude Code** | ✅ | ✅ | ✅ `PreToolUse` + `PostToolUse` | `npx skills add Malommmm/cotouch` + `cotouch setup` |
 | **Cursor / Windsurf** | ✅ | ✅ `.cursor/mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target cursor` |
 | **Google Antigravity / Gemini CLI** | ✅ | ✅ | — | `gemini extensions install https://github.com/Malommmm/cotouch.git` |
+| **GitHub Copilot CLI** | ✅ | ✅ `mcp.json` | — | `copilot plugin install Malommmm/cotouch` |
 | **Codex / OpenCode / CodeBuddy / Qoder** | ✅ | ✅ `.mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target mcp` |
 | **Git Pre-Commit &amp; Self-Hosted GitLab CI** | — | — | ✅ Blocks only `HIGH` breaks (`0/80` false blocks) | `cotouch setup --target git` or `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
 
 > **Default mode needs zero docs**: `brief` and `query --writers` work out of the box on any bare repo with zero files written. Optional persistent rule docs &amp; CI gates (`docs/cotouch/`) are available below for high-stakes payment/order modules.
+>
+> **Browse &amp; Test Online via Glama MCP Directory**: You can also inspect `cotouch`'s 4 MCP tools (`cotouch_brief`, `cotouch_writers`, `cotouch_check_diff`, `cotouch_verify`), check its quality score on the **[Glama MCP Server Listing](https://glama.ai/mcp/servers/Malommmm/cotouch)**, or test tool schemas online using **[MCP Inspector](https://glama.ai/mcp/inspector)**.
 
 <details>
 <summary><b>Optional: Standalone CLI, MCP Server &amp; Persistent Contract Gates (<code>docs/cotouch/</code>)</b></summary>
@@ -248,7 +253,7 @@ Until now, preventing omissions in a frontend–backend separated project forced
 - `gates/` — Zero-dependency native watermark gates (`junit/CotouchGateTest.java`, `pytest/test_cotouch_gate.py`, `vitest/cotouchGate.mjs`), verified against shared `fingerprint_vectors.json`.
 - `hooks/pre-commit` — Optional 0-token Git pre-commit check (`triage` + `sync --status --require-aligned`).
 - `SKILL.md`, `skills/cotouch/SKILL.md` & `references/` — Agent Skill workflow, [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
-- `plugin.json`, `.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json` — Root plugin manifests across AI coding assistants.
+- `plugin.json`, `mcp.json`, `.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json` — Root Agent Plugins v1.0.0 &amp; multi-client manifests across AI coding assistants.
 - `schemas/` — JSON Schemas for `project-profile.json` and `graph-state.json`.
 - `tests/` — Stdlib `unittest` regression & 4-stack E2E suite (`python tests/test_engine.py -v`).
 
