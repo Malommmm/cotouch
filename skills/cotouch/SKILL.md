@@ -19,10 +19,10 @@ Zero-dependency impact & write-channel guardrail for multi-layer repositories (`
 python <plugin-root>/scripts/cotouch_cli.py <brief|check-diff|query|setup|hook|install-hooks|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .] [--peer ../frontend-or-backend-repo]
 ```
 
-References: [profile-reference.md](../../references/profile-reference.md) ·
-[node-templates-and-anchors.md](../../references/node-templates-and-anchors.md) ·
-[error-codes.md](../../references/error-codes.md) ·
-[delegation-protocol.md](../../references/delegation-protocol.md) · [CHANGELOG.md](../../CHANGELOG.md)
+References: [profile-reference.md](https://github.com/Malommmm/cotouch/blob/main/references/profile-reference.md) ·
+[node-templates-and-anchors.md](https://github.com/Malommmm/cotouch/blob/main/references/node-templates-and-anchors.md) ·
+[error-codes.md](https://github.com/Malommmm/cotouch/blob/main/references/error-codes.md) ·
+[delegation-protocol.md](https://github.com/Malommmm/cotouch/blob/main/references/delegation-protocol.md) · [CHANGELOG.md](https://github.com/Malommmm/cotouch/blob/main/CHANGELOG.md)
 
 ---
 
@@ -74,7 +74,7 @@ When a repo vendors the engine (`python scripts/docs/sync_cotouch.py ...`), **ne
 3. 编辑 profile：`monitoredDirs`、`siblingRepos`（只读/可选/`monitoredPrefixes`）、`coverage` 规则、`radar`（6–10 项，**写项目真实漏改陷阱**）、
    `tla.dirs`、`triage`。项目事实只能写在 profile，不得改引擎。
 4. **停下来请用户确认**：读写边界、节点粒度（20–60 个高内聚节点，用骨架+差异表，不做 M×N 文件）、`[AMBIGUOUS:AMB-xxx]` 清单、雷达条目。
-5. 按 [delegation-protocol.md](../../references/delegation-protocol.md) 分批写节点；每批 `verify --stage authoring`，全部完成后 `verify --strict-100`。
+5. 按 [delegation-protocol.md](https://github.com/Malommmm/cotouch/blob/main/references/delegation-protocol.md) 分批写节点；每批 `verify --stage authoring`，全部完成后 `verify --strict-100`。
 6. 首次 `sync --advance-watermark --repin-gate "<用户批准>"`，再接入原生门禁（Java/Pytest/Vitest，按 profile 复算三指纹，并跑 `fingerprint_vectors.json`），
    在 `AGENTS.md` 写 5 行路由规则。大型遗留项目达不到 100% 时，用带 `owner/expires/reason` 的 `suppressions` 建基线，逐步清零，**不许放宽引擎**。
 
