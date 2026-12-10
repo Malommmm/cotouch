@@ -816,7 +816,7 @@ class EngineTest(unittest.TestCase):
         for mrel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json"):
             mdata = json.loads((repo_root / mrel).read_text(encoding="utf-8"))
             self.assertEqual(mdata["version"], __version__, mrel)
-        for srel in ("SKILL.md", "skills/cotouch/SKILL.md"):
+        for srel in ("skills/cotouch/SKILL.md",):
             sp = repo_root / srel
             stxt = sp.read_text(encoding="utf-8")
             for link in re.findall(r"\]\(([^)#]+)\)", stxt):

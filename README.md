@@ -67,11 +67,11 @@ Pick the tool you use:
 # Universal 1-liner via skills.sh (Claude Code, Codex, Cursor, Windsurf, Antigravity, Gemini CLI)
 npx skills add Malommmm/cotouch
 
-# Or direct Git clone (no Node.js required):
-git clone https://github.com/Malommmm/cotouch.git ~/.claude/skills/cotouch          # Claude Code
-git clone https://github.com/Malommmm/cotouch.git ~/.agents/skills/cotouch          # Codex / Cursor
-git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch  # Google Antigravity
-gemini extensions install https://github.com/Malommmm/cotouch.git                      # Gemini CLI
+# Or native plugin / Git install (no Node.js required):
+copilot plugin install Malommmm/cotouch                                              # GitHub Copilot CLI
+gemini extensions install https://github.com/Malommmm/cotouch.git                    # Gemini CLI
+git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch   # Google Antigravity
+git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch          # Claude Code plugin
 ```
 
 ### 2. Talk to your agent in plain language
@@ -252,7 +252,7 @@ Until now, preventing omissions in a frontend–backend separated project forced
 - `examples/demo-shop/` — Runnable synthetic showcase (Spring + MyBatis + Flyway SQL + TLA+ + 100% verified domain graph).
 - `gates/` — Zero-dependency native watermark gates (`junit/CotouchGateTest.java`, `pytest/test_cotouch_gate.py`, `vitest/cotouchGate.mjs`), verified against shared `fingerprint_vectors.json`.
 - `hooks/pre-commit` — Optional 0-token Git pre-commit check (`triage` + `sync --status --require-aligned`).
-- `SKILL.md`, `skills/cotouch/SKILL.md` & `references/` — Agent Skill workflow, [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
+- `skills/cotouch/SKILL.md` & `references/` — Canonical Agent Skill workflow, [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
 - `plugin.json`, `mcp.json`, `.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json` — Root Agent Plugins v1.0.0 &amp; multi-client manifests across AI coding assistants.
 - `schemas/` — JSON Schemas for `project-profile.json` and `graph-state.json`.
 - `tests/` — Stdlib `unittest` regression & 4-stack E2E suite (`python tests/test_engine.py -v`).

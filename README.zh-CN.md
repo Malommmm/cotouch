@@ -67,11 +67,11 @@
 # 通用一行安装（通过 skills.sh 支持 Claude Code / Codex / Cursor / Antigravity / Gemini CLI）
 npx skills add Malommmm/cotouch
 
-# 或直接通过 Git 克隆（无需 Node.js）：
-git clone https://github.com/Malommmm/cotouch.git ~/.claude/skills/cotouch          # Claude Code
-git clone https://github.com/Malommmm/cotouch.git ~/.agents/skills/cotouch          # Codex / Cursor
-git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch  # Google Antigravity
-gemini extensions install https://github.com/Malommmm/cotouch.git                      # Gemini CLI
+# 或通过各客户端原生插件 / Git 克隆安装（无需 Node.js）：
+copilot plugin install Malommmm/cotouch                                              # GitHub Copilot CLI
+gemini extensions install https://github.com/Malommmm/cotouch.git                    # Gemini CLI
+git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch   # Google Antigravity
+git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch          # Claude Code 插件
 ```
 
 ### 2. 直接用自然语言对 AI 说话即可

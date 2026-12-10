@@ -10,7 +10,7 @@ Thank you for contributing to `cotouch`. To keep the engine deterministic, porta
    - Changing `FINGERPRINT_ALGO` (`v1`) invalidates pinned watermarks in downstream repositories and is treated as a major breaking change.
    - Any addition to `project-profile.json` or `graph-state.json` must be backward-compatible with existing v2 files and reflected in `schemas/*.schema.json` and `references/profile-reference.md`.
    - Python (`engine/cotouch/common.py`), Pytest (`gates/pytest/test_cotouch_gate.py`), Node (`gates/vitest/cotouchGate.mjs`), and JUnit (`gates/junit/CotouchGateTest.java`) must remain byte-for-byte identical on `engine/cotouch/fingerprint_vectors.json` (including Unicode code-point path ordering and CRLF normalization).
-4. **Skill Sync**: Keep root `SKILL.md` and `skills/cotouch/SKILL.md` aligned so standalone skill clones and root plugin installs expose identical workflows.
+4. **Agent Plugin & Skill Spec Compliance**: Keep `skills/cotouch/SKILL.md` as the single canonical Agent Skills v1.0.0 manifest (folder name matching `name: cotouch`, self-contained links) alongside root `plugin.json` and `mcp.json`.
 
 ## 2. Running Verification Locally
 
