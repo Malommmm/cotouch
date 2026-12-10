@@ -93,6 +93,9 @@ python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#
 python scripts/cotouch_cli.py check-diff --root examples/demo-shop
 python scripts/cotouch_cli.py install-hooks --root <your-repo> --target all
 
+# One-line self-hosted GitLab CI / Jenkins Merge-Request gate (100% offline, exits 1 on HIGH omissions)
+python scripts/cotouch_cli.py check-diff --root . --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict
+
 # Query table / store / cache-key / event-MQ / lock write channels, or cross-layer field lineage
 python scripts/cotouch_cli.py query      --root examples/demo-shop --writers orders
 python scripts/cotouch_cli.py query      --root examples/demo-shop --field orders.total_cents
@@ -151,6 +154,17 @@ When AI modifies a multi-layer project, most bugs don't happen inside the file y
 | **Can it slice a 1,000-line service down to 1 edited method &amp; verify `git diff` after editing?** | ❌ File/text matches only | ⚠️ Call graph only; no post-edit cross-layer omission audit | **✅ `Class#method` &amp; `file:line` method slicing + function-level Git hunk co-change mining + `cotouch check-diff` (9 deterministic cross-layer omission rules)** |
 | **When AI only inspects ~10 files, how good is that Top-10 list?** | ⚠️ Only finds direct name matches; misses ~85% of cross-layer files | ⚠️ Native call traces catch ~11%–17%; uncapped 2-hop dumps **300–3,500 files** and blows up context | **✅ 2×–3× higher than `grep` / call-only trace**; on par (`±2.5%`) with `import graph + Git history` on plain imports while **leading across Java &amp; Vue repos at 20–38+ files** (`60.76%` focused `R@10` on `mall`) and **pinning same-table bypass jobs &amp; `.xml` mappers into the Top 10** |
 | **Install &amp; runtime cost** | 0 dependencies | Binary / native grammar download + index DB | **✅ 0 required packages (pure Python stdlib + optional `cotouch[ast]` `tree-sitter` upgrade), 100% offline, 0.12s–0.43s incremental warm runs** |
+
+### Post-Edit Omission Catch Rate (10 Real Cross-Layer Bugs That Pass Compile + 6 Clean Edits)
+
+In [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py), we inject **10 common production omissions that compile cleanly** (Mapper method missing in `.xml`, SQL column missing in Entity, Entity field missing in `<resultMap>`, new Enum state missing in `@Scheduled` job, table write bypassing `@Scheduled` cron writer, Pinia store bypassing router guard, Backend route rename breaking Axios caller, RabbitMQ payload breaking `@RabbitListener`, Redis cache key drift, Backend `@PreAuthorize` rename breaking Vue `v-hasPermi`) plus **6 everyday clean edits** (comments, editing a read-only method inside a write service, `@Select` inline mapper, `@TableField(exist=false)`, adding a new endpoint, and a properly synced multi-layer edit):
+
+| Verification Method | Cross-Layer Bugs Caught *(out of 10)* | False Alarms on Clean Edits *(out of 6)* | Why |
+| --- | :---: | :---: | --- |
+| **Compiler &amp; Type Check** *(`javac` / `tsc` / SQL / XML syntax)* | `0 / 10` | `0 / 6` | Every file is valid inside its own language; only cross-layer contracts broke. |
+| **1-Hop Static `import` Guard** | `2 / 10` | `5 / 6` *(83% false alarms)* | Misses all 8 non-`import` channels (`.xml`, `.sql`, cron table bypass, HTTP, MQ, Redis, RBAC) and cries wolf on benign edits. |
+| **`codebase-memory-mcp 0.12.1`** *(Call Graph / Full Tree-sitter Graph 1-hop)* | `1–3 / 10` | `6 / 6` *(100% false alarms)* | Cannot link `.java ↔ .xml`, `.sql ↔ DO`, table writers, MQ queues, or BE↔FE permissions; alerts even on comment &amp; read-only edits. |
+| **`cotouch check-diff` *(Zero-Config)*** | **`10 / 10`** *(exact missing file)* | **`0 / 6` *(0 false alarms)*** | Checks concrete cross-layer contracts &amp; scopes checks to the modified method so read-only / transient / additive edits stay silent. |
 
 ### Real Examples Caught Automatically (0 Config, 0 Docs Written)
 

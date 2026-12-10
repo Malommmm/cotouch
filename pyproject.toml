@@ -10,14 +10,6 @@ readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = []
-
-[project.optional-dependencies]
-ast = [
-    "tree-sitter>=0.23.0",
-    "tree-sitter-java>=0.23.0",
-    "tree-sitter-typescript>=0.23.0",
-    "tree-sitter-go>=0.23.0",
-]
 keywords = ["impact-analysis", "mybatis", "spring-boot", "pinia", "fastapi", "code-graph", "ai-coding-agent", "mcp"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -30,6 +22,14 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.optional-dependencies]
+ast = [
+    "tree-sitter>=0.23.0",
+    "tree-sitter-java>=0.23.0",
+    "tree-sitter-typescript>=0.23.0",
+    "tree-sitter-go>=0.23.0",
 ]
 
 [project.urls]

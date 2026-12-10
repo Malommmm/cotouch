@@ -93,6 +93,9 @@ python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#
 python scripts/cotouch_cli.py check-diff --root examples/demo-shop
 python scripts/cotouch_cli.py install-hooks --root <your-repo> --target all
 
+# 公司内网自建 GitLab CI / Jenkins 合并请求（MR）一行离线卡点（检出高危跨层漏改时自动返回 exit 1）
+python scripts/cotouch_cli.py check-diff --root . --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict
+
 # 查询数据库表 / 前端 Store / 缓存 Key / 事件与 MQ 队列 / 分布式锁写入通道，或跨层字段血缘
 python scripts/cotouch_cli.py query      --root examples/demo-shop --writers orders
 python scripts/cotouch_cli.py query      --root examples/demo-shop --field orders.total_cents
@@ -151,6 +154,17 @@ AI 改多层业务项目时，真正出线上事故的往往不是你让它改�
 | **1,000 行大 Service 只改 1 个方法，能精准切片并在改后验漏吗？** | ❌ 只能按文本搜全文件 | ⚠️ 仅有调用图，无改后跨层漏改审计 | **✅ 支持 `Class#method` 与 `file:line` 方法级切片 + 函数级 Git Hunk 历史共变挖掘 + `cotouch check-diff`（9 类跨层漏改确定性检测）** |
 | **AI 只够读前 10 个推荐文件时，表现如何？** | ⚠️ 只找到直接同名引用，漏掉约 85% 跨层联动文件 | ⚠️ 原生调用链仅命中约 11%~17%；不设限则一次塞进 **300~3,500 个文件**撑爆上下文 | **✅ 比 `grep` 与纯调用链高 2~3 倍**；在普通 import 文件上与 `import 图 + Git 历史` **基本持平（`±2.5%`）**，在 20~38+ 文件范围稳定反超（`mall` 聚焦提交 `R@10` 达 **`60.76%`**），且**独有地把同表旁路任务与 `.xml` 置顶进前 10** |
 | **接入与运行成本** | 零依赖 | 需下载二进制 / 编译语法树 / 建索引库 | **✅ 默认纯 Python 标准库零依赖（可选 `cotouch[ast]` 无缝升级 `tree-sitter`）、100% 离线，增量热缓存 0.12s ~ 0.43s 秒出结果** |
+
+### 改后抓漏改实测：10 类“编译全过、上线就炸”的跨层事故 + 6 类日常正常改动
+
+不用看拗口的召回率百分比，直接看 [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py) 对 **10 类最常见跨层漏改**（Mapper 漏写 `.xml`、SQL 加字段漏改 Entity、Entity 加字段漏改显式 `<resultMap>`、枚举加状态漏改 `@Scheduled` 定时任务、改写表逻辑漏同步定时绕过写任务、改 Pinia Store 漏改路由守卫、后端改路由路径前端 Axios 未同步、MQ 改消息体 `@RabbitListener` 未同步、Redis 缓存写入与清理失配、后端改 `@PreAuthorize` 权限码前端 Vue `v-hasPermi` 未同步）以及 **6 类日常正常改动**（只改注释、只改写表 Service 里的纯查询方法、`@Select` 注解方法、`@TableField(exist=false)` 临时字段、Controller 新增独立接口、前后端与 XML 已完整同步提交）的同场实测：
+
+| 检查手段 | 拦住跨层漏改 *(共 10 类真实事故)* | 正常改动误报 *(共 6 类日常操作)* | 原因说明 |
+| --- | :---: | :---: | --- |
+| **编译与语法类型检查** *(`javac` / `tsc` / SQL / XML)* | `0 / 10` | `0 / 6` | 单文件语法与类型全部合法，断掉的是跨层隐式契约 |
+| **普通 `import` 引用图 1 跳提醒** | `2 / 10` | `5 / 6` *(83% 误报)* | 抓不到 `.xml`、`.sql`、同表定时任务、HTTP、MQ、Redis、前后端权限码等 8 类无 `import` 耦合，且稍微改点代码就乱报警 |
+| **`codebase-memory-mcp 0.12.1`** *(调用链 / 全语法树图 1 跳)* | `1 ~ 3 / 10` | `6 / 6` *(100% 误报)* | 连不上数据库表、`.xml`、MQ 队列与跨栈权限码；改一行注释或纯查询方法都会把邻居文件全报一遍 |
+| **`cotouch check-diff` *(零配置即刻模式)*** | **`10 / 10`** *(直指具体漏改文件)* | **`0 / 6` *(零误报)*** | 精准校验跨层结构与数据通道契约，且精确到被改方法内部，改注释/纯查询方法/临时字段/新增接口保持静默不打扰 |
 
 ### 在真实开源大仓里零配置抓出了什么？（0 行人工文档）
 

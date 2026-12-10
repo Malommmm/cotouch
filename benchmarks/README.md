@@ -28,13 +28,16 @@ python benchmarks/run_oss_benchmark.py --preset vue-pure-admin   --with-codebase
 python benchmarks/run_oss_benchmark.py --preset mall             --with-codebase-memory --out benchmarks/results/mall.json
 python benchmarks/run_oss_benchmark.py --preset ruoyi-vue-pro    --with-codebase-memory --out benchmarks/results/ruoyi-vue-pro.json
 python benchmarks/run_oss_benchmark.py --preset ruoyi-vue-plus   --with-codebase-memory --out benchmarks/results/ruoyi-vue-plus.json
+
+# Post-edit cross-layer omission & false-alarm benchmark (10 production faults + 6 clean negative controls)
+python benchmarks/run_omission_benchmark.py --with-codebase-memory --out benchmarks/results/omission-benchmark.json
 ```
 
 *(Omit `--with-codebase-memory` to run 100% offline with zero external binary download.)*
 
 Committed raw JSON artifacts:
 - [`results/jeecg-boot.json`](results/jeecg-boot.json) · [`results/netflix-dispatch.json`](results/netflix-dispatch.json) · [`results/vue-pure-admin.json`](results/vue-pure-admin.json)
-- [`results/mall.json`](results/mall.json) · [`results/ruoyi-vue-pro.json`](results/ruoyi-vue-pro.json) · [`results/ruoyi-vue-plus.json`](results/ruoyi-vue-plus.json)
+- [`results/mall.json`](results/mall.json) · [`results/ruoyi-vue-pro.json`](results/ruoyi-vue-pro.json) · [`results/ruoyi-vue-plus.json`](results/ruoyi-vue-plus.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)
 
 ---
 
@@ -92,3 +95,36 @@ Across all 6 repositories, `codebase-memory-mcp 0.12.1` extracts **`0` code-to-t
 - **`Netflix/dispatch` (Blind Holdout FastAPI)**: Separates SQLAlchemy ORM writers across `incident`, `project`, `participant`, and `organization`.
 - **`pure-admin/vue-pure-admin` (Blind Holdout Vue 3 + Pinia)**: Extracts Pinia store readers vs. mutators across `pure-app`, `pure-epTheme`, and `pure-multiTags`.
 - **`macrozheng/mall` & `YunaiV/ruoyi-vue-pro`**: Separates `@Scheduled` cron jobs (`OrderTimeOutCancelTask`, `PayOrderExpireJob`, `PayOrderSyncJob`, `TradeOrderAutoCancelJob`) and back-office admin mutators (`OmsOrderServiceImpl`) from normal portal/payment services.
+
+---
+
+## 4. Post-Edit Cross-Layer Omission & False-Alarm Benchmark (`cotouch check-diff`)
+
+Pre-edit Top-`k` ranking measures *"which files should an agent read first?"*, whereas `cotouch check-diff` answers **"after an edit compiles cleanly, did it silently break a hidden cross-layer contract?"** [`run_omission_benchmark.py`](run_omission_benchmark.py) runs **10 classic full-stack cross-layer omission faults (`F01`–`F10`)** alongside **6 everyday clean edits (`N01`–`N06`)** on the exact same Git diffs:
+
+| Verification Method | Production Omissions Caught (`10` Faults) | False Alarms on Clean Edits (`6` Controls) | Precision | F1 | Why |
+| --- | :---: | :---: | :---: | :---: | --- |
+| **Compiler & Syntax Check** *(SQL / Java / XML / TS / Vue)* | `0 / 10` (`0.0%`) | `0 / 6` (`0.0%`) | `0.0000` | `0.0000` | Every cross-layer omission is 100% syntactically & type-valid inside its own layer. |
+| **`codebase-memory-mcp 0.12.1` (`CALLS` 1-hop)** | `1 / 10` (`10.0%`) | `6 / 6` (`100.0%`) | `0.1429` | `0.1176` | Only links direct intra-language function calls (`useAuthStore` → `permissionGuard`); misfires on every benign edit. |
+| **`naive_import_1hop_guard`** *(1-hop static `import`)* | `2 / 10` (`20.0%`) | `5 / 6` (`83.3%`) | `0.2857` | `0.2353` | Catches direct enum/store imports (`F04`, `F06`), misses all 8 non-import cross-layer channels, and spams false alarms. |
+| **`codebase-memory-mcp 0.12.1` (`mode="full"` All Edges 1-hop)** | `3 / 10` (`30.0%`) | `6 / 6` (`100.0%`) | `0.3333` | `0.3158` | Misses all 7 cross-stack/non-AST bindings (`.xml`, `.sql`, `<resultMap>`, `@Scheduled` table bypass, HTTP route, MQ queue, RBAC code) while alerting on 100% of clean edits. |
+| **`cotouch check-diff` *(Zero-Doc Mode)*** | **`10 / 10` (`100.0%`)** | **`0 / 6` (`0.0%`)** | **`1.0000`** | **`1.0000`** | Validates specific structural & invisible-channel contracts (`XML`, `DDL`, `<resultMap>`, `Enum→Job`, `Table/Store bypass`, `BE↔FE route`, `MQ`, `Cache`, `RBAC`) with method-level noise suppression. |
+
+### Scenario-by-Scenario Breakdown ([`results/omission-benchmark.json`](results/omission-benchmark.json))
+
+- **10 Cross-Layer Omission Faults Caught (`10 / 10` exact missing target file identified)**:
+  - `F01_UNBOUND_MAPPER_XML` (`UNBOUND_MAPPER_XML_METHOD`): `OrderMapper.java` adds method missing from `OrderMapper.xml`.
+  - `F02_DDL_COLUMN_UNSYNCED` (`DDL_COLUMN_UNSYNCED`): `V2__add_risk_flag.sql` adds column missing from `TradeOrderDO.java`.
+  - `F03_ENTITY_RESULTMAP_UNSYNCED` (`ENTITY_FIELD_UNSYNCED`): `TradeOrderDO.java` adds persisted field missing from explicit `<resultMap>` in `OrderMapper.xml`.
+  - `F04_ENUM_CRON_UNTOUCHED` (`ENUM_CONSUMER_UNTOUCHED`): `OrderStatusEnum.java` adds `WAIT_RISK_AUDIT` while `@Scheduled` `OrderExpireJob.java` is untouched.
+  - `F05_TABLE_BYPASS_CRON_UNTOUCHED` (`BYPASS_WRITER_UNTOUCHED`): `TradeOrderService.java#payOrder` modifies status write logic while `@Scheduled` table writer `OrderExpireJob.java` (zero direct import) is untouched.
+  - `F06_PINIA_STORE_GUARD_BYPASS` (`STORE_BYPASS_MUTATOR_UNTOUCHED`): `useAuthStore.ts` changes state keys while router guard `permissionGuard.ts` (`$patch` mutator) is untouched.
+  - `F07_BE_ROUTE_FE_CALLER_DRIFT` (`FRONTEND_API_CONTRACT_UNSYNCED`): `OrderController.java` renames `/api/orders/refund` while `orderApi.ts` (`axios.post`) is untouched.
+  - `F08_MQ_PUBLISHER_CONSUMER_DRIFT` (`EVENT_CONSUMER_UNTOUCHED`): `NotifyDispatchService.java` alters `"order.paid.queue"` payload while `@RabbitListener` `PointsGrantConsumer.java` (zero direct import) is untouched.
+  - `F09_REDIS_CACHE_EVICT_DRIFT` (`CACHE_CHANNEL_UNTOUCHED`): `OrderQueryService.java` alters Redis key `"trade:order:detail"` serialization while evictor `TradeOrderService.java#cancelOrder` is untouched.
+  - `F10_RBAC_PERMISSION_DRIFT` (`PERMISSION_CODE_UNSYNCED`): `OrderController.java` renames `@PreAuthorize` `'trade:order:refund'` while `OrderRefund.vue` (`v-hasPermi`) is untouched.
+- **6 Clean Negative-Control Edits (`0 / 6` False Alarms for `cotouch check-diff`)**:
+  - `N01_COMMENT_ONLY_EDIT` (Javadoc edit in core write service), `N02_READ_METHOD_IN_WRITE_SERVICE` (editing pure read method `getOrderSummary` inside a service that also writes DB & Redis), `N03_INLINE_SELECT_ANNOTATION_MAPPER` (`@Select` inline SQL needing no XML), `N04_TRANSIENT_ENTITY_FIELD` (`@TableField(exist = false)`), `N05_ADDITIVE_NEW_CONTROLLER_ENDPOINT` (adding `/health` without breaking existing routes), and `N06_SYNCED_FULLSTACK_RBAC_AND_MAPPER` (properly synced `Controller` + `Vue` + `Mapper` + `XML`).
+
+> **Scope Boundary**: This suite evaluates deterministic structural and cross-channel contract omissions across a controlled full-stack Spring + MyBatis + MQ + Redis + Vue 3 + Pinia fixture; `check-diff` does not claim to prove arbitrary algorithmic correctness inside business formulas.
+

@@ -2485,6 +2485,41 @@ class EngineTest(unittest.TestCase):
                 os.environ["COTOUCH_DISABLE_TREESITTER"] = prev_env
             reset_ast_cache()
 
+    def test_pyproject_manifest_and_omission_benchmark_suite(self) -> None:
+        from cotouch import __version__
+
+        repo_root = Path(__file__).resolve().parents[1]
+        pyproj_txt = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        # Ensure `[project]` scalar/list keys precede `[project.optional-dependencies]` (PEP 621 table scoping)
+        self.assertLess(pyproj_txt.index("classifiers = ["), pyproj_txt.index("[project.optional-dependencies]"))
+        if sys.version_info >= (3, 11):
+            import tomllib
+
+            parsed = tomllib.loads(pyproj_txt)
+            proj = parsed["project"]
+            self.assertEqual(proj["version"], __version__)
+            self.assertIn("keywords", proj)
+            self.assertIn("classifiers", proj)
+            self.assertEqual(set(proj["optional-dependencies"].keys()), {"ast"})
+            for req in proj["optional-dependencies"]["ast"]:
+                self.assertNotIn("::", req)
+
+        # Verify 10-fault + 6-clean-control cross-layer omission benchmark deterministically offline
+        sys.path.insert(0, str(repo_root / "benchmarks"))
+        try:
+            from run_omission_benchmark import run_omission_suite
+
+            report = run_omission_suite(with_cbm=False)
+            ct = report["summary"]["cotouch_check_diff"]
+            self.assertEqual(ct["faultsCaught"], 10)
+            self.assertEqual(ct["faultsTotal"], 10)
+            self.assertEqual(ct["falseAlarms"], 0)
+            self.assertEqual(ct["cleanEditsTotal"], 6)
+            self.assertEqual(ct["f1"], 1.0)
+        finally:
+            if str(repo_root / "benchmarks") in sys.path:
+                sys.path.remove(str(repo_root / "benchmarks"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

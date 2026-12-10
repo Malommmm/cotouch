@@ -1,0 +1,1047 @@
+{
+  "benchmarkSchemaVersion": 1,
+  "cotouchVersion": "2.8.1",
+  "elapsedSec": 11.332,
+  "totalFaultScenarios": 10,
+  "totalCleanNegativeControls": 6,
+  "codebaseMemoryMcp": {
+    "version": "codebase-memory-mcp 0.12.1",
+    "indexMode": "full",
+    "monitoredCrossFileStructuralEdges": 46,
+    "structuralEdgeBreakdown": {
+      "USAGE": 23,
+      "CALLS": 13,
+      "IMPORTS": 8,
+      "WRITES": 2
+    },
+    "codeToDatabaseTableEdges": 0
+  },
+  "summary": {
+    "compiler_and_syntax_gate": {
+      "faultsCaught": 0,
+      "faultsTotal": 10,
+      "detectionRate": 0.0,
+      "falseAlarms": 0,
+      "cleanEditsTotal": 6,
+      "falseAlarmRate": 0.0,
+      "precision": 0.0,
+      "f1": 0.0
+    },
+    "direct_call_graph_1hop": {
+      "faultsCaught": 0,
+      "faultsTotal": 10,
+      "detectionRate": 0.0,
+      "falseAlarms": 5,
+      "cleanEditsTotal": 6,
+      "falseAlarmRate": 0.8333,
+      "precision": 0.0,
+      "f1": 0.0
+    },
+    "codebase_memory_mcp_calls_1hop": {
+      "faultsCaught": 1,
+      "faultsTotal": 10,
+      "detectionRate": 0.1,
+      "falseAlarms": 6,
+      "cleanEditsTotal": 6,
+      "falseAlarmRate": 1.0,
+      "precision": 0.1429,
+      "f1": 0.1176
+    },
+    "codebase_memory_mcp_full_graph_1hop": {
+      "faultsCaught": 3,
+      "faultsTotal": 10,
+      "detectionRate": 0.3,
+      "falseAlarms": 6,
+      "cleanEditsTotal": 6,
+      "falseAlarmRate": 1.0,
+      "precision": 0.3333,
+      "f1": 0.3158
+    },
+    "naive_import_1hop_guard": {
+      "faultsCaught": 2,
+      "faultsTotal": 10,
+      "detectionRate": 0.2,
+      "falseAlarms": 5,
+      "cleanEditsTotal": 6,
+      "falseAlarmRate": 0.8333,
+      "precision": 0.2857,
+      "f1": 0.2353
+    },
+    "cotouch_check_diff": {
+      "faultsCaught": 10,
+      "faultsTotal": 10,
+      "detectionRate": 1.0,
+      "falseAlarms": 0,
+      "cleanEditsTotal": 6,
+      "falseAlarmRate": 0.0,
+      "precision": 1.0,
+      "f1": 1.0
+    }
+  },
+  "scenarios": [
+    {
+      "id": "F01_UNBOUND_MAPPER_XML",
+      "kind": "fault",
+      "title": "MyBatis Mapper interface adds method missing in bound XML",
+      "titleZh": "Mapper 接口新增方法，漏写 MyBatis XML `<update>` 语句",
+      "editedFiles": [
+        "src/main/java/acme/trade/OrderMapper.java"
+      ],
+      "expectedCode": "UNBOUND_MAPPER_XML_METHOD",
+      "expectedMissingFile": "src/main/resources/mapper/OrderMapper.xml",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 1,
+          "mediumCount": 0,
+          "codes": [
+            "UNBOUND_MAPPER_XML_METHOD"
+          ],
+          "flaggedFiles": [
+            "src/main/resources/mapper/OrderMapper.xml"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": false
+        }
+      }
+    },
+    {
+      "id": "F02_DDL_COLUMN_UNSYNCED",
+      "kind": "fault",
+      "title": "SQL migration adds table column missing from mapped Entity",
+      "titleZh": "SQL 迁移脚本新增表字段，Entity 实体类漏加属性",
+      "editedFiles": [
+        "db/migration/V2__add_risk_flag.sql"
+      ],
+      "expectedCode": "DDL_COLUMN_UNSYNCED",
+      "expectedMissingFile": "src/main/java/acme/trade/TradeOrderDO.java",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 1,
+          "mediumCount": 1,
+          "codes": [
+            "DDL_COLUMN_UNSYNCED"
+          ],
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/resources/mapper/OrderMapper.xml"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        }
+      }
+    },
+    {
+      "id": "F03_ENTITY_RESULTMAP_UNSYNCED",
+      "kind": "fault",
+      "title": "Entity adds persisted field missing from explicit XML <resultMap>",
+      "titleZh": "Entity 新增持久化字段，XML 显式 `<resultMap>` 漏加映射（查询恒为 null）",
+      "editedFiles": [
+        "src/main/java/acme/trade/TradeOrderDO.java"
+      ],
+      "expectedCode": "ENTITY_FIELD_UNSYNCED",
+      "expectedMissingFile": "src/main/resources/mapper/OrderMapper.xml",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 1,
+          "mediumCount": 0,
+          "codes": [
+            "ENTITY_FIELD_UNSYNCED"
+          ],
+          "flaggedFiles": [
+            "src/main/resources/mapper/OrderMapper.xml"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": false
+        }
+      }
+    },
+    {
+      "id": "F04_ENUM_CRON_UNTOUCHED",
+      "kind": "fault",
+      "title": "Order status Enum adds new state while @Scheduled timeout job is untouched",
+      "titleZh": "状态枚举新增中间态，后台 `@Scheduled` 定时扫描任务未同步处理",
+      "editedFiles": [
+        "src/main/java/acme/trade/OrderStatusEnum.java"
+      ],
+      "expectedCode": "ENUM_CONSUMER_UNTOUCHED",
+      "expectedMissingFile": "src/main/java/acme/job/OrderExpireJob.java",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 1,
+          "mediumCount": 1,
+          "codes": [
+            "ENUM_CONSUMER_UNTOUCHED"
+          ],
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": true
+        }
+      }
+    },
+    {
+      "id": "F05_TABLE_BYPASS_CRON_UNTOUCHED",
+      "kind": "fault",
+      "title": "Order service modifies table status write rule while @Scheduled bypass writer is untouched",
+      "titleZh": "业务 Service 修改写表状态规则，绕过它的 `@Scheduled` 定时写表任务未同步",
+      "editedFiles": [
+        "src/main/java/acme/trade/TradeOrderService.java"
+      ],
+      "expectedCode": "BYPASS_WRITER_UNTOUCHED",
+      "expectedMissingFile": "src/main/java/acme/job/OrderExpireJob.java",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 0,
+          "mediumCount": 1,
+          "codes": [
+            "BYPASS_WRITER_UNTOUCHED"
+          ],
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": false
+        }
+      }
+    },
+    {
+      "id": "F06_PINIA_STORE_GUARD_BYPASS",
+      "kind": "fault",
+      "title": "Pinia store changes auth state structure while router guard $patch mutator is untouched",
+      "titleZh": "前端修改 Pinia Store 状态结构，路由守卫 `beforeEach` 绕过写入处未同步",
+      "editedFiles": [
+        "web/src/store/useAuthStore.ts"
+      ],
+      "expectedCode": "STORE_BYPASS_MUTATOR_UNTOUCHED",
+      "expectedMissingFile": "web/src/router/permissionGuard.ts",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "web/src/router/permissionGuard.ts",
+            "web/src/views/OrderRefund.vue"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 1,
+          "mediumCount": 0,
+          "codes": [
+            "STORE_BYPASS_MUTATOR_UNTOUCHED"
+          ],
+          "flaggedFiles": [
+            "web/src/router/permissionGuard.ts"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "web/src/router/permissionGuard.ts",
+            "web/src/views/OrderRefund.vue"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "web/src/router/permissionGuard.ts",
+            "web/src/views/OrderRefund.vue"
+          ],
+          "matchedExpectedMissingFile": true
+        }
+      }
+    },
+    {
+      "id": "F07_BE_ROUTE_FE_CALLER_DRIFT",
+      "kind": "fault",
+      "title": "Backend Controller renames HTTP route path while frontend Axios caller is untouched",
+      "titleZh": "后端 Controller 修改接口路由路径，前端 Axios 调用方未同步（线上 404）",
+      "editedFiles": [
+        "src/main/java/acme/web/OrderController.java"
+      ],
+      "expectedCode": "FRONTEND_API_CONTRACT_UNSYNCED",
+      "expectedMissingFile": "web/src/api/orderApi.ts",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 1,
+          "mediumCount": 0,
+          "codes": [
+            "FRONTEND_API_CONTRACT_UNSYNCED"
+          ],
+          "flaggedFiles": [
+            "web/src/api/orderApi.ts"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        }
+      }
+    },
+    {
+      "id": "F08_MQ_PUBLISHER_CONSUMER_DRIFT",
+      "kind": "fault",
+      "title": "RabbitMQ publisher changes message payload format while @RabbitListener consumer is untouched",
+      "titleZh": "MQ 发送端修改消息载荷格式，零 import 耦合的 `@RabbitListener` 消费端未同步",
+      "editedFiles": [
+        "src/main/java/acme/mq/NotifyDispatchService.java"
+      ],
+      "expectedCode": "EVENT_CONSUMER_UNTOUCHED",
+      "expectedMissingFile": "src/main/java/acme/mq/PointsGrantConsumer.java",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 0,
+          "mediumCount": 1,
+          "codes": [
+            "EVENT_CONSUMER_UNTOUCHED"
+          ],
+          "flaggedFiles": [
+            "src/main/java/acme/mq/PointsGrantConsumer.java"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        }
+      }
+    },
+    {
+      "id": "F09_REDIS_CACHE_EVICT_DRIFT",
+      "kind": "fault",
+      "title": "Redis cache writer alters cached value serialization while coupled cache evictor/writer is untouched",
+      "titleZh": "修改 Redis 缓存写入结构/序列化逻辑，耦合的同一缓存 Key 清理方未核对",
+      "editedFiles": [
+        "src/main/java/acme/trade/OrderQueryService.java"
+      ],
+      "expectedCode": "CACHE_CHANNEL_UNTOUCHED",
+      "expectedMissingFile": "src/main/java/acme/trade/TradeOrderService.java",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 0,
+          "mediumCount": 1,
+          "codes": [
+            "CACHE_CHANNEL_UNTOUCHED"
+          ],
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": true
+        }
+      }
+    },
+    {
+      "id": "F10_RBAC_PERMISSION_DRIFT",
+      "kind": "fault",
+      "title": "Backend @PreAuthorize renames permission code while Vue v-hasPermi button is untouched",
+      "titleZh": "后端 `@PreAuthorize` 修改权限码，前端 Vue `v-hasPermi` 按钮权限码未同步",
+      "editedFiles": [
+        "src/main/java/acme/web/OrderController.java"
+      ],
+      "expectedCode": "PERMISSION_CODE_UNSYNCED",
+      "expectedMissingFile": "web/src/views/OrderRefund.vue",
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": false
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "cotouch_check_diff": {
+          "alerted": true,
+          "highCount": 1,
+          "mediumCount": 0,
+          "codes": [
+            "PERMISSION_CODE_UNSYNCED"
+          ],
+          "flaggedFiles": [
+            "web/src/views/OrderRefund.vue"
+          ],
+          "matchedExpectedMissingFile": true
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": false
+        }
+      }
+    },
+    {
+      "id": "N01_COMMENT_ONLY_EDIT",
+      "kind": "clean",
+      "title": "Comment / Javadoc clarification inside core write service",
+      "titleZh": "正常改动：在核心写表 Service 里补充注释说明",
+      "editedFiles": [
+        "src/main/java/acme/trade/TradeOrderService.java"
+      ],
+      "expectedCode": null,
+      "expectedMissingFile": null,
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "cotouch_check_diff": {
+          "alerted": false,
+          "highCount": 0,
+          "mediumCount": 0,
+          "codes": [],
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        }
+      }
+    },
+    {
+      "id": "N02_READ_METHOD_IN_WRITE_SERVICE",
+      "kind": "clean",
+      "title": "Edit pure read-only query method inside a service that also has write/cache methods",
+      "titleZh": "正常改动：只修改写表 Service 里的纯查询方法 `getOrderSummary`",
+      "editedFiles": [
+        "src/main/java/acme/trade/TradeOrderService.java"
+      ],
+      "expectedCode": null,
+      "expectedMissingFile": null,
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "cotouch_check_diff": {
+          "alerted": false,
+          "highCount": 0,
+          "mediumCount": 0,
+          "codes": [],
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        }
+      }
+    },
+    {
+      "id": "N03_INLINE_SELECT_ANNOTATION_MAPPER",
+      "kind": "clean",
+      "title": "Add inline @Select method to MyBatis Mapper (no XML statement needed)",
+      "titleZh": "正常改动：Mapper 接口新增带 `@Select` 注解的方法（无需写 XML）",
+      "editedFiles": [
+        "src/main/java/acme/trade/OrderMapper.java"
+      ],
+      "expectedCode": null,
+      "expectedMissingFile": null,
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "cotouch_check_diff": {
+          "alerted": false,
+          "highCount": 0,
+          "mediumCount": 0,
+          "codes": [],
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        }
+      }
+    },
+    {
+      "id": "N04_TRANSIENT_ENTITY_FIELD",
+      "kind": "clean",
+      "title": "Add @TableField(exist = false) non-persisted UI field to Entity",
+      "titleZh": "正常改动：Entity 新增 `@TableField(exist = false)` 非数据库临时字段",
+      "editedFiles": [
+        "src/main/java/acme/trade/TradeOrderDO.java"
+      ],
+      "expectedCode": null,
+      "expectedMissingFile": null,
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "direct_call_graph_1hop": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "naive_import_1hop_guard": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "cotouch_check_diff": {
+          "alerted": false,
+          "highCount": 0,
+          "mediumCount": 0,
+          "codes": [],
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "src/main/java/acme/web/OrderController.java"
+          ],
+          "matchedExpectedMissingFile": null
+        }
+      }
+    },
+    {
+      "id": "N05_ADDITIVE_NEW_CONTROLLER_ENDPOINT",
+      "kind": "clean",
+      "title": "Add a brand-new @GetMapping endpoint to Controller without altering existing routes",
+      "titleZh": "正常改动：Controller 新增一个独立查询接口（未破坏原有前端接口）",
+      "editedFiles": [
+        "src/main/java/acme/web/OrderController.java"
+      ],
+      "expectedCode": null,
+      "expectedMissingFile": null,
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "cotouch_check_diff": {
+          "alerted": false,
+          "highCount": 0,
+          "mediumCount": 0,
+          "codes": [],
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        }
+      }
+    },
+    {
+      "id": "N06_SYNCED_FULLSTACK_RBAC_AND_MAPPER",
+      "kind": "clean",
+      "title": "Properly synchronized multi-layer commit (Backend @PreAuthorize + Vue v-hasPermi + Mapper + XML)",
+      "titleZh": "正常改动：前后端权限码与 Mapper + XML 均已完整同步修改",
+      "editedFiles": [
+        "src/main/java/acme/trade/OrderMapper.java",
+        "src/main/java/acme/web/OrderController.java",
+        "src/main/resources/mapper/OrderMapper.xml",
+        "web/src/views/OrderRefund.vue"
+      ],
+      "expectedCode": null,
+      "expectedMissingFile": null,
+      "results": {
+        "compiler_and_syntax_gate": {
+          "alerted": false,
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "direct_call_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "naive_import_1hop_guard": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "web/src/api/orderApi.ts",
+            "web/src/store/useAuthStore.ts"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "cotouch_check_diff": {
+          "alerted": false,
+          "highCount": 0,
+          "mediumCount": 0,
+          "codes": [],
+          "flaggedFiles": [],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_calls_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "web/src/api/orderApi.ts",
+            "web/src/store/useAuthStore.ts"
+          ],
+          "matchedExpectedMissingFile": null
+        },
+        "codebase_memory_mcp_full_graph_1hop": {
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "web/src/api/orderApi.ts",
+            "web/src/store/useAuthStore.ts"
+          ],
+          "matchedExpectedMissingFile": null
+        }
+      }
+    }
+  ]
+}

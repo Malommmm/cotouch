@@ -693,13 +693,19 @@ def run_check_diff(
                                 f"Store `{st_id}` (`{rel}`) changed, while guard/interceptor mutator `{_pretty_ent(bw['entity'])}` (`{bfile}`) was untouched.",
                                 {"store": st_id},
                             )
-            # 6B: Backend Controller route annotation changed while coupled FE API caller untouched
+            # 6B: Backend Controller route annotation removed/renamed while coupled FE API caller untouched
             if emeta.get("role") == "controller":
-                route_annot_changed = any(
-                    any(tok in ln for tok in ("Mapping", "@Get(", "@Post(", "@Put(", "@Delete(", "@Patch(", "@router.", "@app."))
-                    for ln in (delta["added"] + delta["removed"])
-                )
-                if route_annot_changed:
+                route_toks = ("Mapping", "@Get(", "@Post(", "@Put(", "@Delete(", "@Patch(", "@router.", "@app.")
+                rem_route_lines = [
+                    ln for ln in delta["removed"]
+                    if not _is_comment_or_blank(ln) and any(tok in ln for tok in route_toks)
+                ]
+                if rem_route_lines:
+                    rem_paths = [
+                        p.rstrip("/") or "/"
+                        for ln in rem_route_lines
+                        for p in re.findall(r'["\'](/[^"\']*)["\']', ln)
+                    ]
                     api_nodes = [ie["source"] for ie in in_edges.get(enid, ()) if ie["relation"] == "HANDLED_BY"]
                     fe_callers = {
                         ce["source"]
@@ -707,9 +713,23 @@ def run_check_diff(
                         for ce in in_edges.get(api_n, ())
                         if ce["relation"] == "CALLS_HTTP"
                     }
+                    # Also match frontend callers whose target `api:*` node became orphaned after route rename/removal
+                    if rem_paths:
+                        for cand_n, cand_m in nodes.items():
+                            if not cand_n.startswith("api:"):
+                                continue
+                            has_handler = any(oe["relation"] == "HANDLED_BY" for oe in out_edges.get(cand_n, ()))
+                            if has_handler:
+                                continue
+                            cand_path = (cand_m.get("path") or cand_n.split(" ", 1)[-1]).rstrip("/") or "/"
+                            if any(cand_path == rp or cand_path.endswith(rp) for rp in rem_paths):
+                                for ce in in_edges.get(cand_n, ()):
+                                    if ce["relation"] == "CALLS_HTTP":
+                                        fe_callers.add(ce["source"])
                     for fnid in sorted(fe_callers)[:3]:
                         ffile = (nodes.get(fnid) or {}).get("file", "")
-                        if ffile and ffile not in changed_set:
+                        raw_ff = ffile.split(":", 1)[1] if (":" in ffile and not Path(ffile).drive) else ffile
+                        if ffile and ffile not in changed_set and raw_ff not in changed_set:
                             emit(
                                 "FRONTEND_API_CONTRACT_UNSYNCED",
                                 "HIGH",
