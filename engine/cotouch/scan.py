@@ -39,6 +39,14 @@ from .contracts import (
     unwrap_dto_type_names,
     wire_jvm_and_xml_edges,
 )
+from .gateway import (
+    extract_gateway_rewrites,
+    extract_grpc_refs,
+    load_external_snapshots,
+    parse_go_routes_with_groups,
+    parse_proto_file,
+    rewrite_url_candidates,
+)
 from .ts_ast import ast_backend_status
 
 # ----------------------------------------------------------------------------- Spring parser
@@ -721,6 +729,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     hotspots: list[dict[str, Any]] = []
     primary_fe_calls: list[dict[str, str]] = []
     primary_fe_routes: dict[str, dict[str, Any]] = {}
+    proto_defs: list[dict[str, Any]] = []
+    grpc_refs_by_node: list[tuple[str, dict[str, list[str]], str]] = []
 
     for fp, rel in zip(files, rels):
         name = fp.name
@@ -731,7 +741,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         if ext == ".docx":
             docx_files.append(rel)
             continue
-        if ext not in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml"):
+        if ext not in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".proto"):
             continue
         if ext in (".java", ".kt") and "/src/test/resources/" not in rel and not rel.startswith(("examples/", "example/", "fixtures/", "fixture/", "samples/", "benchmarks/", "gates/")):
             java_by_name[fp.stem].append(rel)
@@ -784,6 +794,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                             ctrl_name = eps[0]["controller"]
                             is_ctrl = True
                     jinfo = analyze_jvm_file(txt, rel, fp.stem, is_controller=is_ctrl)
+                    grefs = extract_grpc_refs(txt, ext)
                     rec = {
                         "kind": "jvm",
                         "hotspot": rec_hotspot,
@@ -792,6 +803,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                         "controller": ctrl_name,
                         "stem": fp.stem,
                         "jvm": _serialize_jvm_record(jinfo),
+                        "grpcRefs": grefs,
                     }
             elif ext == ".py" and is_production_source(rel) and not fp.stem.startswith("test_"):
                 pinfo = analyze_python_file(txt, rel)
@@ -816,14 +828,10 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     "endpoints": eps_py,
                     "controller": ctrl_py,
                     "py": pinfo,
+                    "grpcRefs": extract_grpc_refs(txt, ext),
                 }
             elif ext == ".go" and is_production_source(rel) and not fp.stem.endswith("_test"):
-                eps_go: list[dict[str, Any]] = []
-                if in_ep_scope:
-                    for m in _GO_ROUTE_RE.finditer(txt):
-                        verb = (m.group(1) or m.group(3) or "GET").upper()
-                        rpath = m.group(2) or m.group(4) or "/"
-                        eps_go.append({"method": verb, "path": rpath, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                eps_go: list[dict[str, Any]] = parse_go_routes_with_groups(txt, rel, fp.stem) if in_ep_scope else []
                 sql_refs = sorted({t.lower() for t in _SQL_TABLE_REF_RE.findall(txt)})
                 sql_writes = sorted(
                     t for t in sql_refs
@@ -840,6 +848,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     "sqlRefs": sql_refs,
                     "sqlWrites": sql_writes,
                     "go": ginfo,
+                    "grpcRefs": extract_grpc_refs(txt, ext),
                 }
             elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and rel in ts_known:
                 eps_ts: list[dict[str, Any]] = []
@@ -936,6 +945,15 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     "ts": tinfo,
                     "feCalls": rec_fe_calls,
                     "feRoutes": rec_routes,
+                    "grpcRefs": extract_grpc_refs(txt, ext),
+                }
+            elif ext == ".proto" and is_production_source(rel):
+                rec = {
+                    "kind": "proto",
+                    "hotspot": None,
+                    "warnings": [],
+                    "endpoints": [],
+                    "proto": parse_proto_file(txt, rel),
                 }
             elif ext == ".xml" and "<mapper" in txt and is_production_source(rel):
                 parsed_xml = parse_mapper_xml_v2(txt, rel)
@@ -967,12 +985,20 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 services[rec["stem"]] = rel
             elif jinfo_hyd["role"] == "mapper":
                 mappers[rec["stem"]] = rel
+            if rec.get("grpcRefs") and (rec["grpcRefs"].get("clients") or rec["grpcRefs"].get("servers")):
+                grpc_refs_by_node.append((f"be:class:{rec['stem']}", rec["grpcRefs"], rel))
         elif rkind == "py":
             py_items.append((rel, dict(rec["py"])))
+            if rec.get("grpcRefs") and (rec["grpcRefs"].get("clients") or rec["grpcRefs"].get("servers")):
+                grpc_refs_by_node.append((f"be:py:{rel}", rec["grpcRefs"], rel))
         elif rkind == "go":
             go_parsed.append((rel, bool(rec["hasRoutes"]), list(rec["sqlRefs"]), list(rec["sqlWrites"]), dict(rec.get("go") or {})))
+            if rec.get("grpcRefs") and (rec["grpcRefs"].get("clients") or rec["grpcRefs"].get("servers")):
+                grpc_refs_by_node.append((f"be:go:{rel}", rec["grpcRefs"], rel))
         elif rkind == "ts":
             ts_parsed.append((f"be:ts:{rel}", dict(rec["ts"])))
+            if rec.get("grpcRefs") and (rec["grpcRefs"].get("clients") or rec["grpcRefs"].get("servers")):
+                grpc_refs_by_node.append((f"be:ts:{rel}", rec["grpcRefs"], rel))
             primary_fe_calls.extend(rec.get("feCalls") or ())
             for rr in (rec.get("feRoutes") or ()):
                 r_clean = {k: v for k, v in rr.items() if k != "overwrite"}
@@ -980,6 +1006,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     primary_fe_routes[r_clean["path"]] = r_clean
                 else:
                     primary_fe_routes.setdefault(r_clean["path"], r_clean)
+        elif rkind == "proto":
+            proto_defs.append(dict(rec["proto"]))
         elif rkind == "xml":
             px = dict(rec["xml"])
             if px.get("columnProps"):
@@ -1075,7 +1103,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             if s_ext == ".sql" and not frel.startswith(("examples/", "example/", "fixtures/", "tests/", "test/")):
                 sib_sql_files.append(p)
                 continue
-            if s_ext not in (".java", ".kt", ".xml", ".py", ".ts", ".js", ".vue", ".tsx", ".jsx"):
+            if s_ext not in (".java", ".kt", ".xml", ".py", ".go", ".proto", ".ts", ".js", ".vue", ".tsx", ".jsx"):
                 continue
             sib_ckey = f"__sib__:{alias}:{frel}"
             s_sig = ""
@@ -1110,7 +1138,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                         except ValueError:
                             seps = []
                     sjinfo = analyze_jvm_file(ftxt, qual_rel, p.stem, is_controller=bool(seps))
-                    s_rec = {"kind": "jvm", "stem": p.stem, "endpoints": seps, "jvm": _serialize_jvm_record(sjinfo)}
+                    s_rec = {"kind": "jvm", "stem": p.stem, "endpoints": seps, "jvm": _serialize_jvm_record(sjinfo), "grpcRefs": extract_grpc_refs(ftxt, s_ext)}
                 elif s_ext == ".xml" and is_production_source(frel):
                     ftxt = read_text(p)
                     if "<mapper" in ftxt:
@@ -1121,7 +1149,29 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     spinfo = analyze_python_file(ftxt, qual_rel)
                     if spinfo.get("endpoints"):
                         spinfo["role"] = "controller"
-                    s_rec = {"kind": "py", "py": spinfo}
+                    s_rec = {"kind": "py", "py": spinfo, "grpcRefs": extract_grpc_refs(ftxt, s_ext)}
+                elif s_ext == ".go" and is_production_source(frel) and not p.stem.endswith("_test"):
+                    ftxt = read_text(p)
+                    seps_go = parse_go_routes_with_groups(ftxt, qual_rel, p.stem)
+                    s_sql_refs = sorted({t.lower() for t in _SQL_TABLE_REF_RE.findall(ftxt)})
+                    s_sql_writes = sorted(
+                        t for t in s_sql_refs
+                        if re.search(rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{re.escape(t)}\b", ftxt, re.I)
+                    )
+                    sginfo = analyze_go_file(ftxt, qual_rel, has_routes=bool(seps_go))
+                    s_rec = {
+                        "kind": "go",
+                        "stem": p.stem,
+                        "endpoints": seps_go,
+                        "hasRoutes": bool(seps_go),
+                        "sqlRefs": s_sql_refs,
+                        "sqlWrites": s_sql_writes,
+                        "go": sginfo,
+                        "grpcRefs": extract_grpc_refs(ftxt, s_ext),
+                    }
+                elif s_ext == ".proto" and is_production_source(frel):
+                    ftxt = read_text(p)
+                    s_rec = {"kind": "proto", "proto": parse_proto_file(ftxt, qual_rel)}
                 elif s_ext in (".ts", ".js", ".vue", ".tsx", ".jsx") and frel in ts_sib_known:
                     ftxt = read_text(p)
                     fnode = f"fe:{alias}:{frel}"
@@ -1144,7 +1194,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                                     verb = "POST" if verb == "UPLOAD" else "GET"
                                 rec_sib_calls.append({"srcNode": fnode, "repo": alias, "file": frel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
                     rec_sib_routes = parse_declarative_fe_routes(ftxt, frel, ts_sib_known) if glob_match(frel, decl_route_globs) else []
-                    s_rec = {"kind": "fe_ts", "ts": ts_info, "feCalls": rec_sib_calls, "feRoutes": rec_sib_routes}
+                    s_rec = {"kind": "fe_ts", "ts": ts_info, "feCalls": rec_sib_calls, "feRoutes": rec_sib_routes, "grpcRefs": extract_grpc_refs(ftxt, s_ext)}
 
             if use_cache and s_sig:
                 next_records[sib_ckey] = {"sig": s_sig, "rec": s_rec}
@@ -1157,6 +1207,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     endpoints.extend(seps_h)
                     controllers[seps_h[0]["controller"]] = qual_rel
                 jvm_items.append(_hydrate_jvm_record(s_rec["jvm"]))
+                if s_rec.get("grpcRefs") and (s_rec["grpcRefs"].get("clients") or s_rec["grpcRefs"].get("servers")):
+                    grpc_refs_by_node.append((f"be:class:{s_rec['stem']}", s_rec["grpcRefs"], qual_rel))
             elif sk == "xml":
                 spx_h = dict(s_rec["xml"])
                 if spx_h.get("columnProps"):
@@ -1167,11 +1219,25 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 if sp_h.get("endpoints"):
                     endpoints.extend([dict(ep) for ep in sp_h["endpoints"]])
                 py_items.append((qual_rel, sp_h))
+                if s_rec.get("grpcRefs") and (s_rec["grpcRefs"].get("clients") or s_rec["grpcRefs"].get("servers")):
+                    grpc_refs_by_node.append((f"be:py:{qual_rel}", s_rec["grpcRefs"], qual_rel))
+            elif sk == "go":
+                seps_g = [dict(ep) for ep in (s_rec.get("endpoints") or ())]
+                if seps_g:
+                    endpoints.extend(seps_g)
+                    controllers[s_rec["stem"]] = qual_rel
+                go_parsed.append((qual_rel, bool(s_rec.get("hasRoutes")), list(s_rec.get("sqlRefs") or ()), list(s_rec.get("sqlWrites") or ()), dict(s_rec.get("go") or {})))
+                if s_rec.get("grpcRefs") and (s_rec["grpcRefs"].get("clients") or s_rec["grpcRefs"].get("servers")):
+                    grpc_refs_by_node.append((f"be:go:{qual_rel}", s_rec["grpcRefs"], qual_rel))
+            elif sk == "proto":
+                proto_defs.append(dict(s_rec["proto"]))
             elif sk == "fe_ts":
                 fnode = f"fe:{alias}:{frel}"
                 ts_info = dict(s_rec["ts"])
                 fe_calls.extend(s_rec.get("feCalls") or ())
                 sib_ts_parsed.append((fnode, ts_info))
+                if s_rec.get("grpcRefs") and (s_rec["grpcRefs"].get("clients") or s_rec["grpcRefs"].get("servers")):
+                    grpc_refs_by_node.append((fnode, s_rec["grpcRefs"], qual_rel))
                 imp_sym_dict = ts_info.get("importedSymbols") or {}
                 for imp_target in ts_info["imports"]:
                     fe_imports.append((fnode, f"fe:{alias}:{imp_target}", imp_sym_dict.get(imp_target)))
@@ -1186,6 +1252,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     fmeta["fields"] = ts_info["fields"]
                 if ts_info.get("uiFields"):
                     fmeta["uiFields"] = ts_info["uiFields"]
+                if ts_info.get("uiFieldGroups"):
+                    fmeta["uiFieldGroups"] = ts_info["uiFieldGroups"]
                 if ts_info.get("functions"):
                     fmeta["functions"] = ts_info["functions"]
                 if ts_info.get("methodSpans"):
@@ -1361,6 +1429,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 tmeta["fields"] = tinfo["fields"]
             if tinfo.get("uiFields"):
                 tmeta["uiFields"] = tinfo["uiFields"]
+            if tinfo.get("uiFieldGroups"):
+                tmeta["uiFieldGroups"] = tinfo["uiFieldGroups"]
             if tinfo.get("functions"):
                 tmeta["functions"] = tinfo["functions"]
             if tinfo.get("methodSpans"):
@@ -1478,6 +1548,68 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             rel_t = "WRITES_TABLE" if t in w_set else "READS_TABLE"
             add(gnid, f"db:table:{t}", rel_t, "INFERRED", rel)
 
+    # ---- gateway/proxy rewrites + optional OpenAPI/Spring-Actuator snapshot enrichment
+    gw_roots: list[tuple[str, Path]] = [("", root)]
+    for alias, s in sib.items():
+        if s.get("available"):
+            gw_roots.append((alias, s["abs"]))
+    gateway_rewrites = extract_gateway_rewrites(gw_roots, prof.get("gatewayRewrites"))
+    snap_loaded = load_external_snapshots(root, prof)
+    snap_sources: list[str] = list(snap_loaded.get("sources") or ())
+    if snap_loaded.get("endpoints"):
+        existing_ep_idx: dict[tuple[str, str], list[dict[str, Any]]] = collections.defaultdict(list)
+        for ep in endpoints:
+            existing_ep_idx[(ep["method"], normalize_url(ep["path"], []))].append(ep)
+            if strip:
+                existing_ep_idx[(ep["method"], normalize_url(ep["path"], strip))].append(ep)
+        for sep in snap_loaded["endpoints"]:
+            s_norm = normalize_url(sep["path"], [])
+            s_strip = normalize_url(sep["path"], strip) if strip else s_norm
+            matched_eps = existing_ep_idx.get((sep["method"], s_norm)) or existing_ep_idx.get((sep["method"], s_strip))
+            if matched_eps:
+                for mep in matched_eps:
+                    for fk in ("schemaResponseFields", "schemaRequestFields", "schemaRequiredFields"):
+                        if sep.get(fk):
+                            mep[fk] = sorted(set(mep.get(fk) or ()) | set(sep[fk]))
+            else:
+                # Try to bind Actuator controller name to a real scanned class file if present
+                if sep.get("controller") and sep["controller"] in java_by_name:
+                    sep["file"] = java_by_name[sep["controller"]][0]
+                endpoints.append(sep)
+                existing_ep_idx[(sep["method"], s_norm)].append(sep)
+
+    # ---- gRPC .proto definitions & cross-repo CALLS_GRPC / IMPLEMENTS_GRPC edges
+    grpc_services: dict[str, dict[str, Any]] = {}
+    for pd in proto_defs:
+        for svc in pd.get("services") or ():
+            snm = svc["name"]
+            gnid = f"grpc:{snm}"
+            grpc_services[snm] = {
+                "name": snm,
+                "fqn": svc["fqn"],
+                "file": svc["file"],
+                "rpcs": svc.get("rpcs") or [],
+            }
+            entity_nodes[gnid] = {
+                "file": svc["file"],
+                "role": "grpc_service",
+                "fqn": svc["fqn"],
+                "rpcs": [r["name"] for r in (svc.get("rpcs") or ())],
+            }
+    for src_nid, grefs, fpath in grpc_refs_by_node:
+        for sname in grefs.get("clients") or ():
+            gnid = f"grpc:{sname}"
+            if gnid not in entity_nodes:
+                entity_nodes[gnid] = {"file": "", "role": "grpc_service", "fqn": sname, "rpcs": []}
+                grpc_services.setdefault(sname, {"name": sname, "fqn": sname, "file": "", "rpcs": []})
+            add(src_nid, gnid, "CALLS_GRPC", "EXTRACTED" if grpc_services[sname]["file"] else "INFERRED", fpath, [sname])
+        for sname in grefs.get("servers") or ():
+            gnid = f"grpc:{sname}"
+            if gnid not in entity_nodes:
+                entity_nodes[gnid] = {"file": fpath, "role": "grpc_service", "fqn": sname, "rpcs": []}
+                grpc_services.setdefault(sname, {"name": sname, "fqn": sname, "file": fpath, "rpcs": []})
+            add(src_nid, gnid, "IMPLEMENTS_GRPC", "EXTRACTED", fpath, [sname])
+
     ctrl_node_by_file = {meta["file"]: nid for nid, meta in entity_nodes.items() if meta.get("role") == "controller"}
     dto_nodes_by_simple: dict[str, list[str]] = collections.defaultdict(list)
     for d_nid, d_meta in entity_nodes.items():
@@ -1526,12 +1658,18 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             api_meta["requestTypes"] = ep["requestTypes"]
         if ep.get("bodyTypes"):
             api_meta["bodyTypes"] = ep["bodyTypes"]
+        if ep.get("schemaResponseFields"):
+            api_meta["schemaResponseFields"] = ep["schemaResponseFields"]
+        if ep.get("schemaRequestFields"):
+            api_meta["schemaRequestFields"] = ep["schemaRequestFields"]
+        if ep.get("schemaRequiredFields"):
+            api_meta["schemaRequiredFields"] = ep["schemaRequiredFields"]
         entity_nodes.setdefault(api_nid, api_meta)
         add(
             api_nid,
             cnid,
             "HANDLED_BY",
-            "EXTRACTED" if ep["parser"] in ("spring", "ast", "nextjs", "nuxt") else "INFERRED",
+            "EXTRACTED" if ep["parser"] in ("spring", "ast", "nextjs", "nuxt", "go-group", "actuator", "openapi") else "INFERRED",
             ep_ev,
             [ep_hdl] if ep_hdl else None,
         )
@@ -1542,37 +1680,72 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             for dto_nid in _pick_dto_nodes(q_dt, ep["file"]):
                 add(api_nid, dto_nid, "ACCEPTS_DTO", "EXTRACTED", ep_ev, [q_dt])
 
+    unmatched_fe_calls: list[dict[str, Any]] = []
     for call in fe_calls:
         src = call["srcNode"]
         c_verb = call.get("verb") or "ANY"
         c_syms = [call["fnName"]] if call.get("fnName") else None
-        exact = by_norm.get(call["norm"], [])
-        if not exact:
-            raw_norm_c = normalize_url(call["raw"], [])
-            if raw_norm_c != call["norm"]:
-                exact = by_norm.get(raw_norm_c, [])
+        raw_u = call["raw"]
+        cands = rewrite_url_candidates(raw_u, gateway_rewrites, strip, normalize_url)
+        matched_via: str | None = None
+        exact: list[dict[str, Any]] = []
+        for cand_norm, rw_label in cands:
+            hit_e = by_norm.get(cand_norm, [])
+            if hit_e:
+                exact = hit_e
+                matched_via = rw_label
+                break
         if exact:
             verb_filtered = [ep for ep in exact if c_verb == "ANY" or ep["method"] in (c_verb, "ANY")]
             chosen_exact = verb_filtered or exact
             seen_ep_ids: set[str] = set()
+            ev_txt = f"{raw_u} [via {matched_via}]" if matched_via else raw_u
             for ep in chosen_exact:
                 ep_nid = f"api:{ep['method']} {ep['path']}"
                 if ep_nid not in seen_ep_ids:
                     seen_ep_ids.add(ep_nid)
-                    add(src, ep_nid, "CALLS_HTTP", "EXTRACTED" if len(chosen_exact) <= 2 else "INFERRED", call["raw"], c_syms)
+                    add(src, ep_nid, "CALLS_HTTP", "EXTRACTED" if len(chosen_exact) <= 2 else "INFERRED", ev_txt, c_syms)
+                    if matched_via and (src, ep_nid, "CALLS_HTTP") in seen:
+                        seen[(src, ep_nid, "CALLS_HTTP")]["viaRewrite"] = matched_via
         else:
-            shaped = [
-                ep for ep in endpoints
-                if url_shapes_match(call["norm"], ep["normPath"]) or url_shapes_match(call["norm"], ep.get("strippedNormPath", ep["normPath"]))
-            ]
+            shaped: list[dict[str, Any]] = []
+            for cand_norm, rw_label in cands:
+                sh = [
+                    ep for ep in endpoints
+                    if url_shapes_match(cand_norm, ep["normPath"]) or url_shapes_match(cand_norm, ep.get("strippedNormPath", ep["normPath"]))
+                ]
+                if sh:
+                    shaped = sh
+                    matched_via = rw_label
+                    break
             if shaped:
                 verb_shaped = [ep for ep in shaped if c_verb == "ANY" or ep["method"] in (c_verb, "ANY")]
+                ev_txt = f"template {raw_u} [via {matched_via}]" if matched_via else f"template {raw_u}"
                 for ep in (verb_shaped or shaped)[:5]:
-                    add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "INFERRED", f"template {call['raw']}", c_syms)
+                    ep_nid = f"api:{ep['method']} {ep['path']}"
+                    add(src, ep_nid, "CALLS_HTTP", "INFERRED", ev_txt, c_syms)
+                    if matched_via and (src, ep_nid, "CALLS_HTTP") in seen:
+                        seen[(src, ep_nid, "CALLS_HTTP")]["viaRewrite"] = matched_via
             elif not endpoints:
                 ext_api = f"api:{c_verb} {call['norm']}"
                 entity_nodes.setdefault(ext_api, {"file": call["file"], "role": "external_api"})
-                add(src, ext_api, "CALLS_HTTP", "EXTRACTED", call["raw"], c_syms)
+                add(src, ext_api, "CALLS_HTTP", "EXTRACTED", raw_u, c_syms)
+            else:
+                low_raw = raw_u.strip().lower()
+                if (
+                    not low_raw.startswith(("http://", "https://", "//", "ws://", "wss://"))
+                    and not low_raw.endswith((".png", ".jpg", ".jpeg", ".svg", ".gif", ".ico", ".css", ".js", ".json", ".woff", ".woff2", ".html"))
+                    and len(call["norm"]) > 2
+                ):
+                    unmatched_fe_calls.append({
+                        "srcNode": src,
+                        "file": f"{call['repo']}:{call['file']}" if call.get("repo") else call["file"],
+                        "fnName": call.get("fnName", ""),
+                        "verb": c_verb,
+                        "raw": raw_u,
+                        "norm": call["norm"],
+                        "candidatesTried": [c for c, _ in cands[:6]],
+                    })
     for fsrc, fdst, fsyms in fe_imports:
         add(fsrc, fdst, "FE_IMPORTS", "EXTRACTED", "module import", fsyms)
 
@@ -1621,6 +1794,10 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         "tla": tla,
         "feRoutes": fe_routes,
         "feStores": fe_stores,
+        "gatewayRewrites": gateway_rewrites,
+        "unmatchedFeCalls": unmatched_fe_calls,
+        "grpcServices": grpc_services,
+        "snapshots": snap_sources,
         "siblings": sib_inv,
         "edges": edges,
         "godNodes": god,
@@ -1656,6 +1833,9 @@ def summary(inv: dict[str, Any], top: int = 25) -> dict[str, Any]:
             "tlaSpecs": len(inv["tla"]),
             "feRoutes": len(inv.get("feRoutes", {})),
             "feStores": len(inv.get("feStores", {})),
+            "gatewayRewrites": len(inv.get("gatewayRewrites", [])),
+            "grpcServices": len(inv.get("grpcServices", {})),
+            "unmatchedFeCalls": len(inv.get("unmatchedFeCalls", [])),
             "siblings": {a: {"available": s["available"], "files": len(s["files"])} for a, s in inv["siblings"].items()},
         },
         "edgeStats": {"total": len(inv["edges"]), "byConfidence": dict(conf), "byRelation": dict(rel_counts)},
@@ -1682,6 +1862,10 @@ def build_code_graph_payload(inv: dict[str, Any]) -> dict[str, Any]:
         "tables": tables_out,
         "feRoutes": inv.get("feRoutes", {}),
         "feStores": inv.get("feStores", {}),
+        "gatewayRewrites": inv.get("gatewayRewrites", []),
+        "unmatchedFeCalls": inv.get("unmatchedFeCalls", []),
+        "grpcServices": inv.get("grpcServices", {}),
+        "snapshots": inv.get("snapshots", []),
     }
 
 

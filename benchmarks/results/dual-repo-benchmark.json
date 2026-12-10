@@ -1,8 +1,8 @@
 {
   "benchmark": "cotouch-separated-dual-repo-benchmark",
-  "cotouchVersion": "3.0.0",
-  "frozenEngineSha256": "0c8eb6ecc0f71f559bf2f83d515bdbf3624c5e73200d452e5a767678c329c743",
-  "generatedAtUtc": "2026-12-10T04:03:56Z",
+  "cotouchVersion": "3.1.0",
+  "frozenEngineSha256": "ac8a399b34d55a184b39afe2f437d2ecd3c99b92af22b2df3611d326ba02fb80",
+  "generatedAtUtc": "2026-12-10T06:44:15Z",
   "summary": {
     "repoPairsEvaluated": 2,
     "faultsCaught": 5,
@@ -24,8 +24,8 @@
           "backend"
         ]
       },
-      "coldScanSeconds": 0.697,
-      "warmCacheSeconds": 0.233,
+      "coldScanSeconds": 0.827,
+      "warmCacheSeconds": 0.282,
       "crossRepoHttpEdges": 145,
       "endpointDtoContractEdges": 154,
       "beToFeBriefHits": [
@@ -145,10 +145,10 @@
           "backend"
         ]
       },
-      "totalGraphNodes": 15832,
-      "totalGraphEdges": 61050,
-      "coldScanSeconds": 5.837,
-      "warmCacheSeconds": 0.643,
+      "totalGraphNodes": 15833,
+      "totalGraphEdges": 61051,
+      "coldScanSeconds": 0.754,
+      "warmCacheSeconds": 0.762,
       "crossRepoHttpEdges": 3155,
       "endpointDtoContractEdges": 3410,
       "rbacPermissionChannels": 1500,

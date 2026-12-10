@@ -36,18 +36,17 @@
   <img src="assets/fullstack-5lane-lens.svg" width="960" alt="CoTouch 3.0 在 mall 与 mall-admin-web 双独立 Git 仓上的五层全栈爆炸半径视图"/>
 </p>
 
-| 传统拼凑方案（装 4 个工具拼着用，或只靠 `grep` / AST 图） | 装上 `cotouch 3.0`（`0.11s–0.63s` 本地零 Token 排雷 · MIT 协议） |
+| 传统拼凑方案（装 4 个工具拼着用，或只靠 `grep` / AST 图） | 装上 `cotouch 3.1`（`0.11s–0.76s` 本地零 Token 全栈闭环 · MIT 协议） |
 | --- | --- |
-| 被迫把 AST 图谱 MCP + Git 历史脚本 + 烧大模型 Token 的业务图谱 + 纯提示词审查 Skill 拼起来用——**一旦前后端分在两个独立 Git 仓，Git 历史直接断链**，依旧抓不到**“后端改 VO 字段、前端 `.vue` 漏同步”**与同表定时任务旁路。 | 一个零依赖 Skill 直接合一：**本地代码与数据暗道知识图谱 + 双独立 Git 仓 `DTO↔Vue` 字段级契约守卫 + 函数级 Git 协同历史 + 五层泳道爆炸半径看板**——零参数自动配对 `ruoyi-vue-pro` &harr; 官方独立 Vue 3 管理端仓库（**3,155 条跨仓 HTTP 桥接**，1.36 万文件热缓存仅 **`0.63s`**）。 |
+| 被迫把 AST 图谱 MCP + Git 历史脚本 + 烧大模型 Token 的业务图谱 + 纯提示词审查 Skill 拼起来用——**遇到 Vite/Nginx/Spring Cloud Gateway 路径重写直接断链**，抓不到**双仓 `DTO↔Vue` 存量字段漂移**与同表定时任务旁路。 | 一个零依赖 MIT Skill + 8 工具 MCP 独立闭环：**开箱即用的存量 `route-map` &amp; `shape-check` + `api-impact` + `trace` + 自动解析网关/代理重写 + 多仓契约网格（`mesh`）+ 双仓 `check-diff` + 五层泳道爆炸半径看板**（1.36 万文件跨仓 `3,155` 条 HTTP 边，热缓存 `0.76s`）。 |
 
-`cotouch` 为 AI 编程工具一次性补齐**五项全栈确定性防漏改能力**：
-1. **双向跨仓改前爆炸半径交底（`brief` + 零轮次 `PreToolUse` Hook）** — 零参数自动发现隔壁前端/后端兄弟 Git 仓（亦支持 `--peer` 指定）：在后端改 VO/Controller 直接列出受影响的前端 `.vue`/`.tsx` 页面；**在前端仓改 `.vue` 页面时，直接反向穿透 HTTP 列出后端的 Controller、DTO、MyBatis `.xml`、底层数据库表以及置顶的 `@Scheduled`/MQ 旁路写任务**。
-2. **跨双仓 `git diff` 安全分级验漏（`check-diff`：`HIGH` 硬断链阻断 vs `MEDIUM` 联动提醒）** — 同时扫描**后端仓 + 前端兄弟仓**两边的工作区 `git diff`（自动抵消行尾注释、空白与纯 `log.*`/`console.*` 编辑），严格区分：
-   - **`HIGH` 确定性跨层契约损坏（可放心开启 `--strict` 作 Git Pre-Commit / 内网 GitLab MR 阻断 —— 80 笔真实历史提交 `0 / 80` 零误拦）**：**`FRONTEND_DTO_FIELD_UNSYNCED`**（后端删改响应 VO/Entity 字段而前端耦合 `.vue` 模板或 TS 接口仍引用该字段未改，或后端 `@RequestBody` 新增 `@NotNull`/`@NotBlank` 必填字段前端表单未传）、**`FRONTEND_API_CONTRACT_UNSYNCED`**（删改路由致前端 `404`）、**`PERMISSION_CODE_UNSYNCED`**（前后端权限码失配 `403`）、**`UNBOUND_MAPPER_XML_METHOD`**、**`DDL_COLUMN_UNSYNCED`** 与 **`ENTITY_FIELD_UNSYNCED`**（含无 `@TableName` 的 MBG 纯 POJO `<resultMap>`）。
-   - **`MEDIUM` 非阻断联动提醒（`--strict` 永不拦提交，支持 `// cotouch-ack: <目标名>` 行内确认消音）**：同表 `@Scheduled` / MQ / 后台旁路写任务未动、同 Store 路由守卫未动、枚举新增状态未检查定时任务、共享 MQ 事件或 Redis / TanStack 缓存对端提醒。
-3. **6 层全栈字段血缘与隐式数据通道审计（`query --field` &amp; `query --writers`）** — 一键追踪任意字段贯穿 **DB 表列 &harr; Entity &harr; MyBatis XML &harr; RespVO/ReqVO &harr; HTTP 接口 &harr; 前端 `.vue`/TS 页面绑定** 的完整血缘，查清表、Pinia/Zustand/Composable/Atom、RabbitMQ 死信/Kafka/Celery、Redis/TanStack 缓存、分布式锁与 RBAC 权限码的全部读写旁路。
-4. **五层泳道全栈爆炸半径交互看板（`export --focus` / `--diff`）** — 零 CDN 导出离线单文件 HTML（`① 前端视图/Store` &rarr; `② HTTP 与 DTO 契约` &rarr; `③ Controller/Service` &rarr; `④ Mapper/XML/Entity` &rarr; `⑤ 数据库/MQ 与旁路任务`），支持跨层最短路径追踪与一键导出 PNG。
-5. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/cotouch/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
+`cotouch` 为 AI 编程工具一次性补齐**六项全栈确定性闭环能力**：
+1. **开箱即用的存量全栈契约体检（`route-map`、`shape-check`、`api-impact`、`trace`，无需 `git diff`）** — 装上第一秒即可对裸仓直接跑：生成《前端页面 → API Client/Hook → 网关重写 → 后端 Handler → DB 表 &amp; `@Scheduled`/MQ 旁路》全景总表、揪出 **404 前端孤儿请求**与存量 **DTO ↔ TS/Vue 响应字段错位**、一键输出改接口前风险评估单（1.36 万文件仅 `0.43s`），以及 `cotouch trace orderDetail.vue oms_order` 毫秒级跨栈最短路径追踪。
+2. **正面攻克网关路径重写、Go 路由组与 gRPC 跨仓死角** — 零配置自动解析 **`vite.config.*` / `vue.config.*` / `webpack` / `next.config.*` 代理 `rewrite`**、**Spring Cloud Gateway（`StripPrefix` / `RewritePath`）**、**Nginx `proxy_pass`/`rewrite`**、**Go Gin/Echo/Fiber/Chi 嵌套 `Group()` 路由组**及 **`.proto` gRPC 跨仓调用**，并支持 **`--openapi`** / **`--actuator`** JSON 快照注入兜底动态路由。
+3. **双向跨仓改前交底（`brief`）与多仓微服务契约网格（`mesh`）** — 双仓零参数自动认亲（`--peer` 可选）；遇到 `1 网关 + N 微服务 + M 前端/小程序` 多仓集群，一条 `cotouch mesh sync` 即可共享重写规则并生成 `.cotouch/contract-registry.json` 秒查跨集群爆炸半径。
+4. **跨双仓 `git diff` 安全分级验漏（`check-diff`：`HIGH` 硬断链阻断 vs `MEDIUM` 联动提醒）** — 同时扫描**后端仓 + 前端兄弟仓**两边的工作区 `git diff`（自动抵消行尾注释、空白与纯 `log.*`/`console.*` 编辑），严格区分确定性 `HIGH` 契约损坏（`FRONTEND_DTO_FIELD_UNSYNCED` / `FRONTEND_API_CONTRACT_UNSYNCED` / `PERMISSION_CODE_UNSYNCED` / `UNBOUND_MAPPER_XML_METHOD` / `DDL_COLUMN_UNSYNCED` / `ENTITY_FIELD_UNSYNCED`，80 笔真实提交 `0/80` 零误拦）与非阻断 `MEDIUM` 旁路提醒（支持 `// cotouch-ack` 行内消音）。
+5. **6 层全栈字段血缘、隐式数据通道与五层泳道离线 HTML 看板（`query` &amp; `export`）** — 一键追踪任意字段贯穿 **DB 表列 &harr; Entity &harr; MyBatis XML &harr; RespVO/ReqVO &harr; HTTP 接口 &harr; 前端 `.vue`/TS 绑定**，覆盖 RabbitMQ 死信/Kafka/Redis/TanStack/Pinia/锁与权限码，并导出零 CDN 五层泳道 HTML 看板。
+6. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/cotouch/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="macrozheng/mall 仓库上运行 cotouch brief OmsPortalOrderServiceImpl 的真实零配置输出"/>
@@ -80,18 +79,20 @@ git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch     
 
 | 你的场景 | 直接对 AI 说的话 |
 | --- | --- |
-| **日常改代码前防漏改** *（支持 `Class#method` / `file:line` 方法级精准切片）* | *“改 `OrderService#cancelOrder`（或 `useCartStore`）之前，先用 `cotouch` 查一下关联了哪些表、旁路任务、MQ/缓存 Key 和前端页面。”* |
-| **改完代码后一键查漏** *（0 模型 Token）* | *“跑一下 `cotouch check-diff`，检查刚改的代码有没有漏同步 Mapper XML、同表旁路任务、事件消费者或缓存清理。”* |
-| **零轮次自动护栏挂载** | *“运行 `cotouch setup`，给当前编辑器与 Git 提交钩子一键挂上跨层契约检查。”* |
-| **为项目建长期图谱与 CI 门禁** | *“用 `cotouch` 评估当前项目是否值得建图，帮我初始化图谱草稿并接入团队 PR 零冲突门禁。”* |
+| **存量全库接口体检与路线图** *（无需 `git diff`）* | *“用 `cotouch route-map` 和 `shape-check` 扫一下前后端接口映射表，揪出 404 孤儿请求和存量 DTO↔Vue 字段错位。”* |
+| **改接口前风险单 &amp; 跨栈最短路径** | *“对 `POST /order/update/close` 跑一次 `cotouch api-impact`，或跑 `cotouch trace orderDetail.vue oms_order` 看完整调用链。”* |
+| **日常改代码前防漏改** *（支持 `Class#method` / `file:line`）* | *“改 `OrderService#cancelOrder`（或 `useCartStore`）之前，先用 `cotouch brief` 查清关联表、旁路任务、MQ/缓存 Key 和前端页面。”* |
+| **改完代码后一键查漏** *（0 模型 Token）* | *“跑一下 `cotouch check-diff`，检查刚改的代码有没有漏同步 DTO 字段、Mapper XML、旁路任务或缓存清理。”* |
+| **多仓微服务契约网格** | *“运行 `cotouch mesh sync --repos gw=../gateway,svc=../order-svc,web=../admin-web`，排查跨仓 HTTP/gRPC 与共享表影响面。”* |
 
 ### 支持的 AI 编程工具与内网 CI 矩阵
 
-| 工具 / 环境 | Skill | MCP（`4` 工具） | 零轮次自动钩子 / 门禁 | 一键接入命令 |
+| 工具 / 环境 | Skills（`2` 个） | MCP（`8` 工具） | 零轮次自动钩子 / 门禁 | 一键接入命令 |
 | --- | :---: | :---: | :---: | --- |
 | **Claude Code** | ✅ | ✅ | ✅ `PreToolUse` + `PostToolUse` | `npx skills add Malommmm/cotouch` + `cotouch setup` |
 | **Cursor / Windsurf** | ✅ | ✅ `.cursor/mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target cursor` |
 | **Google Antigravity / Gemini CLI** | ✅ | ✅ | — | `gemini extensions install https://github.com/Malommmm/cotouch.git` |
+| **GitHub Copilot CLI** | ✅ | ✅ `mcp.json` | — | `copilot plugin install Malommmm/cotouch` |
 | **Codex / OpenCode / CodeBuddy（腾讯）/ Qoder（阿里）** | ✅ | ✅ `.mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target mcp` |
 | **本地 Git Pre-Commit &amp; 公司内网自建 GitLab CI** | — | — | ✅ `--strict` 仅拦 `HIGH` 硬断链（`0/80` 零误拦） | `cotouch setup --target git` 或 `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
 
@@ -126,7 +127,14 @@ python scripts/cotouch_cli.py query      --root examples/demo-shop --field order
 python scripts/cotouch_cli.py verify     --root examples/demo-shop --strict-100
 python scripts/cotouch_cli.py vendor     --dest <your-repo>/scripts/cotouch_engine
 
-# 可选：以极薄 4 工具 stdio MCP 服务运行（暴露 brief / writers / check_diff / verify）
+# 开箱即用的存量全栈体检、跨栈最短路径追踪与多仓微服务网格（无需 git diff）
+python scripts/cotouch_cli.py route-map   --root <repo> [--openapi openapi.json] [--actuator mappings.json]
+python scripts/cotouch_cli.py shape-check --root <repo> [--strict]
+python scripts/cotouch_cli.py api-impact  --root <repo> "POST /order/update/close"
+python scripts/cotouch_cli.py trace       --root <repo> orderDetail.vue oms_order
+python scripts/cotouch_cli.py mesh sync   --repos gw=../gateway,svc=../order-svc,web=../admin-web
+
+# 可选：以 8 工具 stdio MCP 服务运行（brief / route_map / shape_check / api_impact / trace / writers / check_diff / verify）
 python scripts/cotouch_cli.py mcp        --root /path/to/your-project
 ```
 
@@ -182,8 +190,8 @@ docs/cotouch/
 
 ### 真实开源大仓与前后端独立双仓实测证据（100% 第三方可复现）
 
-1. **前后端独立双 Git 仓全栈穿透基准（`macrozheng/mall` + `mall-admin-web` 与 `YunaiV/ruoyi-vue-pro` + 官方独立 Vue 3 管理端仓库，共 13,619+ 文件）** —— [`benchmarks/run_dual_repo_benchmark.py`](benchmarks/run_dual_repo_benchmark.py)（结果见 [`benchmarks/results/dual-repo-benchmark.json`](benchmarks/results/dual-repo-benchmark.json)，冻结 `v3.0.0` `SHA-256: 0c8eb6ecc0f7...`）：
-   - **零参数异名双仓自动配对与亚秒级增量热缓存**：自动配对 `mall` &harr; `mall-admin-web`（热缓存 **`0.23s`**，`145` 条跨仓 HTTP 边、`154` 条 DTO 契约边）以及目录名完全不同的 `ruoyi-vue-pro` &harr; 官方独立 Vue 3 管理端仓库（**13,619 个文件热缓存仅 `0.63s`**，自动连出 **`3,155` 条跨仓 HTTP 桥接边**、**`3,410` 条接口 DTO 契约边**与 `1,481` 条 RBAC 权限通道）。
+1. **前后端独立双 Git 仓全栈穿透基准（`macrozheng/mall` + `mall-admin-web` 与 `YunaiV/ruoyi-vue-pro` + 官方独立 Vue 3 管理端仓库，共 13,619+ 文件）** —— [`benchmarks/run_dual_repo_benchmark.py`](benchmarks/run_dual_repo_benchmark.py)（结果见 [`benchmarks/results/dual-repo-benchmark.json`](benchmarks/results/dual-repo-benchmark.json)，冻结 `v3.1.0` `SHA-256: ac8a399b34d5...`）：
+   - **零参数异名双仓自动配对与亚秒级全栈审计**：自动配对 `mall` &harr; `mall-admin-web`（热缓存 **`0.28s`**，`145` 条跨仓 HTTP 边、`154` 条 DTO 契约边，`shape-check` 校验 51 个 DTO 绑定接口实现 **`0` 条 `HIGH` 误拦**，`trace orderDetail.vue oms_order` 4 跳直达）以及目录名完全不同的 `ruoyi-vue-pro` &harr; 官方独立 Vue 3 管理端仓库（**13,619 个文件热缓存仅 `0.76s`**，自动连出 **`3,155` 条跨仓 HTTP 桥接边**、**`3,410` 条接口 DTO 契约边**与 `1,481` 条 RBAC 权限通道，`api-impact /admin-api/pay/order/submit` 仅 **`0.43s`** 精准置顶 `PayOrderExpireJob` 与 `PayNotifyJob`）。
    - **前后端双向穿透**：直接在前端仓运行 `cotouch brief src/views/oms/order/orderDetail.vue`，跨 HTTP 自动穿透到隔壁后端仓揪出 **`oms_order` 数据库表**、**`@Scheduled` 超时关单定时任务 `OrderTimeOutCancelTask`** 与 **RabbitMQ 消费端 `CancelOrderReceiver`**；在后端仓运行 `cotouch brief UserRespVO` 直接定位 `admin:api/system/user/index.ts` 与 `admin:views/system/user/index.vue`。
    - **跨双仓故障注入与双仓同步反例**：**`5 / 5`（`100%`）跨仓断链全部精准捕获**（后端 `OmsOrder` 改名 `payType` 直指前端 `orderDetail.vue` 与 `order/index.vue`；`OmsReceiverInfoParam` 新增 `@NotBlank receiverEmail` 直指 `orderDetail.vue`；删改 `/update/close` 路由直指 `apis/order.ts`；`UserRespVO` 改名 `nickname` 直指 `api/system/user/index.ts`；改 `@PreAuthorize('system:user:create')` 直指 `views/system/user/index.vue`），且在**前后端两个独立 Git 仓同时完成同步修改时实现 `0 / 4`（`0.0%`）零误报**。
 2. **真实大仓 `macrozheng/mall`（625 文件）+ `dromara/RuoYi-Vue-Plus`（731 文件）历史回放与故障注入审计** —— [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py)（结果见 [`benchmarks/results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)）：

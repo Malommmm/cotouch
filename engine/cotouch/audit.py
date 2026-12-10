@@ -1,0 +1,1458 @@
+"""Day-1 Full-Stack Contract Audit (`route-map`, `shape-check`, `api-impact`), Cross-Stack Shortest-Path Tracer (`trace`), and Multi-Repo Contract Mesh (`mesh`).
+
+Pure Python 3.10+ standard library — 0 LLM tokens, 0 external dependencies.
+"""
+from __future__ import annotations
+
+import collections
+import datetime
+import difflib
+import heapq
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from .common import read_text
+from .contracts import camel_to_snake, snake_to_camel
+from .gateway import extract_gateway_rewrites, load_external_snapshots, rewrite_url_candidates
+from .query import resolve_code_target
+from .scan import normalize_url, scan, url_shapes_match
+
+# Properties that represent JS/TS/Vue/UI/pagination wrappers rather than backend DTO fields.
+_SHAPE_IGNORE_FIELDS = {
+    "id", "ids", "name", "key", "keys", "value", "values", "label", "text", "title",
+    "index", "idx", "row", "item", "data", "list", "rows", "records", "items", "result",
+    "results", "total", "count", "size", "length", "page", "pageNum", "pageNo", "pageSize",
+    "current", "pages", "limit", "offset", "code", "msg", "message", "success", "ok",
+    "status", "state", "type", "loading", "visible", "disabled", "readonly", "checked",
+    "selected", "active", "expanded", "editing", "editable", "open", "closed", "show",
+    "children", "parent", "hasChildren", "isLeaf", "level", "icon", "color", "tag",
+    "style", "class", "className", "slot", "action", "actions", "operation", "operations",
+    "btn", "button", "width", "height", "align", "fixed", "sortable", "prop", "field",
+    "rules", "error", "errors", "meta", "extra", "params", "query", "headers", "config",
+    "options", "ref", "refs", "emit", "props", "attrs", "slots", "route", "router", "store",
+    "createTime", "updateTime", "createdAt", "updatedAt", "creator", "updater", "deleted",
+    "remark", "sort", "order", "tenantId",
+}
+_UNREFERENCED_IGNORE_PREFIXES = (
+    "/actuator", "/health", "/metrics", "/swagger", "/v2/api-docs", "/v3/api-docs",
+    "/error", "/favicon", "/webhook", "/callback", "/notify",
+)
+_BYPASS_ROLES = {"job", "listener", "event_consumer", "guard", "interceptor"}
+_FORWARD_TRACE_RELS = {
+    "RENDERS_VIEW", "FE_IMPORTS", "CALLS_HTTP", "HANDLED_BY", "RETURNS_DTO", "ACCEPTS_DTO",
+    "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO_WRITE", "CALLS_REPO_READ", "BINDS_XML",
+    "IMPL_OF", "IMPLEMENTS", "DEPENDS_ON", "WRITES_TABLE", "READS_TABLE", "LOCKS_TABLE",
+    "MAPS_TABLE", "WRITES_STORE", "READS_STORE", "MAPS_STORE", "CALLS_GRPC",
+    "IMPLEMENTS_GRPC", "PUBLISHES_EVENT", "SUBSCRIBES_EVENT", "WRITES_CACHE",
+    "READS_CACHE", "EVICTS_CACHE", "LOCKS_KEY", "GUARDS_PERM", "CHECKS_PERM",
+}
+
+
+def _edge_indexes(inv: dict[str, Any]) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    out_by: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    in_by: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for e in inv.get("edges") or ():
+        out_by[e["source"]].append(e)
+        in_by[e["target"]].append(e)
+    return out_by, in_by
+
+
+def _node_file(nodes: dict[str, Any], nid: str) -> str:
+    return str((nodes.get(nid) or {}).get("file") or nid)
+
+
+def _node_short(nodes: dict[str, Any], nid: str) -> str:
+    if nid.startswith("be:class:"):
+        return nid[len("be:class:"):]
+    if nid.startswith("db:table:"):
+        return nid[len("db:table:"):]
+    if nid.startswith("api:"):
+        return nid[len("api:"):]
+    if nid.startswith("state:store:"):
+        return nid[len("state:store:"):]
+    if nid.startswith("grpc:"):
+        return nid[len("grpc:"):]
+    return _node_file(nodes, nid)
+
+
+def _collect_dto_fields_for_node(
+    nodes: dict[str, Any],
+    dto_nid: str,
+    out_by: dict[str, list[dict[str, Any]]] | None = None,
+    depth: int = 0,
+) -> set[str]:
+    meta = nodes.get(dto_nid) or {}
+    out: set[str] = set()
+    for f in (meta.get("fields") or ()):
+        if isinstance(f, dict):
+            for k in ("name", "jsonName", "alias", "column"):
+                v = str(f.get(k) or "").strip()
+                if v:
+                    out.add(v)
+                    out.add(snake_to_camel(v))
+                    out.add(camel_to_snake(v))
+        elif isinstance(f, str) and f.strip():
+            out.add(f.strip())
+    # Expand 1 hop into nested child VO/DO/Entity classes (e.g. OrderDetail -> OrderItem, ProductParam -> SkuStock)
+    if out_by is not None and depth < 1:
+        for e in out_by.get(dto_nid, ()):
+            if e["relation"] in ("DEPENDS_ON", "EXTENDS", "IMPLEMENTS"):
+                tgt = e["target"]
+                t_role = str((nodes.get(tgt) or {}).get("role") or "")
+                if t_role in ("vo", "dto", "entity", "model", "do", ""):
+                    out.update(_collect_dto_fields_for_node(nodes, tgt, out_by, depth + 1))
+    return out
+
+
+def _collect_frontend_consumers(
+    api_client_nid: str,
+    fn_names: list[str],
+    nodes: dict[str, Any],
+    in_by: dict[str, list[dict[str, Any]]],
+    out_by: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Walk 1-2 hops upstream from an API client module to UI pages/components, hooks, query keys & stores."""
+    ui_nodes: set[str] = set()
+    hook_nodes: set[str] = set()
+    query_keys: set[str] = set()
+    stores: set[str] = set()
+    perms: set[str] = set()
+
+    client_meta = nodes.get(api_client_nid) or {}
+    client_file = str(client_meta.get("file") or "")
+    if client_file.endswith((".vue", ".tsx", ".jsx")):
+        ui_nodes.add(api_client_nid)
+
+    fn_set = {f for f in fn_names if f}
+    frontier: list[tuple[str, int]] = [(api_client_nid, 0)]
+    visited: set[str] = {api_client_nid}
+    while frontier:
+        cur, depth = frontier.pop(0)
+        if depth >= 2:
+            continue
+        for e in in_by.get(cur, ()):
+            if e["relation"] not in ("FE_IMPORTS", "DEPENDS_ON"):
+                continue
+            if depth == 0 and fn_set and e.get("symbols"):
+                if not (fn_set & set(e["symbols"])):
+                    continue
+            src = e["source"]
+            if src in visited:
+                continue
+            visited.add(src)
+            s_meta = nodes.get(src) or {}
+            s_file = str(s_meta.get("file") or "")
+            s_role = str(s_meta.get("role") or "")
+            if s_file.endswith((".vue", ".tsx", ".jsx")) or s_role in ("fe_view", "fe_component", "page"):
+                ui_nodes.add(src)
+            elif "hook" in s_file.lower() or "composable" in s_file.lower() or s_role in ("fe_store", "store"):
+                hook_nodes.add(src)
+                frontier.append((src, depth + 1))
+            else:
+                frontier.append((src, depth + 1))
+
+    for nid in visited:
+        for e in out_by.get(nid, ()):
+            rel = e["relation"]
+            tgt = e["target"]
+            if rel in ("READS_CACHE", "WRITES_CACHE", "EVICTS_CACHE") and tgt.startswith("cache:"):
+                query_keys.add(tgt[len("cache:"):])
+            elif rel in ("READS_STORE", "WRITES_STORE", "MAPS_STORE") and tgt.startswith("state:store:"):
+                stores.add(tgt[len("state:store:"):])
+            elif rel in ("CHECKS_PERM", "GUARDS_PERM") and tgt.startswith("perm:"):
+                perms.add(tgt[len("perm:"):])
+
+    return {
+        "uiNodes": sorted(ui_nodes),
+        "uiFiles": sorted({_node_file(nodes, n) for n in ui_nodes}),
+        "hookFiles": sorted({_node_file(nodes, n) for n in hook_nodes}),
+        "queryKeys": sorted(query_keys),
+        "stores": sorted(stores),
+        "fePerms": sorted(perms),
+    }
+
+
+def _is_bypass_entity(nodes: dict[str, Any], nid: str) -> bool:
+    role = str((nodes.get(nid) or {}).get("role") or "")
+    name = _node_short(nodes, nid)
+    return role in _BYPASS_ROLES or bool(re.search(r"(?:Job|Task|Scheduler|Consumer|Receiver|Listener)$", name))
+
+
+def _bypass_writers_for_table(
+    tbl: str,
+    nodes: dict[str, Any],
+    out_by: dict[str, list[dict[str, Any]]],
+    in_by: dict[str, list[dict[str, Any]]],
+) -> list[str]:
+    """O(local-neighborhood) lookup of @Scheduled / MQ / Listener bypass writers mutating `tbl`."""
+    tnid = f"db:table:{tbl}"
+    q: collections.deque[tuple[str, int]] = collections.deque([(tnid, 0)])
+    visited: set[str] = {tnid}
+    found: dict[str, str] = {}
+    while q:
+        cur, d = q.popleft()
+        if d >= 5:
+            continue
+        # Bridge ServiceImpl -> Service interface (`out_by` IMPLEMENTS/IMPL_OF) so jobs calling the interface are reached
+        if d > 0 and cur.startswith("be:class:"):
+            for oe in out_by.get(cur, ()):
+                if oe["relation"] in ("IMPLEMENTS", "IMPL_OF") and oe["target"] not in visited:
+                    visited.add(oe["target"])
+                    q.append((oe["target"], d))
+        for e in in_by.get(cur, ()):
+            erel = e["relation"]
+            src = e["source"]
+            if d == 0:
+                if erel not in ("WRITES_TABLE", "LOCKS_TABLE"):
+                    continue
+            else:
+                if erel not in ("BINDS_XML", "CALLS_REPO_WRITE", "CALLS_WRITE_SERVICE", "CALLS", "IMPLEMENTS", "IMPL_OF"):
+                    # Allow DEPENDS_ON specifically when the caller is itself a Job/Task/Receiver/Listener calling a write service
+                    if not (erel == "DEPENDS_ON" and _is_bypass_entity(nodes, src)):
+                        continue
+            if src in visited:
+                continue
+            visited.add(src)
+            if _is_bypass_entity(nodes, src):
+                role_b = str((nodes.get(src) or {}).get("role") or "bypass")
+                found[src] = f"{src}||{_node_short(nodes, src)} ({role_b} -> {tbl})"
+            else:
+                q.append((src, d + 1))
+    return sorted(found.values())
+
+
+def _collect_backend_downstream(
+    ctrl_nid: str,
+    nodes: dict[str, Any],
+    out_by: dict[str, list[dict[str, Any]]],
+    in_by: dict[str, list[dict[str, Any]]],
+    writers_cache: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Trace Controller -> Service -> Mapper/XML -> DB Tables & pinned bypass writers."""
+    services: set[str] = set()
+    xmls: set[str] = set()
+    write_tables: set[str] = set()
+    read_tables: set[str] = set()
+    be_perms: set[str] = set()
+    events: set[str] = set()
+    caches: set[str] = set()
+
+    q: collections.deque[tuple[str, int]] = collections.deque([(ctrl_nid, 0)])
+    seen: set[str] = {ctrl_nid}
+    while q:
+        cur, d = q.popleft()
+        c_meta = nodes.get(cur) or {}
+        if c_meta.get("role") == "service" and cur != ctrl_nid:
+            services.add(cur)
+        elif cur.startswith("be:xml:"):
+            xmls.add(_node_file(nodes, cur))
+        for e in out_by.get(cur, ()):
+            rel = e["relation"]
+            tgt = e["target"]
+            if rel == "WRITES_TABLE" or rel == "LOCKS_TABLE":
+                if tgt.startswith("db:table:"):
+                    write_tables.add(tgt[len("db:table:"):])
+            elif rel == "READS_TABLE":
+                if tgt.startswith("db:table:"):
+                    read_tables.add(tgt[len("db:table:"):])
+            elif rel in ("GUARDS_PERM", "CHECKS_PERM") and tgt.startswith("perm:"):
+                be_perms.add(tgt[len("perm:"):])
+            elif rel in ("PUBLISHES_EVENT", "SUBSCRIBES_EVENT") and tgt.startswith("event:"):
+                events.add(tgt[len("event:"):])
+            elif rel in ("READS_CACHE", "WRITES_CACHE", "EVICTS_CACHE") and tgt.startswith("cache:"):
+                caches.add(tgt[len("cache:"):])
+            elif d < 4 and rel in (
+                "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO_WRITE", "CALLS_REPO_READ",
+                "IMPL_OF", "IMPLEMENTS", "BINDS_XML", "DEPENDS_ON",
+            ):
+                if tgt not in seen and not tgt.startswith(("db:table:", "api:", "state:")):
+                    seen.add(tgt)
+                    q.append((tgt, d + 1))
+                # Also hop from interface -> implementing ServiceImpl
+                if tgt.startswith("be:class:"):
+                    for ie in in_by.get(tgt, ()):
+                        if ie["relation"] in ("IMPLEMENTS", "IMPL_OF") and ie["source"] not in seen:
+                            seen.add(ie["source"])
+                            q.append((ie["source"], d + 1))
+
+    bypass_writers: set[str] = set()
+    wcache = writers_cache if writers_cache is not None else {}
+    for tbl in sorted(write_tables):
+        if tbl not in wcache:
+            wcache[tbl] = _bypass_writers_for_table(tbl, nodes, out_by, in_by)
+        for entry in wcache[tbl]:
+            ent_id, _, disp = entry.partition("||")
+            if ent_id not in seen:
+                bypass_writers.add(disp)
+
+    return {
+        "services": sorted(_node_short(nodes, s) for s in services),
+        "mapperXmls": sorted(xmls),
+        "writeTables": sorted(write_tables),
+        "readTables": sorted(read_tables - write_tables),
+        "bypassWriters": sorted(bypass_writers)[:12],
+        "bePerms": sorted(be_perms),
+        "events": sorted(events),
+        "caches": sorted(caches),
+    }
+
+
+def _compute_orphan_fe_calls(inv: dict[str, Any], filter_query: str = "") -> list[dict[str, Any]]:
+    fq = (filter_query or "").strip().lower()
+    nodes = inv.get("entityNodes") or {}
+    norm_be_paths = sorted({
+        normalize_url(str(meta.get("path") or nid[4:].split(" ", 1)[-1]), [])
+        for nid, meta in nodes.items()
+        if nid.startswith("api:") and meta.get("role") != "external_api"
+    })
+    orphans: list[dict[str, Any]] = []
+    seen_orph: set[tuple[str, str, str]] = set()
+    for uc in inv.get("unmatchedFeCalls") or ():
+        key = (uc["file"], uc["verb"], uc["raw"])
+        if key in seen_orph:
+            continue
+        seen_orph.add(key)
+        if fq and fq not in f"{uc['file']} {uc['raw']} {uc.get('fnName', '')}".lower():
+            continue
+        close = difflib.get_close_matches(uc["norm"], norm_be_paths, n=2, cutoff=0.55) if len(orphans) < 80 else []
+        orphans.append({
+            "file": uc["file"],
+            "fnName": uc.get("fnName", ""),
+            "verb": uc["verb"],
+            "rawUrl": uc["raw"],
+            "normUrl": uc["norm"],
+            "closestBackendPaths": close,
+        })
+    return orphans
+
+
+# ----------------------------------------------------------------------------- 1. route-map
+
+def build_route_map(
+    inv: dict[str, Any],
+    filter_query: str = "",
+    include_unused: bool = True,
+    max_rows: int = 200,
+) -> dict[str, Any]:
+    """Generate full-stack Frontend UI -> API Client -> Gateway Rewrite -> Backend Handler -> DB Table & Bypass matrix."""
+    nodes = inv.get("entityNodes") or {}
+    out_by, in_by = _edge_indexes(inv)
+    writers_cache: dict[str, list[str]] = {}
+    fq = (filter_query or "").strip().lower()
+
+    routes: list[dict[str, Any]] = []
+
+    for nid, meta in sorted(nodes.items()):
+        if not nid.startswith("api:"):
+            continue
+        role = str(meta.get("role") or "")
+        if role == "external_api" and inv.get("endpoints"):
+            continue
+        method = str(meta.get("method") or "ANY")
+        path = str(meta.get("path") or nid[4:].split(" ", 1)[-1])
+
+        handler_nid = ""
+        handler_fn = str(meta.get("handler") or "")
+        for e in out_by.get(nid, ()):
+            if e["relation"] == "HANDLED_BY":
+                handler_nid = e["target"]
+                if not handler_fn and e.get("symbols"):
+                    handler_fn = e["symbols"][0]
+                break
+
+        resp_dtos = [
+            {"node": e["target"], "name": _node_short(nodes, e["target"]), "file": _node_file(nodes, e["target"])}
+            for e in out_by.get(nid, ())
+            if e["relation"] == "RETURNS_DTO"
+        ]
+        req_dtos = [
+            {"node": e["target"], "name": _node_short(nodes, e["target"]), "file": _node_file(nodes, e["target"])}
+            for e in out_by.get(nid, ())
+            if e["relation"] == "ACCEPTS_DTO"
+        ]
+
+        fe_clients: list[dict[str, Any]] = []
+        ui_files_all: set[str] = set()
+        hook_files_all: set[str] = set()
+        query_keys_all: set[str] = set()
+        stores_all: set[str] = set()
+        fe_perms_all: set[str] = set()
+        rewrites_used: set[str] = set()
+
+        for e in in_by.get(nid, ()):
+            if e["relation"] != "CALLS_HTTP":
+                continue
+            src = e["source"]
+            fns = list(e.get("symbols") or ())
+            rw = str(e.get("viaRewrite") or "")
+            if rw:
+                rewrites_used.add(rw)
+            fe_clients.append({
+                "node": src,
+                "file": _node_file(nodes, src),
+                "fnNames": fns,
+                "rawUrl": str(e.get("evidence") or ""),
+                "confidence": e.get("confidence", "INFERRED"),
+                "viaRewrite": rw,
+            })
+            cons = _collect_frontend_consumers(src, fns, nodes, in_by, out_by)
+            ui_files_all.update(cons["uiFiles"])
+            hook_files_all.update(cons["hookFiles"])
+            query_keys_all.update(cons["queryKeys"])
+            stores_all.update(cons["stores"])
+            fe_perms_all.update(cons["fePerms"])
+
+        if fe_clients:
+            status = "MATCHED_REWRITTEN" if rewrites_used else "MATCHED"
+        else:
+            status = "UNREFERENCED"
+            if not include_unused:
+                continue
+
+        ctrl_short = _node_short(nodes, handler_nid) if handler_nid else ""
+        handler_disp = f"{ctrl_short}#{handler_fn}" if (ctrl_short and handler_fn) else (ctrl_short or str(meta.get("file") or ""))
+        handler_file = _node_file(nodes, handler_nid) if handler_nid else str(meta.get("file") or "")
+        # Fast pre-filter before backend downstream walk when user supplied a path/controller/UI filter
+        pre_hay = " ".join([
+            nid, path, handler_disp, handler_file,
+            " ".join(d["name"] for d in resp_dtos), " ".join(d["name"] for d in req_dtos),
+            " ".join(ui_files_all), " ".join(c["file"] for c in fe_clients),
+        ]).lower()
+        pre_matched = (not fq) or (fq in pre_hay)
+
+        be_down = (
+            _collect_backend_downstream(handler_nid, nodes, out_by, in_by, writers_cache=writers_cache)
+            if (handler_nid and (pre_matched or "_" in fq))
+            else {"services": [], "mapperXmls": [], "writeTables": [], "readTables": [], "bypassWriters": [], "bePerms": [], "events": [], "caches": []}
+        )
+
+        row: dict[str, Any] = {
+            "apiNode": nid,
+            "method": method,
+            "path": path,
+            "handler": handler_disp,
+            "handlerFile": handler_file,
+            "status": status,
+            "viaRewrites": sorted(rewrites_used),
+            "requestDtos": [d["name"] for d in req_dtos],
+            "responseDtos": [d["name"] for d in resp_dtos],
+            "frontendClients": fe_clients,
+            "frontendUiConsumers": sorted(ui_files_all),
+            "frontendHooks": sorted(hook_files_all),
+            "queryKeys": sorted(query_keys_all),
+            "stores": sorted(stores_all),
+            "permissions": sorted(set(be_down["bePerms"]) | fe_perms_all),
+            "services": be_down["services"],
+            "mapperXmls": be_down["mapperXmls"],
+            "writeTables": be_down["writeTables"],
+            "readTables": be_down["readTables"],
+            "bypassWriters": be_down["bypassWriters"],
+            "events": be_down["events"],
+            "caches": be_down["caches"],
+        }
+        if fq and not pre_matched:
+            if fq not in " ".join(row["writeTables"] + row["readTables"]).lower():
+                continue
+        routes.append(row)
+
+    # Sort: matched first (rewritten at top), then by path
+    order_rank = {"MATCHED_REWRITTEN": 0, "MATCHED": 1, "UNREFERENCED": 2}
+    routes.sort(key=lambda r: (order_rank.get(r["status"], 9), r["path"], r["method"]))
+
+    orphans = _compute_orphan_fe_calls(inv, filter_query=filter_query)
+
+    unreferenced_non_infra = [
+        r for r in routes
+        if r["status"] == "UNREFERENCED" and not r["path"].startswith(_UNREFERENCED_IGNORE_PREFIXES)
+    ]
+    matched_cnt = sum(1 for r in routes if r["status"] in ("MATCHED", "MATCHED_REWRITTEN"))
+    rewritten_cnt = sum(1 for r in routes if r["status"] == "MATCHED_REWRITTEN")
+
+    # Markdown rendering
+    md: list[str] = [
+        f"## Full-Stack Route Map (`{len(routes)}` endpoints · `{matched_cnt}` matched · `{rewritten_cnt}` via gateway rewrite · `{len(orphans)}` orphan FE calls)",
+        "",
+    ]
+    if inv.get("gatewayRewrites"):
+        md.append(f"- **Active Gateway/Proxy Rewrites ({len(inv['gatewayRewrites'])})**: " + ", ".join(f"`{r.get('label', r.get('matchPrefix'))}`" for r in inv["gatewayRewrites"][:6]))
+    if inv.get("snapshots"):
+        md.append(f"- **Loaded External Snapshots**: " + ", ".join(f"`{s}`" for s in inv["snapshots"]))
+    md.append("")
+    md.append("| Endpoint | Handler & DTOs | Frontend API & UI Consumers | DB Tables & Bypass Writers | Status |")
+    md.append("| --- | --- | --- | --- | --- |")
+    for r in routes[:max_rows]:
+        dtos = ", ".join(r["responseDtos"][:2] or r["requestDtos"][:2])
+        hdl_cell = f"`{r['handler']}`" + (f" (`{dtos}`)" if dtos else "")
+        fe_parts = [f"`{c['file']}`" + (f"#{c['fnNames'][0]}" if c.get("fnNames") else "") for c in r["frontendClients"][:2]]
+        if r["frontendUiConsumers"]:
+            fe_parts.append("UI: " + ", ".join(f"`{u}`" for u in r["frontendUiConsumers"][:2]))
+        fe_cell = "; ".join(fe_parts) if fe_parts else "—"
+        db_parts = []
+        if r["writeTables"]:
+            db_parts.append("W: " + ", ".join(f"`{t}`" for t in r["writeTables"][:3]))
+        if r["readTables"]:
+            db_parts.append("R: " + ", ".join(f"`{t}`" for t in r["readTables"][:2]))
+        if r["bypassWriters"]:
+            db_parts.append("Bypass: " + ", ".join(f"`{b}`" for b in r["bypassWriters"][:2]))
+        db_cell = " · ".join(db_parts) if db_parts else "—"
+        st_cell = r["status"] + (f" (`{r['viaRewrites'][0]}`)" if r["viaRewrites"] else "")
+        md.append(f"| `{r['method']} {r['path']}` | {hdl_cell} | {fe_cell} | {db_cell} | {st_cell} |")
+
+    if orphans:
+        md.append("")
+        md.append(f"### Orphan Frontend HTTP Calls (404 Candidates: {len(orphans)})")
+        for o in orphans[:30]:
+            hint = f" — closest backend: {', '.join(f'`{c}`' for c in o['closestBackendPaths'])}" if o["closestBackendPaths"] else ""
+            fn_s = f"#{o['fnName']}" if o["fnName"] else ""
+            md.append(f"- **`{o['verb']} {o['rawUrl']}`** in `{o['file']}{fn_s}`{hint}")
+
+    return {
+        "ok": True,
+        "schemaVersion": 1,
+        "summary": {
+            "totalEndpoints": len(routes),
+            "matchedEndpoints": matched_cnt,
+            "rewrittenMatches": rewritten_cnt,
+            "unreferencedEndpoints": len(unreferenced_non_infra),
+            "orphanFrontendCalls": len(orphans),
+            "gatewayRewritesActive": len(inv.get("gatewayRewrites") or ()),
+        },
+        "gatewayRewrites": inv.get("gatewayRewrites") or [],
+        "routes": routes[:max_rows],
+        "orphanFrontendCalls": orphans,
+        "markdown": "\n".join(md),
+    }
+
+
+# ----------------------------------------------------------------------------- 2. shape-check
+
+def run_shape_check(
+    inv: dict[str, Any],
+    filter_query: str = "",
+    max_mismatches: int = 100,
+) -> dict[str, Any]:
+    """Day-1 whole-repo static DTO/Schema <-> Frontend TS/Vue/React consumer field drift & orphan audit (0 git diff needed)."""
+    nodes = inv.get("entityNodes") or {}
+    out_by, in_by = _edge_indexes(inv)
+    fq = (filter_query or "").strip().lower()
+
+    # Pre-index all backend response fields per api:* node and per UI consumer node
+    api_resp_fields: dict[str, set[str]] = {}
+    api_resp_dto_names: dict[str, list[str]] = {}
+    api_to_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
+    ui_union_backend_fields: dict[str, set[str]] = collections.defaultdict(set)
+
+    for nid, meta in sorted(nodes.items()):
+        if not nid.startswith("api:") or meta.get("role") == "external_api":
+            continue
+        rfields: set[str] = set()
+        req_fields_ep: set[str] = set()
+        rnames: list[str] = []
+        for e in out_by.get(nid, ()):
+            if e["relation"] == "RETURNS_DTO":
+                rfields.update(_collect_dto_fields_for_node(nodes, e["target"], out_by))
+                rnames.append(_node_short(nodes, e["target"]))
+            elif e["relation"] == "ACCEPTS_DTO":
+                req_fields_ep.update(_collect_dto_fields_for_node(nodes, e["target"], out_by))
+        for sf in (meta.get("schemaResponseFields") or ()):
+            rfields.add(sf)
+            rfields.add(snake_to_camel(sf))
+            rfields.add(camel_to_snake(sf))
+        for qf in (meta.get("schemaRequestFields") or ()):
+            req_fields_ep.add(qf)
+            req_fields_ep.add(snake_to_camel(qf))
+            req_fields_ep.add(camel_to_snake(qf))
+        cons_list: list[tuple[str, list[str], dict[str, Any]]] = []
+        for e in in_by.get(nid, ()):
+            if e["relation"] != "CALLS_HTTP":
+                continue
+            fns = list(e.get("symbols") or ())
+            cons = _collect_frontend_consumers(e["source"], fns, nodes, in_by, out_by)
+            cons_list.append((e["source"], fns, cons))
+            for ui_n in cons["uiNodes"]:
+                ui_union_backend_fields[ui_n].update(rfields)
+                ui_union_backend_fields[ui_n].update(req_fields_ep)
+        if len(rfields) < 2:
+            continue
+        api_resp_fields[nid] = rfields
+        api_resp_dto_names[nid] = rnames
+        api_to_consumers[nid] = cons_list
+
+    mismatches: list[dict[str, Any]] = []
+    seen_mm: set[tuple[str, str, str, str]] = set()
+    verified_endpoints: set[str] = set()
+
+    for api_nid, be_fields in sorted(api_resp_fields.items()):
+        api_meta = nodes.get(api_nid) or {}
+        api_label = f"{api_meta.get('method', 'ANY')} {api_meta.get('path', api_nid[4:])}"
+        if fq and fq not in f"{api_label} {' '.join(api_resp_dto_names.get(api_nid, ()))}".lower():
+            # Also allow filtering by frontend consumer filename
+            cons_files = " ".join(
+                f"{_node_file(nodes, c_nid)} {' '.join(cons['uiFiles'])}"
+                for c_nid, _, cons in api_to_consumers.get(api_nid, ())
+            ).lower()
+            if fq not in cons_files:
+                continue
+
+        be_fields_lower = {f.lower() for f in be_fields}
+        cons_list = api_to_consumers.get(api_nid, ())
+        if not cons_list:
+            continue
+        verified_endpoints.add(api_nid)
+
+        for client_nid, fns, cons in cons_list:
+            client_meta = nodes.get(client_nid) or {}
+            client_file = _node_file(nodes, client_nid)
+
+            # Check A: Explicit TS interface/type in API client file that overlaps >= 2 fields with backend DTO
+            ts_by_owner: dict[str, set[str]] = collections.defaultdict(set)
+            for fobj in (client_meta.get("fields") or ()):
+                if isinstance(fobj, dict) and fobj.get("name"):
+                    own = str(fobj.get("owner") or "TsResponse")
+                    ts_by_owner[own].add(str(fobj["name"]))
+            for owner_nm, ts_flds in ts_by_owner.items():
+                non_ign = {f for f in ts_flds if f not in _SHAPE_IGNORE_FIELDS}
+                overlap = {f for f in non_ign if f in be_fields or f.lower() in be_fields_lower}
+                if len(overlap) >= 2:
+                    missing = sorted(f for f in non_ign if f not in be_fields and f.lower() not in be_fields_lower)
+                    for mf in missing:
+                        k = ("TS_INTERFACE_FIELD_MISMATCH", api_nid, client_file, mf)
+                        if k not in seen_mm:
+                            seen_mm.add(k)
+                            close = difflib.get_close_matches(mf, sorted(be_fields), n=2, cutoff=0.6)
+                            mismatches.append({
+                                "severity": "HIGH",
+                                "code": "TS_INTERFACE_FIELD_MISMATCH",
+                                "endpoint": api_label,
+                                "backendDtos": api_resp_dto_names.get(api_nid, []),
+                                "frontendFile": client_file,
+                                "consumerSymbol": owner_nm,
+                                "missingField": mf,
+                                "closestBackendFields": close,
+                                "reason": f"TS type `{owner_nm}` in `{client_file}` declares `{mf}` (overlapping {len(overlap)} fields with {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}), but backend response DTO has no matching field.",
+                            })
+
+            # Check B: Receiver-grouped UI template field reads (`order.payTypeOld` where `order.*` overlaps >= 2 backend DTO fields)
+            for ui_nid in cons["uiNodes"]:
+                ui_meta = nodes.get(ui_nid) or {}
+                ui_file = _node_file(nodes, ui_nid)
+                groups = ui_meta.get("uiFieldGroups") or {}
+                allowed_union = ui_union_backend_fields.get(ui_nid) or be_fields
+                allowed_lower = {f.lower() for f in allowed_union}
+                for recv, flds in groups.items():
+                    non_ign = [f for f in flds if f not in _SHAPE_IGNORE_FIELDS and len(f) >= 3]
+                    overlap = [f for f in non_ign if f in be_fields or f.lower() in be_fields_lower]
+                    # Require strong receiver-to-DTO binding (>=2 shared non-generic DTO fields)
+                    min_overlap = 2 if recv != "__table_props__" else 3
+                    if len(overlap) < min_overlap:
+                        continue
+                    for mf in non_ign:
+                        if mf not in allowed_union and mf.lower() not in allowed_lower:
+                            k = ("UI_TEMPLATE_FIELD_MISMATCH", api_nid, ui_file, mf)
+                            if k not in seen_mm:
+                                seen_mm.add(k)
+                                close = difflib.get_close_matches(mf, sorted(be_fields), n=2, cutoff=0.58)
+                                mismatches.append({
+                                    "severity": "MEDIUM",
+                                    "code": "UI_TEMPLATE_FIELD_MISMATCH",
+                                    "endpoint": api_label,
+                                    "backendDtos": api_resp_dto_names.get(api_nid, []),
+                                    "frontendFile": ui_file,
+                                    "consumerSymbol": recv,
+                                    "missingField": mf,
+                                    "closestBackendFields": close,
+                                    "reason": f"UI receiver `{recv}` in `{ui_file}` binds {len(overlap)} fields from {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}, but `{recv}.{mf}` is absent from the backend response DTO.",
+                                })
+
+    # Check C: Orphan frontend HTTP calls (404 candidates)
+    orphan_calls = _compute_orphan_fe_calls(inv, filter_query=filter_query)
+
+    # Check D: Frontend permission codes absent on backend (only if backend uses >= 3 perm:* channels)
+    be_perm_codes = {
+        e["target"][len("perm:"):]
+        for e in (inv.get("edges") or ())
+        if e["relation"] == "GUARDS_PERM" and e["target"].startswith("perm:")
+    }
+    perm_mismatches: list[dict[str, Any]] = []
+    if len(be_perm_codes) >= 3:
+        seen_pm: set[tuple[str, str]] = set()
+        for e in (inv.get("edges") or ()):
+            if e["relation"] == "CHECKS_PERM" and e["target"].startswith("perm:"):
+                code = e["target"][len("perm:"):]
+                if code not in be_perm_codes:
+                    ffile = _node_file(nodes, e["source"])
+                    if fq and fq not in f"{code} {ffile}".lower():
+                        continue
+                    if (code, ffile) not in seen_pm:
+                        seen_pm.add((code, ffile))
+                        close = difflib.get_close_matches(code, sorted(be_perm_codes), n=2, cutoff=0.65)
+                        perm_mismatches.append({
+                            "severity": "MEDIUM",
+                            "code": "PERMISSION_CODE_MISMATCH",
+                            "permissionCode": code,
+                            "frontendFile": ffile,
+                            "closestBackendPermissions": close,
+                        })
+
+    mismatches.sort(key=lambda m: (0 if m["severity"] == "HIGH" else 1, m["endpoint"], m["missingField"]))
+    mismatches = mismatches[:max_mismatches]
+
+    high_cnt = sum(1 for m in mismatches if m["severity"] == "HIGH") + len(orphan_calls)
+    med_cnt = sum(1 for m in mismatches if m["severity"] == "MEDIUM") + len(perm_mismatches)
+
+    md: list[str] = [
+        f"## Full-Stack Shape & Contract Audit (`{len(verified_endpoints)}` DTO-bound endpoints verified · `{len(mismatches)}` field mismatches · `{len(orphan_calls)}` orphan FE calls · `{len(perm_mismatches)}` perm mismatches)",
+        "",
+    ]
+    if mismatches:
+        md.append("### Response / DTO Field Mismatches")
+        for m in mismatches[:40]:
+            hint = f" (closest backend: {', '.join(f'`{c}`' for c in m['closestBackendFields'])})" if m["closestBackendFields"] else ""
+            md.append(f"- **[{m['severity']}] `{m['code']}`** `{m['endpoint']}` · `{m['frontendFile']}` (`{m['consumerSymbol']}.{m['missingField']}`){hint}")
+    else:
+        md.append("- No static DTO ↔ Frontend response-field mismatches detected across verified endpoints.")
+    if orphan_calls:
+        md.append("")
+        md.append("### Orphan Frontend HTTP Calls (404 Candidates)")
+        for o in orphan_calls[:25]:
+            hint = f" (closest: {', '.join(f'`{c}`' for c in o['closestBackendPaths'])})" if o["closestBackendPaths"] else ""
+            md.append(f"- **[HIGH] `ORPHAN_FRONTEND_CALL`** `{o['verb']} {o['rawUrl']}` in `{o['file']}`{hint}")
+    if perm_mismatches:
+        md.append("")
+        md.append("### Frontend Permission Codes Missing Backend Guard")
+        for pm in perm_mismatches[:20]:
+            hint = f" (closest: {', '.join(f'`{c}`' for c in pm['closestBackendPermissions'])})" if pm["closestBackendPermissions"] else ""
+            md.append(f"- **[MEDIUM] `PERMISSION_CODE_MISMATCH`** `{pm['permissionCode']}` in `{pm['frontendFile']}`{hint}")
+
+    return {
+        "ok": True,
+        "schemaVersion": 1,
+        "summary": {
+            "verifiedEndpoints": len(verified_endpoints),
+            "fieldMismatches": len(mismatches),
+            "orphanFrontendCalls": len(orphan_calls),
+            "permissionMismatches": len(perm_mismatches),
+            "highCount": high_cnt,
+            "mediumCount": med_cnt,
+        },
+        "mismatches": mismatches,
+        "orphanCalls": orphan_calls,
+        "permissionMismatches": perm_mismatches,
+        "markdown": "\n".join(md),
+    }
+
+
+# ----------------------------------------------------------------------------- 3. api-impact
+
+def run_api_impact(
+    inv: dict[str, Any],
+    target: str,
+) -> dict[str, Any]:
+    """Focused pre-change impact dossier for a specific API endpoint path or Controller/handler."""
+    q = (target or "").strip()
+    if not q:
+        return {"ok": False, "error": "TARGET_REQUIRED: pass an endpoint path (e.g. `POST /order/cancelUserOrder` or `/system/user/get`) or Controller name"}
+
+    q_verb = ""
+    q_path = q
+    if " " in q and q.split(" ", 1)[0].upper() in ("GET", "POST", "PUT", "DELETE", "PATCH", "ANY"):
+        q_verb, q_path = q.split(" ", 1)[0].upper(), q.split(" ", 1)[1].strip()
+    q_norm = normalize_url(q_path, []) if q_path.startswith("/") else ""
+    q_stripped = normalize_url(q_path, ["/admin-api", "/app-api", "/dev-api", "/prod-api", "/api/v1", "/api"]) if q_path.startswith("/") else ""
+    fast_filter = q_stripped if q_stripped and q_stripped != "/" else (q_norm if q_norm and q_norm != "/" else q_path)
+    rmap = build_route_map(inv, filter_query=fast_filter, include_unused=True, max_rows=500)
+    q_low = q.lower()
+
+    matched: list[dict[str, Any]] = []
+    for r in rmap["routes"]:
+        if q_norm:
+            r_norm = normalize_url(r["path"], [])
+            if (
+                r_norm in (q_norm, q_stripped)
+                or url_shapes_match(q_norm, r_norm)
+                or (q_stripped and url_shapes_match(q_stripped, r_norm))
+            ) and (not q_verb or r["method"] in (q_verb, "ANY")):
+                matched.append(r)
+    if not matched:
+        for r in rmap["routes"]:
+            hay = f"{r['method']} {r['path']} {r['handler']} {r['handlerFile']}".lower()
+            if q_low in hay or (q_stripped and q_stripped.lower() in hay):
+                matched.append(r)
+    if not matched:
+        return {
+            "ok": True,
+            "found": False,
+            "target": target,
+            "routes": [],
+            "markdown": f"No matching API endpoint found for `{target}`.",
+        }
+
+    # Check active shape mismatches scoped to matched routes
+    shape = run_shape_check(inv, filter_query=q_path if q_path else q, max_mismatches=200)
+    matched_labels = {f"{r['method']} {r['path']}" for r in matched}
+    scoped_mm = [m for m in shape["mismatches"] if m["endpoint"] in matched_labels]
+
+    # Compute deterministic risk tier
+    risk_reasons: list[str] = []
+    fe_ui_total = sorted({u for r in matched for u in r["frontendUiConsumers"]})
+    fe_client_total = sorted({c["file"] for r in matched for c in r["frontendClients"]})
+    write_tables_total = sorted({t for r in matched for t in r["writeTables"]})
+    bypass_total = sorted({b for r in matched for b in r["bypassWriters"]})
+    perms_total = sorted({p for r in matched for p in r["permissions"]})
+    rewrites_total = sorted({rw for r in matched for rw in r["viaRewrites"]})
+
+    if fe_ui_total or fe_client_total:
+        risk_reasons.append(f"{len(fe_client_total)} frontend API client(s) and {len(fe_ui_total)} UI view(s) consume this endpoint")
+    if write_tables_total:
+        risk_reasons.append(f"mutates DB table(s): {', '.join(write_tables_total)}")
+    if bypass_total:
+        risk_reasons.append(f"{len(bypass_total)} async/@Scheduled/bypass writer(s) mutate the same table(s)")
+    if scoped_mm:
+        risk_reasons.append(f"{len(scoped_mm)} existing response-field shape mismatch(es) detected")
+    if perms_total:
+        risk_reasons.append(f"protected by permission code(s): {', '.join(perms_total[:4])}")
+
+    if (bypass_total and (fe_ui_total or fe_client_total)) or scoped_mm or len(fe_ui_total) >= 3:
+        risk_level = "HIGH"
+    elif fe_ui_total or fe_client_total or write_tables_total or perms_total:
+        risk_level = "MEDIUM"
+    else:
+        risk_level = "LOW"
+
+    md: list[str] = [
+        f"## API Pre-Change Impact Report: `{target}` — Risk: **`{risk_level}`**",
+        "",
+        f"- **Matched Endpoints**: {len(matched)}",
+        f"- **Risk Factors**: {'; '.join(risk_reasons) if risk_reasons else 'Isolated endpoint with no detected frontend consumers or shared table writes.'}",
+    ]
+    if rewrites_total:
+        md.append(f"- **Gateway Rewrites Applied**: " + ", ".join(f"`{rw}`" for rw in rewrites_total))
+    for r in matched[:10]:
+        md.append("")
+        md.append(f"### `{r['method']} {r['path']}` (`{r['handler']}`)")
+        if r["requestDtos"] or r["responseDtos"]:
+            md.append(f"- **DTOs**: Request `{', '.join(r['requestDtos']) or '—'}` · Response `{', '.join(r['responseDtos']) or '—'}`")
+        if r["frontendClients"]:
+            md.append("- **Frontend API Clients**: " + ", ".join(f"`{c['file']}`" + (f"#{c['fnNames'][0]}" if c.get("fnNames") else "") for c in r["frontendClients"][:6]))
+        if r["frontendUiConsumers"]:
+            md.append("- **Frontend UI Consumers**: " + ", ".join(f"`{u}`" for u in r["frontendUiConsumers"][:8]))
+        if r["queryKeys"] or r["stores"]:
+            md.append(f"- **Frontend Cache / Store Channels**: queryKeys={r['queryKeys'][:5]} · stores={r['stores'][:5]}")
+        if r["permissions"]:
+            md.append("- **Permissions**: " + ", ".join(f"`{p}`" for p in r["permissions"][:6]))
+        if r["services"] or r["mapperXmls"]:
+            md.append(f"- **Backend Services / XMLs**: services={r['services'][:5]} · xmls={r['mapperXmls'][:5]}")
+        if r["writeTables"] or r["readTables"]:
+            md.append(f"- **DB Tables**: writes={r['writeTables']} · reads={r['readTables']}")
+        if r["bypassWriters"]:
+            md.append("- **Pinned Bypass Writers (Same Table)**: " + ", ".join(f"`{b}`" for b in r["bypassWriters"][:6]))
+    if scoped_mm:
+        md.append("")
+        md.append("### Existing Shape Mismatches on This Endpoint")
+        for m in scoped_mm[:10]:
+            md.append(f"- **[{m['severity']}]** `{m['frontendFile']}` reads `{m['consumerSymbol']}.{m['missingField']}` (not in backend DTO)")
+
+    return {
+        "ok": True,
+        "schemaVersion": 1,
+        "found": True,
+        "target": target,
+        "riskLevel": risk_level,
+        "riskReasons": risk_reasons,
+        "matchedEndpoints": matched[:25],
+        "shapeMismatches": scoped_mm,
+        "markdown": "\n".join(md),
+    }
+
+
+# ----------------------------------------------------------------------------- 4. trace <source> <target>
+
+def _resolve_trace_seeds(inv: dict[str, Any], raw: str, root: Path | None = None) -> list[str]:
+    nodes = inv.get("entityNodes") or {}
+    all_ids: set[str] = set(nodes.keys())
+    for e in inv.get("edges") or ():
+        all_ids.add(e["source"])
+        all_ids.add(e["target"])
+    ents = sorted(all_ids)
+    q = raw.strip()
+    if not q:
+        return []
+    # Exact node ID
+    if q in all_ids:
+        return [q]
+    # Direct prefixes: db:table, state:store, api, grpc, event, cache, perm, lock
+    for pfx in ("db:table:", "state:store:", "grpc:", "event:", "cache:", "perm:", "lock:", "api:"):
+        if f"{pfx}{q}" in all_ids:
+            return [f"{pfx}{q}"]
+        if f"{pfx}{q.lower()}" in all_ids:
+            return [f"{pfx}{q.lower()}"]
+    # Endpoint path match (e.g. `/order/cancelUserOrder` or `POST /order/cancelUserOrder`)
+    if q.startswith("/") or (
+        " " in q and q.split(" ", 1)[0].upper() in ("GET", "POST", "PUT", "DELETE", "PATCH", "ANY")
+    ):
+        q_verb = ""
+        q_path = q
+        if " " in q:
+            q_verb, q_path = q.split(" ", 1)[0].upper(), q.split(" ", 1)[1].strip()
+        qn = normalize_url(q_path, [])
+        hits = []
+        for nid, meta in nodes.items():
+            if nid.startswith("api:"):
+                rn = normalize_url(str(meta.get("path") or ""), [])
+                if (rn == qn or url_shapes_match(qn, rn)) and (not q_verb or meta.get("method") in (q_verb, "ANY")):
+                    hits.append(nid)
+        if hits:
+            return hits[:6]
+    # Standard code target resolution (files, classes, methods)
+    res = resolve_code_target(q, ents, nodes, root=root)
+    if res["seeds"]:
+        return res["seeds"][:8]
+    # Fallback substring on file basename or node id
+    q_low = q.lower()
+    sub_hits = [
+        nid for nid in ents
+        if q_low in nid.lower() or q_low in str((nodes.get(nid) or {}).get("file") or "").lower()
+    ]
+    sub_hits.sort(key=lambda n: (len(n), n))
+    return sub_hits[:6]
+
+
+def run_trace(
+    inv: dict[str, Any],
+    source: str,
+    target: str,
+    root: Path | None = None,
+    max_depth: int = 8,
+    max_paths: int = 3,
+) -> dict[str, Any]:
+    """Find weighted shortest cross-stack path(s) between any two files, symbols, API routes, stores, events, gRPC services, or DB tables."""
+    nodes = inv.get("entityNodes") or {}
+    out_by, in_by = _edge_indexes(inv)
+    src_seeds = _resolve_trace_seeds(inv, source, root=root)
+    dst_seeds = set(_resolve_trace_seeds(inv, target, root=root))
+    if not src_seeds or not dst_seeds:
+        return {
+            "ok": True,
+            "schemaVersion": 1,
+            "found": False,
+            "source": source,
+            "target": target,
+            "sourceNodes": src_seeds,
+            "targetNodes": sorted(dst_seeds),
+            "paths": [],
+            "markdown": f"Could not resolve trace endpoints: source `{source}` -> {src_seeds}, target `{target}` -> {sorted(dst_seeds)}.",
+        }
+
+    # Pre-compute total degrees so we avoid detouring through ultra-generic utility hubs
+    deg: collections.Counter[str] = collections.Counter()
+    for e in inv.get("edges") or ():
+        deg[e["source"]] += 1
+        deg[e["target"]] += 1
+
+    def _is_channel_node(n: str) -> bool:
+        return n.startswith(("db:table:", "api:", "state:store:", "event:", "cache:", "grpc:", "perm:", "lock:"))
+
+    # Dijkstra shortest paths (up to max_paths simple paths)
+    found_paths: list[dict[str, Any]] = []
+    seen_path_sigs: set[tuple[str, ...]] = set()
+    # Heap item: (cost, hops, seq, current_node, path_nodes, path_edges)
+    pq: list[tuple[float, int, int, str, list[str], list[dict[str, Any]]]] = []
+    seq = 0
+    best_cost_by_node: dict[str, float] = {}
+    for sn in src_seeds:
+        seq += 1
+        heapq.heappush(pq, (0.0, 0, seq, sn, [sn], []))
+
+    expansions = 0
+    max_expansions = 25000
+    while pq and len(found_paths) < max_paths and expansions < max_expansions:
+        cost, hops, _, cur, p_nodes, p_edges = heapq.heappop(pq)
+        expansions += 1
+        if cur in dst_seeds and hops > 0:
+            sig = tuple(p_nodes)
+            if sig not in seen_path_sigs:
+                seen_path_sigs.add(sig)
+                found_paths.append({
+                    "hops": hops,
+                    "cost": round(cost, 2),
+                    "nodes": [
+                        {"id": n, "label": _node_short(nodes, n), "role": (nodes.get(n) or {}).get("role", ""), "file": _node_file(nodes, n)}
+                        for n in p_nodes
+                    ],
+                    "edges": p_edges,
+                })
+            continue
+        if hops >= max_depth:
+            continue
+        # Allow slight slack over best cost to surface up to max_paths distinct paths
+        prev_best = best_cost_by_node.get(cur)
+        if prev_best is not None and cost > prev_best + 1.5:
+            continue
+        if prev_best is None or cost < prev_best:
+            best_cost_by_node[cur] = cost
+
+        p_set = set(p_nodes)
+        # Forward edges
+        for e in out_by.get(cur, ()):
+            nxt = e["target"]
+            if nxt in p_set:
+                continue
+            if nxt not in dst_seeds and not _is_channel_node(nxt) and deg[nxt] > 120:
+                continue
+            step_cost = 1.0 if e["relation"] in _FORWARD_TRACE_RELS else 1.2
+            edge_rec: dict[str, Any] = {
+                "from": cur,
+                "to": nxt,
+                "direction": "->",
+                "relation": e["relation"],
+                "confidence": e.get("confidence", "INFERRED"),
+                "evidence": e.get("evidence", ""),
+            }
+            if e.get("viaRewrite"):
+                edge_rec["viaRewrite"] = e["viaRewrite"]
+            if e.get("symbols"):
+                edge_rec["symbols"] = e["symbols"][:4]
+            seq += 1
+            heapq.heappush(pq, (cost + step_cost, hops + 1, seq, nxt, p_nodes + [nxt], p_edges + [edge_rec]))
+
+        # Reverse edges (essential for tracing Frontend -> DB Table <- Bypass Job, or Backend -> API <- Frontend)
+        for e in in_by.get(cur, ()):
+            nxt = e["source"]
+            if nxt in p_set:
+                continue
+            if nxt not in dst_seeds and not _is_channel_node(nxt) and deg[nxt] > 120:
+                continue
+            step_cost = 1.15 if _is_channel_node(cur) or e["relation"] in ("IMPLEMENTS", "IMPL_OF", "HANDLED_BY", "CALLS_HTTP", "WRITES_TABLE", "IMPLEMENTS_GRPC") else 1.45
+            edge_rec = {
+                "from": cur,
+                "to": nxt,
+                "direction": "<-",
+                "relation": e["relation"],
+                "confidence": e.get("confidence", "INFERRED"),
+                "evidence": e.get("evidence", ""),
+            }
+            if e.get("viaRewrite"):
+                edge_rec["viaRewrite"] = e["viaRewrite"]
+            if e.get("symbols"):
+                edge_rec["symbols"] = e["symbols"][:4]
+            seq += 1
+            heapq.heappush(pq, (cost + step_cost, hops + 1, seq, nxt, p_nodes + [nxt], p_edges + [edge_rec]))
+
+    md: list[str] = [f"## Cross-Stack Path Trace: `{source}` -> `{target}`", ""]
+    if not found_paths:
+        md.append(f"No path found within `{max_depth}` hops between `{src_seeds[:3]}` and `{sorted(dst_seeds)[:3]}`.")
+    else:
+        for idx, fp in enumerate(found_paths, 1):
+            md.append(f"### Path {idx} (`{fp['hops']}` hops)")
+            for step_i, ed in enumerate(fp["edges"], 1):
+                f_lbl = _node_short(nodes, ed["from"])
+                t_lbl = _node_short(nodes, ed["to"])
+                sym_s = f"({', '.join(ed['symbols'])})" if ed.get("symbols") else ""
+                rw_s = f" [via `{ed['viaRewrite']}`]" if ed.get("viaRewrite") else ""
+                arrow = f"--{ed['relation']}{sym_s}-->" if ed["direction"] == "->" else f"<--{ed['relation']}{sym_s}--"
+                md.append(f"{step_i}. `{f_lbl}` {arrow} `{t_lbl}`{rw_s}")
+            md.append("")
+
+    return {
+        "ok": True,
+        "schemaVersion": 1,
+        "found": bool(found_paths),
+        "source": source,
+        "target": target,
+        "sourceNodes": src_seeds,
+        "targetNodes": sorted(dst_seeds),
+        "paths": found_paths,
+        "markdown": "\n".join(md).strip(),
+    }
+
+
+# ----------------------------------------------------------------------------- 5. Multi-Repo Contract Mesh
+
+def _git_head(repo_dir: Path) -> str:
+    if not (repo_dir / ".git").exists():
+        return ""
+    try:
+        r = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _parse_mesh_member_specs(root: Path, repo_specs: list[str], auto_discover: bool = False) -> list[dict[str, Any]]:
+    members: list[dict[str, Any]] = []
+    seen_abs: set[str] = set()
+
+    def _add_member(alias: str, p: Path) -> None:
+        rp = p.resolve()
+        if not rp.is_dir() or str(rp) in seen_abs:
+            return
+        seen_abs.add(str(rp))
+        clean_alias = re.sub(r"[^a-zA-Z0-9_-]", "_", alias or rp.name)
+        members.append({"alias": clean_alias, "path": str(rp)})
+
+    for spec in repo_specs:
+        for piece in spec.split(","):
+            item = piece.strip()
+            if not item:
+                continue
+            if "=" in item and not re.match(r"^[A-Za-z]:[\\/]", item):
+                al, raw_p = item.split("=", 1)
+                cand = Path(raw_p) if Path(raw_p).is_absolute() else (root / raw_p)
+                _add_member(al.strip(), cand)
+            else:
+                cand = Path(item) if Path(item).is_absolute() else (root / item)
+                _add_member(cand.name, cand)
+
+    if not members:
+        _add_member(root.name, root)
+        if auto_discover and root.parent.is_dir():
+            for d in sorted(root.parent.iterdir()):
+                if d.is_dir() and not d.name.startswith(".") and d.resolve() != root.resolve():
+                    if any((d / m).exists() for m in ("pom.xml", "build.gradle", "package.json", "pyproject.toml", "go.mod", "nginx.conf")):
+                        _add_member(d.name, d)
+    return members
+
+
+def _zero_doc_mesh_profile(m_root: Path, shared_rewrites: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "schemaVersion": 2,
+        "projectName": m_root.name,
+        "monitoredDirs": [],
+        "siblingRepos": {},
+        "frontendUrlStripPrefixes": ["/admin-api", "/app-api", "/dev-api", "/prod-api", "/stage-api", "/api/v1", "/api"],
+        "gatewayRewrites": shared_rewrites,
+        "endpointScan": {"include": ["**/*"], "exclude": ["**/test/**", "**/tests/**", "**/node_modules/**", "**/target/**", "**/dist/**"]},
+        "database": {"migrationDirs": []},
+    }
+
+
+def run_mesh_sync(
+    root: Path,
+    repo_specs: list[str],
+    out_path: Path | None = None,
+    auto_discover: bool = False,
+    openapi_paths: list[str] | None = None,
+    actuator_paths: list[str] | None = None,
+) -> dict[str, Any]:
+    """Scan an arbitrary N-repo cluster (Gateway + N Microservices + M Frontends), stitch HTTP/gRPC/Event/Table/Perm contracts, and write contract-registry.json."""
+    members = _parse_mesh_member_specs(root, repo_specs, auto_discover=auto_discover)
+    if not members:
+        return {"ok": False, "error": "NO_MESH_MEMBERS: pass --repos alias=path,... or --auto"}
+
+    # 1. Extract unified gateway/proxy rewrites across ALL member repos first
+    all_roots = [(m["alias"], Path(m["path"])) for m in members]
+    cluster_rewrites = extract_gateway_rewrites(all_roots)
+    strip = ["/admin-api", "/app-api", "/dev-api", "/prod-api", "/stage-api", "/api/v1", "/api"]
+
+    # 2. Scan each member repo independently (reusing each repo's own incremental scan cache)
+    member_invs: dict[str, dict[str, Any]] = {}
+    member_summaries: list[dict[str, Any]] = []
+    all_endpoints: list[dict[str, Any]] = []
+    ep_by_norm: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    all_fe_calls: list[dict[str, Any]] = []
+    grpc_clients: list[dict[str, Any]] = []
+    grpc_servers: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    event_pubs: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    event_subs: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    table_repos: dict[str, dict[str, set[str]]] = collections.defaultdict(lambda: collections.defaultdict(set))
+    perm_be: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    perm_fe: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+
+    for m in members:
+        al = m["alias"]
+        m_root = Path(m["path"])
+        prof = _zero_doc_mesh_profile(m_root, cluster_rewrites)
+        if openapi_paths or actuator_paths:
+            prof["snapshots"] = {"openapi": list(openapi_paths or []), "actuator": list(actuator_paths or [])}
+        inv = scan(m_root, prof, {}, use_cache=True)
+        member_invs[al] = inv
+        nodes = inv.get("entityNodes") or {}
+        out_by, in_by = _edge_indexes(inv)
+        m_wcache: dict[str, list[str]] = {}
+
+        # Register endpoints from this repo
+        for ep in inv.get("endpoints") or ():
+            api_nid = f"api:{ep['method']} {ep['path']}"
+            handler_nid = ""
+            for e in out_by.get(api_nid, ()):
+                if e["relation"] == "HANDLED_BY":
+                    handler_nid = e["target"]
+                    break
+            be_down = _collect_backend_downstream(handler_nid, nodes, out_by, in_by, writers_cache=m_wcache) if handler_nid else {}
+            resp_dtos = [_node_short(nodes, e["target"]) for e in out_by.get(api_nid, ()) if e["relation"] == "RETURNS_DTO"]
+            rec = {
+                "repo": al,
+                "method": ep["method"],
+                "path": ep["path"],
+                "normPath": normalize_url(ep["path"], []),
+                "strippedNormPath": normalize_url(ep["path"], strip),
+                "controller": ep.get("controller", ""),
+                "handler": ep.get("handler", ""),
+                "file": ep.get("file", ""),
+                "responseDtos": resp_dtos,
+                "writeTables": be_down.get("writeTables", []),
+                "bypassWriters": be_down.get("bypassWriters", []),
+            }
+            all_endpoints.append(rec)
+            ep_by_norm[rec["normPath"]].append(rec)
+            if rec["strippedNormPath"] != rec["normPath"]:
+                ep_by_norm[rec["strippedNormPath"]].append(rec)
+
+        # Collect frontend HTTP calls (both matched locally to external_api and unmatched)
+        for e in inv.get("edges") or ():
+            rel = e["relation"]
+            src, tgt = e["source"], e["target"]
+            if rel == "CALLS_HTTP" and tgt.startswith("api:"):
+                raw_ev = str(e.get("evidence") or "")
+                raw_url = raw_ev.split(" [via ", 1)[0].replace("template ", "").strip()
+                verb = tgt[4:].split(" ", 1)[0] if " " in tgt[4:] else "ANY"
+                fns = list(e.get("symbols") or ())
+                cons = _collect_frontend_consumers(src, fns, nodes, in_by, out_by)
+                all_fe_calls.append({
+                    "repo": al,
+                    "file": _node_file(nodes, src),
+                    "fnName": fns[0] if fns else "",
+                    "verb": verb,
+                    "rawUrl": raw_url or tgt[4:].split(" ", 1)[-1],
+                    "uiConsumers": cons["uiFiles"],
+                })
+            elif rel == "CALLS_GRPC" and tgt.startswith("grpc:"):
+                grpc_clients.append({"service": tgt[5:], "repo": al, "file": _node_file(nodes, src)})
+            elif rel == "IMPLEMENTS_GRPC" and tgt.startswith("grpc:"):
+                grpc_servers[tgt[5:]].append({"repo": al, "file": _node_file(nodes, src)})
+            elif rel == "PUBLISHES_EVENT" and tgt.startswith("event:"):
+                event_pubs[tgt[6:]].append({"repo": al, "file": _node_file(nodes, src)})
+            elif rel == "SUBSCRIBES_EVENT" and tgt.startswith("event:"):
+                event_subs[tgt[6:]].append({"repo": al, "file": _node_file(nodes, src)})
+            elif rel in ("WRITES_TABLE", "LOCKS_TABLE") and tgt.startswith("db:table:"):
+                table_repos[tgt[9:]][al].add(_node_short(nodes, src))
+            elif rel == "GUARDS_PERM" and tgt.startswith("perm:"):
+                perm_be[tgt[5:]].append({"repo": al, "file": _node_file(nodes, src)})
+            elif rel == "CHECKS_PERM" and tgt.startswith("perm:"):
+                perm_fe[tgt[5:]].append({"repo": al, "file": _node_file(nodes, src)})
+
+        for uc in inv.get("unmatchedFeCalls") or ():
+            all_fe_calls.append({
+                "repo": al,
+                "file": uc["file"],
+                "fnName": uc.get("fnName", ""),
+                "verb": uc["verb"],
+                "rawUrl": uc["raw"],
+                "uiConsumers": [],
+            })
+
+        member_summaries.append({
+            "alias": al,
+            "path": str(m_root),
+            "gitHead": _git_head(m_root),
+            "endpoints": len(inv.get("endpoints") or ()),
+            "tables": len(inv.get("tables") or ()),
+            "grpcServices": len(inv.get("grpcServices") or ()),
+            "gatewayRewrites": len(inv.get("gatewayRewrites") or ()),
+        })
+
+    # 3. Stitch cross-repo HTTP links across the full cluster using shared cluster_rewrites
+    cross_http: list[dict[str, Any]] = []
+    mesh_orphans: list[dict[str, Any]] = []
+    seen_http: set[tuple[str, str, str, str, str]] = set()
+    for fc in all_fe_calls:
+        cands = rewrite_url_candidates(fc["rawUrl"], cluster_rewrites, strip, normalize_url)
+        hit_eps: list[dict[str, Any]] = []
+        via_rw = ""
+        for cnorm, rlbl in cands:
+            if cnorm in ep_by_norm:
+                hit_eps = ep_by_norm[cnorm]
+                via_rw = rlbl or ""
+                break
+        if not hit_eps:
+            for cnorm, rlbl in cands:
+                sh = [ep for ep in all_endpoints if url_shapes_match(cnorm, ep["normPath"]) or url_shapes_match(cnorm, ep["strippedNormPath"])]
+                if sh:
+                    hit_eps = sh[:4]
+                    via_rw = rlbl or ""
+                    break
+        if hit_eps:
+            vf = [ep for ep in hit_eps if fc["verb"] == "ANY" or ep["method"] in (fc["verb"], "ANY")]
+            for ep in (vf or hit_eps):
+                k = (fc["repo"], fc["file"], fc["rawUrl"], ep["repo"], f"{ep['method']} {ep['path']}")
+                if k not in seen_http:
+                    seen_http.add(k)
+                    cross_http.append({
+                        "fromRepo": fc["repo"],
+                        "fromFile": fc["file"],
+                        "fnName": fc["fnName"],
+                        "uiConsumers": fc["uiConsumers"],
+                        "rawUrl": fc["rawUrl"],
+                        "toRepo": ep["repo"],
+                        "toEndpoint": f"{ep['method']} {ep['path']}",
+                        "toHandler": f"{ep['controller']}#{ep['handler']}" if ep["handler"] else ep["controller"],
+                        "toFile": ep["file"],
+                        "viaRewrite": via_rw,
+                        "responseDtos": ep["responseDtos"],
+                        "writeTables": ep["writeTables"],
+                        "bypassWriters": ep["bypassWriters"],
+                    })
+        elif all_endpoints:
+            low_u = fc["rawUrl"].lower()
+            if not low_u.startswith(("http://", "https://", "//")):
+                mesh_orphans.append(fc)
+
+    cross_grpc = [
+        {"service": gc["service"], "clientRepo": gc["repo"], "clientFile": gc["file"], "serverRepo": sv["repo"], "serverFile": sv["file"]}
+        for gc in grpc_clients
+        for sv in grpc_servers.get(gc["service"], ())
+        if gc["repo"] != sv["repo"] or gc["file"] != sv["file"]
+    ]
+    cross_events = [
+        {"channel": ch, "publishers": pubs, "subscribers": event_subs[ch]}
+        for ch, pubs in sorted(event_pubs.items())
+        if ch in event_subs
+    ]
+    shared_tables = [
+        {"table": tbl, "repos": {r: sorted(ws) for r, ws in sorted(rmap_t.items())}}
+        for tbl, rmap_t in sorted(table_repos.items())
+        if len(rmap_t) >= 2
+    ]
+    cross_perms = [
+        {"permissionCode": code, "frontend": perm_fe[code], "backend": perm_be[code]}
+        for code in sorted(set(perm_fe) & set(perm_be))
+    ]
+
+    registry: dict[str, Any] = {
+        "schemaVersion": 1,
+        "syncedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "members": member_summaries,
+        "gatewayRewrites": cluster_rewrites,
+        "summary": {
+            "memberRepos": len(member_summaries),
+            "totalEndpoints": len(all_endpoints),
+            "gatewayRewrites": len(cluster_rewrites),
+            "crossRepoHttpLinks": len(cross_http),
+            "crossRepoGrpcLinks": len(cross_grpc),
+            "crossRepoEventLinks": len(cross_events),
+            "crossRepoSharedTables": len(shared_tables),
+            "crossRepoPermLinks": len(cross_perms),
+            "orphanFrontendCalls": len(mesh_orphans),
+        },
+        "crossRepoHttpLinks": cross_http,
+        "crossRepoGrpcLinks": cross_grpc,
+        "crossRepoEventLinks": cross_events,
+        "crossRepoSharedTables": shared_tables,
+        "crossRepoPermLinks": cross_perms,
+        "orphanFrontendCalls": mesh_orphans,
+    }
+    target_file = out_path or (root / ".cotouch" / "contract-registry.json")
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    target_file.write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    registry["registryPath"] = str(target_file)
+    registry["ok"] = True
+    return registry
+
+
+def run_mesh_status(registry_path: Path) -> dict[str, Any]:
+    if not registry_path.is_file():
+        return {"ok": False, "error": f"REGISTRY_NOT_FOUND: {registry_path} (run `cotouch mesh sync` first)"}
+    reg = json.loads(read_text(registry_path))
+    statuses: list[dict[str, Any]] = []
+    stale = 0
+    for m in reg.get("members") or ():
+        mp = Path(m["path"])
+        live = _git_head(mp) if mp.is_dir() else "MISSING"
+        is_stale = bool(m.get("gitHead") and live != m["gitHead"]) or live == "MISSING"
+        if is_stale:
+            stale += 1
+        statuses.append({
+            "alias": m["alias"],
+            "path": m["path"],
+            "recordedHead": m.get("gitHead", ""),
+            "liveHead": live,
+            "status": "STALE" if is_stale else "FRESH",
+        })
+    return {
+        "ok": True,
+        "registryPath": str(registry_path),
+        "syncedAt": reg.get("syncedAt", ""),
+        "staleMembers": stale,
+        "members": statuses,
+        "summary": reg.get("summary", {}),
+    }
+
+
+def run_mesh_impact(registry_path: Path, target: str) -> dict[str, Any]:
+    if not registry_path.is_file():
+        return {"ok": False, "error": f"REGISTRY_NOT_FOUND: {registry_path} (run `cotouch mesh sync` first)"}
+    reg = json.loads(read_text(registry_path))
+    q = (target or "").strip().lower()
+    if not q:
+        return {"ok": False, "error": "TARGET_REQUIRED"}
+
+    http_hits = [
+        h for h in (reg.get("crossRepoHttpLinks") or ())
+        if q in json.dumps(h, ensure_ascii=False).lower()
+    ]
+    grpc_hits = [
+        g for g in (reg.get("crossRepoGrpcLinks") or ())
+        if q in json.dumps(g, ensure_ascii=False).lower()
+    ]
+    event_hits = [
+        ev for ev in (reg.get("crossRepoEventLinks") or ())
+        if q in json.dumps(ev, ensure_ascii=False).lower()
+    ]
+    table_hits = [
+        t for t in (reg.get("crossRepoSharedTables") or ())
+        if q in json.dumps(t, ensure_ascii=False).lower()
+    ]
+    perm_hits = [
+        p for p in (reg.get("crossRepoPermLinks") or ())
+        if q in json.dumps(p, ensure_ascii=False).lower()
+    ]
+    impacted_repos: set[str] = set()
+    for h in http_hits:
+        impacted_repos.update((h["fromRepo"], h["toRepo"]))
+    for g in grpc_hits:
+        impacted_repos.update((g["clientRepo"], g["serverRepo"]))
+    for ev in event_hits:
+        impacted_repos.update(p["repo"] for p in ev.get("publishers", ()))
+        impacted_repos.update(s["repo"] for s in ev.get("subscribers", ()))
+    for t in table_hits:
+        impacted_repos.update((t.get("repos") or {}).keys())
+
+    md: list[str] = [
+        f"## Multi-Repo Contract Mesh Impact: `{target}` (`{len(impacted_repos)}` repos impacted)",
+        "",
+        f"- **Impacted Repositories**: {', '.join(f'`{r}`' for r in sorted(impacted_repos)) or 'None'}",
+    ]
+    if http_hits:
+        md.append(f"\n### Cross-Repo HTTP Links ({len(http_hits)})")
+        for h in http_hits[:25]:
+            rw = f" [via `{h['viaRewrite']}`]" if h.get("viaRewrite") else ""
+            ui = f" -> UI: {', '.join(h['uiConsumers'][:2])}" if h.get("uiConsumers") else ""
+            md.append(f"- `{h['fromRepo']}:{h['fromFile']}` (`{h['rawUrl']}`){rw} -> `{h['toRepo']}:{h['toEndpoint']}` (`{h['toHandler']}`){ui}")
+    if grpc_hits:
+        md.append(f"\n### Cross-Repo gRPC Links ({len(grpc_hits)})")
+        for g in grpc_hits[:20]:
+            md.append(f"- `grpc:{g['service']}`: client `{g['clientRepo']}:{g['clientFile']}` -> server `{g['serverRepo']}:{g['serverFile']}`")
+    if event_hits:
+        md.append(f"\n### Cross-Repo Event/MQ Links ({len(event_hits)})")
+        for ev in event_hits[:20]:
+            md.append(f"- `event:{ev['channel']}`: pub={[(p['repo'], p['file']) for p in ev['publishers'][:3]]} -> sub={[(s['repo'], s['file']) for s in ev['subscribers'][:3]]}")
+    if table_hits:
+        md.append(f"\n### Shared Database Tables Across Repos ({len(table_hits)})")
+        for t in table_hits[:20]:
+            md.append(f"- `db:table:{t['table']}`: {t['repos']}")
+
+    return {
+        "ok": True,
+        "schemaVersion": 1,
+        "target": target,
+        "impactedRepos": sorted(impacted_repos),
+        "httpLinks": http_hits,
+        "grpcLinks": grpc_hits,
+        "eventLinks": event_hits,
+        "sharedTables": table_hits,
+        "permLinks": perm_hits,
+        "markdown": "\n".join(md),
+    }

@@ -36,18 +36,19 @@ In frontend–backend separated projects, AI coding agents routinely pass `javac
   <img src="assets/fullstack-5lane-lens.svg" width="960" alt="CoTouch 3.0 5-Lane Full-Stack Blast Radius Lens across separated mall and mall-admin-web Git repositories"/>
 </p>
 
-| Without `cotouch` (4-tool patchwork or `grep` / AST call graph) | With `cotouch 3.0` (`0.11s–0.63s` local check, 0 setup, MIT) |
+| Without `cotouch` (4-tool patchwork or `grep` / AST call graph) | With `cotouch 3.1` (`0.11s–0.76s` local check, 0 setup, MIT) |
 | --- | --- |
-| Teams stitch together an AST MCP + a Git co-change script + an LLM graph builder + a prompt-only review skill—yet **still** can't bridge **two separate Frontend &amp; Backend Git repos**, can't catch **`RespVO` field renames breaking `.vue` templates**, and miss `@Scheduled` / `.xml` table bypasses. | One zero-dependency Skill unifies **Code &amp; Data-Channel Knowledge Graph + Dual-Repo `DTO↔Vue` Field Contract Guard + Function-Level Git Co-Change + 5-Lane Blast-Radius HTML Lens**—automatically pairing separated repos (`ruoyi-vue-pro` &harr; its official separated Vue 3 Admin UI repo: **3,155 HTTP bridges** in `0.63s` warm cache). |
+| Teams stitch together an AST MCP + a Git co-change script + an LLM graph builder + a prompt-only review skill—yet **still** break on **Vite/Nginx/Spring-Cloud-Gateway path rewrites**, can't audit **`DTO↔Vue` field drift across separated Git repos**, and miss `@Scheduled` / `.xml` table bypasses. | One zero-dependency MIT Skill + 8-tool MCP unifies **Day-1 `route-map` &amp; `shape-check` + `api-impact` + `trace` + Automatic Gateway/Proxy Rewrite Penetration + Multi-Repo Contract Mesh (`mesh`) + Cross-Repo `check-diff` + 5-Lane Blast-Radius Lens** (`3,155` cross-repo HTTP bridges across 13,619 files in `0.76s`). |
 
-`cotouch` gives coding agents five deterministic full-stack capabilities in one zero-token engine:
-1. **Bidirectional Pre-Edit Blast Radius (`brief` &amp; Zero-Turn `PreToolUse` Hook)** — auto-discovers separated sibling frontend/backend Git repos (`--peer` optional): edit a backend DTO/Controller to see coupled frontend `.vue`/`.tsx` views, OR edit a frontend `.vue` page to penetrate across HTTP right down to backend Services, MyBatis `.xml`s, **DB tables**, and **pinned `@Scheduled` / MQ bypass jobs**.
-2. **Two-Tier Post-Edit Cross-Repo Contract Guard (`check-diff`)** — inspects `git diff` across **both Backend &amp; Frontend Git worktrees** (cancelling trailing comments, whitespace, and pure `log.*`/`console.*` edits) and strictly separates:
-   - **`HIGH` Deterministic Contract Breaks *(Safe to Block in `--strict` Pre-Commit &amp; GitLab MR — `0 / 80` False Blocks on Real History)***: **`FRONTEND_DTO_FIELD_UNSYNCED`** (backend `RespVO`/Entity removed/renamed a field still bound in coupled `.vue`/`.tsx`/TS callers, or `@RequestBody` added a `@NotNull`/`@NotBlank` required field missing in frontend forms), **`FRONTEND_API_CONTRACT_UNSYNCED`** (broken HTTP route), **`PERMISSION_CODE_UNSYNCED`** (`@PreAuthorize`/`@SaCheckPermission` &harr; `v-hasPermi`/`v-auth`), **`UNBOUND_MAPPER_XML_METHOD`**, **`DDL_COLUMN_UNSYNCED`**, and **`ENTITY_FIELD_UNSYNCED`** (including plain MyBatis-Generator POJO `<resultMap>`).
+`cotouch` gives coding agents six deterministic full-stack capabilities in one zero-token engine:
+1. **Day-1 Whole-Repo Contract Audit (`route-map`, `shape-check`, `api-impact`, `trace`)** — works on bare repos with **0 `git diff` required**: maps `Frontend UI → API Client/Hook → Gateway Rewrite → Backend Handler → DB Tables &amp; @Scheduled/MQ Bypass Writers`, catches **404 orphan frontend calls** and existing **DTO ↔ TS/Vue response field mismatches**, outputs pre-change `HIGH`/`MEDIUM`/`LOW` API risk dossiers (`0.43s` on 13,619 files), and traces shortest cross-stack paths (`cotouch trace orderDetail.vue oms_order`).
+2. **Gateway Rewrite Penetration, Go Router Groups, gRPC `.proto` &amp; Runtime Snapshots** — automatically parses **`vite.config.*` / `vue.config.*` / `webpack` / `next.config.*` proxy rewrites**, **Spring Cloud Gateway (`StripPrefix` / `RewritePath`)**, **Nginx `proxy_pass`/`rewrite`**, **Go Gin/Echo/Fiber/Chi nested `Group()` routes**, and **`.proto` gRPC client/server bridges**, plus optional **`--openapi`** / **`--actuator`** JSON snapshots.
+3. **Bidirectional Pre-Edit Blast Radius (`brief`) &amp; Multi-Repo Contract Mesh (`mesh`)** — auto-discovers separated sibling frontend/backend Git repos (`--peer` optional), or stitches `1 Gateway + N Microservices + M Frontends` into a persistent `.cotouch/contract-registry.json` (`cotouch mesh sync|status|impact|routes`).
+4. **Two-Tier Post-Edit Cross-Repo Contract Guard (`check-diff`)** — inspects `git diff` across **both Backend &amp; Frontend Git worktrees** (cancelling trailing comments, whitespace, and pure `log.*`/`console.*` edits) and strictly separates:
+   - **`HIGH` Deterministic Contract Breaks *(Safe to Block in `--strict` Pre-Commit &amp; GitLab MR — `0 / 80` False Blocks on Real History)***: **`FRONTEND_DTO_FIELD_UNSYNCED`**, **`FRONTEND_API_CONTRACT_UNSYNCED`**, **`PERMISSION_CODE_UNSYNCED`**, **`UNBOUND_MAPPER_XML_METHOD`**, **`DDL_COLUMN_UNSYNCED`**, and **`ENTITY_FIELD_UNSYNCED`** (including plain MyBatis-Generator POJO `<resultMap>`).
    - **`MEDIUM` Non-Blocking Co-Change Reminders *(Never Block `--strict` · Suppress Inline via `// cotouch-ack: <Target>`)***: untouched `@Scheduled` / MQ / route-guard bypass writers on the same table or store, untouched `Enum` jobs, and shared Event/MQ or Redis/TanStack cache peers.
-3. **6-Layer Field Lineage &amp; Invisible-Channel Audit (`query --field` &amp; `query --writers`)** — traces any field across **DB DDL &harr; Entity &harr; MyBatis XML &harr; RespVO/ReqVO &harr; HTTP Endpoint &harr; Frontend `.vue`/TS UI Bindings**, and lists every writer/peer of a DB table, Pinia/Zustand/Composable/Atom store, RabbitMQ DLX/Kafka/Celery event, Redis/TanStack cache key, Redisson/`@Lock4j` lock, or RBAC permission code.
-4. **5-Lane Interactive Full-Stack Blast-Radius Lens (`export --focus` / `--diff`)** — exports a standalone, zero-CDN interactive HTML explorer (`① Frontend UI/Store` &rarr; `② HTTP & DTO` &rarr; `③ Controller/Service` &rarr; `④ Mapper/XML/Entity` &rarr; `⑤ DB/MQ & Bypass Jobs`) with 1-click PNG export.
-5. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/cotouch/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside PR-safe **JUnit 5**, **Pytest**, and **Node/Vitest** checks.
+5. **6-Layer Field Lineage, Invisible Channels &amp; 5-Lane Blast-Radius HTML Lens (`query` &amp; `export`)** — traces fields across **DB DDL &harr; Entity &harr; MyBatis XML &harr; RespVO/ReqVO &harr; HTTP &harr; Frontend `.vue`/TS**, audits RabbitMQ DLX/Kafka/Redis/TanStack/Pinia/Lock/RBAC channels, and exports a standalone zero-CDN 5-lane interactive HTML canvas.
+6. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/cotouch/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside PR-safe **JUnit 5**, **Pytest**, and **Node/Vitest** checks.
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="Actual zero-config cotouch brief output on macrozheng/mall OmsPortalOrderServiceImpl"/>
@@ -80,14 +81,15 @@ Once installed, your agent automatically runs the underlying engine whenever you
 
 | What you want | What to say to your agent |
 | --- | --- |
-| **Day-1 pre-edit blast radius** *(supports method-level `Class#method` / `file:line`)* | *"Use `cotouch` to check what tables, async jobs, MQ/cache channels, or frontend pages are coupled to `OrderService#cancelOrder` before editing."* |
-| **Post-edit omission check** *(0 LLM tokens)* | *"Run `cotouch check-diff` on my uncommitted changes to verify no Mapper XML, bypass job, cache evictor, or DTO was missed."* |
-| **Zero-turn automatic guardrails** | *"Run `cotouch setup` so my editor and Git pre-commit automatically check cross-layer contracts before &amp; after edits."* |
-| **Bootstrap a persistent project graph &amp; CI gate** | *"Run `cotouch` on this project—check if a graph is worth building, draft the nodes, and set up a PR-safe watermark gate."* |
+| **Day-1 contract audit &amp; route map** *(0 `git diff` needed)* | *"Use `cotouch route-map` and `shape-check` to map our frontend pages to backend handlers/DB tables and flag any 404 orphan calls or DTO-to-Vue mismatches."* |
+| **Pre-change API dossier &amp; path trace** | *"Run `cotouch api-impact` on `POST /order/update/close`, or `cotouch trace orderDetail.vue oms_order` to see every hop across gateway rewrites and bypass jobs."* |
+| **Pre-edit blast radius** *(supports `Class#method` / `file:line`)* | *"Use `cotouch brief` to check what tables, async jobs, MQ/cache channels, or frontend pages are coupled to `OrderService#cancelOrder` before editing."* |
+| **Post-edit omission check** *(0 LLM tokens)* | *"Run `cotouch check-diff` on my uncommitted changes to verify no DTO-to-Vue field, Mapper XML, bypass job, or cache evictor was missed."* |
+| **Multi-repo microservice mesh** | *"Run `cotouch mesh sync --repos gw=../gateway,svc=../order-svc,web=../admin-web` and check cross-repo HTTP, gRPC, and shared-table impact."* |
 
 ### Supported AI Coding Tools &amp; CI Environments
 
-| Environment | Skill | MCP (`4` Tools) | Auto-Hooks / Gate | One-Command Setup |
+| Environment | Skills (`2`) | MCP (`8` Tools) | Auto-Hooks / Gate | One-Command Setup |
 | --- | :---: | :---: | :---: | --- |
 | **Claude Code** | ✅ | ✅ | ✅ `PreToolUse` + `PostToolUse` | `npx skills add Malommmm/cotouch` + `cotouch setup` |
 | **Cursor / Windsurf** | ✅ | ✅ `.cursor/mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target cursor` |
@@ -96,9 +98,9 @@ Once installed, your agent automatically runs the underlying engine whenever you
 | **Codex / OpenCode / CodeBuddy / Qoder** | ✅ | ✅ `.mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target mcp` |
 | **Git Pre-Commit &amp; Self-Hosted GitLab CI** | — | — | ✅ Blocks only `HIGH` breaks (`0/80` false blocks) | `cotouch setup --target git` or `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
 
-> **Default mode needs zero docs**: `brief` and `query --writers` work out of the box on any bare repo with zero files written. Optional persistent rule docs &amp; CI gates (`docs/cotouch/`) are available below for high-stakes payment/order modules.
+> **Default mode needs zero docs**: `brief`, `route-map`, `shape-check`, `api-impact`, `trace`, `mesh`, and `query --writers` work out of the box on any bare repo with zero files written. Optional persistent rule docs &amp; CI gates (`docs/cotouch/`) are available below for high-stakes payment/order modules.
 >
-> **Browse &amp; Test Online via Glama MCP Directory**: You can also inspect `cotouch`'s 4 MCP tools (`cotouch_brief`, `cotouch_writers`, `cotouch_check_diff`, `cotouch_verify`), check its quality score on the **[Glama MCP Server Listing](https://glama.ai/mcp/servers/Malommmm/cotouch)**, or test tool schemas online using **[MCP Inspector](https://glama.ai/mcp/inspector)**.
+> **Browse &amp; Test Online via Glama MCP Directory**: You can also inspect `cotouch`'s 8 MCP tools (`cotouch_brief`, `cotouch_route_map`, `cotouch_shape_check`, `cotouch_api_impact`, `cotouch_trace`, `cotouch_writers`, `cotouch_check_diff`, `cotouch_verify`), check its quality score on the **[Glama MCP Server Listing](https://glama.ai/mcp/servers/Malommmm/cotouch)**, or test tool schemas online using **[MCP Inspector](https://glama.ai/mcp/inspector)**.
 
 <details>
 <summary><b>Optional: Standalone CLI, MCP Server &amp; Persistent Contract Gates (<code>docs/cotouch/</code>)</b></summary>
@@ -129,7 +131,14 @@ python scripts/cotouch_cli.py query      --root examples/demo-shop --field order
 python scripts/cotouch_cli.py verify     --root examples/demo-shop --strict-100
 python scripts/cotouch_cli.py vendor     --dest <your-repo>/scripts/cotouch_engine
 
-# Optional: run as a thin 4-tool stdio MCP server (brief, writers, check_diff, verify)
+# Day-1 full-stack contract audit, shortest-path trace & multi-repo mesh (0 git diff needed)
+python scripts/cotouch_cli.py route-map   --root <repo> [--openapi openapi.json] [--actuator mappings.json]
+python scripts/cotouch_cli.py shape-check --root <repo> [--strict]
+python scripts/cotouch_cli.py api-impact  --root <repo> "POST /order/update/close"
+python scripts/cotouch_cli.py trace       --root <repo> orderDetail.vue oms_order
+python scripts/cotouch_cli.py mesh sync   --repos gw=../gateway,svc=../order-svc,web=../admin-web
+
+# Optional: run as an 8-tool stdio MCP server (brief, route_map, shape_check, api_impact, trace, writers, check_diff, verify)
 python scripts/cotouch_cli.py mcp        --root /path/to/your-project
 ```
 
@@ -185,8 +194,8 @@ Until now, preventing omissions in a frontend–backend separated project forced
 
 ### Real-Repository &amp; Separated Dual-Repo Evidence (100% Reproducible)
 
-1. **Separated Dual-Repo Full-Stack Benchmark (`macrozheng/mall` + `mall-admin-web` &amp; `YunaiV/ruoyi-vue-pro` + Official Separated Vue 3 Admin UI, 13,619+ files)** — [`benchmarks/run_dual_repo_benchmark.py`](benchmarks/run_dual_repo_benchmark.py) ([`results/dual-repo-benchmark.json`](benchmarks/results/dual-repo-benchmark.json), frozen `v3.0.0` `SHA-256: 0c8eb6ecc0f7...`):
-   - **Zero-Flag Auto-Pairing &amp; Sub-Second Warm Cache**: Automatically pairs `mall` &harr; `mall-admin-web` (**`0.23s`** warm cache, `145` cross-repo HTTP edges, `154` DTO edges) and `ruoyi-vue-pro` &harr; its separated Vue 3 Admin UI repo (**`0.63s`** warm cache across **13,619 files**, **`3,155` cross-repo HTTP edges**, **`3,410` DTO contract edges**, `1,481` RBAC channels).
+1. **Separated Dual-Repo Full-Stack Benchmark (`macrozheng/mall` + `mall-admin-web` &amp; `YunaiV/ruoyi-vue-pro` + Official Separated Vue 3 Admin UI, 13,619+ files)** — [`benchmarks/run_dual_repo_benchmark.py`](benchmarks/run_dual_repo_benchmark.py) ([`results/dual-repo-benchmark.json`](benchmarks/results/dual-repo-benchmark.json), frozen `v3.1.0` `SHA-256: ac8a399b34d5...`):
+   - **Zero-Flag Auto-Pairing &amp; Sub-Second Audit**: Automatically pairs `mall` &harr; `mall-admin-web` (**`0.28s`** warm cache, `145` cross-repo HTTP edges, `154` DTO edges, `51` endpoints verified by `shape-check` with **`0` `HIGH` false blocks**, `orderDetail.vue → oms_order` traced in **4 hops**) and `ruoyi-vue-pro` &harr; its separated Vue 3 Admin UI repo (**`0.76s`** warm cache across **13,619 files**, **`3,155` cross-repo HTTP edges**, **`3,410` DTO contract edges**, `1,481` RBAC channels, `api-impact /admin-api/pay/order/submit` in **`0.43s`** pinning `PayOrderExpireJob` &amp; `PayNotifyJob`).
    - **Bidirectional Penetration**: Running `cotouch brief src/views/oms/order/orderDetail.vue` *inside the frontend repo* penetrates across HTTP into the backend repo to flag **`db:table:oms_order`**, **`@Scheduled OrderTimeOutCancelTask`**, and **RabbitMQ `CancelOrderReceiver`**; running `cotouch brief UserRespVO` *inside the backend repo* directly flags `admin:api/system/user/index.ts` and `admin:views/system/user/index.vue`.
    - **Adversarial Dual-Repo Faults &amp; Synchronized Controls**: **`5 / 5` (`100%`) cross-repo faults caught** (renaming `OmsOrder.payType` flags `orderDetail.vue` &amp; `order/index.vue`; adding `@NotBlank receiverEmail` on `OmsReceiverInfoParam` flags `orderDetail.vue`; renaming `/update/close` flags `apis/order.ts`; renaming `UserRespVO.nickname` flags `api/system/user/index.ts`; changing `@PreAuthorize('system:user:create')` flags `views/system/user/index.vue`) and **`0 / 4` (`0.0%`) false alarms** when edits are synchronized across both Git worktrees.
 2. **Real-Repo Historical Replay Audit on `macrozheng/mall` (625 files) &amp; `dromara/RuoYi-Vue-Plus` (731 files)** — [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) ([`results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)):
@@ -252,7 +261,7 @@ Until now, preventing omissions in a frontend–backend separated project forced
 - `examples/demo-shop/` — Runnable synthetic showcase (Spring + MyBatis + Flyway SQL + TLA+ + 100% verified domain graph).
 - `gates/` — Zero-dependency native watermark gates (`junit/CotouchGateTest.java`, `pytest/test_cotouch_gate.py`, `vitest/cotouchGate.mjs`), verified against shared `fingerprint_vectors.json`.
 - `hooks/pre-commit` — Optional 0-token Git pre-commit check (`triage` + `sync --status --require-aligned`).
-- `skills/cotouch/SKILL.md` & `references/` — Canonical Agent Skill workflow, [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
+- `skills/cotouch/SKILL.md`, `skills/cotouch-audit/SKILL.md` & `references/` — Canonical Agent Skills (pre/post-edit guardrail + Day-1 full-stack contract audit), [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
 - `plugin.json`, `mcp.json`, `.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json` — Root Agent Plugins v1.0.0 &amp; multi-client manifests across AI coding assistants.
 - `schemas/` — JSON Schemas for `project-profile.json` and `graph-state.json`.
 - `tests/` — Stdlib `unittest` regression & 4-stack E2E suite (`python tests/test_engine.py -v`).

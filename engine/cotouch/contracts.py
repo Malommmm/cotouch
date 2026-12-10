@@ -1448,6 +1448,52 @@ def extract_ui_field_refs(raw_txt: str, clean_txt: str, rel: str) -> list[str]:
     return sorted(found)[:120]
 
 
+_UI_RECEIVER_GROUP_RE = re.compile(
+    r"""\b(scope\.row|row|record|item|order|detail|form|formData|queryParams|searchForm|model|entity|vo|dto|info|user|member|product|goods|[a-zA-Z_$]\w*(?:Info|Form|Data|Detail|Order|Row|Item|Params|VO|Dto))"""
+    r"""\s*(?:\?\.)?(?:\.\s*value\s*\??)?\.\s*([a-zA-Z_][A-Za-z0-9_]*)\b(?!\s*\()"""
+)
+_UI_VMODEL_GROUP_RE = re.compile(
+    r"""\bv-model(?::[a-zA-Z-]+)?\s*=\s*["']\s*([a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)?)\s*\.\s*([a-zA-Z_][A-Za-z0-9_]*)\s*["']"""
+)
+_UI_MUSTACHE_GROUP_RE = re.compile(
+    r"""\{\{[^{}]{0,160}?\b([a-zA-Z_$][\w$]*(?:\.row)?)\s*\??\.\s*([a-zA-Z_][A-Za-z0-9_]*)\b(?!\s*\()[^{}]{0,160}?\}\}"""
+)
+_UI_RECEIVER_SKIP = {
+    "window", "document", "console", "Math", "Object", "Array", "JSON", "Promise",
+    "Number", "String", "Date", "Boolean", "Symbol", "Error", "RegExp", "Map", "Set",
+    "process", "import", "this", "props", "emit", "slots", "attrs", "router", "route",
+    "$refs", "$route", "$router", "$store", "$emit", "$t", "$i18n", "$message",
+    "$confirm", "$notify", "$nextTick", "$el", "event", "e", "err", "error", "res",
+    "response", "ctx", "context", "config", "options", "meta", "env", "style",
+    "queryParams", "searchForm", "listQuery", "queryForm", "pageParams", "pagination",
+    "rules", "formRules", "dialog", "modal", "drawer", "tableRef", "formRef",
+}
+
+
+def extract_ui_field_groups(raw_txt: str, clean_txt: str, rel: str) -> dict[str, list[str]]:
+    """Group UI property accesses by template/script receiver variable for high-precision shape-check."""
+    groups: dict[str, set[str]] = collections.defaultdict(set)
+    for m in _UI_PROP_ATTR_RE.finditer(raw_txt):
+        fn = m.group(1)
+        if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+            groups["__table_props__"].add(fn)
+    if rel.endswith(".vue"):
+        for m in _UI_VMODEL_GROUP_RE.finditer(raw_txt):
+            recv, fn = m.group(1), m.group(2)
+            if recv not in _UI_RECEIVER_SKIP and fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+                groups[recv].add(fn)
+        for m in _UI_MUSTACHE_GROUP_RE.finditer(raw_txt):
+            recv, fn = m.group(1), m.group(2)
+            if recv not in _UI_RECEIVER_SKIP and fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+                groups[recv].add(fn)
+    for src in ((raw_txt, clean_txt) if rel.endswith(".vue") else (clean_txt,)):
+        for m in _UI_RECEIVER_GROUP_RE.finditer(src):
+            recv, fn = m.group(1), m.group(2)
+            if recv not in _UI_RECEIVER_SKIP and fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+                groups[recv].add(fn)
+    return {k: sorted(v)[:80] for k, v in sorted(groups.items()) if v}
+
+
 def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> str | None:
     s = spec.strip()
     cand_bases: list[str] = []
@@ -1696,6 +1742,7 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
     if not has_routes and http_calls and role == "ts_module":
         role = "fe_api"
     ui_fields = extract_ui_field_refs(txt, clean, rel) if not has_routes else []
+    ui_field_groups = extract_ui_field_groups(txt, clean, rel) if not has_routes else {}
 
     return {
         "file": rel,
@@ -1704,6 +1751,7 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "importedSymbols": {k: sorted(v) for k, v in imported_symbols.items()},
         "httpCalls": http_calls,
         "uiFields": ui_fields,
+        "uiFieldGroups": ui_field_groups,
         "tables": tables,
         "drizzleTables": drizzle_tables,
         "drizzleVarToTable": drizzle_var_to_table,

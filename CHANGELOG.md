@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.1.0 — 2026-12-10
+
+全栈存量契约体检套件（`route-map` / `shape-check` / `api-impact` / `trace`）、零配置网关路径重写破壁（Vite / Vue CLI / Webpack / Next.js / Spring Cloud Gateway / Nginx）、Go 嵌套路由组与 gRPC `.proto` 跨仓桥接、OpenAPI/Actuator 运行时快照注入、多仓契约网格（`mesh`）、8 工具 MCP 服务与独立审计技能 `cotouch-audit`：
+
+- **零配置网关/代理路径重写、Go 路由组拼接、gRPC `.proto` 与外部快照（`gateway.py` + `scan.py` + `cache.py`）**：
+  - 自动扫描并解析项目内已有的路由重写配置：前端 `vite.config.*` / `vue.config.*` / `webpack.config.*` / `next.config.*` 代理 `rewrite`/`pathRewrite`、后端 Spring Cloud Gateway `application*.yml`（`Path` + `StripPrefix` / `RewritePath`）以及 Nginx `*.conf`（`location` + `proxy_pass` / `rewrite`），支持两级链式重写（如 Vite 剥离 `/dev-api` → Spring Cloud Gateway `StripPrefix=2` → 后端 `@GetMapping`）并在 `CALLS_HTTP` 边保留 `viaRewrite` 溯源标记。
+  - 修复 Go Gin/Echo/Fiber/Chi 嵌套 `Group()`/`Route()` 路由前缀拼接（含 Go 1.22 ServeMux `"POST /path"` 语法）并新增 `.proto` 服务定义与 Go/Java/Python/TS 跨仓 gRPC 客户端/服务端桥接（`CALLS_GRPC` / `IMPLEMENTS_GRPC`）。
+  - 新增可选 `--openapi <file>`（OpenAPI 3.x / Swagger 2.0 JSON）与 `--actuator <file>`（Spring Boot `/actuator/mappings` JSON）运行时快照注入，补齐动态路由与响应 Schema 字段。
+- **开箱即用的存量全栈契约体检与双点最短路径追踪（`audit.py` + `contracts.py` + `cli.py`）**：
+  - **`cotouch route-map`**：无需 `git diff`，一键生成《前端 UI 页面 → API Client/Hook → 网关重写 → 后端 Controller#method → Service → DB 表 & 旁路任务》端到端映射矩阵，并揪出前端调了但后端不存在的 `ORPHAN_FRONTEND_CALL`（404 候选，附模糊最近路由建议）。
+  - **`cotouch shape-check`**：无需 `git diff`，对全库 DTO/OpenAPI 响应字段与前端 TS `interface`（`HIGH`）及接收者分组 `.vue`/`.tsx` 模板字段绑定（`uiFieldGroups`，`MEDIUM`）做静态对账，同时检出 404 孤儿请求与跨端权限码缺口（`--strict` 仅阻断确定性 `HIGH` 问题；在真实 `macrozheng/mall` + `mall-admin-web` 上 `51` 个 DTO 绑定接口实现 `0` 误拦）。
+  - **`cotouch api-impact <endpoint|Controller>`**：改接口前一键输出风险等级（`HIGH`/`MEDIUM`/`LOW`）、下游前端 UI/Store/权限码、数据库表、置顶 `@Scheduled`/MQ 旁路写入方及存量字段漂移（13,619 文件多模块大仓仅 **`0.43s`**）。
+  - **`cotouch trace <source> <target>`**：跨仓加权最短路径搜索，4–5 跳直接给出从前端 `.vue` 页面穿越 HTTP/网关直达底层数据库表或 `@Scheduled` 旁路任务的逐跳证据链。
+- **多仓微服务契约网格（`cotouch mesh`）、8 工具 MCP 与双技能拆分（`audit.py` + `mcp_server.py` + `skills/`）**：
+  - `cotouch mesh sync|status|impact|routes` 支持任意 `1 网关 + N 微服务 + M 前端` 多仓集群共享重写规则并生成持久化 `.cotouch/contract-registry.json`，跨 HTTP、gRPC、MQ/Event、共享 DB 表与权限码秒查跨集群影响面。
+  - `cotouch mcp` 扩展为 8 个语义明确的原生工具（`cotouch_brief`、`cotouch_route_map`、`cotouch_shape_check`、`cotouch_api_impact`、`cotouch_trace`、`cotouch_writers`、`cotouch_check_diff`、`cotouch_verify`），并新增专为存量接口审计与链路追踪设计的独立技能 `skills/cotouch-audit/SKILL.md`（与 `skills/cotouch/SKILL.md` 均通过 `@microsoft/vally` 全项校验）。
+
 ## 3.0.0 — 2026-12-10
 
 跨前后端字段级 JSON 契约血缘（`RETURNS_DTO` / `ACCEPTS_DTO` ↔ 前端 TS 泛型与 `.vue`/`.tsx` 模板字段绑定）、前后端双独立 Git 仓零配置合体与双仓 `git diff` 联合验漏、五层泳道全栈爆炸半径交互看板（CoTouch Lens），以及开源许可证切换为 **MIT**：

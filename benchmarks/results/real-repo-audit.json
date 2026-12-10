@@ -1,8 +1,8 @@
 {
   "auditSchemaVersion": 1,
-  "cotouchVersion": "3.0.0",
-  "frozenEngineSha256": "0c8eb6ecc0f71f559bf2f83d515bdbf3624c5e73200d452e5a767678c329c743",
-  "elapsedSec": 85.05,
+  "cotouchVersion": "3.1.0",
+  "frozenEngineSha256": "ac8a399b34d55a184b39afe2f437d2ecd3c99b92af22b2df3611d326ba02fb80",
+  "elapsedSec": 101.11,
   "historicalReplaySummary": {
     "totalCommitsEvaluated": 80,
     "strictBlockedCommits": 0,

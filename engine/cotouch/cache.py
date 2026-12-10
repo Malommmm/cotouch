@@ -12,12 +12,13 @@ from typing import Any
 from . import __version__
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 15
-FILE_RECORDS_FORMAT_VERSION = 7
+CACHE_FORMAT_VERSION = 16
+FILE_RECORDS_FORMAT_VERSION = 8
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
     ".xml", ".sql", ".prisma", ".bpmn", ".docx", ".tla", ".md",
+    ".proto", ".conf", ".yml", ".yaml",
 }
 
 
@@ -98,6 +99,7 @@ def _profile_scan_digest(prof: dict[str, Any]) -> str:
             for k in (
                 "endpointScan", "database", "docxBases", "tla", "siblingRepos",
                 "frontendUrlStripPrefixes", "frontendRoutes", "hotspotExclude", "stateArchetypes",
+                "gatewayRewrites", "snapshots",
             )
         },
     }
@@ -167,6 +169,10 @@ def _serialize_inv(inv: dict[str, Any]) -> dict[str, Any]:
         },
         "feRoutes": inv.get("feRoutes", {}),
         "feStores": inv.get("feStores", {}),
+        "gatewayRewrites": inv.get("gatewayRewrites", []),
+        "unmatchedFeCalls": inv.get("unmatchedFeCalls", []),
+        "grpcServices": inv.get("grpcServices", {}),
+        "snapshots": inv.get("snapshots", []),
         "siblings": {
             a: {
                 "available": s["available"],
@@ -209,6 +215,10 @@ def _deserialize_inv(data: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
         "siblings": sib_out,
         "feRoutes": data.get("feRoutes", {}),
         "feStores": data.get("feStores", {}),
+        "gatewayRewrites": data.get("gatewayRewrites", []),
+        "unmatchedFeCalls": data.get("unmatchedFeCalls", []),
+        "grpcServices": data.get("grpcServices", {}),
+        "snapshots": data.get("snapshots", []),
         "cacheHit": True,
     }
 

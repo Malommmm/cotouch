@@ -16,7 +16,7 @@ Zero-dependency impact & write-channel guardrail for multi-layer repositories (`
 
 ```bash
 # CLI entry point relative to plugin root (../../scripts/cotouch_cli.py from this SKILL.md):
-python <plugin-root>/scripts/cotouch_cli.py <brief|check-diff|query|setup|hook|install-hooks|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .] [--peer ../frontend-or-backend-repo]
+python <plugin-root>/scripts/cotouch_cli.py <brief|route-map|shape-check|api-impact|trace|mesh|check-diff|query|setup|hook|install-hooks|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .] [--peer ../frontend-or-backend-repo] [--openapi openapi.json] [--actuator mappings.json]
 ```
 
 References: [profile-reference.md](https://github.com/Malommmm/cotouch/blob/main/references/profile-reference.md) ·
@@ -46,7 +46,16 @@ Whenever you are **about to modify** a service, mapper/repository, database tabl
    python <plugin-root>/scripts/cotouch_cli.py check-diff --root <repo>
    ```
    Separates **deterministic `HIGH` contract breaks** (`UNBOUND_MAPPER_XML_METHOD`, `DDL_COLUMN_UNSYNCED` on Entities, `ENTITY_FIELD_UNSYNCED` including plain MBG POJO `<resultMap>`, `FRONTEND_API_CONTRACT_UNSYNCED`, `FRONTEND_DTO_FIELD_UNSYNCED` catching backend VO/Entity field renames or new `@NotNull` request fields breaking coupled frontend `.vue`/`.tsx`/TS callers across single or separated Git repos, and `PERMISSION_CODE_UNSYNCED` — safe to block in `--strict`) from **non-blocking `MEDIUM` co-change reminders** (`BYPASS_WRITER_UNTOUCHED`, `STORE_BYPASS_MUTATOR_UNTOUCHED`, `ENUM_CONSUMER_UNTOUCHED`, `EVENT_CONSUMER_UNTOUCHED`, `CACHE_CHANNEL_UNTOUCHED`, suppressible inline via `// cotouch-ack: <Target>`). Inspects `git diff` across both primary and sibling Git repos, ignoring trailing comments and log-only edits.
-4. **Optional one-command editor/Git setup & 5-lane full-stack blast-radius HTML explorer**:
+4. **Day-1 full-stack contract audit, shortest-path trace & multi-repo mesh (no git diff needed)**:
+   ```bash
+   python <plugin-root>/scripts/cotouch_cli.py route-map   --root <repo> [--filter <q>]
+   python <plugin-root>/scripts/cotouch_cli.py shape-check --root <repo> [--strict]
+   python <plugin-root>/scripts/cotouch_cli.py api-impact  --root <repo> "<POST /path | Controller>"
+   python <plugin-root>/scripts/cotouch_cli.py trace       --root <repo> <source> <target>
+   python <plugin-root>/scripts/cotouch_cli.py mesh sync   --repos gw=../gateway,svc=../order-svc,web=../admin-web
+   ```
+   Automatically parses `vite.config.*`/`vue.config.*`/`webpack`/`next.config.*` proxy rewrites, Spring Cloud Gateway `StripPrefix`/`RewritePath`, Nginx `proxy_pass`/`rewrite`, Go `Group()`/`Route()` router groups, and gRPC `.proto` stubs (plus optional `--openapi` / `--actuator` JSON snapshots).
+5. **Optional one-command editor/Git setup & 5-lane full-stack blast-radius HTML explorer**:
    ```bash
    python <plugin-root>/scripts/cotouch_cli.py setup --root <repo> --target auto
    python <plugin-root>/scripts/cotouch_cli.py export --root <repo> --focus <Class#method|file> --out <scratch>/graph.html

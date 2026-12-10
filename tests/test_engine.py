@@ -816,7 +816,7 @@ class EngineTest(unittest.TestCase):
         for mrel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json"):
             mdata = json.loads((repo_root / mrel).read_text(encoding="utf-8"))
             self.assertEqual(mdata["version"], __version__, mrel)
-        for srel in ("skills/cotouch/SKILL.md",):
+        for srel in ("skills/cotouch/SKILL.md", "skills/cotouch-audit/SKILL.md"):
             sp = repo_root / srel
             stxt = sp.read_text(encoding="utf-8")
             for link in re.findall(r"\]\(([^)#]+)\)", stxt):
@@ -1286,7 +1286,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(serve_stdio(default_root=str(probe), in_stream=in_buf, out_stream=out_buf), 0)
         resps = [json.loads(line) for line in out_buf.getvalue().decode("utf-8").splitlines() if line.strip()]
         self.assertEqual(len(resps), 4)
-        self.assertEqual(len(resps[1]["result"]["tools"]), 4)
+        self.assertEqual(len(resps[1]["result"]["tools"]), 8)
         self.assertIn("PayService", resps[2]["result"]["content"][0]["text"])
         self.assertIn("pay_ledger", resps[3]["result"]["content"][0]["text"])
 
@@ -2764,6 +2764,306 @@ class EngineTest(unittest.TestCase):
         ex_res = export_html(gb, pb, html_out, code_graph=cg_be, root=rb, focus_targets=["TradeOrderController#getDetail"])
         self.assertEqual(ex_res["mode"], "zero-doc-code-graph")
         self.assertIn("① FRONTEND UI & STORE", html_out.read_text(encoding="utf-8"))
+
+    def test_v310_gateway_rewrites_go_groups_grpc_snapshots_audit_trace_and_mesh(self):
+        import argparse
+        import io
+        from cotouch.audit import build_route_map, run_api_impact, run_mesh_impact, run_mesh_status, run_mesh_sync, run_shape_check, run_trace
+        from cotouch.cli import _ctx
+        from cotouch.mcp_server import serve_stdio
+
+        ws = Path(self._tmp.name) / "v310_mesh_ws"
+        gw = ws / "acme-gateway"
+        svc = ws / "acme-order-svc"
+        go_svc = ws / "acme-billing-go"
+        fe = ws / "acme-order-web"
+
+        # 1. Gateway repo: Spring Cloud Gateway YAML (StripPrefix=2) + Nginx conf
+        _w(gw / "src/main/resources/application.yml", (
+            "spring:\n"
+            "  cloud:\n"
+            "    gateway:\n"
+            "      routes:\n"
+            "        - id: order-service\n"
+            "          uri: lb://acme-order-svc\n"
+            "          predicates:\n"
+            "            - Path=/gateway/order-svc/**\n"
+            "          filters:\n"
+            "            - StripPrefix=2\n"
+        ))
+        _w(gw / "nginx/nginx.conf", (
+            "location /edge/billing/ {\n"
+            "    proxy_pass http://billing-go/api/v1/;\n"
+            "}\n"
+        ))
+
+        # 2. Java Backend Microservice repo (Spring MVC + MyBatis + @Scheduled bypass + gRPC server + Actuator/OpenAPI snapshots)
+        _w(svc / "pom.xml", "<project><artifactId>acme-order-svc</artifactId></project>\n")
+        _w(svc / "db/migration/V1__order.sql", "CREATE TABLE trade_order (id BIGINT, order_no VARCHAR(64), pay_channel INT, total_fee BIGINT);\n")
+        _w(svc / "src/main/java/com/acme/order/vo/OrderDetailRespVO.java", (
+            "package com.acme.order.vo;\n"
+            "public class OrderDetailRespVO {\n"
+            "  private Long id;\n"
+            "  private String orderNo;\n"
+            "  private Integer payChannel;\n"
+            "  private Long totalFee;\n"
+            "}\n"
+        ))
+        _w(svc / "src/main/java/com/acme/order/mapper/OrderMapper.java", (
+            "package com.acme.order.mapper;\n"
+            "public interface OrderMapper { int updateStatus(Long id, Integer status); }\n"
+        ))
+        _w(svc / "src/main/resources/mapper/OrderMapper.xml", (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<mapper namespace="com.acme.order.mapper.OrderMapper">\n'
+            '  <update id="updateStatus">UPDATE trade_order SET pay_channel = #{status} WHERE id = #{id}</update>\n'
+            '</mapper>\n'
+        ))
+        _w(svc / "src/main/java/com/acme/order/service/OrderService.java", (
+            "package com.acme.order.service;\n"
+            "import com.acme.order.mapper.OrderMapper;\n"
+            "import com.acme.order.vo.OrderDetailRespVO;\n"
+            "@Service\n"
+            "public class OrderService {\n"
+            "  private final OrderMapper orderMapper;\n"
+            "  public OrderDetailRespVO getOrder(Long id) { return new OrderDetailRespVO(); }\n"
+            "  public void closeOrder(Long id) { orderMapper.updateStatus(id, 4); }\n"
+            "}\n"
+        ))
+        _w(svc / "src/main/java/com/acme/order/job/OrderExpireJob.java", (
+            "package com.acme.order.job;\n"
+            "import com.acme.order.mapper.OrderMapper;\n"
+            "public class OrderExpireJob {\n"
+            "  private final OrderMapper orderMapper;\n"
+            "  @Scheduled(cron = \"0 */5 * * * ?\")\n"
+            "  public void run() { orderMapper.updateStatus(0L, 5); }\n"
+            "}\n"
+        ))
+        _w(svc / "src/main/java/com/acme/order/controller/OrderController.java", (
+            "package com.acme.order.controller;\n"
+            "import com.acme.order.service.OrderService;\n"
+            "import com.acme.order.vo.OrderDetailRespVO;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/v2/orders\")\n"
+            "public class OrderController {\n"
+            "  private final OrderService orderService;\n"
+            "  @GetMapping(\"/detail\")\n"
+            "  @PreAuthorize(\"hasAuthority('order:detail:read')\")\n"
+            "  public CommonResult<OrderDetailRespVO> getDetail(Long id) { return CommonResult.success(orderService.getOrder(id)); }\n"
+            "  @PostMapping(\"/close\")\n"
+            "  public CommonResult<Boolean> closeOrder(Long id) { orderService.closeOrder(id); return CommonResult.success(true); }\n"
+            "}\n"
+        ))
+        _w(svc / "proto/billing.proto", (
+            'syntax = "proto3";\n'
+            "package acme.billing.v1;\n"
+            "service BillingService {\n"
+            "  rpc CreateInvoice(CreateInvoiceReq) returns (CreateInvoiceResp);\n"
+            "}\n"
+            "message CreateInvoiceReq { string order_no = 1; int64 amount = 2; }\n"
+        ))
+        _w(svc / "src/main/java/com/acme/order/rpc/BillingRpcClient.java", (
+            "package com.acme.order.rpc;\n"
+            "public class BillingRpcClient {\n"
+            "  private BillingServiceBlockingStub stub;\n"
+            "  public void bill() { stub.createInvoice(null); }\n"
+            "}\n"
+        ))
+
+        # External snapshots: Spring Actuator dynamic route + OpenAPI response schema
+        oa_path = ws / "openapi.json"
+        _w(oa_path, json.dumps({
+            "openapi": "3.0.3",
+            "paths": {
+                "/v2/orders/dynamic-summary": {
+                    "get": {
+                        "operationId": "dynamicSummary",
+                        "tags": ["OrderController"],
+                        "responses": {
+                            "200": {
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "#/components/schemas/SummaryDTO"}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "SummaryDTO": {
+                        "type": "object",
+                        "properties": {
+                            "orderNo": {"type": "string"},
+                            "totalFee": {"type": "integer"},
+                            "paidCount": {"type": "integer"}
+                        }
+                    }
+                }
+            }
+        }))
+        act_path = ws / "actuator-mappings.json"
+        _w(act_path, json.dumps({
+            "contexts": {
+                "app": {
+                    "mappings": {
+                        "dispatcherServlets": {
+                            "dispatcherServlet": [
+                                {
+                                    "details": {
+                                        "handlerMethod": {"className": "com.acme.order.controller.OrderController", "name": "actuatorHealthOrder"},
+                                        "requestMappingConditions": {"patterns": ["/v2/orders/runtime-export"], "methods": ["POST"]},
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }))
+
+        # 3. Go Backend Microservice with Fiber/Gin nested router groups (#686) + gRPC server
+        _w(go_svc / "go.mod", "module acme/billing\n")
+        _w(go_svc / "internal/http/router.go", (
+            "package http\n"
+            "func RegisterRoutes(app *fiber.App, h *InvoiceHandler) {\n"
+            '  api := app.Group("/api/v1")\n'
+            '  admin := api.Group("/admin")\n'
+            '  admin.Post("/invoices", h.CreateInvoice)\n'
+            '  admin.Get("/invoices/:id", h.GetInvoice)\n'
+            "}\n"
+            "func StartGrpc(s *grpc.Server, srv *BillingServer) {\n"
+            "  pb.RegisterBillingServiceServer(s, srv)\n"
+            "}\n"
+        ))
+
+        # 4. Frontend Vue 3 repo with Vite proxy rewrite, TS interface drift, receiver-scoped UI drift & 404 orphan call
+        _w(fe / "package.json", '{"name":"acme-order-web","dependencies":{"vue":"^3.4.0"}}\n')
+        _w(fe / "vite.config.ts", (
+            "export default {\n"
+            "  server: {\n"
+            "    proxy: {\n"
+            "      '/dev-api': {\n"
+            "        target: 'http://localhost:8080',\n"
+            "        rewrite: (path) => path.replace(/^\\/dev-api/, '')\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(fe / "src/api/order.ts", (
+            "export interface OrderDetailRespVO {\n"
+            "  id: number;\n"
+            "  orderNo: string;\n"
+            "  payChannel: number;\n"
+            "  legacyPayCode: string;\n"
+            "}\n"
+            "export const fetchOrderDetail = (id: number) => request.get<OrderDetailRespVO>({ url: '/dev-api/gateway/order-svc/v2/orders/detail', params: { id } })\n"
+            "export const closeTradeOrder = (id: number) => request.post({ url: '/dev-api/gateway/order-svc/v2/orders/close', data: { id } })\n"
+            "export const fetchDynamicSummary = () => request.get({ url: '/v2/orders/dynamic-summary' })\n"
+            "export const callDeletedEndpoint = () => request.post({ url: '/dev-api/gateway/order-svc/v2/orders/obsolete-cancel' })\n"
+            "export const createBillingInvoice = (data: any) => request.post({ url: '/edge/billing/admin/invoices', data })\n"
+        ))
+        _w(fe / "src/views/order/OrderDetail.vue", (
+            "<template>\n"
+            "  <div>\n"
+            "    <span>{{ order.orderNo }}</span>\n"
+            "    <span>{{ order.payChannel }}</span>\n"
+            "    <span>{{ order.totalFee }}</span>\n"
+            "    <span>{{ order.ghostTaxRate }}</span>\n"
+            "    <span>{{ listQuery.pageNum }}</span>\n"
+            "  </div>\n"
+            "</template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { fetchOrderDetail, closeTradeOrder } from '@/api/order'\n"
+            "</script>\n"
+        ))
+
+        # Verify A: Chained Vite + Spring Cloud Gateway rewrite + OpenAPI + Actuator snapshots on single scan with peers
+        ns = argparse.Namespace(
+            root=str(svc),
+            graph_dir="docs/cotouch",
+            repo=[],
+            peer=[str(gw), str(fe)],
+            openapi=[str(oa_path)],
+            actuator=[str(act_path)],
+        )
+        r_p, _, prof, sib = _ctx(ns, required=False)
+        inv = scan(r_p, prof, sib, use_cache=False)
+        self.assertGreaterEqual(len(inv["gatewayRewrites"]), 2)
+        ep_keys = {(e["method"], e["path"]) for e in inv["endpoints"]}
+        self.assertIn(("GET", "/v2/orders/dynamic-summary"), ep_keys)
+        self.assertIn(("POST", "/v2/orders/runtime-export"), ep_keys)
+
+        # Verify B: route-map catches rewritten route + 404 orphan frontend call with fuzzy suggestion
+        rmap = build_route_map(inv)
+        self.assertGreaterEqual(rmap["summary"]["rewrittenMatches"], 2)
+        detail_row = next(r for r in rmap["routes"] if r["path"] == "/v2/orders/detail")
+        self.assertEqual(detail_row["status"], "MATCHED_REWRITTEN")
+        self.assertTrue(any("OrderDetail.vue" in u for u in detail_row["frontendUiConsumers"]))
+        self.assertTrue(any("/obsolete-cancel" in o["rawUrl"] for o in rmap["orphanFrontendCalls"]))
+
+        # Verify C: Day-1 shape-check catches BOTH TS interface mismatch (`legacyPayCode`) & receiver-scoped UI mismatch (`ghostTaxRate`) without false-alarming on `listQuery.pageNum`
+        sc = run_shape_check(inv)
+        mm_fields = {(m["code"], m["missingField"]) for m in sc["mismatches"]}
+        self.assertIn(("TS_INTERFACE_FIELD_MISMATCH", "legacyPayCode"), mm_fields)
+        self.assertIn(("UI_TEMPLATE_FIELD_MISMATCH", "ghostTaxRate"), mm_fields)
+        self.assertFalse(any(m["missingField"] == "pageNum" for m in sc["mismatches"]))
+
+        # Verify D: api-impact produces HIGH risk dossier with frontend UI + bypass job + shape mismatch
+        imp = run_api_impact(inv, "POST /v2/orders/close")
+        self.assertTrue(imp["found"])
+        self.assertEqual(imp["riskLevel"], "HIGH")
+        self.assertTrue(any("OrderExpireJob" in b for b in imp["matchedEndpoints"][0]["bypassWriters"]))
+
+        # Verify E: trace finds shortest cross-stack path from frontend Vue file through gateway rewrite -> DB table & @Scheduled OrderExpireJob
+        tr = run_trace(inv, "OrderDetail.vue", "OrderExpireJob", root=r_p)
+        self.assertTrue(tr["found"], tr["markdown"])
+        self.assertLessEqual(tr["paths"][0]["hops"], 7)
+        path_rels = [e["relation"] for e in tr["paths"][0]["edges"]]
+        self.assertIn("CALLS_HTTP", path_rels)
+        self.assertTrue("CALLS_REPO_WRITE" in path_rels or "WRITES_TABLE" in path_rels)
+        tr_db = run_trace(inv, "OrderDetail.vue", "trade_order", root=r_p)
+        self.assertTrue(tr_db["found"], tr_db["markdown"])
+        self.assertIn("WRITES_TABLE", [e["relation"] for e in tr_db["paths"][0]["edges"]])
+
+        # Verify F: Multi-repo Contract Mesh across 4 repos (gateway + Java svc + Go Fiber svc + Vue frontend)
+        reg_file = ws / "cluster-registry.json"
+        mesh_res = run_mesh_sync(
+            ws,
+            [f"gw={gw}", f"order={svc}", f"billing={go_svc}", f"web={fe}"],
+            out_path=reg_file,
+        )
+        self.assertTrue(mesh_res["ok"])
+        self.assertEqual(mesh_res["summary"]["memberRepos"], 4)
+        # Nginx rewrite `/edge/billing/admin/invoices` -> `/api/v1/admin/invoices` bridges Vue frontend directly to Go Fiber nested Group() route!
+        go_links = [h for h in mesh_res["crossRepoHttpLinks"] if h["toRepo"] == "billing"]
+        self.assertTrue(any(h["toEndpoint"] == "POST /api/v1/admin/invoices" for h in go_links), mesh_res["crossRepoHttpLinks"])
+        # gRPC .proto stitches Java BillingRpcClient -> Go RegisterBillingServiceServer!
+        self.assertTrue(any(g["service"] == "BillingService" and g["clientRepo"] == "order" and g["serverRepo"] == "billing" for g in mesh_res["crossRepoGrpcLinks"]))
+        st = run_mesh_status(reg_file)
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["staleMembers"], 0)
+        mi = run_mesh_impact(reg_file, "BillingService")
+        self.assertEqual(set(mi["impactedRepos"]), {"billing", "order"})
+
+        # Verify G: 8-tool MCP stdio server serves new route_map, shape_check, api_impact & trace tools
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "cotouch_route_map", "arguments": {"root": str(svc), "peers": [str(gw), str(fe)]}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "cotouch_shape_check", "arguments": {"root": str(svc), "peers": [str(gw), str(fe)]}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "cotouch_trace", "arguments": {"root": str(svc), "peers": [str(gw), str(fe)], "source": "OrderDetail.vue", "target": "trade_order"}}},
+        ]
+        in_buf = io.BytesIO(("\n".join(json.dumps(r) for r in reqs) + "\n").encode("utf-8"))
+        out_buf = io.BytesIO()
+        self.assertEqual(serve_stdio(default_root=str(svc), in_stream=in_buf, out_stream=out_buf), 0)
+        resps = [json.loads(ln) for ln in out_buf.getvalue().decode("utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(resps[0]["result"]["tools"]), 8)
+        self.assertIn("/v2/orders/detail", resps[1]["result"]["content"][0]["text"])
+        self.assertIn("legacyPayCode", resps[2]["result"]["content"][0]["text"])
+        self.assertIn("trade_order", resps[3]["result"]["content"][0]["text"])
 
 
 if __name__ == "__main__":

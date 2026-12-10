@@ -103,6 +103,15 @@ def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, d
                 if c.is_dir() and not c.name.startswith(".") and (c / "src/main/resources/db/migration").is_dir():
                     migs.append(f"{c.name}/src/main/resources/db/migration")
             prof["database"]["migrationDirs"] = sorted(set(migs))
+    cli_oa = list(getattr(args, "openapi", None) or [])
+    cli_act = list(getattr(args, "actuator", None) or [])
+    if cli_oa or cli_act:
+        snaps = dict(prof.get("snapshots") or {})
+        if cli_oa:
+            snaps["openapi"] = list(snaps.get("openapi") or []) + cli_oa
+        if cli_act:
+            snaps["actuator"] = list(snaps.get("actuator") or []) + cli_act
+        prof["snapshots"] = snaps
     return root, gdir, prof, siblings(root, prof)
 
 
@@ -421,6 +430,105 @@ def cmd_vendor(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_route_map(a: argparse.Namespace) -> int:
+    from .audit import build_route_map
+    root, _, prof, sib = _ctx(a, required=False)
+    inv = scan(root, prof, sib, use_cache=not a.no_cache)
+    res = build_route_map(inv, filter_query=a.filter or "", include_unused=not a.matched_only, max_rows=a.limit)
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        sys.stdout.write(res["markdown"] + "\n")
+    return 0
+
+
+def cmd_shape_check(a: argparse.Namespace) -> int:
+    from .audit import run_shape_check
+    root, _, prof, sib = _ctx(a, required=False)
+    inv = scan(root, prof, sib, use_cache=not a.no_cache)
+    res = run_shape_check(inv, filter_query=a.filter or "")
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        sys.stdout.write(res["markdown"] + "\n")
+    if a.strict and res["summary"]["highCount"] > 0:
+        return 1
+    return 0
+
+
+def cmd_api_impact(a: argparse.Namespace) -> int:
+    from .audit import run_api_impact
+    root, _, prof, sib = _ctx(a, required=False)
+    inv = scan(root, prof, sib, use_cache=not a.no_cache)
+    res = run_api_impact(inv, target=a.target)
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        sys.stdout.write(res["markdown"] + "\n")
+    return 0 if res.get("ok") else 1
+
+
+def cmd_trace(a: argparse.Namespace) -> int:
+    from .audit import run_trace
+    root, _, prof, sib = _ctx(a, required=False)
+    inv = scan(root, prof, sib, use_cache=not a.no_cache)
+    res = run_trace(inv, source=a.source, target=a.target, root=root, max_depth=a.max_depth, max_paths=a.max_paths)
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        sys.stdout.write(res["markdown"] + "\n")
+    return 0
+
+
+def cmd_mesh(a: argparse.Namespace) -> int:
+    from .audit import run_mesh_impact, run_mesh_status, run_mesh_sync
+    root = Path(a.root).resolve()
+    reg_path = Path(a.registry).resolve() if a.registry else (root / ".cotouch" / "contract-registry.json")
+    action = a.action
+    if action == "sync":
+        specs = list(a.repos or []) + list(a.peer or [])
+        res = run_mesh_sync(
+            root,
+            specs,
+            out_path=reg_path,
+            auto_discover=a.auto,
+            openapi_paths=list(a.openapi or []),
+            actuator_paths=list(a.actuator or []),
+        )
+        _dump({k: v for k, v in res.items() if k not in ("crossRepoHttpLinks", "orphanFrontendCalls")} if a.format != "json" else res)
+        return 0 if res.get("ok") else 1
+    if action == "status":
+        res = run_mesh_status(reg_path)
+        _dump(res)
+        return 0 if res.get("ok") else 1
+    if action == "routes":
+        if not reg_path.is_file():
+            _dump({"ok": False, "error": f"REGISTRY_NOT_FOUND: {reg_path} (run `cotouch mesh sync` first)"})
+            return 1
+        reg = json.loads(reg_path.read_text(encoding="utf-8"))
+        links = reg.get("crossRepoHttpLinks") or []
+        if a.target:
+            ql = a.target.lower()
+            links = [h for h in links if ql in json.dumps(h, ensure_ascii=False).lower()]
+        if a.format == "json":
+            _dump({"ok": True, "summary": reg.get("summary", {}), "crossRepoHttpLinks": links, "orphanFrontendCalls": reg.get("orphanFrontendCalls", [])})
+        else:
+            lines = [f"## Multi-Repo Contract Mesh Routes (`{len(links)}` cross-repo HTTP links)", ""]
+            for h in links[:150]:
+                rw = f" [via `{h['viaRewrite']}`]" if h.get("viaRewrite") else ""
+                lines.append(f"- `{h['fromRepo']}:{h['fromFile']}` (`{h['rawUrl']}`){rw} -> `{h['toRepo']}:{h['toEndpoint']}` (`{h['toHandler']}`)")
+            sys.stdout.write("\n".join(lines) + "\n")
+        return 0
+    if action == "impact":
+        res = run_mesh_impact(reg_path, target=a.target or "")
+        if a.format == "json":
+            _dump({k: v for k, v in res.items() if k != "markdown"})
+        else:
+            sys.stdout.write(res.get("markdown", json.dumps(res, ensure_ascii=False)) + "\n")
+        return 0 if res.get("ok") else 1
+    return 1
+
+
 def cmd_mcp(a: argparse.Namespace) -> int:
     from .mcp_server import serve_stdio
     return serve_stdio(default_root=a.root, default_graph_dir=a.graph_dir)
@@ -436,6 +544,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--graph-dir", default="docs/cotouch")
         sp.add_argument("--repo", action="append", default=[], help="override sibling: alias=path[:readonly] (or bare path)")
         sp.add_argument("--peer", action="append", default=[], help="sibling frontend/backend repo path for separated multi-repo workspaces")
+        sp.add_argument("--openapi", action="append", default=[], help="optional OpenAPI/Swagger JSON snapshot to enrich routes & response schemas")
+        sp.add_argument("--actuator", action="append", default=[], help="optional Spring Boot Actuator /actuator/mappings JSON snapshot")
 
     s = sub.add_parser("scan", help="inventory + code graph + hotspots (summary to stdout)")
     common(s)
@@ -572,7 +682,51 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dest", required=True)
     s.set_defaults(fn=cmd_vendor)
 
-    s = sub.add_parser("mcp", help="run opt-in thin 4-tool MCP server over stdio (brief, writers, check_diff, verify)")
+    s = sub.add_parser("route-map", help="full-stack Frontend UI -> Gateway Rewrite -> Backend Handler -> DB Table & Bypass map + 404 orphan detector")
+    common(s)
+    s.add_argument("--filter", default="", help="optional substring filter (path, controller, table, or UI file)")
+    s.add_argument("--matched-only", action="store_true", help="only show routes with matched frontend callers")
+    s.add_argument("--limit", type=int, default=200)
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.add_argument("--no-cache", action="store_true")
+    s.set_defaults(fn=cmd_route_map)
+
+    s = sub.add_parser("shape-check", help="Day-1 whole-repo static DTO/Schema <-> Frontend TS/Vue response-field drift & orphan contract audit (0 git diff needed)")
+    common(s)
+    s.add_argument("--filter", default="", help="optional substring filter")
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.add_argument("--strict", action="store_true", help="exit 1 if HIGH field mismatches or orphan FE HTTP calls are found")
+    s.add_argument("--no-cache", action="store_true")
+    s.set_defaults(fn=cmd_shape_check)
+
+    s = sub.add_parser("api-impact", help="focused pre-change impact report for an API endpoint path or Controller")
+    common(s)
+    s.add_argument("target", help="endpoint path (e.g. 'POST /order/cancelUserOrder' or '/system/user/get') or Controller name")
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.add_argument("--no-cache", action="store_true")
+    s.set_defaults(fn=cmd_api_impact)
+
+    s = sub.add_parser("trace", help="shortest cross-stack path between any two files, symbols, API routes, stores, gRPC services, or DB tables")
+    common(s)
+    s.add_argument("source", help="start symbol, file, API route, table, or store")
+    s.add_argument("target", help="end symbol, file, API route, table, store, or bypass job")
+    s.add_argument("--max-depth", type=int, default=8)
+    s.add_argument("--max-paths", type=int, default=3)
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.add_argument("--no-cache", action="store_true")
+    s.set_defaults(fn=cmd_trace)
+
+    s = sub.add_parser("mesh", help="multi-repo contract mesh (Gateway + N Microservices + M Frontends -> persistent contract-registry.json)")
+    common(s)
+    s.add_argument("action", choices=["sync", "status", "impact", "routes"])
+    s.add_argument("--repos", action="append", default=[], help="comma-separated alias=path entries (or repeatable)")
+    s.add_argument("--auto", action="store_true", help="auto-discover sibling project directories under parent folder")
+    s.add_argument("--registry", default="", help="path to contract-registry.json (defaults to <root>/.cotouch/contract-registry.json)")
+    s.add_argument("--target", default="", help="target symbol, route, service, table, or repo for mesh impact/routes")
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.set_defaults(fn=cmd_mesh)
+
+    s = sub.add_parser("mcp", help="run opt-in 8-tool MCP server over stdio (brief, route_map, shape_check, api_impact, trace, writers, check_diff, verify)")
     common(s)
     s.set_defaults(fn=cmd_mcp)
     return p
