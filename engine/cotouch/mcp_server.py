@@ -27,6 +27,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "root": {"type": "string", "description": "Repository root path (defaults to server --root or '.')"},
+                "peers": {"type": "array", "items": {"type": "string"}, "description": "Optional sibling frontend/backend repository paths for separated multi-repo projects"},
                 "targets": {"type": "array", "items": {"type": "string"}, "description": "Symbols, Class#method, file:line, files, tables, or stores to brief on"},
                 "diff": {"type": "boolean", "description": "Auto-detect targets from git working tree diff"},
             },
@@ -51,6 +52,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "root": {"type": "string", "description": "Repository root path (defaults to server --root or '.')"},
+                "peers": {"type": "array", "items": {"type": "string"}, "description": "Optional sibling frontend/backend repository paths for separated multi-repo projects"},
                 "base": {"type": "string", "description": "Optional git base ref (e.g. origin/main or HEAD~1)"},
                 "staged": {"type": "boolean", "description": "Inspect staged index diff only"},
             },
@@ -101,7 +103,12 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
     if method == "tools/call":
         name = params.get("name", "")
         targs = params.get("arguments") or {}
-        ns = argparse.Namespace(root=targs.get("root") or default_root, graph_dir=default_graph_dir, repo=[])
+        ns = argparse.Namespace(
+            root=targs.get("root") or default_root,
+            graph_dir=default_graph_dir,
+            repo=[],
+            peer=list(targs.get("peers") or []),
+        )
         try:
             if name in ("cotouch_brief", "deep_graph_brief"):
                 r_p, g_p, prof, sib = _ctx(ns, required=False)

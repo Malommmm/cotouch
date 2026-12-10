@@ -30,20 +30,131 @@ _LAYER_DIRS = {
 
 # ----------------------------------------------------------------------------- doctor (Mode 0)
 
+_REPO_IDENTITY_STOPWORDS = {
+    "ui", "web", "fe", "frontend", "front", "admin", "app", "mobile", "h5", "mp", "mini",
+    "portal", "console", "dashboard", "client", "server", "backend", "be", "service",
+    "services", "api", "boot", "cloud", "pro", "plus", "new", "vue", "vue2", "vue3",
+    "react", "next", "nuxt", "vite", "ts", "js", "java", "go", "py", "python", "master",
+    "main", "dev", "v1", "v2", "v3", "parent", "root", "framework", "module", "modules",
+    "common", "core", "system", "starter", "dependencies", "bom", "org", "com", "net",
+    "io", "cn", "github", "gitee", "gitlab", "apache", "springframework", "maven",
+}
+
+
+def _repo_stack_kind(repo_dir: Path) -> str:
+    has_be = any(
+        (repo_dir / f).is_file()
+        for f in ("pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "pyproject.toml", "requirements.txt", "manage.py")
+    )
+    if not has_be:
+        # Multi-module JVM/Go repo where pom.xml or go.mod lives one level down
+        try:
+            for c in repo_dir.iterdir():
+                if c.is_dir() and not c.name.startswith(".") and ((c / "pom.xml").is_file() or (c / "build.gradle").is_file()):
+                    has_be = True
+                    break
+        except OSError:
+            pass
+    has_fe = (repo_dir / "package.json").is_file() and (
+        (repo_dir / "src").is_dir()
+        or any(
+            (repo_dir / f).is_file()
+            for f in ("vite.config.ts", "vite.config.js", "vue.config.js", "next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts")
+        )
+    )
+    if has_be and has_fe:
+        return "fullstack"
+    if has_be:
+        return "be"
+    if has_fe:
+        return "fe"
+    return ""
+
+
+def _repo_identity_tokens(repo_dir: Path) -> set[str]:
+    toks: set[str] = {
+        t for t in re.split(r"[^a-z0-9]+", repo_dir.name.lower())
+        if len(t) >= 3 and t not in _REPO_IDENTITY_STOPWORDS
+    }
+    try:
+        prefix_counts: collections.Counter[str] = collections.Counter()
+        for c in repo_dir.iterdir():
+            if c.is_dir() and not c.name.startswith(".") and "-" in c.name:
+                lead = c.name.lower().split("-", 1)[0]
+                if len(lead) >= 3 and lead not in _REPO_IDENTITY_STOPWORDS:
+                    prefix_counts[lead] += 1
+        for lead, cnt in prefix_counts.items():
+            if cnt >= 2:
+                toks.add(lead)
+    except OSError:
+        pass
+    pom = repo_dir / "pom.xml"
+    if pom.is_file():
+        try:
+            head = pom.read_text(encoding="utf-8", errors="replace")[:2500].lower()
+            for m in re.findall(r"<(?:groupId|artifactId)>([^<]+)</(?:groupId|artifactId)>", head)[:4]:
+                for t in re.split(r"[^a-z0-9]+", m):
+                    if len(t) >= 4 and t not in _REPO_IDENTITY_STOPWORDS:
+                        toks.add(t)
+        except OSError:
+            pass
+    pkg_json = repo_dir / "package.json"
+    if pkg_json.is_file():
+        try:
+            head = pkg_json.read_text(encoding="utf-8", errors="replace")[:2048].lower()
+            nm = re.search(r'"name"\s*:\s*"([^"]+)"', head)
+            if nm:
+                for t in re.split(r"[^a-z0-9]+", nm.group(1)):
+                    if len(t) >= 3 and t not in _REPO_IDENTITY_STOPWORDS:
+                        toks.add(t)
+        except OSError:
+            pass
+    return toks
+
+
 def _discover_candidate_siblings(root: Path) -> dict[str, dict[str, Any]]:
     parent = root.parent
     if not parent.is_dir():
         return {}
     base = root.name.lower()
+    root_kind = _repo_stack_kind(root)
+    root_toks = _repo_identity_tokens(root)
     out: dict[str, dict[str, Any]] = {}
-    for p in sorted(parent.iterdir()):
+    try:
+        entries = sorted(parent.iterdir())
+    except OSError:
+        return {}
+    if len(entries) > 60:
+        return {}
+    for p in entries:
         if not p.is_dir() or p == root or p.name.startswith("."):
             continue
         nl = p.name.lower()
-        if nl.startswith(base + "-") or any(nl.endswith(suf) and base.split("-")[0] in nl for suf in ("-web", "-ui", "-admin", "-fe", "-frontend")):
-            alias = "admin" if "admin" in nl else ("web" if any(x in nl for x in ("web", "fe", "frontend", "ui")) else p.name)
-            if alias not in out:
-                out[alias] = {"path": f"../{p.name}", "readOnly": False, "srcBase": "src" if (p / "src").is_dir() else ""}
+        p_kind = _repo_stack_kind(p)
+        if not p_kind:
+            continue
+        complementary = (
+            (root_kind in ("be", "fullstack", "") and p_kind == "fe")
+            or (root_kind == "fe" and p_kind in ("be", "fullstack"))
+        )
+        if not complementary:
+            continue
+        p_toks = _repo_identity_tokens(p)
+        matched = nl.startswith(base + "-") or base.startswith(nl + "-") or bool(root_toks and (root_toks & p_toks))
+        if not matched:
+            continue
+        if p_kind in ("be", "fullstack"):
+            base_alias = "backend"
+            src_base = ""
+        else:
+            base_alias = "admin" if "admin" in nl else ("web" if any(x in nl for x in ("web", "fe", "frontend", "ui")) else re.sub(r"[^a-z0-9_]", "_", nl)[:16])
+            src_base = "src" if (p / "src").is_dir() else ""
+        alias = base_alias
+        idx = 2
+        while alias in out:
+            alias = f"{base_alias}{idx}"
+            idx += 1
+        out[alias] = {"path": f"../{p.name}", "readOnly": False, "srcBase": src_base, "kind": p_kind}
     return out
 
 

@@ -1,0 +1,198 @@
+{
+  "benchmark": "cotouch-separated-dual-repo-benchmark",
+  "cotouchVersion": "3.0.0",
+  "frozenEngineSha256": "0c8eb6ecc0f71f559bf2f83d515bdbf3624c5e73200d452e5a767678c329c743",
+  "generatedAtUtc": "2026-12-10T04:03:56Z",
+  "summary": {
+    "repoPairsEvaluated": 2,
+    "faultsCaught": 5,
+    "faultsTotal": 5,
+    "falseAlarms": 0,
+    "negativeControlsTotal": 4,
+    "allPassed": true
+  },
+  "pairs": [
+    {
+      "pair": "macrozheng/mall + macrozheng/mall-admin-web",
+      "backendHead": "dcaa93b31503",
+      "frontendHead": "81fc17e5a19f",
+      "zeroFlagDiscovery": {
+        "fromBackend": [
+          "admin"
+        ],
+        "fromFrontend": [
+          "backend"
+        ]
+      },
+      "coldScanSeconds": 0.697,
+      "warmCacheSeconds": 0.233,
+      "crossRepoHttpEdges": 145,
+      "endpointDtoContractEdges": 154,
+      "beToFeBriefHits": [
+        "admin:apis/order.ts",
+        "admin:views/oms/order/orderDetail.vue",
+        "admin:utils/http.ts"
+      ],
+      "feToBeBriefBackendHits": [
+        "backend:mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+        "backend:mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+        "backend:mall-admin/src/main/java/com/macro/mall/controller/OmsOrderController.java",
+        "backend:mall-admin/src/main/java/com/macro/mall/dto/OmsMoneyInfoParam.java",
+        "backend:mall-admin/src/main/java/com/macro/mall/dto/OmsReceiverInfoParam.java",
+        "backend:mall-admin/src/main/java/com/macro/mall/dto/OmsOrderDetail.java",
+        "backend:mall-mbg/src/main/java/com/macro/mall/model/OmsOrder.java"
+      ],
+      "feToBePenetratedTables": [
+        "oms_order"
+      ],
+      "feToBePenetratedBypassJobs": [
+        "be:class:CancelOrderReceiver",
+        "be:class:OrderTimeOutCancelTask"
+      ],
+      "sixLayerFieldQuery": {
+        "field": "OmsOrder.payType",
+        "entityCount": 1,
+        "xmlResultMapCount": 1,
+        "dtoContractCount": 2,
+        "apiEndpointCount": 3,
+        "frontendVueBindings": [
+          "admin:views/oms/order/index.vue",
+          "admin:views/oms/order/orderDetail.vue"
+        ]
+      },
+      "adversarialCases": [
+        {
+          "id": "DF01",
+          "kind": "fault",
+          "description": "Backend OmsOrder renames payType -> paymentChannel while mall-admin-web Vue views untouched",
+          "expectedHigh": "FRONTEND_DTO_FIELD_UNSYNCED",
+          "highFindings": [
+            "ENTITY_FIELD_UNSYNCED",
+            "FRONTEND_DTO_FIELD_UNSYNCED",
+            "FRONTEND_DTO_FIELD_UNSYNCED"
+          ],
+          "flaggedMissingFiles": [
+            "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderMapper.xml",
+            "admin:views/oms/order/index.vue",
+            "admin:views/oms/order/orderDetail.vue"
+          ],
+          "passed": true
+        },
+        {
+          "id": "DF02",
+          "kind": "fault",
+          "description": "Backend OmsReceiverInfoParam adds @NotBlank receiverEmail while orderDetail.vue form untouched",
+          "expectedHigh": "FRONTEND_DTO_FIELD_UNSYNCED",
+          "highFindings": [
+            "FRONTEND_DTO_FIELD_UNSYNCED"
+          ],
+          "flaggedMissingFiles": [
+            "admin:views/oms/order/orderDetail.vue"
+          ],
+          "passed": true
+        },
+        {
+          "id": "DF03",
+          "kind": "fault",
+          "description": "Backend OmsOrderController renames /update/close route while mall-admin-web apis/order.ts untouched",
+          "expectedHigh": "FRONTEND_API_CONTRACT_UNSYNCED",
+          "highFindings": [
+            "FRONTEND_API_CONTRACT_UNSYNCED"
+          ],
+          "flaggedMissingFiles": [
+            "admin:apis/order.ts"
+          ],
+          "passed": true
+        },
+        {
+          "id": "DN01",
+          "kind": "negative_control",
+          "description": "Synchronized dual-repo rename of payType across BOTH mall and mall-admin-web Git worktrees",
+          "expectedHigh": null,
+          "highFindings": [],
+          "flaggedMissingFiles": [],
+          "passed": true
+        },
+        {
+          "id": "DN02",
+          "kind": "negative_control",
+          "description": "Backward-compatible optional field added to OmsOrder (no XML BaseResultMap break if @TableField(exist=false))",
+          "expectedHigh": null,
+          "highFindings": [],
+          "flaggedMissingFiles": [],
+          "passed": true
+        },
+        {
+          "id": "DN03",
+          "kind": "negative_control",
+          "description": "Trailing comment added to OmsOrder.payType field declaration",
+          "expectedHigh": null,
+          "highFindings": [],
+          "flaggedMissingFiles": [],
+          "passed": true
+        }
+      ]
+    },
+    {
+      "pair": "YunaiV/ruoyi-vue-pro + yudaocode/yudao-ui-admin-vue3",
+      "backendHead": "8a508568ae57",
+      "frontendHead": "09932226b1a2",
+      "zeroFlagDiscovery": {
+        "fromBackend": [
+          "admin"
+        ],
+        "fromFrontend": [
+          "backend"
+        ]
+      },
+      "totalGraphNodes": 15832,
+      "totalGraphEdges": 61050,
+      "coldScanSeconds": 5.837,
+      "warmCacheSeconds": 0.643,
+      "crossRepoHttpEdges": 3155,
+      "endpointDtoContractEdges": 3410,
+      "rbacPermissionChannels": 1500,
+      "beToFeBriefHits": [
+        "admin:api/system/user/index.ts",
+        "admin:views/system/user/index.vue"
+      ],
+      "adversarialCases": [
+        {
+          "id": "YF01",
+          "kind": "fault",
+          "description": "Backend UserRespVO renames nickname -> displayNickname while yudao-ui-admin-vue3 TS/Vue consumers untouched",
+          "expectedHigh": "FRONTEND_DTO_FIELD_UNSYNCED",
+          "highFindings": [
+            "FRONTEND_DTO_FIELD_UNSYNCED"
+          ],
+          "flaggedMissingFiles": [
+            "admin:api/system/user/index.ts"
+          ],
+          "passed": true
+        },
+        {
+          "id": "YF02",
+          "kind": "fault",
+          "description": "Backend UserController mutates @PreAuthorize('system:user:create') while yudao-ui-admin-vue3 v-hasPermi untouched",
+          "expectedHigh": "PERMISSION_CODE_UNSYNCED",
+          "highFindings": [
+            "PERMISSION_CODE_UNSYNCED"
+          ],
+          "flaggedMissingFiles": [
+            "admin:views/system/user/index.vue"
+          ],
+          "passed": true
+        },
+        {
+          "id": "YN01",
+          "kind": "negative_control",
+          "description": "Synchronized cross-repo RBAC permission update in BOTH ruoyi-vue-pro and yudao-ui-admin-vue3",
+          "expectedHigh": null,
+          "highFindings": [],
+          "flaggedMissingFiles": [],
+          "passed": true
+        }
+      ]
+    }
+  ]
+}

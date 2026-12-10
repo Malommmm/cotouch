@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 430" width="980" height="430">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090d1a"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <marker id="arrBlue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrViolet" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#a78bfa"/>
+    </marker>
+    <marker id="arrEmerald" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#34d399"/>
+    </marker>
+    <marker id="arrCoral" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#fb7185"/>
+    </marker>
+  </defs>
+
+  <rect width="980" height="430" rx="14" fill="url(#bgGrad)" stroke="#243256" stroke-width="1.5"/>
+
+  <!-- Top Bar -->
+  <rect x="1" y="1" width="978" height="42" rx="13" fill="#11182d"/>
+  <circle cx="22" cy="22" r="5.5" fill="#fb7185"/>
+  <circle cx="40" cy="22" r="5.5" fill="#fbbf24"/>
+  <circle cx="58" cy="22" r="5.5" fill="#34d399"/>
+  <text x="82" y="26" fill="#e6eeff" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="700">CoTouch 3.0 · 5-Lane Full-Stack Blast Radius Lens (macrozheng/mall + mall-admin-web · 2 Separate Git Repos · 0.23s)</text>
+  <rect x="836" y="10" width="128" height="23" rx="11.5" fill="#1e293b" stroke="#38bdf8" stroke-width="1"/>
+  <text x="900" y="25" text-anchor="middle" fill="#38bdf8" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="600">0 LLM Tokens</text>
+
+  <!-- Alert Banner -->
+  <rect x="14" y="50" width="952" height="28" rx="6" fill="rgba(251,113,133,0.14)" stroke="rgba(251,113,133,0.45)"/>
+  <text x="26" y="68" fill="#fecdd3" font-family="ui-monospace,Consolas,monospace" font-size="11.5" font-weight="600">[HIGH] FRONTEND_DTO_FIELD_UNSYNCED: OmsOrder.payType renamed in backend repo -&gt; breaks mall-admin-web: views/oms/order/orderDetail.vue ({{ order.payType }})</text>
+
+  <!-- 5 Swimlanes -->
+  <g font-family="Inter,system-ui,sans-serif" font-size="11" font-weight="700">
+    <rect x="14" y="88" width="182" height="326" rx="10" fill="rgba(56,189,248,0.06)" stroke="rgba(56,189,248,0.3)"/>
+    <text x="105" y="108" text-anchor="middle" fill="#38bdf8">① FRONTEND REPO (Vue/TS)</text>
+
+    <rect x="206" y="88" width="182" height="326" rx="10" fill="rgba(167,139,250,0.06)" stroke="rgba(167,139,250,0.3)"/>
+    <text x="297" y="108" text-anchor="middle" fill="#a78bfa">② HTTP &amp; DTO CONTRACT</text>
+
+    <rect x="398" y="88" width="182" height="326" rx="10" fill="rgba(52,211,153,0.06)" stroke="rgba(52,211,153,0.3)"/>
+    <text x="489" y="108" text-anchor="middle" fill="#34d399">③ CONTROLLER &amp; SERVICE</text>
+
+    <rect x="590" y="88" width="182" height="326" rx="10" fill="rgba(251,191,36,0.06)" stroke="rgba(251,191,36,0.3)"/>
+    <text x="681" y="108" text-anchor="middle" fill="#fbbf24">④ MAPPER · XML · ENTITY</text>
+
+    <rect x="782" y="88" width="184" height="326" rx="10" fill="rgba(251,113,133,0.07)" stroke="rgba(251,113,133,0.35)"/>
+    <text x="874" y="108" text-anchor="middle" fill="#fb7185">⑤ DB · MQ · BYPASS JOBS</text>
+  </g>
+
+  <!-- Edges -->
+  <g fill="none" stroke-width="1.8">
+    <path d="M184,158 C196,158 202,218 216,218" stroke="#38bdf8" marker-end="url(#arrBlue)"/>
+    <path d="M184,230 C196,230 202,226 216,226" stroke="#38bdf8" marker-end="url(#arrBlue)"/>
+    <path d="M105,190 L105,212" stroke="#38bdf8" stroke-dasharray="3,2"/>
+    <path d="M184,312 C198,312 202,235 216,235" stroke="#a78bfa" marker-end="url(#arrViolet)"/>
+    <path d="M378,225 L410,166" stroke="#a78bfa" marker-end="url(#arrViolet)"/>
+    <path d="M378,225 L378,295" stroke="#a78bfa"/>
+    <path d="M378,314 C500,314 550,314 602,314" stroke="#a78bfa" stroke-dasharray="4,3" marker-end="url(#arrViolet)"/>
+    <path d="M489,192 L489,240" stroke="#34d399" marker-end="url(#arrEmerald)"/>
+    <path d="M570,270 L602,175" stroke="#34d399" marker-end="url(#arrEmerald)"/>
+    <path d="M570,275 L602,245" stroke="#34d399" marker-end="url(#arrEmerald)"/>
+    <path d="M681,200 L681,222" stroke="#fbbf24"/>
+    <path d="M681,275 L681,294" stroke="#fbbf24"/>
+    <path d="M762,250 L794,165" stroke="#fb7185" marker-end="url(#arrCoral)"/>
+    <path d="M762,316 L794,175" stroke="#fbbf24" marker-end="url(#arrEmerald)"/>
+    <!-- Bypass Writers into oms_order -->
+    <path d="M874,232 L874,192" stroke="#fb7185" stroke-width="2.2" stroke-dasharray="4,3" marker-end="url(#arrCoral)"/>
+    <path d="M874,310 C835,280 835,215 845,192" stroke="#fb7185" stroke-width="2.2" stroke-dasharray="4,3" marker-end="url(#arrCoral)"/>
+    <path d="M874,372 C925,330 925,220 905,192" stroke="#fb7185" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#arrCoral)"/>
+  </g>
+
+  <!-- Lane 1 Nodes -->
+  <g font-family="ui-monospace,Consolas,monospace" font-size="10.5">
+    <rect x="24" y="128" width="160" height="58" rx="8" fill="#131c36" stroke="#fb7185" stroke-width="2"/>
+    <text x="33" y="146" fill="#f8fafc" font-weight="700">orderDetail.vue</text>
+    <text x="33" y="162" fill="#93c5fd">{{ order.payType }}</text>
+    <text x="33" y="176" fill="#fda4af" font-size="9.5">! Unsynced UI binding</text>
+
+    <rect x="24" y="212" width="160" height="46" rx="8" fill="#131c36" stroke="#fb7185" stroke-width="1.6"/>
+    <text x="33" y="230" fill="#f8fafc" font-weight="700">order/index.vue</text>
+    <text x="33" y="246" fill="#93c5fd">prop="payType"</text>
+
+    <rect x="24" y="286" width="160" height="54" rx="8" fill="#131c36" stroke="#38bdf8" stroke-width="1.4"/>
+    <text x="33" y="304" fill="#f8fafc" font-weight="700">apis/order.ts</text>
+    <text x="33" y="320" fill="#7dd3fc">getOrderDetailByIdAPI</text>
+    <text x="33" y="333" fill="#94a3b8" font-size="9.5">http&lt;OmsOrderDetail&gt;</text>
+
+    <rect x="24" y="356" width="160" height="44" rx="8" fill="#131c36" stroke="#38bdf8" stroke-opacity="0.55"/>
+    <text x="33" y="374" fill="#e2e8f0" font-weight="700">stores/permission.ts</text>
+    <text x="33" y="389" fill="#94a3b8" font-size="9.5">Pinia store + router guard</text>
+  </g>
+
+  <!-- Lane 2 Nodes -->
+  <g font-family="ui-monospace,Consolas,monospace" font-size="10.5">
+    <rect x="216" y="198" width="162" height="54" rx="8" fill="#171636" stroke="#a78bfa" stroke-width="1.8"/>
+    <text x="225" y="216" fill="#ddd6fe" font-weight="700">GET /order/{id}</text>
+    <text x="225" y="232" fill="#c4b5fd" font-size="9.8">RETURNS_DTO: OmsOrderDetail</text>
+    <text x="225" y="245" fill="#94a3b8" font-size="9.5">145 cross-repo bridges</text>
+
+    <rect x="216" y="286" width="162" height="60" rx="8" fill="#171636" stroke="#facc15" stroke-width="1.8"/>
+    <text x="225" y="304" fill="#fef08a" font-weight="700">OmsOrderDetail [VO]</text>
+    <text x="225" y="320" fill="#e2e8f0" font-size="9.8">extends OmsOrder</text>
+    <text x="225" y="335" fill="#c4b5fd" font-size="9.5">fields: payType, orderSn...</text>
+  </g>
+
+  <!-- Lane 3 Nodes -->
+  <g font-family="ui-monospace,Consolas,monospace" font-size="10.5">
+    <rect x="408" y="136" width="162" height="54" rx="8" fill="#0f2429" stroke="#34d399" stroke-width="1.6"/>
+    <text x="417" y="154" fill="#ecfdf5" font-weight="700">OmsOrderController</text>
+    <text x="417" y="170" fill="#6ee7b7" font-size="9.8">#detail(Long id)</text>
+    <text x="417" y="183" fill="#94a3b8" font-size="9.5">#updateReceiverInfo</text>
+
+    <rect x="408" y="242" width="162" height="62" rx="8" fill="#0f2429" stroke="#34d399" stroke-width="1.6"/>
+    <text x="417" y="260" fill="#ecfdf5" font-weight="700">OmsPortalOrderService</text>
+    <text x="417" y="276" fill="#6ee7b7" font-size="9.8">#cancelOrder (sliced)</text>
+    <text x="417" y="292" fill="#94a3b8" font-size="9.5">WRITES: oms_order</text>
+  </g>
+
+  <!-- Lane 4 Nodes -->
+  <g font-family="ui-monospace,Consolas,monospace" font-size="10.5">
+    <rect x="600" y="142" width="162" height="54" rx="8" fill="#261f12" stroke="#fbbf24" stroke-width="1.5"/>
+    <text x="609" y="160" fill="#fef3c7" font-weight="700">OmsOrderMapper.java</text>
+    <text x="609" y="176" fill="#fcd34d" font-size="9.8">BINDS_XML + updateById</text>
+
+    <rect x="600" y="222" width="162" height="54" rx="8" fill="#261f12" stroke="#fbbf24" stroke-width="1.8"/>
+    <text x="609" y="240" fill="#fef3c7" font-weight="700">OmsOrderMapper.xml</text>
+    <text x="609" y="256" fill="#fde68a" font-size="9.5">&lt;result col="pay_type"</text>
+    <text x="609" y="269" fill="#fde68a" font-size="9.5">  property="payType"/&gt;</text>
+
+    <rect x="600" y="294" width="162" height="58" rx="8" fill="#261f12" stroke="#facc15" stroke-width="2.2"/>
+    <text x="609" y="312" fill="#fef08a" font-weight="700">OmsOrder.java [EDITED]</text>
+    <text x="609" y="328" fill="#fda4af" font-size="9.8">- Integer payType;</text>
+    <text x="609" y="342" fill="#86efac" font-size="9.8">+ Integer paymentChannel;</text>
+  </g>
+
+  <!-- Lane 5 Nodes -->
+  <g font-family="ui-monospace,Consolas,monospace" font-size="10.5">
+    <rect x="792" y="134" width="164" height="56" rx="8" fill="#2c1328" stroke="#f472b6" stroke-width="2"/>
+    <text x="801" y="153" fill="#fce7f3" font-weight="700">db:table:oms_order</text>
+    <text x="801" y="169" fill="#f9a8d4" font-size="9.8">76 tables · DDL + MBG</text>
+    <text x="801" y="182" fill="#cbd5e1" font-size="9.5">col: pay_type, status</text>
+
+    <rect x="792" y="234" width="164" height="54" rx="8" fill="#2b121e" stroke="#fb7185" stroke-width="1.8" stroke-dasharray="4,2"/>
+    <text x="801" y="252" fill="#ffe4e6" font-weight="700">OrderTimeOutCancelTask</text>
+    <text x="801" y="267" fill="#fda4af" font-size="9.6">@Scheduled BYPASS WRITER</text>
+    <text x="801" y="280" fill="#94a3b8" font-size="9.2">0 direct imports to portal</text>
+
+    <rect x="792" y="302" width="164" height="54" rx="8" fill="#2b121e" stroke="#fb7185" stroke-width="1.8" stroke-dasharray="4,2"/>
+    <text x="801" y="320" fill="#ffe4e6" font-weight="700">CancelOrderReceiver</text>
+    <text x="801" y="335" fill="#fda4af" font-size="9.6">RabbitMQ DLX BYPASS</text>
+    <text x="801" y="348" fill="#94a3b8" font-size="9.2">mall.order.cancel.ttl</text>
+
+    <rect x="792" y="366" width="164" height="38" rx="8" fill="#2b121e" stroke="#fb7185" stroke-opacity="0.7" stroke-dasharray="4,2"/>
+    <text x="801" y="383" fill="#fecdd3" font-weight="700">OmsOrderServiceImpl</text>
+    <text x="801" y="396" fill="#94a3b8" font-size="9.2">Admin back-office writer</text>
+  </g>
+</svg>

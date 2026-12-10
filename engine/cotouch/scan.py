@@ -36,6 +36,7 @@ from .contracts import (
     parse_mapper_xml_v2,
     resolve_ts_import,
     strip_comments_preserve_strings,
+    unwrap_dto_type_names,
     wire_jvm_and_xml_edges,
 )
 from .ts_ast import ast_backend_status
@@ -206,14 +207,49 @@ def parse_spring_controller(source: str, rel: str) -> list[dict[str, Any]]:
                 i += 1
         mm = _mapping(anns)
         if mm is not None:
-            name = re.search(r"\b(\w+)\s*\(", source[start:i])
+            sig_head = source[start:i]
+            name = re.search(r"\b(\w+)\s*\(", sig_head)
             if name is None:
                 raise ValueError("mapped member is not a method")
+            p_open = start + name.end() - 1
+            p_close = min(i, _balanced_end(source, p_open)) if p_open < len(source) and source[p_open] == "(" else i
+            ret_expr = sig_head[: name.start()]
+            tail_after_params = source[p_close:i]
+            if ":" in tail_after_params and "throws" not in tail_after_params:
+                ret_expr = ret_expr + " " + tail_after_params.split(":", 1)[1]
+            resp_types = unwrap_dto_type_names(ret_expr)
+            req_types: list[str] = []
+            body_types: list[str] = []
+            params_inner = source[p_open + 1 : max(p_open + 1, p_close - 1)].strip()
+            if params_inner:
+                for p_arg in _split_args(params_inner):
+                    is_body = "@RequestBody" in p_arg
+                    no_ann = re.sub(r"@[\w.]+\s*(?:\([^)]*\))?", " ", p_arg).strip()
+                    no_ann = re.sub(r"\b(?:final|val|var)\b", " ", no_ann).strip()
+                    if not no_ann:
+                        continue
+                    ptype_s = no_ann.split(":", 1)[1].strip() if ":" in no_ann else (
+                        no_ann.rsplit(None, 1)[0].strip() if " " in no_ann else ""
+                    )
+                    for dt in unwrap_dto_type_names(ptype_s):
+                        if dt not in req_types:
+                            req_types.append(dt)
+                        if is_body and dt not in body_types:
+                            body_types.append(dt)
             paths, methods = mm
             for prefix, suffix, verb in itertools.product(class_paths, paths, methods or class_methods or ["ANY"]):
                 route = "/" + "/".join(p.strip("/") for p in (prefix, suffix) if p.strip("/"))
-                out.append({"method": verb, "path": route, "controller": decl.group(1),
-                            "handler": name.group(1), "file": rel, "parser": "spring"})
+                ep_item: dict[str, Any] = {
+                    "method": verb, "path": route, "controller": decl.group(1),
+                    "handler": name.group(1), "file": rel, "parser": "spring",
+                }
+                if resp_types:
+                    ep_item["responseTypes"] = resp_types
+                if req_types:
+                    ep_item["requestTypes"] = req_types
+                if body_types:
+                    ep_item["bodyTypes"] = body_types
+                out.append(ep_item)
         if i >= len(source) or source[i] == "}":
             break
         i = _balanced_end(source, i) if source[i] == "{" else i + 1
@@ -813,7 +849,20 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                         base = (cm.group(1) or "") if cm else ""
                         for m in _NEST_METHOD_RE.finditer(txt):
                             path = "/" + "/".join(p.strip("/") for p in (base, m.group(2) or "") if p.strip("/"))
-                            eps_ts.append({"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"})
+                            sig_tail = txt[m.end() : m.end() + 280].split("{", 1)[0]
+                            hm_n = re.search(r"\b(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*(.+))?", sig_tail, re.S)
+                            ep_nest: dict[str, Any] = {"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"}
+                            if hm_n:
+                                ep_nest["handler"] = hm_n.group(1)
+                                n_req = unwrap_dto_type_names(hm_n.group(2) or "")
+                                n_resp = unwrap_dto_type_names(hm_n.group(3) or "")
+                                if n_resp:
+                                    ep_nest["responseTypes"] = n_resp
+                                if n_req:
+                                    ep_nest["requestTypes"] = n_req
+                                    if "@Body" in (hm_n.group(2) or ""):
+                                        ep_nest["bodyTypes"] = n_req
+                            eps_ts.append(ep_nest)
                     m_next_app = _NEXT_APP_ROUTE_RE.search(rel)
                     if m_next_app:
                         rpath = _fs_segments_to_route(m_next_app.group(1))
@@ -843,15 +892,24 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 has_r = bool(eps_ts)
                 tnid = f"be:ts:{rel}"
                 tinfo = analyze_ts_file(txt, rel, ts_known, has_routes=has_r)
-                rec_fe_calls: list[dict[str, str]] = []
+                rec_fe_calls: list[dict[str, Any]] = []
                 if not has_r:
-                    for m in _FE_API_CALL_RE.finditer(txt):
-                        raw_u = m.group(2)
-                        if len(raw_u) > 3:
-                            verb = (m.group(1) or "ANY").upper()
-                            if verb in ("DOWNLOAD", "UPLOAD"):
-                                verb = "POST" if verb == "UPLOAD" else "GET"
-                            rec_fe_calls.append({"srcNode": tnid, "repo": "primary", "file": rel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
+                    ts_hcalls = tinfo.get("httpCalls") or ()
+                    if ts_hcalls:
+                        for hc in ts_hcalls:
+                            rec_fe_calls.append({
+                                "srcNode": tnid, "repo": "primary", "file": rel,
+                                "verb": hc["verb"], "raw": hc["raw"], "norm": normalize_url(hc["raw"], strip),
+                                "fnName": hc.get("fnName", ""), "dtoTypes": hc.get("dtoTypes") or [],
+                            })
+                    else:
+                        for m in _FE_API_CALL_RE.finditer(txt):
+                            raw_u = m.group(2)
+                            if len(raw_u) > 3:
+                                verb = (m.group(1) or "ANY").upper()
+                                if verb in ("DOWNLOAD", "UPLOAD"):
+                                    verb = "POST" if verb == "UPLOAD" else "GET"
+                                rec_fe_calls.append({"srcNode": tnid, "repo": "primary", "file": rel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
                 rec_routes: list[dict[str, Any]] = []
                 m_app_page = _NEXT_APP_PAGE_RE.search(rel)
                 if m_app_page:
@@ -975,11 +1033,11 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             tla[fp.name] = {"rel": fp.relative_to(root).as_posix(), "symbols": syms,
                             "invariants": {s for s in syms if s.startswith(inv_prefix)}}
 
-    # ---- siblings (read-only)
+    # ---- siblings (frontend or backend peer repositories)
     strip = prof.get("frontendUrlStripPrefixes", [])
     sib_inv: dict[str, dict[str, Any]] = {}
-    fe_calls: list[dict[str, str]] = []
-    fe_imports: list[tuple[str, str]] = []
+    fe_calls: list[dict[str, Any]] = []
+    fe_imports: list[tuple[str, str, list[str] | None]] = []
     fe_node_meta: dict[str, dict[str, Any]] = {}
     fe_stores: dict[str, dict[str, Any]] = {}
     sib_ts_parsed: list[tuple[str, dict[str, Any]]] = []
@@ -990,6 +1048,12 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         src_root = s["abs"] / s["srcBase"] if s["srcBase"] else s["abs"]
         sfiles = sib_walked.get(alias) or walk_source(src_root)
         frels = {p.relative_to(src_root).as_posix() for p in sfiles}
+        ts_sib_known = {
+            r for r in frels
+            if r.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".vue"))
+            and is_production_source(r)
+            and not r.lower().endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".d.ts"))
+        }
         keys: set[str] = set()
         paths: set[str] = set()
         rcfg = s.get("routes") or {}
@@ -1002,28 +1066,126 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                         keys.update(re.findall(rcfg["keyPattern"], t))
                     if rcfg.get("pathPattern"):
                         paths.update(re.findall(rcfg["pathPattern"], t))
+        sib_sql_files: list[Path] = []
+        ts_sib_digest = hashlib.sha256("\n".join(sorted(ts_sib_known)).encode("utf-8")).hexdigest()[:16] if ts_sib_known else ""
         for p in sfiles:
-            if p.suffix in (".ts", ".js", ".vue", ".tsx", ".jsx") and not p.name.endswith((".spec.ts", ".test.ts")):
-                frel = p.relative_to(src_root).as_posix()
-                ftxt = read_text(p)
+            frel = p.relative_to(src_root).as_posix()
+            s_ext = p.suffix.lower()
+            qual_rel = f"{alias}:{frel}"
+            if s_ext == ".sql" and not frel.startswith(("examples/", "example/", "fixtures/", "tests/", "test/")):
+                sib_sql_files.append(p)
+                continue
+            if s_ext not in (".java", ".kt", ".xml", ".py", ".ts", ".js", ".vue", ".tsx", ".jsx"):
+                continue
+            sib_ckey = f"__sib__:{alias}:{frel}"
+            s_sig = ""
+            s_cached: dict[str, Any] | None = None
+            if use_cache:
+                try:
+                    st_s = p.stat()
+                    ts_sfx_s = f":TS:{ts_sib_digest}" if s_ext in (".ts", ".tsx", ".js", ".jsx", ".vue") else ""
+                    prev_s = prev_records.get(sib_ckey)
+                    prev_racy_s = bool(prev_s and ":H:" in prev_s.get("sig", ""))
+                    if st_s.st_mtime_ns >= racy_cutoff_ns or prev_racy_s:
+                        s_sig = f"{st_s.st_size}:H:{_quick_content_hash(p)}{ts_sfx_s}"
+                    else:
+                        s_sig = f"{st_s.st_size}:T:{st_s.st_mtime_ns}{ts_sfx_s}"
+                    if prev_s and prev_s.get("sig") == s_sig:
+                        s_cached = prev_s.get("rec")
+                except OSError:
+                    s_cached = None
+
+            if s_cached is not None:
+                s_rec = s_cached
+                reused_files_count += 1
+            else:
+                reparsed_files_count += 1
+                s_rec = {"kind": "skip"}
+                if s_ext in (".java", ".kt") and is_production_source(frel) and "/src/test/" not in f"/{frel}":
+                    ftxt = read_text(p)
+                    seps: list[dict[str, Any]] = []
+                    if s_ext == ".java":
+                        try:
+                            seps = parse_spring_controller(ftxt, qual_rel)
+                        except ValueError:
+                            seps = []
+                    sjinfo = analyze_jvm_file(ftxt, qual_rel, p.stem, is_controller=bool(seps))
+                    s_rec = {"kind": "jvm", "stem": p.stem, "endpoints": seps, "jvm": _serialize_jvm_record(sjinfo)}
+                elif s_ext == ".xml" and is_production_source(frel):
+                    ftxt = read_text(p)
+                    if "<mapper" in ftxt:
+                        spx = parse_mapper_xml_v2(ftxt, qual_rel)
+                        s_rec = {"kind": "xml", "xml": spx}
+                elif s_ext == ".py" and is_production_source(frel) and not p.stem.startswith("test_"):
+                    ftxt = read_text(p)
+                    spinfo = analyze_python_file(ftxt, qual_rel)
+                    if spinfo.get("endpoints"):
+                        spinfo["role"] = "controller"
+                    s_rec = {"kind": "py", "py": spinfo}
+                elif s_ext in (".ts", ".js", ".vue", ".tsx", ".jsx") and frel in ts_sib_known:
+                    ftxt = read_text(p)
+                    fnode = f"fe:{alias}:{frel}"
+                    ts_info = analyze_ts_file(ftxt, frel, ts_sib_known)
+                    rec_sib_calls: list[dict[str, Any]] = []
+                    sib_hcalls = ts_info.get("httpCalls") or ()
+                    if sib_hcalls:
+                        for hc in sib_hcalls:
+                            rec_sib_calls.append({
+                                "srcNode": fnode, "repo": alias, "file": frel,
+                                "verb": hc["verb"], "raw": hc["raw"], "norm": normalize_url(hc["raw"], strip),
+                                "fnName": hc.get("fnName", ""), "dtoTypes": hc.get("dtoTypes") or [],
+                            })
+                    else:
+                        for m in _FE_API_CALL_RE.finditer(ftxt):
+                            raw_u = m.group(2)
+                            if len(raw_u) > 3:
+                                verb = (m.group(1) or "ANY").upper()
+                                if verb in ("DOWNLOAD", "UPLOAD"):
+                                    verb = "POST" if verb == "UPLOAD" else "GET"
+                                rec_sib_calls.append({"srcNode": fnode, "repo": alias, "file": frel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
+                    rec_sib_routes = parse_declarative_fe_routes(ftxt, frel, ts_sib_known) if glob_match(frel, decl_route_globs) else []
+                    s_rec = {"kind": "fe_ts", "ts": ts_info, "feCalls": rec_sib_calls, "feRoutes": rec_sib_routes}
+
+            if use_cache and s_sig:
+                next_records[sib_ckey] = {"sig": s_sig, "rec": s_rec}
+
+            sk = s_rec.get("kind")
+            if sk == "jvm":
+                java_by_name[s_rec["stem"]].append(qual_rel)
+                seps_h = [dict(ep) for ep in (s_rec.get("endpoints") or ())]
+                if seps_h:
+                    endpoints.extend(seps_h)
+                    controllers[seps_h[0]["controller"]] = qual_rel
+                jvm_items.append(_hydrate_jvm_record(s_rec["jvm"]))
+            elif sk == "xml":
+                spx_h = dict(s_rec["xml"])
+                if spx_h.get("columnProps"):
+                    spx_h["columnProps"] = [tuple(x) for x in spx_h["columnProps"]]
+                mapper_xmls[f"{alias}:{spx_h['key']}"] = spx_h
+            elif sk == "py":
+                sp_h = dict(s_rec["py"])
+                if sp_h.get("endpoints"):
+                    endpoints.extend([dict(ep) for ep in sp_h["endpoints"]])
+                py_items.append((qual_rel, sp_h))
+            elif sk == "fe_ts":
                 fnode = f"fe:{alias}:{frel}"
-                for m in _FE_API_CALL_RE.finditer(ftxt):
-                    raw_u = m.group(2)
-                    if len(raw_u) > 3:
-                        verb = (m.group(1) or "ANY").upper()
-                        if verb in ("DOWNLOAD", "UPLOAD"):
-                            verb = "POST" if verb == "UPLOAD" else "GET"
-                        fe_calls.append({"srcNode": fnode, "repo": alias, "file": frel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
-                ts_info = analyze_ts_file(ftxt, frel, frels)
+                ts_info = dict(s_rec["ts"])
+                fe_calls.extend(s_rec.get("feCalls") or ())
                 sib_ts_parsed.append((fnode, ts_info))
+                imp_sym_dict = ts_info.get("importedSymbols") or {}
                 for imp_target in ts_info["imports"]:
-                    fe_imports.append((fnode, f"fe:{alias}:{imp_target}"))
+                    fe_imports.append((fnode, f"fe:{alias}:{imp_target}", imp_sym_dict.get(imp_target)))
                 for st_def in ts_info.get("storesDefined", []):
                     sid = st_def["id"]
-                    fe_stores.setdefault(sid, {"id": sid, "file": f"{alias}:{frel}", "node": fnode, "hook": st_def["hook"], "framework": st_def["framework"]})
-                fmeta: dict[str, Any] = {"file": f"{alias}:{frel}", "role": "fe_view" if frel.endswith((".vue", ".tsx", ".jsx")) else ("fe_store" if ts_info.get("storesDefined") else "fe_module")}
+                    fe_stores.setdefault(sid, {"id": sid, "file": qual_rel, "node": fnode, "hook": st_def["hook"], "framework": st_def["framework"]})
+                sib_role = ts_info.get("role") or "fe_module"
+                if sib_role == "ts_module":
+                    sib_role = "fe_module"
+                fmeta: dict[str, Any] = {"file": qual_rel, "role": sib_role}
                 if ts_info["fields"]:
                     fmeta["fields"] = ts_info["fields"]
+                if ts_info.get("uiFields"):
+                    fmeta["uiFields"] = ts_info["uiFields"]
                 if ts_info.get("functions"):
                     fmeta["functions"] = ts_info["functions"]
                 if ts_info.get("methodSpans"):
@@ -1031,6 +1193,22 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 if ts_info.get("functionCalls"):
                     fmeta["functionCalls"] = ts_info["functionCalls"]
                 fe_node_meta[fnode] = fmeta
+                for dr in (s_rec.get("feRoutes") or ()):
+                    r_path = dr["path"]
+                    if r_path not in primary_fe_routes:
+                        primary_fe_routes[r_path] = {
+                            **dr,
+                            "file": qual_rel,
+                            "viewFile": f"{alias}:{dr['viewFile']}" if dr.get("viewFile") else "",
+                            "viewNode": f"fe:{alias}:{dr['viewFile']}" if dr.get("viewFile") else "",
+                        }
+        if sib_sql_files:
+            sib_mig_t: dict[str, set[str]] = {}
+            sib_views_t: dict[str, set[str]] = {}
+            for sp in sorted(sib_sql_files, key=_version_key):
+                apply_sql(read_text(sp), sib_mig_t, sib_views_t)
+            for t, cols in itertools.chain(sib_mig_t.items(), sib_views_t.items()):
+                tables.setdefault(t.lower(), set()).update(c.lower() for c in cols)
         sib_inv[alias] = {"available": True, "files": frels, "routeKeys": keys, "routePaths": paths, "srcRoot": src_root}
 
     # Register Drizzle tables, frontend stores, HTTP calls & routes from pre-parsed primary TS/JS/Vue records
@@ -1181,6 +1359,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             tmeta: dict[str, Any] = {"file": rel, "role": tinfo["role"]}
             if tinfo["fields"]:
                 tmeta["fields"] = tinfo["fields"]
+            if tinfo.get("uiFields"):
+                tmeta["uiFields"] = tinfo["uiFields"]
             if tinfo.get("functions"):
                 tmeta["functions"] = tinfo["functions"]
             if tinfo.get("methodSpans"):
@@ -1235,8 +1415,11 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     for rpath, rinfo in sorted(fe_routes.items()):
         rnid = f"route:{rpath}"
         entity_nodes[rnid] = {"file": rinfo["file"], "role": "fe_route", "path": rpath, "name": rinfo.get("name", "")}
+        vnode = rinfo.get("viewNode") or ""
         vf = rinfo.get("viewFile") or ""
-        if vf and f"be:ts:{vf}" in entity_nodes:
+        if vnode and vnode in entity_nodes:
+            add(rnid, vnode, "RENDERS_VIEW", "EXTRACTED", rinfo["file"])
+        elif vf and f"be:ts:{vf}" in entity_nodes:
             add(rnid, f"be:ts:{vf}", "RENDERS_VIEW", "EXTRACTED", rinfo["file"])
     # Wire frontend global stores (Pinia / Zustand / Redux) + singleton stateful composables & atomic stores
     all_virtual_stores: dict[str, dict[str, Any]] = dict(fe_stores)
@@ -1296,38 +1479,102 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
             add(gnid, f"db:table:{t}", rel_t, "INFERRED", rel)
 
     ctrl_node_by_file = {meta["file"]: nid for nid, meta in entity_nodes.items() if meta.get("role") == "controller"}
+    dto_nodes_by_simple: dict[str, list[str]] = collections.defaultdict(list)
+    for d_nid, d_meta in entity_nodes.items():
+        if d_nid.startswith("be:class:"):
+            simp = d_nid.split("be:class:", 1)[1].rsplit(".", 1)[-1]
+            dto_nodes_by_simple[simp].append(d_nid)
+        elif d_nid.startswith(("be:py:", "be:ts:", "be:go:")):
+            for cls_n in (d_meta.get("classes") or ()):
+                dto_nodes_by_simple[cls_n].append(d_nid)
+            for f_obj in (d_meta.get("fields") or ()):
+                if f_obj.get("owner") and d_nid not in dto_nodes_by_simple[f_obj["owner"]]:
+                    dto_nodes_by_simple[f_obj["owner"]].append(d_nid)
+
+    def _pick_dto_nodes(dt_name: str, ctrl_file: str) -> list[str]:
+        cands = dto_nodes_by_simple.get(dt_name) or []
+        if len(cands) <= 1:
+            return cands
+        ctrl_mod = ctrl_file.split("/src/", 1)[0] if "/src/" in ctrl_file else ""
+        if ctrl_mod:
+            same_mod = [c for c in cands if (entity_nodes.get(c) or {}).get("file", "").startswith(ctrl_mod + "/")]
+            if same_mod:
+                return same_mod[:2]
+        return cands[:2]
+
     by_norm: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for ep in endpoints:
-        ep["normPath"] = normalize_url(ep["path"], [])
-        by_norm[ep["normPath"]].append(ep)
+        raw_norm = normalize_url(ep["path"], [])
+        stripped_norm = normalize_url(ep["path"], strip) if strip else raw_norm
+        ep["normPath"] = raw_norm
+        ep["strippedNormPath"] = stripped_norm
+        by_norm[raw_norm].append(ep)
+        if stripped_norm != raw_norm:
+            by_norm[stripped_norm].append(ep)
         cnid = ctrl_node_by_file.get(ep["file"], f"be:class:{ep['controller']}")
         ep_hdl = ep.get("handler") or ""
         ep_ev = f"{ep['file']}#{ep_hdl}" if ep_hdl else ep["file"]
+        api_nid = f"api:{ep['method']} {ep['path']}"
+        api_meta: dict[str, Any] = {
+            "file": ep["file"], "role": "api_endpoint", "method": ep["method"], "path": ep["path"],
+        }
+        if ep_hdl:
+            api_meta["handler"] = ep_hdl
+        if ep.get("responseTypes"):
+            api_meta["responseTypes"] = ep["responseTypes"]
+        if ep.get("requestTypes"):
+            api_meta["requestTypes"] = ep["requestTypes"]
+        if ep.get("bodyTypes"):
+            api_meta["bodyTypes"] = ep["bodyTypes"]
+        entity_nodes.setdefault(api_nid, api_meta)
         add(
-            f"api:{ep['method']} {ep['path']}",
+            api_nid,
             cnid,
             "HANDLED_BY",
             "EXTRACTED" if ep["parser"] in ("spring", "ast", "nextjs", "nuxt") else "INFERRED",
             ep_ev,
             [ep_hdl] if ep_hdl else None,
         )
+        for r_dt in (ep.get("responseTypes") or ()):
+            for dto_nid in _pick_dto_nodes(r_dt, ep["file"]):
+                add(api_nid, dto_nid, "RETURNS_DTO", "EXTRACTED", ep_ev, [r_dt])
+        for q_dt in (ep.get("requestTypes") or ()):
+            for dto_nid in _pick_dto_nodes(q_dt, ep["file"]):
+                add(api_nid, dto_nid, "ACCEPTS_DTO", "EXTRACTED", ep_ev, [q_dt])
+
     for call in fe_calls:
         src = call["srcNode"]
+        c_verb = call.get("verb") or "ANY"
+        c_syms = [call["fnName"]] if call.get("fnName") else None
         exact = by_norm.get(call["norm"], [])
+        if not exact:
+            raw_norm_c = normalize_url(call["raw"], [])
+            if raw_norm_c != call["norm"]:
+                exact = by_norm.get(raw_norm_c, [])
         if exact:
-            for ep in exact:
-                add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "EXTRACTED" if len(exact) <= 2 else "INFERRED", call["raw"])
+            verb_filtered = [ep for ep in exact if c_verb == "ANY" or ep["method"] in (c_verb, "ANY")]
+            chosen_exact = verb_filtered or exact
+            seen_ep_ids: set[str] = set()
+            for ep in chosen_exact:
+                ep_nid = f"api:{ep['method']} {ep['path']}"
+                if ep_nid not in seen_ep_ids:
+                    seen_ep_ids.add(ep_nid)
+                    add(src, ep_nid, "CALLS_HTTP", "EXTRACTED" if len(chosen_exact) <= 2 else "INFERRED", call["raw"], c_syms)
         else:
-            shaped = [ep for ep in endpoints if url_shapes_match(call["norm"], ep["normPath"])]
+            shaped = [
+                ep for ep in endpoints
+                if url_shapes_match(call["norm"], ep["normPath"]) or url_shapes_match(call["norm"], ep.get("strippedNormPath", ep["normPath"]))
+            ]
             if shaped:
-                for ep in shaped[:5]:
-                    add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "INFERRED", f"template {call['raw']}")
+                verb_shaped = [ep for ep in shaped if c_verb == "ANY" or ep["method"] in (c_verb, "ANY")]
+                for ep in (verb_shaped or shaped)[:5]:
+                    add(src, f"api:{ep['method']} {ep['path']}", "CALLS_HTTP", "INFERRED", f"template {call['raw']}", c_syms)
             elif not endpoints:
-                ext_api = f"api:{call['verb']} {call['norm']}"
+                ext_api = f"api:{c_verb} {call['norm']}"
                 entity_nodes.setdefault(ext_api, {"file": call["file"], "role": "external_api"})
-                add(src, ext_api, "CALLS_HTTP", "EXTRACTED", call["raw"])
-    for fsrc, fdst in fe_imports:
-        add(fsrc, fdst, "FE_IMPORTS", "EXTRACTED", "module import")
+                add(src, ext_api, "CALLS_HTTP", "EXTRACTED", call["raw"], c_syms)
+    for fsrc, fdst, fsyms in fe_imports:
+        add(fsrc, fdst, "FE_IMPORTS", "EXTRACTED", "module import", fsyms)
 
     wire_invisible_channels(
         jvm_items,

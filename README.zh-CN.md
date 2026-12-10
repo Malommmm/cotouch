@@ -5,9 +5,9 @@
 <h1 align="center">cotouch</h1>
 
 <p align="center">
-  <b>大幅降低 AI 改多层代码库时“改一处、漏三处”的跨层漏改回归。</b>
+  <b>面向前后端分离（同仓 Monorepo 与双独立 Git 仓）的零 Token 本地代码知识图谱（Code Knowledge Graph）、全栈爆炸半径分析（Blast Radius）与跨层防漏改契约守卫。</b>
   <br/>
-  在 AI 动手修改 Service、Mapper、数据库表或前端 Store 之前，零配置查清还有谁在改同一份数据——包括 <code>@Scheduled</code> 定时任务、事件监听器、原生 SQL、MyBatis XML 与前端路由守卫旁路。
+  彻底终结 AI 改需求“改一处、漏三处”：在 AI 修改后端 Service / DTO / Mapper / SQL 表或前端 Vue/React 页面 / Store 前后，<b>0.11s–0.63s</b> 零配置穿透跨仓 <code>VO/DTO 字段 &harr; .vue/TS 模板</code> 契约、MyBatis <code>.xml</code>，以及无任何 <code>import</code> 引用的 <code>@Scheduled</code> 定时任务、MQ 死信、Redis/TanStack 缓存与路由守卫旁路。
 </p>
 
 <p align="center">
@@ -16,28 +16,36 @@
 
 <p align="center">
   <a href="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache-2.0"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"/></a>
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
+  <img src="https://img.shields.io/badge/Indexing%20Tokens-0%20(100%25%20Local)-8B5CF6" alt="Zero LLM Tokens"/>
 </p>
 
 ---
 
-## 解决什么痛点：为什么 AI 改完代码单测全过，上线却出事故？
+## 解决什么痛点：为什么前后端分离项目单测和编译全过，上线却照样出事故？
 
-当你让 AI *“给订单加一个待核销状态”* 或 *“改一下用户登录态逻辑”* 时，AI 很快就能改完你指给它的那个文件——却极易漏掉**跟这个文件没有任何 `import` 引用、却在暗中改同一张表或同一个全局 Store 的隐式入口**：
+在中大型前后端分离项目中，只靠 AI 自己 `grep` 或通用 AST 调用图极易漏改，核心卡在**两个静态符号引用彻底断开的盲区**：
+1. **跨协议与跨独立 Git 仓库边界（前端仓 &harr; 后端仓）**：后端把 `OmsOrder.payType` 改名或给 `@RequestBody` 新增了 `@NotBlank` 必填字段，Java 编译全过，隔壁独立前端 Git 仓（`orderDetail.vue` 还在读 `{{ order.payType }}`）TypeScript 编译也全过，上线直接白屏或报 `400`。
+2. **无 `import` 引用的底层数据暗道**：AI 改完前台 `OmsPortalOrderServiceImpl` 就交差了，却不知道没有任何直接引用的 **`@Scheduled` 超时关单任务（`OrderTimeOutCancelTask`）**、**RabbitMQ 死信消费端（`CancelOrderReceiver`）**、**后台管理改单服务**、另一份 **MyBatis `.xml`** 正在暗中写同一张表，或是前端**路由守卫**在重置同一个 Pinia Store。
 
-| 没有 `cotouch` 时（只靠 `grep` 或普通调用图） | 装上 `cotouch` 后（改代码前 `0.4s` 零配置排雷） |
+<p align="center">
+  <img src="assets/fullstack-5lane-lens.svg" width="960" alt="CoTouch 3.0 在 mall 与 mall-admin-web 双独立 Git 仓上的五层全栈爆炸半径视图"/>
+</p>
+
+| 传统拼凑方案（装 4 个工具拼着用，或只靠 `grep` / AST 图） | 装上 `cotouch 3.0`（`0.11s–0.63s` 本地零 Token 排雷 · MIT 协议） |
 | --- | --- |
-| AI 改完前台 `OmsPortalOrderServiceImpl` 就交差了；上线当晚，没有任何直接引用的 **`@Scheduled` 超时关单定时任务（`OrderTimeOutCancelTask`）**、**MQ 延迟消费（`CancelOrderReceiver`）**、**后台管理改单接口（`OmsOrderServiceImpl`）** 或另一份 **MyBatis `.xml`** 直接写同一张 `oms_order` 表把状态覆盖改坏；或是前端**路由守卫**暗中重置了你的 Pinia Store。 | AI 动手前自动拿到一份 **Top-10 必查清单**：不仅配齐关联 DTO 与 `.xml` SQL，还把写同一张表 / 同一个 Store 的定时任务、MQ 监听器与跨端后台旁路**直接置顶提醒**（人话说明原因，自动滤除 `*Example` 生成类与纯只读 `select*` 调用）。 |
+| 被迫把 AST 图谱 MCP + Git 历史脚本 + 烧大模型 Token 的业务图谱 + 纯提示词审查 Skill 拼起来用——**一旦前后端分在两个独立 Git 仓，Git 历史直接断链**，依旧抓不到**“后端改 VO 字段、前端 `.vue` 漏同步”**与同表定时任务旁路。 | 一个零依赖 Skill 直接合一：**本地代码与数据暗道知识图谱 + 双独立 Git 仓 `DTO↔Vue` 字段级契约守卫 + 函数级 Git 协同历史 + 五层泳道爆炸半径看板**——零参数自动配对 `ruoyi-vue-pro` &harr; 官方独立 Vue 3 管理端仓库（**3,155 条跨仓 HTTP 桥接**，1.36 万文件热缓存仅 **`0.63s`**）。 |
 
-`cotouch` 为 AI 编程补齐普通全局搜索与通用调用图给不出的**四项核心检查**：
-1. **一屏看清的改前必查清单（`brief` + 上游执行入口链追溯）** — **0.11s–0.43s 增量热缓存秒扫任意裸仓库**（不向工作区写任何文件）：自动回溯触发目标方法的**上游执行入口**（具体 HTTP 接口、前端页面路由、`@RabbitListener`/MQ 消费端、`@Scheduled` 任务），配齐接口、DTO 与 MyBatis `.xml`，并将高置信度的同表/同 Store 旁路写入方置顶进 **Top-10 必查清单**（最多 3 条不刷屏，同接口多策略自动折叠为一行）。
-2. **安全分级的改后跨层验漏（`check-diff`：`HIGH` 硬断链阻断 vs `MEDIUM` 联动提醒）** — 自动抵消行尾注释（如 `setStatus(4); // closed`）、空白排版与纯日志编辑（`log.*` / `console.*`），并严格区分两级输出：
-   - **`HIGH` 确定性跨层契约损坏（可放心开启 `--strict` 作 Git Pre-Commit / 内网 GitLab MR 阻断 —— 80 笔真实历史提交 `0 / 80` 零误拦）**：Java `Mapper` 新增方法但 `.xml` 漏写对应 `id="..."` SQL、`.sql` DDL ↔ Entity（含**无 `@TableName` 的传统 MyBatis Generator 纯 POJO**）↔ 显式 `<resultMap>` 字段失配、后端删改路由致前端 HTTP 孤儿调用（`404`）、前后端 `@PreAuthorize`/`@SaCheckPermission` ↔ `v-hasPermi`/`v-auth` 权限码失配（`403`）。
-   - **`MEDIUM` 非阻断联动提醒（`--strict` 永不拦提交，支持 `// cotouch-ack: <目标名>` 行内确认消音）**：同表 `@Scheduled` / MQ / 后台旁路写任务未动、同 Store 路由守卫未动、枚举新增状态未检查定时任务、以及共享 MQ 事件或 Redis / TanStack 缓存对端提醒。
-3. **表、全局状态与隐式数据通道全量审计（`query --writers`）** — 一键查清数据库表、Pinia/Zustand/单例 Composable/Atom 状态、RabbitMQ 死信队列/Kafka/Spring Event、Redis/TanStack Query 缓存 Key、Redisson/`@Lock4j` 分布式锁或跨栈权限码的全部读写与旁路入口，不误判日志文案与只读调用。
-4. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/cotouch/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合团队并行提 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
+`cotouch` 为 AI 编程工具一次性补齐**五项全栈确定性防漏改能力**：
+1. **双向跨仓改前爆炸半径交底（`brief` + 零轮次 `PreToolUse` Hook）** — 零参数自动发现隔壁前端/后端兄弟 Git 仓（亦支持 `--peer` 指定）：在后端改 VO/Controller 直接列出受影响的前端 `.vue`/`.tsx` 页面；**在前端仓改 `.vue` 页面时，直接反向穿透 HTTP 列出后端的 Controller、DTO、MyBatis `.xml`、底层数据库表以及置顶的 `@Scheduled`/MQ 旁路写任务**。
+2. **跨双仓 `git diff` 安全分级验漏（`check-diff`：`HIGH` 硬断链阻断 vs `MEDIUM` 联动提醒）** — 同时扫描**后端仓 + 前端兄弟仓**两边的工作区 `git diff`（自动抵消行尾注释、空白与纯 `log.*`/`console.*` 编辑），严格区分：
+   - **`HIGH` 确定性跨层契约损坏（可放心开启 `--strict` 作 Git Pre-Commit / 内网 GitLab MR 阻断 —— 80 笔真实历史提交 `0 / 80` 零误拦）**：**`FRONTEND_DTO_FIELD_UNSYNCED`**（后端删改响应 VO/Entity 字段而前端耦合 `.vue` 模板或 TS 接口仍引用该字段未改，或后端 `@RequestBody` 新增 `@NotNull`/`@NotBlank` 必填字段前端表单未传）、**`FRONTEND_API_CONTRACT_UNSYNCED`**（删改路由致前端 `404`）、**`PERMISSION_CODE_UNSYNCED`**（前后端权限码失配 `403`）、**`UNBOUND_MAPPER_XML_METHOD`**、**`DDL_COLUMN_UNSYNCED`** 与 **`ENTITY_FIELD_UNSYNCED`**（含无 `@TableName` 的 MBG 纯 POJO `<resultMap>`）。
+   - **`MEDIUM` 非阻断联动提醒（`--strict` 永不拦提交，支持 `// cotouch-ack: <目标名>` 行内确认消音）**：同表 `@Scheduled` / MQ / 后台旁路写任务未动、同 Store 路由守卫未动、枚举新增状态未检查定时任务、共享 MQ 事件或 Redis / TanStack 缓存对端提醒。
+3. **6 层全栈字段血缘与隐式数据通道审计（`query --field` &amp; `query --writers`）** — 一键追踪任意字段贯穿 **DB 表列 &harr; Entity &harr; MyBatis XML &harr; RespVO/ReqVO &harr; HTTP 接口 &harr; 前端 `.vue`/TS 页面绑定** 的完整血缘，查清表、Pinia/Zustand/Composable/Atom、RabbitMQ 死信/Kafka/Celery、Redis/TanStack 缓存、分布式锁与 RBAC 权限码的全部读写旁路。
+4. **五层泳道全栈爆炸半径交互看板（`export --focus` / `--diff`）** — 零 CDN 导出离线单文件 HTML（`① 前端视图/Store` &rarr; `② HTTP 与 DTO 契约` &rarr; `③ Controller/Service` &rarr; `④ Mapper/XML/Entity` &rarr; `⑤ 数据库/MQ 与旁路任务`），支持跨层最短路径追踪与一键导出 PNG。
+5. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/cotouch/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="macrozheng/mall 仓库上运行 cotouch brief OmsPortalOrderServiceImpl 的真实零配置输出"/>
@@ -149,31 +157,37 @@ docs/cotouch/
 | **Java / Kotlin 企业级后端** | **Spring MVC + MyBatis / MyBatis-Plus / JPA**<br/>*(XML、自定义 `BaseMapperPlus`、`JdbcTemplate`、Flyway/DDL)* | **生产级（Production）**<br/>*(4 套公开大仓实测)* | 接口拓扑、`.xml` + ORM + 原生 SQL `READS` / `WRITES` / `LOCKS` 分离、`@Scheduled` / 事件监听器 / 管理端旁路写点、`表列 ↔ Entity ↔ Convert ↔ DTO` 字段血缘 |
 | **Python 后端与纯 Vue 3 前端** | **Python** *(FastAPI / Flask / Django + SQLAlchemy 标准库 AST)*<br/>**Vue 3 + Vite** *(Vue Router、Pinia、TypeScript)* | **已验证 Beta**<br/>*(`Netflix/dispatch` 与 `vue-pure-admin` 公开仓实测)* | FastAPI 路由与 SQLAlchemy 表写通道分离；Vue Router 嵌套路由 → 视图渲染链、全局 Pinia Store **常规组件写点 vs 路由守卫/拦截器异步写点分离** |
 | **其他全栈与后端框架** | **Next.js / Nuxt** *(Route Handlers、Prisma、Drizzle、Zod)* · **React** *(Zustand/Redux)* · **NestJS** · **Go** *(Gin/Chi)* | **实验性（Experimental）**<br/>*(仅 E2E 测试套件覆盖)* | 文件系统与控制器路由、Prisma/Drizzle 表读写识别、Zustand/Redux Store 写点及同仓 `@/` 别名解析 |
-| **同仓 Monorepo 与分仓系统** | **同仓多包** *(`jeecg-boot` + `jeecgboot-vue3`、`apps/*`)* 或 **跨仓分离** *(后端主仓 + 只读 `-web` 兄弟仓)* | **生产级** *(Java+Vue3)* / **Beta** *(其他栈)* | 网关前缀剥离将前端 `CALLS_HTTP` 直连后端接口与底层数据库表；多人并行提 PR 支持 `"structural"` 水位零冲突 |
+| **同仓 Monorepo 与前后端独立双 Git 仓** | **同仓多包** *(`JeecgBoot`、`apps/*`)* 与 **前后端独立双 Git 仓** *(`ruoyi-vue-pro` + 官方独立 Vue 3 前端仓、`mall` &harr; `mall-admin-web`)* | **生产级** *(Java+Vue3/TS)* / **Beta** *(其他栈)* | 零参数双向认亲（可选 `--peer`）、**3,155+ 条跨仓 HTTP 桥接**、`RespVO/ReqVO` &harr; `.vue`/TS 字段断链拦截（`FRONTEND_DTO_FIELD_UNSYNCED`）与双 Git 工作区联合 `check-diff` |
 
 > **不适用场景**：一次性算法脚本、极简无状态 CLI 小工具，或纯非代码办公文档目录（独立财务 Excel 核算台账、行政规章制度、纯项目管理排期表）。
 
 ---
 
-## 为什么选 `cotouch`？（与高星同类开源工具的定位互补及 7 大公开仓实测）
+## 为什么选 `cotouch`？（1 个工具顶替 4 件拼凑方案 —— 与主流代码知识图谱 / 爆炸半径 Skills 硬碰硬对比）
 
-AI 改多层业务代码时，真正出线上事故的往往不是你让它改的那个文件，而是**没有任何 `import` 关系、却在读写同一份数据的隐式通道**。下面直接给出与高星同类工具的**源码核实对比与最佳组合分工**：
+以往社区解决“前后端分离改需求怕漏改”，往往只能把 **4 类工具拼凑起来用**（AST 结构图谱 + Git 协同修改脚本 + 大模型分层建图 + 纯提示词 Diff 审查），但遇到**前后端独立双 Git 仓**和**跨端 JSON 字段改名**依然断链。下面是源码与实测核实的完整对比：
 
-| 对比维度 | `grep` / `rg` | `codebase-memory-mcp` *(0.12.1)* | `GitNexus` *(1.6.12)* | `Serena` *(LSP)* / `Graphify` | **`cotouch 2.9.0` *(零配置即刻模式)*** |
+| 对比维度 | `codebase-memory-mcp` / `lzehrung/codegraph` | `GitNexus` *(1.6.12)* | `Understand-Anything` | `hilyfux/knowledge-graph` / 纯提示词 `blast-radius` | **`cotouch 3.0` *(零配置 · MIT)*** |
 | --- | --- | --- | --- | --- | --- |
-| **最擅长分工（如何互补）** | 精确字面文本搜索 | 150+ 语言高速语法树结构索引 | 18 语言调用链、HTTP 路由与 `Process` 执行流聚类 | **Serena**：LSP 编译器级重命名与找引用<br/>**Graphify**：20+ 语言多模态项目快速摸底 | **改前数据/隐式通道排雷 + 改后跨层契约验漏** *（与 Serena / Graphify 天然互补）* |
-| **企业商用与内网合规许可** | 开源 | 开源 | ⚠️ **`PolyForm Noncommercial 1.0.0`** *（非商用许可，公司内部业务仓商用受限）* | `GPL-3.0` *(Serena)* / `Apache-2.0` *(Graphify)* | **✅ `Apache-2.0`** *（公司内网 GitLab 与商业项目可免费无忧使用）* |
-| **数据库表、`.sql` DDL 与 MyBatis `.xml` / MBG `<resultMap>`** | ❌ 仅文本匹配，易误判日志 | ❌ 7 个实测仓**代码→表边数全为 `0`**，`.xml` 命中近乎 0 | ❌ **图 Schema 无 `Table` 节点**，且不解析 `.sql` 与 `.xml` 文件 | ❌ 仅符号/语法树级 | **✅ 完整区分表 `READS` / `WRITES` / `LOCKS`、重放 `.sql` DDL、穿透 `.xml`（超 6 成命中）与无 `@TableName` 的 MBG 纯 POJO `<resultMap>`，自动分离 `@Scheduled`/原生 SQL 旁路写点** |
-| **无 `import` 隐式通道** *（MQ 死信、Redis/TanStack 缓存、路由守卫、RBAC 权限码、分布式锁）* | ❌ 无 `import` 抓不到 | ❌ 无法串联 MQ 死信、缓存清理、Store 守卫与前后端权限码 | ⚠️ 支持 `Route` 与消息 `Destination`，**无缓存、前端 Store、分布式锁与 RBAC 权限节点** | ❌ 不建模业务数据通道 | **✅ 打通 RabbitMQ DLX/Kafka/Spring Event/Celery、Redis 与 TanStack `queryKey`/SWR、Pinia/单例 Composable/Atom ↔ 路由守卫、`@PreAuthorize`/`@SaCheckPermission` ↔ `v-hasPermi`/`v-auth` 及 Redisson/`@Lock4j`** |
-| **改完代码 `git diff` 安全验收** | ❌ 无 | ❌ 无 | `detect_changes` 将 diff 映射到受影响的调用链 `Process` | ❌ 无 | **✅ 两级 `check-diff`**：`HIGH` 硬拦 `.xml`/DDL/`<resultMap>`/HTTP/权限码断链（80 笔真实提交 **`0/80` 零误拦**）；`MEDIUM` 提醒旁路（支持 `// cotouch-ack`） |
-| **安装体积与遥测** | 零依赖 | 二进制 + 索引库 | 解压 `230 MB` + `node-gyp` C++ 编译 + `@scarf/scarf` 安装遥测 | LSP 服务 / Python `tree-sitter` | **✅ 0 必装第三方包** *（纯 Python 3.10+ 标准库，可选 `cotouch[ast]`）* · **0 遥测** · 热缓存 **0.11s ~ 0.43s** |
+| **核心机制与建图开销** | C / TS Tree-sitter + Hybrid LSP（**本地 0 Token**） | Tree-sitter + LadybugDB（**本地 0 Token**） | 多智能体扫描建图 + `/understand-diff`（**首次全量扫描消耗大量大模型 Token**） | Bash+`jq` 挖 Git 历史（`hilyfux`）或纯 `SKILL.md` 靠大模型推理硬追三跳 | **纯 Python 标准库确定性图引擎 + 可选 `tree-sitter` + 函数级 Git Hunk 共变（全程 0 模型 Token）** |
+| **企业商用开源协议** | **MIT** | ⚠️ **`PolyForm 非商用协议`** *（公司商业项目使用需付费授权）* | **MIT** | **MIT** | **✅ `MIT` 协议** *（公司内网 GitLab 与商业闭源项目 100% 免费零摩擦使用）* |
+| **前后端独立双 Git 仓合体 &amp; `VO 字段 ↔ .vue` 断链拦截** | ⚠️ 可加多目录索引，但**无法检测后端改 `RespVO` 字段导致前端 `.vue` 模板断链** | ❌ 单仓 AST 为主，无跨端 VO 字段契约校验 | ❌ 单仓大模型分层摘要 | ❌ **前后端分在两个 Git 仓时 Git 共变直接失效**；纯提示词靠猜不稳定 | **✅ 零参数双向认亲（`ruoyi-vue-pro` + 官方独立 Vue 3 前端仓自动连出 `3,155` 条跨仓 HTTP 边与 `3,410` 条 DTO 边）、双仓 `git diff` 联合扫描、`HIGH` 级 `FRONTEND_DTO_FIELD_UNSYNCED`** |
+| **数据库表、`.sql` DDL 与 MyBatis `.xml` / MBG `<resultMap>`** | ❌ 7 个实测仓**代码→表边数全为 `0`**，`.xml` 命中近乎 0 | ❌ **图 Schema 无 `Table` 节点**，不解析 `.sql` 与 `.xml` | ⚠️ 仅高层概念节点，无精确 SQL/XML 映射校验 | ❌ 不解析 | **✅ 完整区分表 `READS` / `WRITES` / `LOCKS`、重放 `.sql` DDL、穿透 `.xml`（超 6 成命中）与无 `@TableName` 的 MBG 纯 POJO `<resultMap>`，分离 `@Scheduled`/原生 SQL 旁路** |
+| **无 `import` 隐式通道** *（MQ 死信、Redis/TanStack 缓存、路由守卫、RBAC 权限码、锁）* | ❌ 无法串联 MQ 死信、缓存清理、Store 守卫与跨栈权限码 | ⚠️ 含 `Route` 与消息 `Destination`，**无缓存、Store、锁与 RBAC 节点** | ❌ 不确定性建模底层数据通道 | ❌ 不建模 | **✅ 打通 RabbitMQ DLX/Kafka/Spring Event/Celery、Redis 与 TanStack `queryKey`/SWR、Pinia/Composable ↔ 路由守卫、`@PreAuthorize` ↔ `v-hasPermi` 及 Redisson/`@Lock4j`** |
+| **改后 `git diff` 门禁 &amp; 可视化看板** | CBM Lens 视图；**无确定性契约门禁**（漏改基准仅抓 `1~3/10` 且 `6/6` 全误报） | `detect_changes` 仅映射调用链 `Process` | 架构看板 + 消耗 Token 的 `/understand-diff` | 纯对话推理兜底 | **✅ 0 Token `check-diff`（80 笔真实提交 `0/80` 零误拦；单仓 `10/10` + 双独立仓 `5/5` 漏改全抓获）+ 五层泳道爆炸半径离线 HTML 看板** |
 
-### 真实开源大仓历史回放与对抗注入实测（100% 第三方可复现）
+> **最佳搭配建议**：需要跨 30+ 语言的编译器级精确重命名可搭配 **[Serena](https://github.com/oraios/serena)**（LSP），需要 C/C++/Rust 超大内核符号检索可搭配 **`codebase-memory-mcp`**；而在**前后端分离业务系统改需求防漏改、查隐式写表/定时任务/MQ/缓存暗道与内网 GitLab MR 契约卡点**上，装一个 **`cotouch`** 就够了。
 
-1. **真实大仓 `macrozheng/mall`（625 文件）+ `dromara/RuoYi-Vue-Plus`（731 文件）历史回放与故障注入审计** —— [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py)（结果见 [`benchmarks/results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)）：
+### 真实开源大仓与前后端独立双仓实测证据（100% 第三方可复现）
+
+1. **前后端独立双 Git 仓全栈穿透基准（`macrozheng/mall` + `mall-admin-web` 与 `YunaiV/ruoyi-vue-pro` + 官方独立 Vue 3 管理端仓库，共 13,619+ 文件）** —— [`benchmarks/run_dual_repo_benchmark.py`](benchmarks/run_dual_repo_benchmark.py)（结果见 [`benchmarks/results/dual-repo-benchmark.json`](benchmarks/results/dual-repo-benchmark.json)，冻结 `v3.0.0` `SHA-256: 0c8eb6ecc0f7...`）：
+   - **零参数异名双仓自动配对与亚秒级增量热缓存**：自动配对 `mall` &harr; `mall-admin-web`（热缓存 **`0.23s`**，`145` 条跨仓 HTTP 边、`154` 条 DTO 契约边）以及目录名完全不同的 `ruoyi-vue-pro` &harr; 官方独立 Vue 3 管理端仓库（**13,619 个文件热缓存仅 `0.63s`**，自动连出 **`3,155` 条跨仓 HTTP 桥接边**、**`3,410` 条接口 DTO 契约边**与 `1,481` 条 RBAC 权限通道）。
+   - **前后端双向穿透**：直接在前端仓运行 `cotouch brief src/views/oms/order/orderDetail.vue`，跨 HTTP 自动穿透到隔壁后端仓揪出 **`oms_order` 数据库表**、**`@Scheduled` 超时关单定时任务 `OrderTimeOutCancelTask`** 与 **RabbitMQ 消费端 `CancelOrderReceiver`**；在后端仓运行 `cotouch brief UserRespVO` 直接定位 `admin:api/system/user/index.ts` 与 `admin:views/system/user/index.vue`。
+   - **跨双仓故障注入与双仓同步反例**：**`5 / 5`（`100%`）跨仓断链全部精准捕获**（后端 `OmsOrder` 改名 `payType` 直指前端 `orderDetail.vue` 与 `order/index.vue`；`OmsReceiverInfoParam` 新增 `@NotBlank receiverEmail` 直指 `orderDetail.vue`；删改 `/update/close` 路由直指 `apis/order.ts`；`UserRespVO` 改名 `nickname` 直指 `api/system/user/index.ts`；改 `@PreAuthorize('system:user:create')` 直指 `views/system/user/index.vue`），且在**前后端两个独立 Git 仓同时完成同步修改时实现 `0 / 4`（`0.0%`）零误报**。
+2. **真实大仓 `macrozheng/mall`（625 文件）+ `dromara/RuoYi-Vue-Plus`（731 文件）历史回放与故障注入审计** —— [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py)（结果见 [`benchmarks/results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)）：
    - **连续 80 笔真实已合入提交回放（`mall` 40 笔 + `RuoYi-Vue-Plus` 40 笔）**：`--strict`（`HIGH`）误拦率为 **`0 / 80`（`0.0%`）**；非阻断 `MEDIUM` 提醒仅触发 **`2 / 80`（`2.5%`）**（均为真实修改共享缓存初始化与工作流事件发布的提交；纯改 `log.error` / `log.info` 日志文案的真实提交 `91a71f5c`、`42b5dd19` **实现 `0` 误报**）。
    - **13 组真实仓库故障注入与无害改动反例**：**`6 / 6`（`100%`）真实漏改全部抓获**（含 `PortalOrderDao` 漏写 XML、无 `@TableName` 的 MBG 生成实体 `OmsOrder` 加字段漏同步 `OmsOrderMapper.xml` `<resultMap>`、`mall.sql` 加列漏改 `OmsOrder`、`cancelOrder` 改订单状态提醒 `OrderTimeOutCancelTask` 等旁路、RabbitMQ 死信 `CancelOrderSender → CancelOrderReceiver`、`RuoYi-Vue-Plus` `sys_oss_config` 缓存联动）；**7 组无害改动 `0 / 7`（`0.0%`）零误报**（包括在 `cancelOrder.setStatus(4); // closed` 后加行尾注释、单行注释、空行、只读查询注释、`// cotouch-ack` 行内确认及真实日志提交）。
-2. **10 类跨层生产事故 + 6 类日常正常改动同场基准** —— [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py)：
+3. **10 类跨层生产事故 + 6 类日常正常改动同场基准** —— [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py)：
 
 | 检查手段 | 拦住跨层漏改 *(共 10 类真实事故)* | 正常改动误报 *(共 6 类日常操作)* | 原因说明 |
 | --- | :---: | :---: | --- |
@@ -230,4 +244,4 @@ AI 改多层业务代码时，真正出线上事故的往往不是你让它改�
 
 欢迎提交语言扫描器增强、真实开源项目示例与 Bug 反馈！请参阅 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
 
-本项目基于 **Apache License 2.0** 开源发布，详见 [LICENSE](LICENSE)。
+本项目基于 **MIT License** 开源发布，详见 [LICENSE](LICENSE)。

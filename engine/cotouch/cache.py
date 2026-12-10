@@ -12,8 +12,8 @@ from typing import Any
 from . import __version__
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 12
-FILE_RECORDS_FORMAT_VERSION = 4
+CACHE_FORMAT_VERSION = 15
+FILE_RECORDS_FORMAT_VERSION = 7
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
@@ -213,18 +213,34 @@ def _deserialize_inv(data: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
     }
 
 
+def compute_workspace_git_fast_stamp(root: Path, sib: dict[str, dict[str, Any]]) -> str | None:
+    """Zero-walk Git HEAD + dirty-file content digest across primary repo and all available sibling Git repos."""
+    primary_stamp = compute_git_fast_stamp(root)
+    if not primary_stamp:
+        return None
+    parts = [f"primary:{primary_stamp}"]
+    for alias in sorted(sib):
+        s = sib[alias]
+        if not s.get("available"):
+            parts.append(f"{alias}:UNAVAILABLE")
+            continue
+        s_stamp = compute_git_fast_stamp(s["abs"])
+        if not s_stamp:
+            return None
+        parts.append(f"{alias}:{s_stamp}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
 def try_load_git_fast_scan(
     root: Path,
     prof: dict[str, Any],
     sib: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Zero-walk warm cache check for single-repo Git workspaces (~20-40ms even on 10k-file repos)."""
-    if any(s.get("available") for s in sib.values()):
-        return None
+    """Zero-walk warm cache check for single-repo & multi-repo Git workspaces (~20-50ms even on 10k-file repos)."""
     cp = cache_path(root)
     if not cp.is_file():
         return None
-    g_stamp = compute_git_fast_stamp(root)
+    g_stamp = compute_workspace_git_fast_stamp(root, sib)
     if not g_stamp:
         return None
     try:
@@ -284,7 +300,7 @@ def save_cached_scan(
 ) -> None:
     now_ns = time.time_ns()
     sig, racy = compute_tree_manifest(root, primary_files, sib, sib_files, now_ns - RACY_WINDOW_NS, None)
-    g_stamp = compute_git_fast_stamp(root) if not any(s.get("available") for s in sib.values()) else None
+    g_stamp = compute_workspace_git_fast_stamp(root, sib)
     payload = {
         "formatVersion": CACHE_FORMAT_VERSION,
         "engineVersion": __version__,

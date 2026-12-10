@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0.0 — 2026-12-10
+
+跨前后端字段级 JSON 契约血缘（`RETURNS_DTO` / `ACCEPTS_DTO` ↔ 前端 TS 泛型与 `.vue`/`.tsx` 模板字段绑定）、前后端双独立 Git 仓零配置合体与双仓 `git diff` 联合验漏、五层泳道全栈爆炸半径交互看板（CoTouch Lens），以及开源许可证切换为 **MIT**：
+
+- **跨语言字段级 DTO/VO ↔ HTTP ↔ 前端 TS/Vue 契约血缘与 `FRONTEND_DTO_FIELD_UNSYNCED`（`contracts.py` + `scan.py` + `query.py` + `check_diff.py`）**：
+  - 自动解包后端 Controller 嵌套泛型请求/响应载体（如 `CommonResult<PageResult<UserRespVO>>`、`@RequestBody OmsReceiverInfoParam`、FastAPI `response_model=` 与 NestJS DTO），支持 Java 模型继承链字段合并（如 `OmsOrderDetail extends OmsOrder`）与包限定校验注解（`@jakarta.validation.constraints.NotBlank` / `@TableField(exist = false)`），在 `api:*` 节点构建 `RETURNS_DTO` / `ACCEPTS_DTO` 契约边。
+  - 前端新增平衡尖括号 TS 泛型 HTTP 请求解析器（兼容 `request.get<PageResult<UserVO>>({ url: ... })`、`enum Api` / `const BASE` 常量折叠、`'/order/' + id` 动态路径与 `?id=` 参数剥离、精确归属外层导出函数名）与 `.vue` / `.tsx` 模板及 `ref.value.<field>` 数据绑定字段提取（`uiFields`）。
+  - `check-diff` 新增确定性 `HIGH` 规则 **`FRONTEND_DTO_FIELD_UNSYNCED`**：当后端删改响应 DTO/Entity 字段而前端耦合 `.vue` 页面或 TS `interface` 仍引用该字段未同步，或后端 `@RequestBody` 新增必填字段而前端调用表单未同步时精准阻断；`query --field` 升级为 6 层全栈字段血缘（DB 列 ↔ Entity ↔ MyBatis XML ↔ DTO/VO ↔ HTTP 接口 ↔ 前端 `.vue`/TS 绑定）。
+- **前后端双独立 Git 仓（Separated Multi-Repo）零配置双向合体与增量缓存（`assist.py` + `profile.py` + `cli.py` + `cache.py` + `scan.py` + `brief.py`）**：
+  - 基于项目结构标识（Maven 子模块前缀、`pom.xml` / `package.json` 标识词与互补技术栈）实现双向零参数自动认亲（异名前后端独立双仓自动配对，同级无关项目零误配），同时新增 `--peer <path>` 参数与 `COTOUCH_PEERS` 环境变量。
+  - 支持从前端仓运行 `brief` 反向穿透兄弟后端仓直达底层数据库表与 `@Scheduled` / MQ 旁路写入方，以及双 Git 仓工作区联合 `collect_workspace_diff_deltas` 与兄弟仓单文件增量缓存复用：在 **13,619 文件的超大型多模块 Spring Boot + Vue 3 双独立仓**上自动桥接 **3,155 条跨仓 HTTP 边与 3,410 条 DTO 契约边**，热缓存仅 **0.63s**；新增可复现双仓基准 `benchmarks/run_dual_repo_benchmark.py`（`5/5` 跨仓故障 100% 捕获，双仓同步修改等 `0/4` 误报）。
+- **五层泳道全栈爆炸半径交互看板 CoTouch Lens（`export_html.py` + `graph_template.html`）**：
+  - `cotouch export` 升级为离线零 CDN 五层架构泳道视图（`① Frontend UI & Store` → `② HTTP & DTO Contract` → `③ Controller & Service` → `④ Mapper · XML · Entity` → `⑤ DB · MQ · Cache · Bypass`），支持 `--focus <Target>`、`--diff` 改动告警叠加、跨层最短路径追踪与一键导出 PNG。
+- **开源协议切换为 MIT**：全仓许可证由 Apache-2.0 切换为更适合企业内网 vendoring 与 AI Skill 生态零摩擦商用的 **MIT License**。
+
 ## 2.9.0 — 2026-12-10
 
 三期全栈隐式数据通道收官、真实大仓零误拦 `HIGH/MEDIUM` 分级校准、MBG 无注解实体 `<resultMap>` 反向映射、上游入口链追溯、多编辑器一键 `setup` 及 7 仓公开基准 + 80 笔真实提交回放验证：

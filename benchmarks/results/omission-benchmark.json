@@ -1,7 +1,7 @@
 {
   "benchmarkSchemaVersion": 1,
-  "cotouchVersion": "2.9.0",
-  "elapsedSec": 11.628,
+  "cotouchVersion": "3.0.0",
+  "elapsedSec": 11.694,
   "totalFaultScenarios": 10,
   "totalCleanNegativeControls": 6,
   "codebaseMemoryMcp": {

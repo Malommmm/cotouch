@@ -2628,6 +2628,143 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(st_res["ok"])
         self.assertTrue((repo / ".cursor/mcp.json").is_file())
 
+    def test_v300_dual_repo_dto_to_vue_field_lineage_5lane_export_and_mit_license(self) -> None:
+        import argparse
+        from cotouch import __version__
+        from cotouch.assist import _discover_candidate_siblings
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.cli import _ctx, _get_code_graph
+        from cotouch.export_html import export_html
+        from cotouch.query import run_field_query
+
+        repo_root = Path(__file__).resolve().parents[1]
+        lic_txt = (repo_root / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", lic_txt)
+        for mf in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+            m_data = json.loads((repo_root / mf).read_text(encoding="utf-8"))
+            self.assertEqual(m_data["version"], __version__)
+            self.assertEqual(m_data["license"], "MIT")
+
+        # Build two independent separated Git repositories (`trade-server` + `trade-ui-admin`) plus an unrelated repo (`blog-ui`)
+        ws = Path(self._tmp.name) / "v300_dual_ws"
+        be = ws / "trade-server"
+        fe = ws / "trade-ui-admin"
+        unrelated = ws / "blog-ui"
+        _w(unrelated / "package.json", '{"name": "blog-ui", "dependencies": {"vue": "^3.4.0"}}\n')
+        _w(unrelated / "src/main.ts", "export const x = 1;\n")
+
+        _w(be / "pom.xml", "<project><groupId>com.acme.trade</groupId><artifactId>trade-server</artifactId></project>\n")
+        _w(be / "db/V1__init.sql", "CREATE TABLE trade_order (id BIGINT PRIMARY KEY, pay_channel VARCHAR(32), status INT);\n")
+        _w(be / "src/main/java/com/acme/trade/model/TradeOrder.java", (
+            "package com.acme.trade.model;\n"
+            "public class TradeOrder {\n  private Long id;\n  private String payChannel;\n  private Integer status;\n}\n"
+        ))
+        _w(be / "src/main/java/com/acme/trade/dto/TradeOrderDetailVO.java", (
+            "package com.acme.trade.dto;\nimport com.acme.trade.model.TradeOrder;\n"
+            "public class TradeOrderDetailVO extends TradeOrder {\n  private String buyerNick;\n}\n"
+        ))
+        _w(be / "src/main/java/com/acme/trade/dto/TradeDeliveryReqVO.java", (
+            "package com.acme.trade.dto;\n"
+            "public class TradeDeliveryReqVO {\n  private Long orderId;\n  private String trackingNo;\n}\n"
+        ))
+        _w(be / "src/main/java/com/acme/trade/mapper/TradeOrderMapper.java", (
+            "package com.acme.trade.mapper;\nimport com.acme.trade.model.TradeOrder;\n"
+            "public interface TradeOrderMapper {\n  TradeOrder selectById(Long id);\n  int updateStatus(TradeOrder row);\n}\n"
+        ))
+        _w(be / "src/main/resources/mapper/TradeOrderMapper.xml", (
+            "<mapper namespace=\"com.acme.trade.mapper.TradeOrderMapper\">\n"
+            "  <resultMap id=\"BaseResultMap\" type=\"com.acme.trade.model.TradeOrder\">\n"
+            "    <id column=\"id\" property=\"id\"/>\n"
+            "    <result column=\"pay_channel\" property=\"payChannel\"/>\n"
+            "    <result column=\"status\" property=\"status\"/>\n"
+            "  </resultMap>\n"
+            "  <select id=\"selectById\" resultMap=\"BaseResultMap\">SELECT * FROM trade_order WHERE id = #{id}</select>\n"
+            "  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status} WHERE id = #{id}</update>\n"
+            "</mapper>\n"
+        ))
+        _w(be / "src/main/java/com/acme/trade/job/TradeTimeoutCloseJob.java", (
+            "package com.acme.trade.job;\nimport com.acme.trade.mapper.TradeOrderMapper;\nimport com.acme.trade.model.TradeOrder;\n"
+            "import org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n"
+            "@Component\npublic class TradeTimeoutCloseJob {\n  private TradeOrderMapper mapper;\n"
+            "  @Scheduled(cron = \"0 * * * * ?\")\n  public void closeExpired() { mapper.updateStatus(new TradeOrder()); }\n}\n"
+        ))
+        _w(be / "src/main/java/com/acme/trade/controller/TradeOrderController.java", (
+            "package com.acme.trade.controller;\nimport com.acme.trade.dto.TradeDeliveryReqVO;\nimport com.acme.trade.dto.TradeOrderDetailVO;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping(\"/trade/order\")\npublic class TradeOrderController {\n"
+            "  @GetMapping(\"/get\")\n  public CommonResult<TradeOrderDetailVO> getDetail(Long id) { return null; }\n"
+            "  @PostMapping(\"/deliver\")\n  public CommonResult<Boolean> deliver(@RequestBody TradeDeliveryReqVO req) { return null; }\n}\n"
+        ))
+
+        _w(fe / "package.json", '{"name": "trade-ui-admin", "dependencies": {"vue": "^3.4.0"}}\n')
+        _w(fe / "src/api/trade/order.ts", (
+            "import request from '@/utils/request'\n"
+            "export interface TradeOrderDetailVO { id: number; payChannel: string; buyerNick?: string }\n"
+            "export const getTradeOrderDetail = (id: number) => request.get<TradeOrderDetailVO>({ url: '/trade/order/get?id=' + id })\n"
+            "export const deliverTradeOrder = (data: any) => request.post({ url: '/trade/order/deliver', data })\n"
+        ))
+        _w(fe / "src/views/trade/orderDetail.vue", (
+            "<script setup lang=\"ts\">\nimport { ref } from 'vue'\n"
+            "import { getTradeOrderDetail, deliverTradeOrder } from '@/api/trade/order'\n"
+            "const order = ref<any>({})\nconst deliveryForm = ref({ orderId: 1, trackingNo: '' })\n"
+            "async function load(id: number) { order.value = await getTradeOrderDetail(id); console.log(order.value.payChannel) }\n"
+            "async function submit() { await deliverTradeOrder(deliveryForm.value) }\n</script>\n"
+            "<template><div>{{ order.payChannel }}<el-input v-model=\"deliveryForm.trackingNo\"/></div></template>\n"
+        ))
+        for r_dir in (be, fe):
+            git(r_dir, "init", "-q")
+            git(r_dir, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+            git(r_dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+
+        # 1. Bidirectional zero-flag discovery pairs trade-server <-> trade-ui-admin and ignores unrelated blog-ui
+        sib_from_be = _discover_candidate_siblings(be)
+        sib_from_fe = _discover_candidate_siblings(fe)
+        self.assertEqual(list(sib_from_be.keys()), ["admin"])
+        self.assertEqual(list(sib_from_fe.keys()), ["backend"])
+
+        # 2. Frontend -> Backend brief penetrates across HTTP to trade_order table and @Scheduled TradeTimeoutCloseJob!
+        ns_fe = argparse.Namespace(root=str(fe), graph_dir="docs/cotouch", repo=[], peer=[])
+        rf, gf, pf, sf = _ctx(ns_fe, required=False)
+        cg_fe = _get_code_graph(rf, gf, pf, sf, refresh=True)
+        br_fe = build_brief(rf, pf, gf, sf, ["src/views/trade/orderDetail.vue"], cg_fe)
+        fe_tables = [w["tables"][0] for w in br_fe["tableWriteChannels"] if w.get("tables")]
+        self.assertIn("trade_order", fe_tables)
+        self.assertTrue(any("TradeTimeoutCloseJob" in x["entity"] for x in br_fe["mustCheckTouchpoints"]))
+
+        # 3. 6-layer field query traces TradeOrder.payChannel from Entity/XML through API Endpoint to Vue UI binding
+        ns_be = argparse.Namespace(root=str(be), graph_dir="docs/cotouch", repo=[], peer=[])
+        rb, gb, pb, sb = _ctx(ns_be, required=False)
+        cg_be = _get_code_graph(rb, gb, pb, sb, refresh=True)
+        fq = run_field_query(gb, pb, "TradeOrder.payChannel", cg_be)
+        self.assertEqual(len(fq["apiEndpoints"]), 1)
+        self.assertEqual(fq["apiEndpoints"][0]["endpoint"], "GET /trade/order/get")
+        self.assertIn("admin:views/trade/orderDetail.vue", [x["file"] for x in fq["frontendUiBindings"]])
+
+        # 4. Cross-repo DTO field rename breaks untouched Vue view -> HIGH FRONTEND_DTO_FIELD_UNSYNCED; synced dual-repo diff -> 0 false alarms
+        to_fp = be / "src/main/java/com/acme/trade/model/TradeOrder.java"
+        xml_fp = be / "src/main/resources/mapper/TradeOrderMapper.xml"
+        orig_to, orig_xml = to_fp.read_text(encoding="utf-8"), xml_fp.read_text(encoding="utf-8")
+        _w(to_fp, orig_to.replace("payChannel", "paymentMethod"))
+        _w(xml_fp, orig_xml.replace('property="payChannel"', 'property="paymentMethod"'))
+        cd_break = run_check_diff(rb, pb, gb, _get_code_graph(rb, gb, pb, sb, refresh=True))
+        self.assertFalse(cd_break["ok"])
+        high_codes = [f["code"] for f in cd_break["findings"] if f["severity"] == "HIGH"]
+        self.assertIn("FRONTEND_DTO_FIELD_UNSYNCED", high_codes)
+
+        fe_api_fp = fe / "src/api/trade/order.ts"
+        fe_vue_fp = fe / "src/views/trade/orderDetail.vue"
+        _w(fe_api_fp, fe_api_fp.read_text(encoding="utf-8").replace("payChannel", "paymentMethod"))
+        _w(fe_vue_fp, fe_vue_fp.read_text(encoding="utf-8").replace("payChannel", "paymentMethod"))
+        cd_synced = run_check_diff(rb, pb, gb, _get_code_graph(rb, gb, pb, sb, refresh=True))
+        self.assertTrue(cd_synced["ok"], cd_synced["findings"])
+
+        # 5. 5-lane focused HTML export produces swimlane payload
+        html_out = ws / "lens.html"
+        ex_res = export_html(gb, pb, html_out, code_graph=cg_be, root=rb, focus_targets=["TradeOrderController#getDetail"])
+        self.assertEqual(ex_res["mode"], "zero-doc-code-graph")
+        self.assertIn("① FRONTEND UI & STORE", html_out.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

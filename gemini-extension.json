@@ -1,6 +1,6 @@
 {
   "name": "cotouch",
-  "version": "2.9.0",
-  "description": "Zero-setup pre-edit impact check (best on Spring/MyBatis and Vue/Pinia; FastAPI beta; other stacks experimental). Lists coupled files and every table/store writer (@Scheduled jobs, listeners, raw SQL, route-guard bypasses) before editing.",
+  "version": "3.0.0",
+  "description": "Zero-token code knowledge graph, full-stack blast radius & cross-repo contract guard (Spring/MyBatis, FastAPI, Vue/Pinia). Catches DTO-to-Vue field drift, MyBatis XML omissions, and @Scheduled/MQ/store bypass writers before & after AI edits.",
   "contextFileName": "SKILL.md"
 }

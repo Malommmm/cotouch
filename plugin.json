@@ -1,8 +1,9 @@
 {
   "name": "cotouch",
-  "displayName": "CoTouch — Pre-Edit Impact & Table/Store Writer Check",
-  "version": "2.9.0",
-  "description": "Zero-setup pre-edit impact analysis and table/store write-channel check (best on Spring/MyBatis and Vue/Pinia; FastAPI beta; other stacks experimental). Lists coupled files (including MyBatis XMLs) and every writer/bypass (@Scheduled jobs, listeners, raw SQL, route guards) before AI edits code.",
+  "displayName": "CoTouch — Code Knowledge Graph & Full-Stack Blast Radius Guard",
+  "version": "3.0.0",
+  "license": "MIT",
+  "description": "Zero-token code knowledge graph, full-stack blast radius & cross-repo frontend-backend contract guard (Spring/MyBatis, FastAPI, Vue/Pinia). Traces DTO-to-Vue field lineage, MyBatis XMLs, and @Scheduled/MQ/route-guard bypass writers across single or separated Git repos.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/Malommmm/cotouch",
   "repository": "https://github.com/Malommmm/cotouch",

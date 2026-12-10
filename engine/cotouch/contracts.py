@@ -31,8 +31,37 @@ _TABLE_NAME_RE = re.compile(
     r'@TableName\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"'
     r'|@Table\s*\([^)]*\bname\s*=\s*"([A-Za-z0-9_]+)"'
 )
-_TABLE_FIELD_EXIST_FALSE_RE = re.compile(r"@TableField\s*\([^)]*\bexist\s*=\s*false\b")
-_TABLE_FIELD_NAME_RE = re.compile(r'@TableField\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"')
+_TABLE_FIELD_EXIST_FALSE_RE = re.compile(r"@(?:[\w.]+\.)?TableField\s*\([^)]*\bexist\s*=\s*false\b")
+_TABLE_FIELD_NAME_RE = re.compile(r'@(?:[\w.]+\.)?TableField\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"')
+_JSON_PROP_NAME_RE = re.compile(r'@(?:[\w.]+\.)?(?:JsonProperty|SerializedName)\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_.-]+)"')
+_JVM_REQUIRED_ANNOT_RE = re.compile(r"@(?:[\w.]+\.)?(?:NotNull|NotBlank|NotEmpty|NonNull)\b")
+_DTO_WRAPPER_TYPES = {
+    "CommonResult", "CommonPage", "PageResult", "PageParam", "SortablePageParam", "TableDataInfo",
+    "R", "Result", "ApiResult", "AjaxResult", "RestResponse", "Response", "ResponseEntity",
+    "HttpEntity", "Mono", "Flux", "CompletableFuture", "Future", "Callable", "Optional",
+    "List", "ArrayList", "LinkedList", "Set", "HashSet", "Collection", "Iterable", "Stream",
+    "Map", "HashMap", "LinkedHashMap", "Page", "IPage", "Slice", "Void", "Object", "Class",
+    "String", "CharSequence", "Integer", "Long", "Boolean", "Double", "Float", "BigDecimal",
+    "BigInteger", "Byte", "Short", "Number", "LocalDateTime", "LocalDate", "LocalTime",
+    "Instant", "Duration", "Date", "UUID", "MultipartFile", "HttpServletRequest",
+    "HttpServletResponse", "HttpSession", "BindingResult", "Model", "Pageable", "Principal",
+    "Authentication", "SseEmitter", "StreamingResponseBody", "Promise", "AxiosPromise",
+    "AxiosResponse", "Record", "Array", "ReadonlyArray", "Partial", "Required", "Readonly",
+    "Pick", "Omit", "Awaited", "Any", "Dict", "Tuple", "Sequence", "Mapping", "Union",
+    "Annotated", "Request", "BackgroundTasks", "Session", "AsyncSession", "Depends",
+}
+
+
+def unwrap_dto_type_names(type_expr: str) -> list[str]:
+    """Extract domain DTO/VO/Entity class names from nested generic signatures like CommonResult<PageResult<OrderRespVO>>."""
+    if not type_expr:
+        return []
+    out: list[str] = []
+    for tok in _UPPER_IDENT_RE.findall(type_expr):
+        if tok not in _DTO_WRAPPER_TYPES and len(tok) >= 2 and not tok.isupper():
+            if tok not in out:
+                out.append(tok)
+    return out
 _JVM_FIELD_LINE_RE = re.compile(
     r"^\s*(?:private|protected|public)\s+(?!static\b)(?:final\s+|transient\s+|volatile\s+)*"
     r"([A-Za-z_][\w.<>, ?\[\]]*?)\s+([a-zA-Z_]\w*)\s*(?:=[^;]+)?;"
@@ -130,7 +159,36 @@ _TS_ZOD_OBJECT_RE = re.compile(
     r"\b(?:export\s+)?const\s+([A-Za-z_]\w*)\s*=\s*z\.object\s*\(\s*\{([^}]{1,4000})\}",
     re.S,
 )
-_TS_PROP_RE = re.compile(r"^\s*(?:readonly\s+|public\s+)?([a-zA-Z_]\w*)\s*\??\s*:", re.M)
+_TS_PROP_RE = re.compile(r"^\s*(?:readonly\s+|public\s+)?([a-zA-Z_]\w*)\s*(\?)?\s*:", re.M)
+_TS_CONST_URL_RE = re.compile(r"""^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*['"`](/[A-Za-z0-9_./:-]+)['"`]""", re.M)
+_TS_ENUM_OR_OBJ_BLOCK_RE = re.compile(r"""\b(?:export\s+)?(?:const\s+enum|enum|const)\s+([A-Za-z_$][\w$]*)\s*(?:=\s*)?\{([^}]{1,3500})\}""", re.S)
+_TS_ENUM_ENTRY_RE = re.compile(r"""\b([A-Za-z_$][\w$]*)\s*[:=]\s*['"`](/[A-Za-z0-9_${}./:-]+)['"`]""")
+_TS_HTTP_CALL_HEAD_RE = re.compile(
+    r"""(?:\b(request|service|http|defHttp|otherHttp|axios|api|client|alova|useFetch|fetch)|(\$http|\$fetch))"""
+    r"""(?:\s*\.\s*(get|post|put|delete|patch|download|upload|request|postOriginal|getOriginal))?\s*(?=<|\()"""
+)
+_TS_EXPORT_FN_DECL_RE = re.compile(
+    r"""^\s*export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)\s*(?::\s*([^{\n]+))?"""
+    r"""|^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::\s*([^=\n]+))?\s*=\s*(?:async\s*)?(?:<[^>]*>\s*)?\(([^)]*)\)\s*(?::\s*([^=\n]+))?\s*=>""",
+    re.M,
+)
+_UI_PROP_ATTR_RE = re.compile(r"""\b(?:prop|dataIndex|field)\s*[:=]\s*['"]([a-zA-Z_][A-Za-z0-9_]*)['"]""")
+_UI_RECEIVER_MEMBER_RE = re.compile(
+    r"""\b(?:scope\.row|row|record|item|order|detail|form|formData|queryParams|searchForm|model|entity|vo|dto|info|user|member|product|goods|data|res|result|[a-zA-Z_$]\w*(?:Info|Form|Data|Detail|Order|Row|Item|Params|VO|Dto))"""
+    r"""\s*(?:\?\.)?(?:\.\s*value\s*\??)?\.\s*([a-zA-Z_][A-Za-z0-9_]*)\b(?!\s*\()"""
+)
+_UI_VMODEL_MEMBER_RE = re.compile(r"""\bv-model(?::[a-zA-Z-]+)?\s*=\s*["'][^"']*?\.\s*([a-zA-Z_][A-Za-z0-9_]*)\s*["']""")
+_UI_MUSTACHE_MEMBER_RE = re.compile(r"""\{\{[^{}]{0,160}?\b[a-zA-Z_$][\w$]*\s*\??\.\s*([a-zA-Z_][A-Za-z0-9_]*)\b(?!\s*\()[^{}]{0,160}?\}\}""")
+_UI_FIELD_IGNORE = {
+    "value", "length", "push", "pop", "shift", "unshift", "map", "filter", "forEach", "find",
+    "findIndex", "some", "every", "reduce", "slice", "splice", "join", "split", "replace",
+    "trim", "includes", "indexOf", "keys", "values", "entries", "assign", "stringify", "parse",
+    "toString", "toFixed", "toLowerCase", "toUpperCase", "then", "catch", "finally", "log",
+    "warn", "error", "emit", "props", "refs", "router", "route", "store", "state", "loading",
+    "visible", "dialogVisible", "open", "close", "style", "class", "key", "ref", "target",
+    "currentTarget", "data", "list", "rows", "records", "total", "code", "msg", "message",
+    "pageNo", "pageSize", "pageNum", "current", "size",
+}
 _TS_PINIA_STORE_RE = re.compile(
     r"""(?:export\s+const\s+(use[A-Za-z0-9_]+)\s*=\s*)?defineStore\s*\(\s*(?:\{\s*id\s*:\s*)?['"]([A-Za-z0-9_-]+)['"]"""
 )
@@ -226,41 +284,85 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
     seen: set[str] = set()
     if record_params:
         for part in record_params.split(","):
-            toks = part.strip().split()
+            raw_p = part.strip()
+            req = bool(_JVM_REQUIRED_ANNOT_RE.search(raw_p))
+            jm = _JSON_PROP_NAME_RE.search(raw_p)
+            toks = re.sub(r"@\w+(?:\s*\([^)]*\))?", " ", raw_p).split()
             if len(toks) >= 2:
                 fname = toks[-1].strip()
-                ftype = " ".join(toks[:-1]).split("@")[-1].strip()
+                ftype = " ".join(toks[:-1]).strip()
                 if fname and fname not in seen:
                     seen.add(fname)
-                    fields.append({"name": fname, "column": camel_to_snake(fname), "persisted": True, "type": ftype[:60]})
+                    fobj: dict[str, Any] = {
+                        "name": fname,
+                        "column": camel_to_snake(fname),
+                        "persisted": True,
+                        "type": ftype[:60],
+                    }
+                    if jm and jm.group(1) != fname:
+                        fobj["jsonName"] = jm.group(1)
+                    if req:
+                        fobj["required"] = True
+                    refs = unwrap_dto_type_names(ftype)
+                    if refs:
+                        fobj["refTypes"] = refs
+                    fields.append(fobj)
     pending_col: str | None = None
     pending_persisted = True
+    pending_json: str | None = None
+    pending_req = False
+    pending_ignore = False
     for line in clean_txt.splitlines():
         st = line.strip()
         if not st:
             continue
-        if "@TableField" in st:
+        if "TableField" in st:
             if _TABLE_FIELD_EXIST_FALSE_RE.search(st):
                 pending_persisted = False
             cm = _TABLE_FIELD_NAME_RE.search(st)
             if cm:
                 pending_col = cm.group(1).lower()
+        if re.search(r"@(?:[\w.]+\.)?Transient\b", st):
+            pending_persisted = False
+        if re.search(r"@(?:[\w.]+\.)?JsonIgnore\b", st):
+            pending_ignore = True
+        jm = _JSON_PROP_NAME_RE.search(st)
+        if jm:
+            pending_json = jm.group(1)
+        if _JVM_REQUIRED_ANNOT_RE.search(st):
+            pending_req = True
         fm = _JVM_FIELD_LINE_RE.match(line)
         if fm:
             ftype, fname = fm.group(1).strip(), fm.group(2).strip()
             if fname not in ("serialVersionUID", "log", "logger", "LOG", "INSTANCE") and fname not in seen:
                 seen.add(fname)
-                fields.append({
+                fobj = {
                     "name": fname,
                     "column": pending_col or camel_to_snake(fname),
                     "persisted": pending_persisted,
                     "type": ftype[:60],
-                })
+                }
+                if pending_json and pending_json != fname:
+                    fobj["jsonName"] = pending_json
+                if pending_req:
+                    fobj["required"] = True
+                if pending_ignore:
+                    fobj["jsonIgnore"] = True
+                refs = unwrap_dto_type_names(ftype)
+                if refs:
+                    fobj["refTypes"] = refs
+                fields.append(fobj)
             pending_col = None
             pending_persisted = True
+            pending_json = None
+            pending_req = False
+            pending_ignore = False
         elif not st.startswith("@") and st.endswith((";", "{", "}")):
             pending_col = None
             pending_persisted = True
+            pending_json = None
+            pending_req = False
+            pending_ignore = False
     return fields
 
 
@@ -465,8 +567,13 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
     tm = _TABLE_NAME_RE.search(clean)
     explicit_table = (tm.group(1) or tm.group(2)).lower() if tm else None
 
+    low_jvm_rel = f"/{rel.lower()}"
+    is_data_model_path = any(
+        seg in low_jvm_rel
+        for seg in ("/model/", "/models/", "/domain/", "/pojo/", "/bean/", "/vo/", "/dto/", "/bo/", "/entity/", "/entities/", "/dataobject/")
+    )
     fields: list[dict[str, Any]] = []
-    if role in ("entity", "vo") or kind == "record":
+    if role in ("entity", "vo") or kind == "record" or is_data_model_path or (role == "component" and kind == "class" and not is_controller):
         fields = _extract_jvm_fields(clean, record_params)
     mappings: list[tuple[str, str]] = []
     if role == "convert":
@@ -862,20 +969,40 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                     fn = stmt.target.id
                     if not fn.startswith("_") and fn not in ("model_config",):
                         col_override = None
+                        json_alias: str | None = None
+                        has_default = stmt.value is not None
                         if isinstance(stmt.value, ast.Call):
                             cfn = _ast_name(stmt.value.func).rsplit(".", 1)[-1]
                             if cfn in ("Column", "mapped_column") and stmt.value.args:
                                 s0 = _ast_const_str(stmt.value.args[0])
                                 if s0:
                                     col_override = s0.lower()
+                            elif cfn == "Field":
+                                has_pos_default = bool(
+                                    stmt.value.args
+                                    and not (isinstance(stmt.value.args[0], ast.Constant) and stmt.value.args[0].value is Ellipsis)
+                                )
+                                has_kw_default = any(kw.arg in ("default", "default_factory") for kw in stmt.value.keywords)
+                                has_default = has_pos_default or has_kw_default
+                                for kw in stmt.value.keywords:
+                                    if kw.arg in ("alias", "serialization_alias", "validation_alias"):
+                                        al = _ast_const_str(kw.value)
+                                        if al:
+                                            json_alias = al
                         t_str = ast.unparse(stmt.annotation)[:50] if hasattr(ast, "unparse") else ""
-                        cls_fields.append({
+                        is_nullable = "None" in t_str or "Optional" in t_str
+                        f_entry: dict[str, Any] = {
                             "name": fn,
                             "column": col_override or camel_to_snake(fn),
                             "persisted": True,
                             "type": t_str,
                             "owner": node.name,
-                        })
+                        }
+                        if json_alias and json_alias != fn:
+                            f_entry["jsonName"] = json_alias
+                        if not has_default and not is_nullable:
+                            f_entry["required"] = True
+                        cls_fields.append(f_entry)
                 elif isinstance(stmt, ast.ClassDef) and stmt.name == "Meta":
                     for mstmt in stmt.body:
                         if isinstance(mstmt, ast.Assign):
@@ -929,7 +1056,28 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                             raw_p = _ast_const_str(kw.value)
                 if attr_l in _PY_HTTP_METHODS and raw_p is not None:
                     full_p = "/" + "/".join(p.strip("/") for p in (pref, raw_p) if p.strip("/"))
-                    endpoints.append({"method": attr_l.upper(), "path": full_p, "controller": stem, "file": rel, "parser": "ast"})
+                    resp_types: list[str] = []
+                    for kw in dec.keywords:
+                        if kw.arg == "response_model" and hasattr(ast, "unparse"):
+                            resp_types.extend(unwrap_dto_type_names(ast.unparse(kw.value)))
+                    if not resp_types and node.returns is not None and hasattr(ast, "unparse"):
+                        resp_types.extend(unwrap_dto_type_names(ast.unparse(node.returns)))
+                    req_types: list[str] = []
+                    for arg_n in list(node.args.args) + list(node.args.kwonlyargs):
+                        if arg_n.annotation is not None and hasattr(ast, "unparse"):
+                            for dt in unwrap_dto_type_names(ast.unparse(arg_n.annotation)):
+                                if dt not in req_types:
+                                    req_types.append(dt)
+                    ep_obj: dict[str, Any] = {
+                        "method": attr_l.upper(), "path": full_p, "controller": stem,
+                        "handler": node.name, "file": rel, "parser": "ast",
+                    }
+                    if resp_types:
+                        ep_obj["responseTypes"] = list(dict.fromkeys(resp_types))
+                    if req_types:
+                        ep_obj["requestTypes"] = req_types
+                        ep_obj["bodyTypes"] = req_types
+                    endpoints.append(ep_obj)
                 elif attr_l == "route" and raw_p is not None:
                     methods = ["GET"]
                     for kw in dec.keywords:
@@ -938,7 +1086,7 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                             methods = [m for m in ms if m] or ["GET"]
                     full_p = "/" + "/".join(p.strip("/") for p in (pref, raw_p) if p.strip("/"))
                     for mth in methods:
-                        endpoints.append({"method": mth, "path": full_p, "controller": stem, "file": rel, "parser": "ast"})
+                        endpoints.append({"method": mth, "path": full_p, "controller": stem, "handler": node.name, "file": rel, "parser": "ast"})
         elif isinstance(node, ast.Call):
             cname = _ast_name(node.func)
             csimple = cname.rsplit(".", 1)[-1]
@@ -1028,6 +1176,276 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         "endpoints": endpoints,
         "parser": "ast",
     }
+
+
+def _skip_balanced_angles(s: str, pos: int) -> tuple[str, int]:
+    """If s[pos] == '<', read balanced <...> generic type args and return (inner, next_pos)."""
+    n = len(s)
+    if pos >= n or s[pos] != "<":
+        return "", pos
+    depth = 0
+    i = pos
+    while i < n:
+        ch = s[i]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+            if depth == 0:
+                return s[pos + 1 : i], i + 1
+        elif ch in ("'", '"', "`"):
+            q = ch
+            i += 1
+            while i < n and s[i] != q:
+                if s[i] == "\\":
+                    i += 1
+                i += 1
+        elif ch in (";", "\n") and depth > 4:
+            return "", pos
+        i += 1
+    return "", pos
+
+
+def _read_balanced_parens(s: str, pos: int, max_len: int = 1200) -> tuple[str, int]:
+    """If s[pos] == '(', read balanced (...) call args and return (inner, next_pos)."""
+    n = min(len(s), pos + max_len)
+    if pos >= n or s[pos] != "(":
+        return "", pos
+    depth = 0
+    i = pos
+    while i < n:
+        ch = s[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return s[pos + 1 : i], i + 1
+        elif ch in ("'", '"', "`"):
+            q = ch
+            i += 1
+            while i < n and s[i] != q:
+                if s[i] == "\\":
+                    i += 1
+                i += 1
+        i += 1
+    return "", pos
+
+
+def _resolve_fe_url_expr(expr: str, url_consts: dict[str, str]) -> str:
+    """Fold TS/JS URL expressions: string literals, template `${BASE}/x`, `'a/' + id`, and `Api.Page` enum constants."""
+    raw = expr.strip()
+    if not raw:
+        return ""
+    if raw in url_consts:
+        return url_consts[raw].split("?", 1)[0]
+
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    in_q = ""
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if in_q:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < len(raw):
+                i += 1
+                buf.append(raw[i])
+            elif ch == in_q:
+                in_q = ""
+        else:
+            if ch in ("'", '"', "`"):
+                in_q = ch
+                buf.append(ch)
+            elif ch in "([{":
+                depth += 1
+                buf.append(ch)
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "+" and depth == 0:
+                parts.append("".join(buf).strip())
+                buf = []
+            else:
+                buf.append(ch)
+        i += 1
+    if buf:
+        parts.append("".join(buf).strip())
+
+    resolved_segs: list[str] = []
+    has_literal_slash = False
+    for p in parts:
+        if not p:
+            continue
+        if p in url_consts:
+            val = url_consts[p]
+            has_literal_slash = True
+            resolved_segs.append(val)
+        elif len(p) >= 2 and p[0] in ("'", '"') and p[-1] == p[0]:
+            lit = p[1:-1]
+            if "/" in lit:
+                has_literal_slash = True
+            resolved_segs.append(lit)
+        elif len(p) >= 2 and p[0] == "`" and p[-1] == "`":
+            tpl = p[1:-1]
+
+            def _sub_tpl(m: re.Match[str]) -> str:
+                key = m.group(1).strip()
+                if key in url_consts:
+                    return url_consts[key]
+                return "{param}"
+
+            folded = re.sub(r"\$\{([^}]+)\}", _sub_tpl, tpl)
+            if "/" in folded:
+                has_literal_slash = True
+            resolved_segs.append(folded)
+        else:
+            resolved_segs.append("{param}")
+
+    if not has_literal_slash:
+        return ""
+    joined = "".join(resolved_segs).split("?", 1)[0].strip()
+    joined = re.sub(r"//+", "/", joined)
+    if not joined.startswith("/") or len(joined) <= 2:
+        return ""
+    if joined.lower().endswith((".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".css", ".scss", ".ico", ".woff", ".woff2")):
+        return ""
+    return joined
+
+
+def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract frontend HTTP requests with generic DTO unwrapping, enum/const URL folding, and enclosing function attribution."""
+    url_consts: dict[str, str] = {}
+    for cm in _TS_CONST_URL_RE.finditer(clean_txt):
+        url_consts[cm.group(1)] = cm.group(2)
+    for bm in _TS_ENUM_OR_OBJ_BLOCK_RE.finditer(clean_txt):
+        owner = bm.group(1)
+        for em in _TS_ENUM_ENTRY_RE.finditer(bm.group(2)):
+            k, v = em.group(1), em.group(2)
+            url_consts[f"{owner}.{k}"] = v
+            url_consts.setdefault(k, v)
+
+    fn_sigs: dict[str, list[str]] = {}
+    for fm in _TS_EXPORT_FN_DECL_RE.finditer(clean_txt):
+        fn_nm = fm.group(1) or fm.group(4) or ""
+        sig_blob = " ".join(x for x in (fm.group(2), fm.group(3), fm.group(5), fm.group(6), fm.group(7)) if x)
+        if fn_nm:
+            fn_sigs[fn_nm] = unwrap_dto_type_names(sig_blob)
+
+    line_starts = [0]
+    for idx, ch in enumerate(clean_txt):
+        if ch == "\n":
+            line_starts.append(idx + 1)
+
+    def _line_at(offset: int) -> int:
+        lo, hi = 0, len(line_starts) - 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if line_starts[mid] <= offset:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return hi + 1
+
+    calls: list[dict[str, Any]] = []
+    for hm in _TS_HTTP_CALL_HEAD_RE.finditer(clean_txt):
+        method_tok = (hm.group(3) or "").lower()
+        pos = hm.end()
+        while pos < len(clean_txt) and clean_txt[pos].isspace():
+            pos += 1
+        gen_str = ""
+        if pos < len(clean_txt) and clean_txt[pos] == "<":
+            gen_str, pos = _skip_balanced_angles(clean_txt, pos)
+            while pos < len(clean_txt) and clean_txt[pos].isspace():
+                pos += 1
+        if pos >= len(clean_txt) or clean_txt[pos] != "(":
+            continue
+        args_str, _ = _read_balanced_parens(clean_txt, pos)
+        if not args_str.strip():
+            continue
+
+        verb = method_tok.upper() if method_tok in ("get", "post", "put", "delete", "patch") else (
+            "POST" if method_tok in ("upload", "postoriginal") else ("GET" if method_tok in ("download", "getoriginal") else "")
+        )
+        if not verb:
+            vm = re.search(r"""\bmethod\s*:\s*['"]([A-Za-z]+)['"]""", args_str)
+            verb = vm.group(1).upper() if vm else "ANY"
+
+        arg_trim = args_str.lstrip()
+        url_expr = ""
+        if arg_trim.startswith("{"):
+            um = re.search(r"""\burl\s*:\s*([^,\n}]+)""", arg_trim)
+            if um:
+                url_expr = um.group(1).strip()
+        else:
+            depth = 0
+            in_q = ""
+            end_i = len(arg_trim)
+            for idx_c, ch in enumerate(arg_trim):
+                if in_q:
+                    if ch == "\\" and idx_c + 1 < len(arg_trim):
+                        continue
+                    if ch == in_q:
+                        in_q = ""
+                else:
+                    if ch in ("'", '"', "`"):
+                        in_q = ch
+                    elif ch in "([{":
+                        depth += 1
+                    elif ch in ")]}":
+                        depth = max(0, depth - 1)
+                    elif ch == "," and depth == 0:
+                        end_i = idx_c
+                        break
+            url_expr = arg_trim[:end_i].strip()
+
+        resolved_url = _resolve_fe_url_expr(url_expr, url_consts)
+        if not resolved_url:
+            continue
+
+        ln_no = _line_at(hm.start())
+        enclosing_fn = ""
+        for sp in method_spans:
+            if sp["startLine"] <= ln_no <= sp["endLine"]:
+                enclosing_fn = sp["name"]
+                break
+        dtos = unwrap_dto_type_names(gen_str)
+        if enclosing_fn and enclosing_fn in fn_sigs:
+            for dt in fn_sigs[enclosing_fn]:
+                if dt not in dtos:
+                    dtos.append(dt)
+        call_rec: dict[str, Any] = {"verb": verb, "raw": resolved_url}
+        if enclosing_fn:
+            call_rec["fnName"] = enclosing_fn
+        if dtos:
+            call_rec["dtoTypes"] = dtos[:6]
+        calls.append(call_rec)
+    return calls
+
+
+def extract_ui_field_refs(raw_txt: str, clean_txt: str, rel: str) -> list[str]:
+    """Extract DTO/row/form field property names bound in Vue/TSX templates, table columns, and forms."""
+    found: set[str] = set()
+    for m in _UI_PROP_ATTR_RE.finditer(raw_txt):
+        fn = m.group(1)
+        if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+            found.add(fn)
+    if rel.endswith(".vue"):
+        for m in _UI_VMODEL_MEMBER_RE.finditer(raw_txt):
+            fn = m.group(1)
+            if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+                found.add(fn)
+        for m in _UI_MUSTACHE_MEMBER_RE.finditer(raw_txt):
+            fn = m.group(1)
+            if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+                found.add(fn)
+    for src in ((raw_txt, clean_txt) if rel.endswith(".vue") else (clean_txt,)):
+        for m in _UI_RECEIVER_MEMBER_RE.finditer(src):
+            fn = m.group(1)
+            if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+                found.add(fn)
+    return sorted(found)[:120]
 
 
 def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> str | None:
@@ -1128,18 +1546,17 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
     fields: list[dict[str, Any]] = []
     seen: set[str] = set()
     low_rel = f"/{rel.lower()}"
-    is_contract_like = any(
-        x in low_rel for x in (".dto.", "/dto/", "/vo/", "/types/", "/contracts/", "/schemas/", ".schema.", "/api/", "/store/", "/stores/")
-    )
-    type_rx = _TS_ANY_INTERFACE_RE if is_contract_like else _TS_TYPE_BLOCK_RE
-    for bm in type_rx.finditer(clean):
+    for bm in _TS_ANY_INTERFACE_RE.finditer(clean):
         owner_nm = bm.group(1)
         for pm in _TS_PROP_RE.finditer(bm.group(2)):
-            fn = pm.group(1)
+            fn, opt_q = pm.group(1), pm.group(2)
             key_f = f"{owner_nm}.{fn}"
             if key_f not in seen:
                 seen.add(key_f)
-                fields.append({"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": "", "owner": owner_nm})
+                f_entry_ts: dict[str, Any] = {"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": "", "owner": owner_nm}
+                if not opt_q:
+                    f_entry_ts["required"] = True
+                fields.append(f_entry_ts)
     for zm in _TS_ZOD_OBJECT_RE.finditer(clean):
         owner_nm = zm.group(1)
         for pm in _TS_PROP_RE.finditer(zm.group(2)):
@@ -1275,11 +1692,18 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
                 is_aw = True
         used_composable_hooks[atom_nm] = used_composable_hooks.get(atom_nm, False) or is_aw
 
+    http_calls = [] if has_routes else extract_ts_http_calls(clean, ts_ch["methodSpans"])
+    if not has_routes and http_calls and role == "ts_module":
+        role = "fe_api"
+    ui_fields = extract_ui_field_refs(txt, clean, rel) if not has_routes else []
+
     return {
         "file": rel,
         "role": role,
         "imports": sorted(set(imports)),
         "importedSymbols": {k: sorted(v) for k, v in imported_symbols.items()},
+        "httpCalls": http_calls,
+        "uiFields": ui_fields,
         "tables": tables,
         "drizzleTables": drizzle_tables,
         "drizzleVarToTable": drizzle_var_to_table,
@@ -1545,6 +1969,33 @@ def wire_jvm_and_xml_edges(
                 if matched_ent:
                     it["managedEntity"] = matched_ent
                     break
+
+    # Inherit superclass fields across JVM model hierarchies (e.g. OmsOrderDetail extends OmsOrder)
+    for _ in range(2):
+        progressed_fields = False
+        for nid, it in meta_by_id.items():
+            if it["isConstants"] or it["kind"] != "class":
+                continue
+            vis = visible_by_nid.get(nid, {})
+            cur_fields = list(entity_Nodes[nid].get("fields") or ())
+            known_fnames = {f["name"] for f in cur_fields}
+            for sup_tok in sorted(it["superTypes"]):
+                sup_nid = vis.get(sup_tok) or by_simple_unique.get(sup_tok)
+                if not sup_nid or sup_nid == nid:
+                    continue
+                sup_fields = (entity_Nodes.get(sup_nid) or {}).get("fields") or ()
+                for sf in sup_fields:
+                    if sf["name"] not in known_fnames:
+                        known_fnames.add(sf["name"])
+                        inherited_f = dict(sf)
+                        inherited_f.setdefault("inheritedFrom", sup_tok)
+                        cur_fields.append(inherited_f)
+                        progressed_fields = True
+            if cur_fields and len(cur_fields) != len(entity_Nodes[nid].get("fields") or ()):
+                entity_Nodes[nid]["fields"] = cur_fields
+                it["fields"] = cur_fields
+        if not progressed_fields:
+            break
 
     # Resolve class -> class dependencies using package + imports
     for nid, it in meta_by_id.items():

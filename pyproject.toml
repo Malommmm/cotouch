@@ -4,17 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cotouch"
-version = "2.9.0"
-description = "Zero-setup pre-edit impact analysis and table/store write-channel check (Spring/MyBatis, FastAPI, Vue/Pinia) for AI coding agents."
+version = "3.0.0"
+description = "Zero-token Code Knowledge Graph, Full-Stack Blast Radius & Cross-Repo Contract Guard (Spring/MyBatis, FastAPI, Vue/React/Pinia) for AI coding agents."
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = []
-keywords = ["impact-analysis", "mybatis", "spring-boot", "pinia", "fastapi", "code-graph", "ai-coding-agent", "mcp"]
+keywords = ["code-knowledge-graph", "blast-radius", "impact-analysis", "multi-repo", "contract-testing", "mybatis", "spring-boot", "vue", "pinia", "fastapi", "ai-coding-agent", "mcp"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
+    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",

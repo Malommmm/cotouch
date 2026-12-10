@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import collections
+import itertools
 import re
 from pathlib import Path
 from typing import Any
@@ -124,6 +125,18 @@ def compose_delivered_brief_tiers(
     for s in seed_entities:
         for p_ent, _ in (t_idx.get("partners") or {}).get(s, ()):
             seed_family.add(p_ent)
+    is_fe_only_seed = bool(seed_entities) and all(
+        s.startswith(("fe:", "route:", "be:ts:")) and (nodes_meta.get(s) or {}).get("role") in ("fe_view", "fe_api", "fe_route", "fe_store", "fe_module")
+        for s in seed_entities
+    )
+    if is_fe_only_seed:
+        for item in itertools.chain(coupled_must.values(), coupled_ext.values()):
+            ent_i = item.get("entity", "")
+            if (nodes_meta.get(ent_i) or {}).get("role") in ("controller", "service", "entity", "vo"):
+                seed_family.add(ent_i)
+                tbl_i = (nodes_meta.get(ent_i) or {}).get("table")
+                if tbl_i:
+                    seed_family.add(f"db:table:{tbl_i}")
 
     bypass_by_file: dict[str, dict[str, Any]] = {}
     cowriter_by_file: dict[str, list[str]] = {}
@@ -657,6 +670,18 @@ def build_brief(
         seed_and_hop1 = set(all_matched_seeds) | {
             item["entity"] for item in ranked_bundle["mustCheck"] if item.get("hop", 9) <= 1
         }
+        if all_matched_seeds and all(
+            (nodes_meta.get(s) or {}).get("role") in ("fe_view", "fe_api", "fe_route", "fe_store", "fe_module")
+            for s in all_matched_seeds
+        ):
+            for item in list(ranked_bundle["mustCheck"]) + list(ranked_bundle["extended"]):
+                ent_i = item.get("entity", "")
+                if (nodes_meta.get(ent_i) or {}).get("role") in ("entity", "controller", "service", "vo"):
+                    seed_and_hop1.add(ent_i)
+                    # Also include superclasses of HTTP-bridged response DTOs (e.g. OmsOrderDetail -> OmsOrder -> oms_order)
+                    for oe in cg.get("edges", []):
+                        if oe["source"] == ent_i and oe["relation"] in ("IMPLEMENTS", "USES_ENTITY"):
+                            seed_and_hop1.add(oe["target"])
         for edge in cg.get("edges", []):
             if edge["source"] in seed_and_hop1:
                 if edge["target"].startswith("db:table:"):

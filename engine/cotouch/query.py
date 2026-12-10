@@ -129,7 +129,8 @@ _EDGE_TIER = {
     "USES_CONSTANTS": 2, "<-USES_CONSTANTS": 2,
     "WRITES_TABLE": 1, "<-WRITES_TABLE": 1, "LOCKS_TABLE": 1, "<-LOCKS_TABLE": 1,
     "WRITES_STORE": 1, "<-WRITES_STORE": 1, "READS_STORE": 1, "<-READS_STORE": 1,
-    "CALLS_HTTP": 1, "<-CALLS_HTTP": 1,
+    "CALLS_HTTP": 1, "<-CALLS_HTTP": 1, "HANDLED_BY": 1, "<-HANDLED_BY": 1,
+    "RETURNS_DTO": 0, "<-RETURNS_DTO": 0, "ACCEPTS_DTO": 0, "<-ACCEPTS_DTO": 0,
 }
 
 _PPR_EDGE_WEIGHT = {
@@ -142,7 +143,8 @@ _PPR_EDGE_WEIGHT = {
     "READS_CONFIG": 0.65,
     "WRITES_TABLE": 0.85, "LOCKS_TABLE": 0.85, "READS_TABLE": 0.6,
     "WRITES_STORE": 0.85, "READS_STORE": 0.65,
-    "CALLS_HTTP": 0.8, "HANDLED_BY": 0.85,
+    "CALLS_HTTP": 0.85, "HANDLED_BY": 0.85,
+    "RETURNS_DTO": 0.85, "ACCEPTS_DTO": 0.85,
     "USES_CONTRACT": 0.8, "USES_ENTITY": 0.8,
     "USES_CONVERT": 0.75, "CONVERTS_TYPE": 0.75,
     "DEPENDS_ON": 0.6, "FE_IMPORTS": 0.65,
@@ -196,6 +198,10 @@ def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
         return "reads or defines shared frontend store"
     if via in ("CALLS_HTTP", "<-CALLS_HTTP", "HANDLED_BY", "<-HANDLED_BY"):
         return "frontend-backend HTTP API endpoint"
+    if via in ("RETURNS_DTO", "<-RETURNS_DTO"):
+        return "endpoint response DTO contract"
+    if via in ("ACCEPTS_DTO", "<-ACCEPTS_DTO"):
+        return "endpoint request DTO contract"
     if via in ("PUBLISHES_EVENT", "<-HANDLES_EVENT"):
         return "async event / MQ subscriber"
     if via in ("HANDLES_EVENT", "<-PUBLISHES_EVENT"):
@@ -357,6 +363,16 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                 # 1) Never V-bounce (A -> common <- B) except through domain entity/contract/fe_api modules with bounded fan-in
                 # 2) Never Lambda-bounce through orchestrators (A <- cli -> B)
                 # 3) Do not expand transitive DEPENDS_ON -> DEPENDS_ON utility chains (typed data/repo/HTTP/store/event/cache edges still expand)
+                is_cross_http_view = bool(d >= 2 and cur not in seeds and cur_via == "<-CALLS_HTTP" and rel in ("<-FE_IMPORTS", "<-DEPENDS_ON"))
+                if is_cross_http_view:
+                    # Filter FE view importers down to views importing the specific API wrapper function(s) that called our matched api:* endpoint
+                    api_fns: set[str] = set()
+                    for cand_api, _ in adj.get(cur, ()):
+                        if cand_api.startswith("api:") and cand_api in seen:
+                            api_fns.update(edge_symbols.get((cur, cand_api)) or ())
+                    imp_syms = edge_symbols.get((nb, cur)) or set()
+                    if api_fns and imp_syms and "*" not in imp_syms and not (api_fns & imp_syms):
+                        continue
                 if d >= 2 and cur not in seeds:
                     if cur_via.startswith((
                         "DEPENDS_ON", "FE_IMPORTS", "USES_ENUM", "USES_CONSTANTS",
@@ -385,8 +401,8 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                         nb_role = (nodes.get(nb) or {}).get("role", "")
                         if nb_role == "vo" and _common_prefix_len(seed_ref, nb) < 7:
                             continue
-                tier = _EDGE_TIER.get(rel, 2)
-                pref_bonus = -_common_prefix_len(seed_ref, nb)
+                tier = -1 if is_cross_http_view else _EDGE_TIER.get(rel, 2)
+                pref_bonus = -12 if is_cross_http_view else -_common_prefix_len(seed_ref, nb)
                 candidates.append(((pref_bonus // 4, tier, in_deg[nb], nb), nb, rel))
 
         candidates.sort(key=lambda x: x[0])
@@ -399,9 +415,33 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
             if nb in seen:
                 continue
             if nb.startswith("api:"):
+                # If reached via CALLS_HTTP from an API wrapper module imported by a seed FE view, filter out sibling endpoints not imported by that seed view
+                if rel == "CALLS_HTTP":
+                    fe_callers_of_nb = [c for c, cr in adj.get(nb, ()) if cr == "<-CALLS_HTTP" and c in seen and c not in seeds]
+                    if fe_callers_of_nb:
+                        allow_ep = False
+                        for fc in fe_callers_of_nb:
+                            ep_fns = edge_symbols.get((fc, nb)) or set()
+                            seed_importers = [s0 for s0 in seeds if (fc, "FE_IMPORTS") in adj.get(s0, ()) or (fc, "DEPENDS_ON") in adj.get(s0, ())]
+                            if not ep_fns or not seed_importers:
+                                allow_ep = True
+                                break
+                            for s0 in seed_importers:
+                                s_syms = edge_symbols.get((s0, fc)) or set()
+                                if not s_syms or "*" in s_syms or (ep_fns & s_syms):
+                                    allow_ep = True
+                                    break
+                        if not allow_ep:
+                            continue
                 seen[nb] = (d, rel)
                 for ctrl, hrel in adj.get(nb, ()):
-                    if hrel in ("HANDLED_BY", "<-CALLS_HTTP") and ctrl not in seen:
+                    if hrel in ("HANDLED_BY", "<-CALLS_HTTP", "RETURNS_DTO", "ACCEPTS_DTO") and ctrl not in seen:
+                        if d == 1 and target_symbol and hrel == "HANDLED_BY" and rel != "<-HANDLED_BY":
+                            pass
+                        if d == 1 and target_symbol and rel == "<-HANDLED_BY":
+                            ep_hdl_syms = edge_symbols.get((nb, seeds[0])) if seeds else None
+                            if ep_hdl_syms and target_symbol not in ep_hdl_syms:
+                                continue
                         add_with_partners(ctrl, d, hrel, nxt)
                         hop_added += 1
             elif nb.startswith("event:"):
@@ -965,7 +1005,12 @@ def resolve_code_target(
     seeds: list[str] = []
     matched_sym: str | None = None
     if norm_rel and nodes_meta:
-        seeds = [nid for nid, m in nodes_meta.items() if (m or {}).get("file") == norm_rel]
+        strip_src = norm_rel[4:] if norm_rel.startswith("src/") else norm_rel
+        seeds = [
+            nid for nid, m in nodes_meta.items()
+            if (m or {}).get("file") in (norm_rel, strip_src)
+            or str((m or {}).get("file") or "").endswith((":" + norm_rel, ":" + strip_src))
+        ]
     if not seeds:
         lookup_q = (f"{Path(norm_rel).stem}#{explicit_sym}" if (norm_rel and explicit_sym) else (Path(norm_rel).stem if norm_rel else (f"{base_part}#{explicit_sym}" if explicit_sym else base_part)))
         seeds, matched_sym = _match_code_seeds(ents, lookup_q.lower(), nodes_meta)
@@ -1576,6 +1621,40 @@ def run_field_query(graph_dir: Path, prof: dict[str, Any], field_spec: str, cg: 
             if not qual_l or qual_l in raw_l or any(t in raw_l for t in matched_table_names):
                 doc_hits.append({"node": r, "title": info["title"], "status": info["status"]})
 
+    # Trace API endpoints exposing matched Entities/DTOs and Frontend UI templates/forms binding the field
+    matched_contract_nids = set(entity_seed_ids) | {x["entity"] for x in contract_hits}
+    api_hits: list[dict[str, Any]] = []
+    matched_api_nids: set[str] = set()
+    for e in cg.get("edges", ()):
+        if e["source"].startswith("api:") and e["relation"] in ("RETURNS_DTO", "ACCEPTS_DTO") and e["target"] in matched_contract_nids:
+            matched_api_nids.add(e["source"])
+            ameta = nodes_meta.get(e["source"]) or {}
+            api_hits.append({
+                "endpoint": e["source"][4:],
+                "direction": "response" if e["relation"] == "RETURNS_DTO" else "request",
+                "dto": e["target"],
+                "controllerFile": ameta.get("file", ""),
+                "handler": ameta.get("handler", ""),
+            })
+    ui_hits: list[dict[str, Any]] = []
+    for nid, meta in sorted(nodes_meta.items()):
+        ui_f = meta.get("uiFields") or ()
+        if not ui_f:
+            continue
+        if domain_scope and nid not in domain_scope:
+            file_l_u = (meta.get("file") or "").lower()
+            if qual_l and qual_l not in file_l_u and qual_stem not in file_l_u:
+                continue
+        matched_uf = [uf for uf in ui_f if uf.lower() == prop_l or camel_to_snake(uf) == col_snake]
+        if matched_uf:
+            ui_hits.append({
+                "entity": nid,
+                "role": meta.get("role"),
+                "file": meta.get("file", ""),
+                "uiFields": matched_uf,
+                "inDomainNeighborhood": bool(nid in domain_scope) if domain_scope else None,
+            })
+
     return {
         "mode": "field",
         "fieldSpec": field_spec,
@@ -1583,6 +1662,8 @@ def run_field_query(graph_dir: Path, prof: dict[str, Any], field_spec: str, cg: 
         "dbColumns": db_cols[:30],
         "entityFields": entity_hits[:30],
         "contractFields": contract_hits[:50],
+        "apiEndpoints": api_hits[:30],
+        "frontendUiBindings": ui_hits[:40],
         "converts": convert_hits[:20],
         "xmlReferences": xml_hits[:30],
         "docNodes": doc_hits[:15],

@@ -108,12 +108,28 @@ def load_profile(root: Path, graph_dir: Path, repo_args: list[str] | None = None
     prof["_graphDirAbs"] = graph_dir
     for spec in repo_args or []:
         if "=" not in spec:
-            raise ProfileError(f"Invalid --repo '{spec}', expected alias=path[:readonly]")
+            p_cand = Path(spec.strip())
+            absp_c = p_cand if p_cand.is_absolute() else (root / p_cand).resolve()
+            nl_c = absp_c.name.lower()
+            is_be_peer = any((absp_c / f).is_file() for f in ("pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "pyproject.toml", "manage.py"))
+            base_al = "backend" if is_be_peer else ("admin" if "admin" in nl_c else ("web" if any(x in nl_c for x in ("web", "ui", "fe", "frontend")) else (nl_c.replace("-", "_")[:18] or "peer")))
+            alias = base_al
+            idx_a = 2
+            while alias in prof["siblingRepos"] and prof["siblingRepos"][alias].get("path") != spec.strip():
+                alias = f"{base_al}{idx_a}"
+                idx_a += 1
+            src_b = "" if is_be_peer else ("src" if (absp_c / "src").is_dir() else "")
+            prof["siblingRepos"][alias] = {"path": spec.strip(), "readOnly": False, "srcBase": src_b}
+            continue
         alias, rhs = spec.split("=", 1)
         ro = rhs.endswith(":readonly")
         rhs = rhs[: -len(":readonly")] if ro else (rhs[: -len(":rw")] if rhs.endswith(":rw") else rhs)
         cur = prof["siblingRepos"].get(alias.strip(), {})
-        prof["siblingRepos"][alias.strip()] = {**cur, "path": rhs, "readOnly": ro or cur.get("readOnly", False)}
+        p_rhs = Path(rhs)
+        abs_rhs = p_rhs if p_rhs.is_absolute() else (root / p_rhs).resolve()
+        is_be_rhs = any((abs_rhs / f).is_file() for f in ("pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "pyproject.toml", "manage.py"))
+        default_sb = cur.get("srcBase", "" if is_be_rhs else ("src" if (abs_rhs / "src").is_dir() else ""))
+        prof["siblingRepos"][alias.strip()] = {**cur, "path": rhs, "readOnly": ro or cur.get("readOnly", False), "srcBase": default_sb}
     return prof
 
 

@@ -40,12 +40,15 @@ python benchmarks/run_real_repo_audit.py --out benchmarks/results/real-repo-audi
 
 # Controlled 10-fault + 6-clean-control cross-layer omission benchmark (with codebase-memory-mcp)
 python benchmarks/run_omission_benchmark.py --with-codebase-memory --out benchmarks/results/omission-benchmark.json
+
+# Separated Dual-Repo (Frontend Git Repo + Backend Git Repo) full-stack benchmark (mall + mall-admin-web & ruoyi-vue-pro + yudao-ui-admin-vue3)
+python benchmarks/run_dual_repo_benchmark.py --workspace <dir-with-repo-pairs> --out benchmarks/results/dual-repo-benchmark.json
 ```
 
 *(Omit `--with-codebase-memory` to run 100% offline with zero external binary download.)*
 
 Committed raw JSON artifacts:
-- [`results/eladmin.json`](results/eladmin.json) · [`results/real-repo-audit.json`](results/real-repo-audit.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)
+- [`results/dual-repo-benchmark.json`](results/dual-repo-benchmark.json) · [`results/eladmin.json`](results/eladmin.json) · [`results/real-repo-audit.json`](results/real-repo-audit.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)
 - [`results/jeecg-boot.json`](results/jeecg-boot.json) · [`results/netflix-dispatch.json`](results/netflix-dispatch.json) · [`results/vue-pure-admin.json`](results/vue-pure-admin.json)
 - [`results/mall.json`](results/mall.json) · [`results/ruoyi-vue-pro.json`](results/ruoyi-vue-pro.json) · [`results/ruoyi-vue-plus.json`](results/ruoyi-vue-plus.json)
 
@@ -145,7 +148,7 @@ Pre-edit Top-`k` ranking measures *"which files should an agent read first?"*, w
 
 ## 5. Real-Repository Historical False-Block Audit & Adversarial Fault Injection ([`results/real-repo-audit.json`](results/real-repo-audit.json))
 
-Because synthetic fixtures can overstate real-world signal-to-noise ratio, [`run_real_repo_audit.py`](run_real_repo_audit.py) tests the frozen `v2.9.0` engine (`SHA-256: 7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47`) directly on **`macrozheng/mall`** (`625` prod files) and **`dromara/RuoYi-Vue-Plus`** (`731` prod files):
+Because synthetic fixtures can overstate real-world signal-to-noise ratio, [`run_real_repo_audit.py`](run_real_repo_audit.py) tests the frozen `v3.0.0` engine (`SHA-256: 0c8eb6ecc0f71f559bf2f83d515bdbf3624c5e73200d452e5a767678c329c743`) directly on **`macrozheng/mall`** (`625` prod files) and **`dromara/RuoYi-Vue-Plus`** (`731` prod files):
 
 1. **80-Commit Real Historical Replay (`40` consecutive commits on `mall` + `40` on `RuoYi-Vue-Plus`, `1..25` code files)**:
    - **`--strict` (`HIGH`) False-Block Rate**: **`0 / 80` (`0.0%`)** — not a single merged historical commit was blocked by `--strict`.
@@ -167,10 +170,11 @@ Because synthetic fixtures can overstate real-world signal-to-noise ratio, [`run
 
 Direct inspection of `gitnexus@1.6.12` (`package/dist/_shared/lbug/schema-constants.js`, `languages.js`, and `package.json`) confirms how the two tools differ and complement each other:
 
-| Dimension | `GitNexus 1.6.12` | `cotouch 2.9.0` |
+| Dimension | `GitNexus 1.6.12` | `cotouch 3.0.0` |
 | --- | --- | --- |
-| **License & Enterprise Use** | **`PolyForm-Noncommercial-1.0.0`** *(commercial / internal company repos require paid license)* | **`Apache-2.0`** *(100% free for commercial & internal company GitLab repos)* |
-| **Install Footprint & Telemetry** | `230.6 MB` unpacked + `node-gyp` C++ compile (`@ladybugdb/core`, `tree-sitter@0.21.1`) + `@scarf/scarf` telemetry | **`0` required dependencies** *(pure Python 3.10+ stdlib + optional `cotouch[ast]`)* · **`0` telemetry** · `0.11s–0.43s` warm cache |
+| **License & Enterprise Use** | **`PolyForm-Noncommercial-1.0.0`** *(commercial / internal company repos require paid license)* | **`MIT`** *(100% free for commercial & internal company GitLab repos)* |
+| **Install Footprint & Telemetry** | `230.6 MB` unpacked + `node-gyp` C++ compile (`@ladybugdb/core`, `tree-sitter@0.21.1`) + `@scarf/scarf` telemetry | **`0` required dependencies** *(pure Python 3.10+ stdlib + optional `cotouch[ast]`)* · **`0` telemetry** · `0.11s–0.63s` warm cache |
+| **Separated Dual-Repo `DTO ↔ Vue` Field Contract** | ❌ Single-repo AST focus; no cross-repo `RespVO` field → `.vue` template break guard | ✅ **Zero-flag dual-repo pairing (`3,155` HTTP & `3,410` DTO edges on `ruoyi-vue-pro` + `yudao-ui-admin-vue3`), dual-repo `git diff`, `FRONTEND_DTO_FIELD_UNSYNCED` (`5/5` caught, `0/4` false alarms)** |
 | **Language Breadth & Call Processes** | **18 languages** (Tree-sitter + Cobol), `Process` execution-flow clustering, `Route` & `Destination` nodes | Focused depth on **Java/Kotlin (Spring/MyBatis/JPA), Vue/React/TS, Python (FastAPI), Go** + upstream entrypoint tracing |
 | **DB Tables, `.sql` DDL & MyBatis `.xml`** | ❌ **No `Table` node in `NODE_TABLES`**; `.sql` and `.xml` are absent from `SupportedLanguages` | ✅ **`READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`**, `.sql` DDL replay, `.xml` SQL + MBG `<resultMap>` entity binding & bypass writer separation |
 | **Cache, Store, Lock & RBAC Channels** | ❌ No Cache, Frontend Store, Distributed Lock, or Permission nodes in `NODE_TABLES` | ✅ **Redis/`@Cacheable`/TanStack `queryKey`/SWR, Pinia/Zustand/Composable ↔ Router Guard, Redisson/`@Lock4j`, `@PreAuthorize`/`@SaCheckPermission` ↔ `v-hasPermi`/`v-auth`** |

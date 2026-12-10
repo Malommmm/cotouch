@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -64,11 +65,25 @@ def _discover_monitored_dirs(root: Path) -> list[str]:
     return sorted(set(mon))
 
 
+def _merged_repo_specs(args: argparse.Namespace) -> list[str]:
+    specs = list(getattr(args, "repo", None) or [])
+    for p in (getattr(args, "peer", None) or []):
+        if p and p not in specs:
+            specs.append(p)
+    env_peers = os.environ.get("COTOUCH_PEERS", "").strip()
+    if env_peers:
+        for ep in [x.strip() for x in env_peers.replace(";", ",").split(",") if x.strip()]:
+            if ep not in specs:
+                specs.append(ep)
+    return specs
+
+
 def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
     root = Path(args.root).resolve()
     gdir = _resolve_graph_dir(root, args.graph_dir, allow_legacy_fallback=True)
     has_prof = (gdir / "_meta/project-profile.json").is_file()
-    prof = load_profile(root, gdir, args.repo, required=required)
+    repo_specs = _merged_repo_specs(args)
+    prof = load_profile(root, gdir, repo_specs, required=required)
     if not required and not has_prof:
         if not prof.get("projectName"):
             prof["projectName"] = root.name
@@ -78,7 +93,7 @@ def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, d
         if not prof.get("monitoredDirs"):
             prof["monitoredDirs"] = _discover_monitored_dirs(root)
         if not prof.get("frontendUrlStripPrefixes"):
-            prof["frontendUrlStripPrefixes"] = ["/admin-api", "/app-api", "/api"]
+            prof["frontendUrlStripPrefixes"] = ["/admin-api", "/app-api", "/dev-api", "/prod-api", "/stage-api", "/api/v1", "/api"]
         if not (prof.get("database") or {}).get("migrationDirs"):
             migs = [
                 d for d in ("db/migration", "db/migrations", "migrations", "alembic/versions", "prisma/migrations", "src/main/resources/db/migration")
@@ -332,7 +347,7 @@ def cmd_doctor(a: argparse.Namespace) -> int:
     from .assist import run_doctor
     root = Path(a.root).resolve()
     gdir = _resolve_graph_dir(root, a.graph_dir, allow_legacy_fallback=True)
-    _dump(run_doctor(root, gdir, a.repo))
+    _dump(run_doctor(root, gdir, _merged_repo_specs(a)))
     return 0
 
 
@@ -353,17 +368,21 @@ def cmd_fix_anchors(a: argparse.Namespace) -> int:
 
 
 def cmd_export(a: argparse.Namespace) -> int:
+    from .check_diff import run_check_diff
     from .export_html import export_html
     root, gdir, prof, sib = _ctx(a, required=False)
-    has_md = gdir.is_dir() and any(p.name != "README.md" for p in gdir.rglob("*.md"))
+    focus_list = list(getattr(a, "focus", None) or [])
+    use_diff = bool(getattr(a, "diff", False))
+    has_md = gdir.is_dir() and any(p.name != "README.md" for p in gdir.rglob("*.md")) and not focus_list and not use_diff
     cg = None if has_md else _get_code_graph(root, gdir, prof, sib)
+    diff_rep = run_check_diff(root, prof, gdir, cg) if (use_diff and cg is not None) else None
     if a.out:
         out_p = Path(a.out)
-    elif gdir.is_dir():
+    elif gdir.is_dir() and not focus_list and not use_diff:
         out_p = gdir / "_meta/graph.html"
     else:
         out_p = root / "cotouch.html"
-    _dump(export_html(gdir, prof, out_p, code_graph=cg))
+    _dump(export_html(gdir, prof, out_p, code_graph=cg, root=root, focus_targets=focus_list, diff_report=diff_rep))
     return 0
 
 
@@ -415,7 +434,8 @@ def build_parser() -> argparse.ArgumentParser:
     def common(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--root", default=".")
         sp.add_argument("--graph-dir", default="docs/cotouch")
-        sp.add_argument("--repo", action="append", default=[], help="override sibling: alias=path[:readonly]")
+        sp.add_argument("--repo", action="append", default=[], help="override sibling: alias=path[:readonly] (or bare path)")
+        sp.add_argument("--peer", action="append", default=[], help="sibling frontend/backend repo path for separated multi-repo workspaces")
 
     s = sub.add_parser("scan", help="inventory + code graph + hotspots (summary to stdout)")
     common(s)
@@ -536,9 +556,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", default="", help="optional JSON report output path")
     s.set_defaults(fn=cmd_eval)
 
-    s = sub.add_parser("export-html", aliases=["export"], help="standalone interactive graph.html (works in Zero-Doc & Full modes)")
+    s = sub.add_parser("export-html", aliases=["export"], help="standalone 5-lane full-stack blast-radius HTML explorer (Zero-Doc & Full modes)")
     common(s)
     s.add_argument("--out", default="")
+    s.add_argument("--focus", action="append", default=[], help="center blast-radius lens around specific symbol(s), Class#method, or file(s)")
+    s.add_argument("--diff", action="store_true", help="highlight current git diff blast radius and check-diff alerts")
     s.set_defaults(fn=cmd_export)
 
     s = sub.add_parser("fingerprint", help="print live fingerprints (monitored / graph / gate)")

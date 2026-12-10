@@ -5,9 +5,9 @@
 <h1 align="center">cotouch</h1>
 
 <p align="center">
-  <b>Cut "fix one place, forget three" omissions when AI edits multi-layer codebases.</b>
+  <b>Zero-Token Code Knowledge Graph, Full-Stack Blast Radius &amp; Cross-Repo Contract Guard for AI Coding Agents.</b>
   <br/>
-  Before AI touches a service, mapper, DB table, or frontend store, check who else mutates the same data—including <code>@Scheduled</code> jobs, event listeners, raw SQL, MyBatis XMLs, and route-guard bypasses—with zero setup and zero dependencies.
+  Cut "fix one place, forget three" omissions across <b>frontend–backend separated systems (Monorepos &amp; Dual Git Repos)</b>: trace cross-repo <code>DTO/VO &harr; HTTP &harr; Vue/React/TS</code> field bindings, MyBatis <code>.xml</code> mappers, and hidden <code>@Scheduled</code> / MQ / Redis / Pinia route-guard bypass writers in <b>0.11s–0.63s</b> with zero setup, zero dependencies, and zero LLM tokens.
 </p>
 
 <p align="center">
@@ -16,28 +16,36 @@
 
 <p align="center">
   <a href="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache-2.0"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"/></a>
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
+  <img src="https://img.shields.io/badge/Indexing%20Tokens-0%20(100%25%20Local)-8B5CF6" alt="Zero LLM Tokens"/>
 </p>
 
 ---
 
-## The Pain Point: Why AI Edits Pass Tests and Break in Production
+## The Pain Point: Why `grep` and Generic AST Call Graphs Still Miss Cross-Layer Bugs
 
-When you ask an AI coding agent to *"add a new order status"* or *"change how user sessions work"*, it quickly edits the file you pointed to—and misses the **hidden writers touching the exact same table or store** with zero `import` link to that file:
+In frontend–backend separated projects, AI coding agents routinely pass `javac` / `tsc` and unit tests yet break production because of **two blind spots where static `import` references disappear**:
+1. **Cross-Protocol &amp; Cross-Repo Frontend↔Backend Boundaries**: Backend renames `OrderRespVO.payType` (or adds a `@NotBlank` field on a request DTO), while the separated frontend Git repo (`orderDetail.vue` reading `{{ order.payType }}` or `api/order.ts`) compiles fine and crashes with `undefined` / `400` in production.
+2. **Hidden Same-Data Bypass Channels (`0` `import` links)**: AI updates `OmsPortalOrderServiceImpl`, unaware that an unimported **`@Scheduled` cron job (`OrderTimeOutCancelTask`)**, **RabbitMQ DLX consumer (`CancelOrderReceiver`)**, **back-office service**, **second MyBatis `.xml`**, or **Vue Router guard** mutates the exact same DB table or Pinia store.
 
-| Without `cotouch` (`grep` / call graph only) | With `cotouch` (`0.4s` pre-edit check, 0 setup) |
+<p align="center">
+  <img src="assets/fullstack-5lane-lens.svg" width="960" alt="CoTouch 3.0 5-Lane Full-Stack Blast Radius Lens across separated mall and mall-admin-web Git repositories"/>
+</p>
+
+| Without `cotouch` (4-tool patchwork or `grep` / AST call graph) | With `cotouch 3.0` (`0.11s–0.63s` local check, 0 setup, MIT) |
 | --- | --- |
-| AI edits `OmsPortalOrderServiceImpl` and calls it done. That night, an unimported **`@Scheduled` timeout job (`OrderTimeOutCancelTask`)**, a **RabbitMQ consumer (`CancelOrderReceiver`)**, a **back-office admin service (`OmsOrderServiceImpl`)**, or a second **MyBatis `.xml`** overwrites the new `oms_order` state—or a frontend **Vue route guard** silently resets your Pinia store. | Before touching code, AI gets a **Must-Check Top-10** list with every coupled DTO, `.xml` mapper, and **same-table / same-store bypass writer** pinned right at the top—in plain English, with generated `*Example` boilerplate and read-only `select*` calls filtered out. |
+| Teams stitch together an AST MCP + a Git co-change script + an LLM graph builder + a prompt-only review skill—yet **still** can't bridge **two separate Frontend &amp; Backend Git repos**, can't catch **`RespVO` field renames breaking `.vue` templates**, and miss `@Scheduled` / `.xml` table bypasses. | One zero-dependency Skill unifies **Code &amp; Data-Channel Knowledge Graph + Dual-Repo `DTO↔Vue` Field Contract Guard + Function-Level Git Co-Change + 5-Lane Blast-Radius HTML Lens**—automatically pairing separated repos (`ruoyi-vue-pro` &harr; its official separated Vue 3 Admin UI repo: **3,155 HTTP bridges** in `0.63s` warm cache). |
 
-`cotouch` gives coding agents the four cross-layer checks that `grep` and generic AST call graphs miss:
-1. **One-Screen Pre-Edit Checklist (`brief` &amp; Zero-Turn `PreToolUse` Hook)** — runs in **0.11s–0.43s** warm cache on **any bare repository** (zero files written): traces **upstream execution entrypoints** (`HTTP` routes, UI routes, `@RabbitListener` / MQ consumers, `@Scheduled` jobs) down to the exact sliced `Class#method`, pairs interfaces, DTOs, and MyBatis `.xml` files, pins up to 3 high-confidence same-table/store bypass writers into **Must-Check**, and folds repetitive strategy classes into one line.
-2. **Two-Tier Post-Edit Contract &amp; Co-Change Guard (`check-diff`)** — inspects `git diff` right after AI edits (cancelling out trailing comments, whitespace, and pure `log.*`/`console.*` edits) and strictly separates:
-   - **`HIGH` Deterministic Contract Breaks *(Safe to Block in `--strict` Pre-Commit &amp; GitLab MR — `0 / 80` False Blocks on Real History)***: unbound MyBatis `Mapper → .xml` methods, `.sql` DDL ↔ Entity (including plain MyBatis-Generator POJOs without `@TableName`) ↔ explicit `<resultMap>` column drift, removed/renamed backend HTTP routes breaking frontend callers, and unsynced Backend `@PreAuthorize`/`@SaCheckPermission` ↔ Frontend `v-hasPermi`/`v-auth` permission codes.
+`cotouch` gives coding agents five deterministic full-stack capabilities in one zero-token engine:
+1. **Bidirectional Pre-Edit Blast Radius (`brief` &amp; Zero-Turn `PreToolUse` Hook)** — auto-discovers separated sibling frontend/backend Git repos (`--peer` optional): edit a backend DTO/Controller to see coupled frontend `.vue`/`.tsx` views, OR edit a frontend `.vue` page to penetrate across HTTP right down to backend Services, MyBatis `.xml`s, **DB tables**, and **pinned `@Scheduled` / MQ bypass jobs**.
+2. **Two-Tier Post-Edit Cross-Repo Contract Guard (`check-diff`)** — inspects `git diff` across **both Backend &amp; Frontend Git worktrees** (cancelling trailing comments, whitespace, and pure `log.*`/`console.*` edits) and strictly separates:
+   - **`HIGH` Deterministic Contract Breaks *(Safe to Block in `--strict` Pre-Commit &amp; GitLab MR — `0 / 80` False Blocks on Real History)***: **`FRONTEND_DTO_FIELD_UNSYNCED`** (backend `RespVO`/Entity removed/renamed a field still bound in coupled `.vue`/`.tsx`/TS callers, or `@RequestBody` added a `@NotNull`/`@NotBlank` required field missing in frontend forms), **`FRONTEND_API_CONTRACT_UNSYNCED`** (broken HTTP route), **`PERMISSION_CODE_UNSYNCED`** (`@PreAuthorize`/`@SaCheckPermission` &harr; `v-hasPermi`/`v-auth`), **`UNBOUND_MAPPER_XML_METHOD`**, **`DDL_COLUMN_UNSYNCED`**, and **`ENTITY_FIELD_UNSYNCED`** (including plain MyBatis-Generator POJO `<resultMap>`).
    - **`MEDIUM` Non-Blocking Co-Change Reminders *(Never Block `--strict` · Suppress Inline via `// cotouch-ack: <Target>`)***: untouched `@Scheduled` / MQ / route-guard bypass writers on the same table or store, untouched `Enum` jobs, and shared Event/MQ or Redis/TanStack cache peers.
-3. **Table, Store &amp; Invisible-Channel Audit (`query --writers`)** — lists every writer or peer of a DB table, Pinia/Zustand/Composable/Atom store, RabbitMQ DLX/Kafka/Spring event, Redis/TanStack Query cache key, Redisson/`@Lock4j` lock, or RBAC permission code—without getting fooled by SQL words inside log strings.
-4. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/cotouch/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside PR-safe **JUnit 5**, **Pytest**, and **Node/Vitest** checks.
+3. **6-Layer Field Lineage &amp; Invisible-Channel Audit (`query --field` &amp; `query --writers`)** — traces any field across **DB DDL &harr; Entity &harr; MyBatis XML &harr; RespVO/ReqVO &harr; HTTP Endpoint &harr; Frontend `.vue`/TS UI Bindings**, and lists every writer/peer of a DB table, Pinia/Zustand/Composable/Atom store, RabbitMQ DLX/Kafka/Celery event, Redis/TanStack cache key, Redisson/`@Lock4j` lock, or RBAC permission code.
+4. **5-Lane Interactive Full-Stack Blast-Radius Lens (`export --focus` / `--diff`)** — exports a standalone, zero-CDN interactive HTML explorer (`① Frontend UI/Store` &rarr; `② HTTP & DTO` &rarr; `③ Controller/Service` &rarr; `④ Mapper/XML/Entity` &rarr; `⑤ DB/MQ & Bypass Jobs`) with 1-click PNG export.
+5. **Optional Contract-Drift Docs &amp; &lt;1s CI Gates (`docs/cotouch/`)** — for high-stakes payment or order modules, keep confirmed product rules in plain Markdown alongside PR-safe **JUnit 5**, **Pytest**, and **Node/Vitest** checks.
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="Actual zero-config cotouch brief output on macrozheng/mall OmsPortalOrderServiceImpl"/>
@@ -149,31 +157,37 @@ docs/cotouch/
 | **Java / Kotlin Enterprise Backends** | **Spring MVC + MyBatis / MyBatis-Plus / JPA**<br/>*(XML mappers, custom `BaseMapperPlus`, `JdbcTemplate`, Flyway/DDL)* | **Production**<br/>*(4 public OSS benchmarks)* | Endpoint topology, `.xml` + ORM + raw SQL `READS` / `WRITES` / `LOCKS` separation, `@Scheduled` / listener / back-office bypass writers, and `DB ↔ Entity ↔ Convert ↔ DTO` field lineage. |
 | **Python Backends &amp; Pure Vue 3 Frontends** | **Python** *(FastAPI / Flask / Django + SQLAlchemy via stdlib `ast`)*<br/>**Vue 3 + Vite** *(Vue Router, Pinia, TypeScript)* | **Validated Beta**<br/>*(benchmarked on `Netflix/dispatch` &amp; `vue-pure-admin`)* | FastAPI route &amp; SQLAlchemy table write channels; nested Vue Router → view lineage and Pinia store **normal component writers vs. route-guard / interceptor mutators**. |
 | **Other Full-Stack &amp; Backend Frameworks** | **Next.js / Nuxt** *(Route Handlers, Prisma, Drizzle, Zod)* · **React** *(Zustand/Redux)* · **NestJS** · **Go** *(Gin/Chi)* | **Experimental**<br/>*(E2E test suite only)* | File-system &amp; controller routes, Prisma/Drizzle table reads/writes, Zustand/Redux store mutators, and cross-package `@/` imports. |
-| **Monorepos &amp; Split Frontend/Backend Repos** | **Same-repo Monorepos** *(`jeecg-boot` + `jeecgboot-vue3`, `apps/*`)* &amp; **Split Repos** *(backend + read-only `-web` sibling)* | **Production** *(Java+Vue3)* / **Beta** *(other stacks)* | Gateway-prefix stripping to connect frontend `CALLS_HTTP` calls onto backend endpoints and DB tables, plus PR-safe `"structural"` CI watermarks. |
+| **Monorepos &amp; Separated Dual Git Repos** | **Same-repo Monorepos** *(`JeecgBoot`, `apps/*`)* &amp; **Separated Frontend + Backend Git Repos** *(`ruoyi-vue-pro` + separated Vue 3 Admin UI repo, `mall` &harr; `mall-admin-web`)* | **Production** *(Java+Vue3/TS)* / **Beta** *(other stacks)* | Zero-flag bidirectional repo discovery (`--peer` optional), **3,155+ cross-repo HTTP bridges**, `RespVO/ReqVO` &harr; `.vue`/TS field drift checks (`FRONTEND_DTO_FIELD_UNSYNCED`), and dual-worktree `git diff` verification. |
 
 > **When NOT to use it**: Pure algorithm scripts, tiny stateless CLI utilities, or non-code office folders (standalone financial Excel accounting, HR policies, or PMO schedules).
 
 ---
 
-## Why `cotouch`? (Real Advantages Tested on 7 Open-Source Projects)
+## Why `cotouch` Replaces a 4-Tool Patchwork (Compared Against High-Star Peers)
 
-When AI modifies a multi-layer project, most bugs don't happen inside the file you asked it to edit—they happen in the **hidden places touching the same data**. Here is how `cotouch` compares—and pairs—with high-star code-intelligence tools:
+Until now, preventing omissions in a frontend–backend separated project forced teams to combine **four separate tools**—an AST indexer + a Git co-change script + an LLM architecture mapper + a prompt-only diff skill—and still miss cross-repo DTO field drift and `@Scheduled` table bypasses:
 
-| Dimension | `grep` / `rg` | `codebase-memory-mcp` *(0.12.1)* | `GitNexus` *(1.6.12)* | `Serena` *(LSP)* / `Graphify` | **`cotouch 2.9.0` *(Zero-Config)*** |
+| Dimension | `codebase-memory-mcp` / `lzehrung/codegraph` | `GitNexus` *(1.6.12)* | `Understand-Anything` | `hilyfux/knowledge-graph` / Prompt `blast-radius` Skills | **`cotouch 3.0` *(Zero-Config · MIT)*** |
 | --- | --- | --- | --- | --- | --- |
-| **Best Role in Your Stack** | Exact text lookup | 150+ language fast structural call/usage map | 18-language call chains, HTTP routes &amp; execution `Process` clusters | **Serena**: compiler-exact rename/refs<br/>**Graphify**: 20+ lang multimodal repo onboarding | **Pre-edit data/channel blast radius &amp; post-edit cross-layer contract guard** *(pairs cleanly with Serena / Graphify)* |
-| **License for Commercial / Company Repos** | OSS | OSS | ⚠️ **`PolyForm Noncommercial 1.0.0`** *(commercial / internal company use requires paid license)* | `GPL-3.0` *(Serena)* / `Apache-2.0` *(Graphify)* | **✅ `Apache-2.0`** *(100% free for commercial &amp; internal company GitLab repos)* |
-| **DB Tables, `.sql` DDL &amp; MyBatis `.xml` / MBG `<resultMap>`** | ❌ Text only; fooled by log strings | ❌ **0 code→table links** across all 7 tested OSS repos; ~0% `.xml` recall | ❌ **No `Table` node in schema**; `.sql` &amp; `.xml` not ingested | ❌ Symbol/AST level only | **✅ `READS` / `WRITES` / `LOCKS_TABLE`, `.sql` DDL, `.xml` (>60% hit rate), plain MBG POJO `<resultMap>` binding &amp; `@Scheduled`/raw-SQL bypass separation** |
-| **Invisible Channels** *(MQ DLX, Redis/TanStack Cache, Pinia/Composable Guards, RBAC, Locks)* | ❌ No `import` link | ❌ Misses MQ DLX, cache keys, store guards &amp; BE↔FE permissions | ⚠️ Has `Route` &amp; broker `Destination`, **no Cache, Store, Lock, or RBAC nodes** | ❌ Not modeled | **✅ RabbitMQ DLX/Kafka/Spring Events/Celery, Redis &amp; TanStack `queryKey`/SWR, Pinia/Composable/Atom ↔ Router Guard, `@PreAuthorize`/`@SaCheckPermission` ↔ `v-hasPermi`/`v-auth`, Redisson/`@Lock4j`** |
-| **Post-Edit `git diff` Safety Check** | ❌ None | ❌ None | `detect_changes` maps diff to touched call-graph `Process` flows | ❌ None | **✅ Two-tier `check-diff`**: `HIGH` blocks broken `.xml`/DDL/`<resultMap>`/HTTP/RBAC contracts (**`0/80` false blocks** on real history); `MEDIUM` reminds on bypasses (`// cotouch-ack`) |
-| **Install Weight &amp; Telemetry** | 0 deps | Native binary + index DB | `230 MB` unpacked + `node-gyp` C++ build + `@scarf/scarf` telemetry | LSP server / Python `tree-sitter` | **✅ 0 required packages** *(pure Python 3.10+ stdlib + optional `cotouch[ast]`)* · **0 telemetry** · **0.11s–0.43s** warm cache |
+| **Core Mechanism &amp; Token Cost** | C / TS Tree-sitter + Hybrid LSP (**0 indexing tokens**) | Tree-sitter + LadybugDB (**0 indexing tokens**) | Multi-agent LLM scan &amp; `/understand-diff` (**burns heavy LLM tokens on initial scan**) | Bash+`jq` Git history (`hilyfux`) or pure LLM prompt chasing (`blast-radius`) | **Deterministic local Python stdlib + optional `tree-sitter` + Git hunk co-change (0 LLM tokens)** |
+| **Commercial License** | **MIT** | ⚠️ **`PolyForm Noncommercial`** *(paid license required for company use)* | **MIT** | **MIT** | **✅ `MIT`** *(100% free for commercial &amp; internal GitLab repos)* |
+| **Separated Dual Git Repos (`BE Repo` &harr; `FE Repo`) &amp; `DTO↔Vue` Field Drift** | ⚠️ Multi-folder symbol index, **no cross-language `RespVO` field &rarr; `.vue` template break check** | ❌ Single-repo AST focus; no `DTO↔Vue` field drift check | ❌ Single-repo LLM graph | ❌ Git co-change fails across **2 separate Git repos**; prompt-only skills guess | **✅ Zero-flag bidirectional pairing (`3,155` HTTP &amp; `3,410` DTO edges across `ruoyi-vue-pro` + separated Vue 3 Admin UI), dual-repo `git diff`, and `HIGH` `FRONTEND_DTO_FIELD_UNSYNCED`** |
+| **DB Tables, `.sql` DDL &amp; MyBatis `.xml` / MBG `<resultMap>`** | ❌ **0 code→table links** across all 7 tested OSS repos; ~0% `.xml` recall | ❌ **No `Table` node in schema**; `.sql` &amp; `.xml` not ingested | ⚠️ High-level LLM summary nodes, not deterministic SQL/XML verification | ❌ Not parsed | **✅ `READS` / `WRITES` / `LOCKS_TABLE`, `.sql` DDL, `.xml` (>60% hit rate), plain MBG POJO `<resultMap>` &amp; `@Scheduled`/raw-SQL bypass separation** |
+| **Invisible Channels** *(MQ DLX, Redis/TanStack Cache, Pinia Guards, RBAC, Locks)* | ❌ Misses MQ DLX, cache keys, store guards &amp; BE↔FE permissions | ⚠️ Has `Route` &amp; `Destination`, **no Cache, Store, Lock, or RBAC nodes** | ❌ Not deterministically modeled | ❌ Not modeled | **✅ RabbitMQ DLX/Kafka/Spring Events/Celery, Redis &amp; TanStack `queryKey`/SWR, Pinia/Composable ↔ Router Guard, `@PreAuthorize` ↔ `v-hasPermi`, Redisson/`@Lock4j`** |
+| **Post-Edit `git diff` Gate &amp; Visual Lens** | CBM Lens UI; **no deterministic contract-break gate** (`1–3/10` caught, `6/6` false alarms) | `detect_changes` maps diff to call-graph `Process` flows | Visual dashboard + LLM `/understand-diff` (token cost per run) | Prompt-only checklist (non-deterministic) | **✅ 0-token `check-diff` (`0/80` false `--strict` blocks on real history; `10/10` single-repo + `5/5` dual-repo faults caught) + 5-Lane Blast-Radius HTML Lens** |
 
-### Real-Repository &amp; Controlled Omission Evidence (100% Reproducible)
+> **Best Pairing**: Use **[Serena](https://github.com/oraios/serena)** (LSP) for compiler-exact symbol renaming or **`codebase-memory-mcp`** for 150-language C/C++/Rust symbol lookup, and use **`cotouch`** for **full-stack pre-edit blast radius, hidden table/store/MQ/cache channels, and cross-repo `check-diff` contract gates**.
 
-1. **Real-Repo Audit on `macrozheng/mall` (625 files) &amp; `dromara/RuoYi-Vue-Plus` (731 files)** — [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) ([`results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)):
+### Real-Repository &amp; Separated Dual-Repo Evidence (100% Reproducible)
+
+1. **Separated Dual-Repo Full-Stack Benchmark (`macrozheng/mall` + `mall-admin-web` &amp; `YunaiV/ruoyi-vue-pro` + Official Separated Vue 3 Admin UI, 13,619+ files)** — [`benchmarks/run_dual_repo_benchmark.py`](benchmarks/run_dual_repo_benchmark.py) ([`results/dual-repo-benchmark.json`](benchmarks/results/dual-repo-benchmark.json), frozen `v3.0.0` `SHA-256: 0c8eb6ecc0f7...`):
+   - **Zero-Flag Auto-Pairing &amp; Sub-Second Warm Cache**: Automatically pairs `mall` &harr; `mall-admin-web` (**`0.23s`** warm cache, `145` cross-repo HTTP edges, `154` DTO edges) and `ruoyi-vue-pro` &harr; its separated Vue 3 Admin UI repo (**`0.63s`** warm cache across **13,619 files**, **`3,155` cross-repo HTTP edges**, **`3,410` DTO contract edges**, `1,481` RBAC channels).
+   - **Bidirectional Penetration**: Running `cotouch brief src/views/oms/order/orderDetail.vue` *inside the frontend repo* penetrates across HTTP into the backend repo to flag **`db:table:oms_order`**, **`@Scheduled OrderTimeOutCancelTask`**, and **RabbitMQ `CancelOrderReceiver`**; running `cotouch brief UserRespVO` *inside the backend repo* directly flags `admin:api/system/user/index.ts` and `admin:views/system/user/index.vue`.
+   - **Adversarial Dual-Repo Faults &amp; Synchronized Controls**: **`5 / 5` (`100%`) cross-repo faults caught** (renaming `OmsOrder.payType` flags `orderDetail.vue` &amp; `order/index.vue`; adding `@NotBlank receiverEmail` on `OmsReceiverInfoParam` flags `orderDetail.vue`; renaming `/update/close` flags `apis/order.ts`; renaming `UserRespVO.nickname` flags `api/system/user/index.ts`; changing `@PreAuthorize('system:user:create')` flags `views/system/user/index.vue`) and **`0 / 4` (`0.0%`) false alarms** when edits are synchronized across both Git worktrees.
+2. **Real-Repo Historical Replay Audit on `macrozheng/mall` (625 files) &amp; `dromara/RuoYi-Vue-Plus` (731 files)** — [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) ([`results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)):
    - **80 Consecutive Real Merged Commits (`40` `mall` + `40` `RuoYi-Vue-Plus`)**: **`0 / 80` (`0.0%`) false `--strict` blocks**, and only **`2 / 80` (`2.5%`) non-blocking `MEDIUM` reminders** (both on genuine shared-cache / workflow-event edits; **`0` false warnings** on pure `log.error` / `log.info` commits `91a71f5c` &amp; `42b5dd19`).
    - **13 Real-Repo Adversarial Faults &amp; Benign Controls**: **`6 / 6` (`100%`) real faults caught** (unbound `PortalOrderDao` method, plain MyBatis-Generator `OmsOrder` field missing from `OmsOrderMapper.xml` `<resultMap>`, `mall.sql` column missing from `OmsOrder`, `cancelOrder` status write bypassing `OrderTimeOutCancelTask`, RabbitMQ DLX `CancelOrderSender → CancelOrderReceiver`, and `RuoYi-Vue-Plus` `sys_oss_config` cache drift) with **`0 / 7` (`0.0%`) false alarms** on trailing inline comments (`setStatus(4); // closed`), own-line comments, blank lines, read-only queries, inline `// cotouch-ack`, and log-only commits.
-2. **Controlled 10-Fault + 6-Clean-Edit Cross-Layer Matrix** — [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py):
+3. **Controlled 10-Fault + 6-Clean-Edit Cross-Layer Matrix** — [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py):
 
 | Verification Method | Cross-Layer Bugs Caught *(out of 10)* | False Alarms on Clean Edits *(out of 6)* | Why |
 | --- | :---: | :---: | --- |
@@ -242,4 +256,4 @@ When AI modifies a multi-layer project, most bugs don't happen inside the file y
 
 Contributions, worked examples, and language-scanner improvements are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
-Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
+Licensed under the **MIT License** — see [LICENSE](LICENSE).

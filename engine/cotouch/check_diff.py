@@ -19,6 +19,7 @@ from typing import Any
 from .channels import extract_permission_codes_from_text
 from .common import is_git_repo, read_text
 from .contracts import camel_to_snake, snake_to_camel, strip_comments_preserve_strings
+from .profile import siblings
 from .query import run_writers_query
 from .scan import is_production_source
 
@@ -312,6 +313,59 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
     return deltas
 
 
+def _resolve_workspace_file(root: Path, sib_map: dict[str, dict[str, Any]], file_key: str) -> Path:
+    if ":" in file_key and not Path(file_key).drive:
+        alias, sub_rel = file_key.split(":", 1)
+        scfg = sib_map.get(alias)
+        if scfg and scfg.get("available"):
+            src_root = scfg["abs"] / scfg["srcBase"] if scfg.get("srcBase") else scfg["abs"]
+            cand = src_root / sub_rel
+            if cand.is_file():
+                return cand
+            return scfg["abs"] / sub_rel
+    return root / file_key
+
+
+def collect_workspace_diff_deltas(
+    root: Path,
+    prof: dict[str, Any],
+    base_ref: str = "",
+    staged_only: bool = False,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Collect unified git diff deltas across primary repo AND writable sibling frontend/backend Git repos."""
+    deltas = collect_diff_deltas(root, base_ref=base_ref, staged_only=staged_only)
+    sib_map = siblings(root, prof)
+    for alias, s in sorted(sib_map.items()):
+        if not s.get("available") or s.get("readOnly"):
+            continue
+        sib_abs = s["abs"]
+        if not is_git_repo(sib_abs):
+            continue
+        sib_base = ""
+        if base_ref:
+            # Only diff sibling against base_ref if that ref exists in the sibling repo (e.g. branch name), never on single-repo SHA replay
+            if re.fullmatch(r"[0-9a-fA-F]{7,40}(?:~\d+|\^\d*)?", base_ref) or base_ref.startswith("HEAD"):
+                continue
+            chk = subprocess.run(
+                ["git", "-C", str(sib_abs), "rev-parse", "--verify", base_ref],
+                capture_output=True, text=True,
+            )
+            if chk.returncode != 0:
+                continue
+            sib_base = base_ref
+        s_deltas = collect_diff_deltas(sib_abs, base_ref=sib_base, staged_only=staged_only)
+        src_base = (s.get("srcBase") or "").strip("/")
+        prefix_strip = (src_base + "/") if src_base else ""
+        for s_rel, s_entry in s_deltas.items():
+            norm_s = s_rel[len(prefix_strip):] if (prefix_strip and s_rel.startswith(prefix_strip)) else s_rel
+            qual_key = f"{alias}:{norm_s}"
+            copied = dict(s_entry)
+            copied["file"] = qual_key
+            copied["rawSiblingRel"] = f"{alias}:{s_rel}"
+            deltas[qual_key] = copied
+    return deltas, sib_map
+
+
 def _extract_added_sql_columns(root: Path, rel: str, delta: dict[str, Any]) -> dict[str, list[str]]:
     """Return {table_lower: [added_col_lower, ...]} from effective added lines in a .sql migration."""
     out: dict[str, list[str]] = collections.defaultdict(list)
@@ -387,9 +441,12 @@ def run_check_diff(
     base_ref: str = "",
     staged_only: bool = False,
 ) -> dict[str, Any]:
-    deltas = collect_diff_deltas(root, base_ref=base_ref, staged_only=staged_only)
+    deltas, sib_map = collect_workspace_diff_deltas(root, prof, base_ref=base_ref, staged_only=staged_only)
     changed_files = sorted(deltas.keys())
     changed_set = set(changed_files)
+    for d_val in deltas.values():
+        if d_val.get("rawSiblingRel"):
+            changed_set.add(d_val["rawSiblingRel"])
     nodes = cg.get("nodes") or {}
     edges = cg.get("edges") or []
 
@@ -596,11 +653,11 @@ def run_check_diff(
             exist_false_pending = False
             explicit_col: str | None = None
             for ln in eff_add:
-                if "@TableField" in ln and "exist" in ln and "false" in ln:
+                if "TableField" in ln and "exist" in ln and "false" in ln:
                     exist_false_pending = True
-                if "@Transient" in ln:
+                if re.search(r"@(?:[\w.]+\.)?Transient\b", ln):
                     exist_false_pending = True
-                cm = re.search(r'@TableField\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"', ln)
+                cm = re.search(r'@(?:[\w.]+\.)?TableField\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"', ln)
                 if cm:
                     explicit_col = cm.group(1).lower()
                 fm = _JAVA_FIELD_ADD_RE.match(_strip_line_comments_by_ext(rel, ln))
@@ -927,6 +984,159 @@ def run_check_diff(
                                 ffile,
                                 f"Controller `{_pretty_ent(enid)}` (`{rel}`) modified route mapping(s), while coupled frontend caller `{ffile}` was untouched.",
                             )
+
+            # 6C: Backend DTO/VO/Entity field removed/renamed (or new @NotNull request field added) while coupled Frontend TS/Vue/React consumer untouched
+            if emeta.get("role") in ("vo", "entity") and not enid.startswith("fe:"):
+                eff_add_dto = delta.get("effectiveAdded", delta["added"])
+                eff_rem_dto = delta.get("effectiveRemoved", delta["removed"])
+                rem_dto_fields: set[str] = set()
+                add_dto_fields: set[str] = set()
+                add_req_fields: set[str] = set()
+                if rel.endswith((".java", ".kt")):
+                    req_pending = False
+                    json_pending: str | None = None
+                    for ln in eff_add_dto:
+                        clean_ln = _strip_line_comments_by_ext(rel, ln)
+                        if re.search(r"@(?:[\w.]+\.)?(?:NotNull|NotBlank|NotEmpty|NonNull)\b", clean_ln):
+                            req_pending = True
+                        jm_a = re.search(r'@(?:[\w.]+\.)?(?:JsonProperty|SerializedName)\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_.-]+)"', clean_ln)
+                        if jm_a:
+                            json_pending = jm_a.group(1)
+                        fm_a = _JAVA_FIELD_ADD_RE.match(clean_ln)
+                        if fm_a:
+                            fn_a = json_pending or fm_a.group(2)
+                            if fn_a not in ("serialVersionUID", "log", "logger", "LOG"):
+                                add_dto_fields.add(fn_a)
+                                if req_pending:
+                                    add_req_fields.add(fn_a)
+                            req_pending = False
+                            json_pending = None
+                        elif clean_ln.strip() and not clean_ln.strip().startswith("@"):
+                            req_pending = False
+                            json_pending = None
+                    json_rem_pending: str | None = None
+                    for ln in eff_rem_dto:
+                        clean_ln = _strip_line_comments_by_ext(rel, ln)
+                        jm_r = re.search(r'@(?:[\w.]+\.)?(?:JsonProperty|SerializedName)\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_.-]+)"', clean_ln)
+                        if jm_r:
+                            json_rem_pending = jm_r.group(1)
+                        fm_r = _JAVA_FIELD_ADD_RE.match(clean_ln)
+                        if fm_r:
+                            fn_r = json_rem_pending or fm_r.group(2)
+                            if fn_r not in ("serialVersionUID", "log", "logger", "LOG"):
+                                rem_dto_fields.add(fn_r)
+                            json_rem_pending = None
+                        elif clean_ln.strip() and not clean_ln.strip().startswith("@"):
+                            json_rem_pending = None
+                elif rel.endswith(".py"):
+                    py_f_re = re.compile(r"^\s+([a-zA-Z_]\w*)\s*:\s*([^=\n]+?)(?:\s*=\s*(.+))?$")
+                    for ln in eff_add_dto:
+                        pm_a = py_f_re.match(_strip_line_comments_by_ext(rel, ln))
+                        if pm_a and not pm_a.group(1).startswith("_") and pm_a.group(1) != "model_config":
+                            fn_a, t_a, rhs_a = pm_a.group(1), pm_a.group(2), (pm_a.group(3) or "").strip()
+                            add_dto_fields.add(fn_a)
+                            if (not rhs_a or rhs_a.startswith("Field(...)")) and "None" not in t_a and "Optional" not in t_a:
+                                add_req_fields.add(fn_a)
+                    for ln in eff_rem_dto:
+                        pm_r = py_f_re.match(_strip_line_comments_by_ext(rel, ln))
+                        if pm_r and not pm_r.group(1).startswith("_"):
+                            rem_dto_fields.add(pm_r.group(1))
+
+                removed_only = rem_dto_fields - add_dto_fields
+                added_req_only = add_req_fields - rem_dto_fields
+                if removed_only or added_req_only:
+                    # Collect endpoints returning or accepting `enid` (or a subclass/wrapper DTO inheriting from `enid`, e.g. OmsOrderDetail extends OmsOrder)
+                    dto_family = {enid}
+                    for sub_e in in_edges.get(enid, ()):
+                        if sub_e["relation"] in ("IMPLEMENTS", "USES_CONTRACT", "USES_ENTITY") and (nodes.get(sub_e["source"]) or {}).get("role") == "vo":
+                            dto_family.add(sub_e["source"])
+                    resp_apis = {
+                        ie["source"]
+                        for d_nid in dto_family
+                        for ie in in_edges.get(d_nid, ())
+                        if ie["source"].startswith("api:") and ie["relation"] == "RETURNS_DTO"
+                    }
+                    req_apis = {
+                        ie["source"]
+                        for ie in in_edges.get(enid, ())
+                        if ie["source"].startswith("api:") and ie["relation"] == "ACCEPTS_DTO"
+                    }
+
+                    def _trace_coupled_fe_consumers(api_set: set[str]) -> list[tuple[str, str]]:
+                        hits_fe: list[tuple[str, str]] = []
+                        seen_fe: set[str] = set()
+                        for api_n in sorted(api_set):
+                            for ce in in_edges.get(api_n, ()):
+                                if ce["relation"] != "CALLS_HTTP":
+                                    continue
+                                fc = ce["source"]
+                                call_fns = set(ce.get("symbols") or ())
+                                if fc not in seen_fe:
+                                    seen_fe.add(fc)
+                                    hits_fe.append((fc, api_n))
+                                for vie in in_edges.get(fc, ()):
+                                    if vie["relation"] not in ("FE_IMPORTS", "DEPENDS_ON"):
+                                        continue
+                                    imp_syms = set(vie.get("symbols") or ())
+                                    if call_fns and imp_syms and "*" not in imp_syms and not (call_fns & imp_syms):
+                                        continue
+                                    vn = vie["source"]
+                                    if vn not in seen_fe:
+                                        seen_fe.add(vn)
+                                        hits_fe.append((vn, api_n))
+                        return hits_fe
+
+                    if removed_only and resp_apis:
+                        for fnid, via_api in _trace_coupled_fe_consumers(resp_apis):
+                            fmeta = nodes.get(fnid) or {}
+                            ffile = fmeta.get("file", "")
+                            raw_ff = ffile.split(":", 1)[1] if (":" in ffile and not Path(ffile).drive) else ffile
+                            if not ffile or ffile in changed_set or raw_ff in changed_set:
+                                continue
+                            fe_refs = set(fmeta.get("uiFields") or ()) | {f["name"] for f in (fmeta.get("fields") or ())}
+                            broken_fields = sorted(
+                                rf for rf in removed_only
+                                if rf in fe_refs or snake_to_camel(rf) in fe_refs or camel_to_snake(rf) in fe_refs
+                            )
+                            if broken_fields:
+                                emit(
+                                    "FRONTEND_DTO_FIELD_UNSYNCED",
+                                    "HIGH",
+                                    rel,
+                                    ffile,
+                                    (
+                                        f"Backend DTO `{_pretty_ent(enid)}` (`{rel}`) removed/renamed field(s) `{', '.join(broken_fields[:4])}` "
+                                        f"(exposed via `{via_api[4:]}`), while coupled frontend `{ffile}` still references `{', '.join(broken_fields[:4])}` and was untouched."
+                                    ),
+                                    {"endpoint": via_api[4:], "brokenFields": broken_fields},
+                                )
+                    if added_req_only and req_apis:
+                        write_req_apis = {a for a in req_apis if not a.startswith("api:GET ")}
+                        for fnid, via_api in _trace_coupled_fe_consumers(write_req_apis):
+                            fmeta = nodes.get(fnid) or {}
+                            if fmeta.get("role") not in ("fe_view", "fe_store") and not (fmeta.get("fields")):
+                                continue
+                            ffile = fmeta.get("file", "")
+                            raw_ff = ffile.split(":", 1)[1] if (":" in ffile and not Path(ffile).drive) else ffile
+                            if not ffile or ffile in changed_set or raw_ff in changed_set:
+                                continue
+                            fe_refs = set(fmeta.get("uiFields") or ()) | {f["name"] for f in (fmeta.get("fields") or ())}
+                            missing_req = sorted(
+                                af for af in added_req_only
+                                if af not in fe_refs and snake_to_camel(af) not in fe_refs
+                            )
+                            if missing_req:
+                                emit(
+                                    "FRONTEND_DTO_FIELD_UNSYNCED",
+                                    "HIGH",
+                                    rel,
+                                    ffile,
+                                    (
+                                        f"Backend request DTO `{_pretty_ent(enid)}` (`{rel}`) added required field(s) `{', '.join(missing_req[:4])}` "
+                                        f"on `{via_api[4:]}`, while coupled frontend caller `{ffile}` does not send `{', '.join(missing_req[:4])}` and was untouched."
+                                    ),
+                                    {"endpoint": via_api[4:], "missingRequiredFields": missing_req},
+                                )
 
             # ------------------------------------------------------------------
             # Rule 7 & 8: EVENT_CONSUMER_UNTOUCHED & CACHE_CHANNEL_UNTOUCHED
