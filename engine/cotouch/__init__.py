@@ -6,7 +6,7 @@ plus thin wrappers. Never edit a vendored copy by hand: the gate fingerprint wil
 reject it until it is re-pinned with an explicit reason.
 """
 
-__version__ = "3.1.0"
+__version__ = "3.1.1"
 ENGINE_NAME = "cotouch"
 FINGERPRINT_ALGO = "v1"
 STATE_SCHEMA_VERSION = 2

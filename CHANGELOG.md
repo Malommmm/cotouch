@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.1.1 — 2026-12-10
+
+MCP `2025-11-25` 工具契约完整性加固（Server `instructions`、全量只读 `annotations`、`outputSchema` + `structuredContent`）与 GitHub 安全治理补全（CodeQL v4 + Dependabot）：
+
+- **MCP `2025-11-25` 协议与工具定义质量加固（`mcp_server.py`）**：
+  - `initialize` 新增结构化 `instructions` 与 `serverInfo.title`，明确声明全量 8 工具为 100% 本地只读、零 Token 静态分析，明确区分 7 个零配置开箱工具与唯一需要 `docs/cotouch/` 的 `cotouch_verify`，并给出完整的 8 工具路由指南。
+  - 为全部 8 个工具补齐标准 MCP `annotations`（`title`、`readOnlyHint: true`、`destructiveHint: false`、`idempotentHint: true`、`openWorldHint: false`）、完整 JSON Schema `outputSchema` 及运行时一一对应的 `structuredContent`（含空结果/未命中分支规范化），并补全所有参数默认值、上下界及交互优先级（`targets`/`diff`、`staged`/`base`、`peers` 自动认亲、`openapi`/`actuator` 增强）。
+- **仓库安全扫描与依赖维护治理（`.github/workflows/codeql.yml` + `.github/dependabot.yml`）**：
+  - 新增 `github/codeql-action@v4`（`python` + `actions`，`build-mode: none`）代码安全扫描工作流与每周自动检查 `github-actions` / `pip` 的 Dependabot 配置。
+
 ## 3.1.0 — 2026-12-10
 
 全栈存量契约体检套件（`route-map` / `shape-check` / `api-impact` / `trace`）、零配置网关路径重写破壁（Vite / Vue CLI / Webpack / Next.js / Spring Cloud Gateway / Nginx）、Go 嵌套路由组与 gRPC `.proto` 跨仓桥接、OpenAPI/Actuator 运行时快照注入、多仓契约网格（`mesh`）、8 工具 MCP 服务与独立审计技能 `cotouch-audit`：

@@ -3065,6 +3065,139 @@ class EngineTest(unittest.TestCase):
         self.assertIn("legacyPayCode", resps[2]["result"]["content"][0]["text"])
         self.assertIn("trade_order", resps[3]["result"]["content"][0]["text"])
 
+    def test_v311_mcp_2025_11_25_instructions_annotations_output_schema_and_structured_content(self) -> None:
+        from cotouch import __version__
+        from cotouch.mcp_server import handle_mcp_request
+
+        # 1. Verify initialize returns MCP 2025-11-25 serverInfo.title + zero-setup instructions
+        init_resp = handle_mcp_request({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"},
+        })
+        self.assertIsNotNone(init_resp)
+        init_res = init_resp["result"]
+        self.assertEqual(init_res["protocolVersion"], "2025-11-25")
+        self.assertEqual(init_res["serverInfo"]["name"], "cotouch")
+        self.assertEqual(init_res["serverInfo"]["version"], __version__)
+        self.assertTrue(init_res["serverInfo"].get("title"))
+        instr = init_res.get("instructions") or ""
+        self.assertIn("read-only", instr.lower())
+        self.assertIn("docs/cotouch/", instr)
+        self.assertIn("cotouch_verify", instr)
+
+        # 2. Verify every tool advertises title, read-only annotations, full parameter descriptions, and object outputSchema
+        list_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        tools = list_resp["result"]["tools"]
+        self.assertEqual(len(tools), 8)
+        tool_by_name = {t["name"]: t for t in tools}
+        for name, tool in tool_by_name.items():
+            self.assertIn(name, instr, f"Tool {name} missing from server instructions")
+            self.assertTrue(tool.get("title"), f"{name} missing title")
+            self.assertTrue(tool.get("description"), f"{name} missing description")
+            ann = tool.get("annotations") or {}
+            self.assertTrue(ann.get("title"), f"{name} missing annotations.title")
+            self.assertIs(ann.get("readOnlyHint"), True, f"{name} readOnlyHint must be True")
+            self.assertIs(ann.get("destructiveHint"), False, f"{name} destructiveHint must be False")
+            self.assertIs(ann.get("idempotentHint"), True, f"{name} idempotentHint must be True")
+            self.assertIs(ann.get("openWorldHint"), False, f"{name} openWorldHint must be False")
+            in_schema = tool.get("inputSchema") or {}
+            self.assertEqual(in_schema.get("type"), "object")
+            for pname, pspec in (in_schema.get("properties") or {}).items():
+                self.assertTrue(pspec.get("description"), f"{name}.inputSchema.{pname} missing description")
+            out_schema = tool.get("outputSchema") or {}
+            self.assertEqual(out_schema.get("type"), "object", f"{name} outputSchema must be object")
+            self.assertTrue(out_schema.get("required"), f"{name} outputSchema missing required fields")
+            self.assertTrue(out_schema.get("properties"), f"{name} outputSchema missing properties")
+
+        def _assert_conforms(tool_name: str, payload: dict[str, object]) -> None:
+            schema = tool_by_name[tool_name]["outputSchema"]
+            props = schema["properties"]
+            type_map = {
+                "boolean": bool,
+                "integer": int,
+                "string": str,
+                "array": list,
+                "object": dict,
+            }
+            for req_key in schema["required"]:
+                self.assertIn(req_key, payload, f"{tool_name} structuredContent missing required key '{req_key}'")
+                expected_t = props[req_key].get("type")
+                if expected_t in type_map:
+                    val = payload[req_key]
+                    if expected_t == "integer":
+                        self.assertTrue(isinstance(val, int) and not isinstance(val, bool), f"{tool_name}.{req_key} expected integer, got {type(val)}")
+                    else:
+                        self.assertIsInstance(val, type_map[expected_t], f"{tool_name}.{req_key} expected {expected_t}, got {type(val)}")
+                if "enum" in props[req_key]:
+                    self.assertIn(payload[req_key], props[req_key]["enum"], f"{tool_name}.{req_key}={payload[req_key]} not in {props[req_key]['enum']}")
+            # Ensure strictly JSON-serializable
+            json.dumps(payload, ensure_ascii=False)
+
+        # 3. Exercise all 8 tools (including empty/not-found paths) against synthetic demo-shop & a bare repo
+        repo_root = ENGINE.parent
+        demo_root = str(repo_root / "examples/demo-shop")
+        bare_root = Path(self._tmp.name) / "bare_mcp_repo"
+        _w(bare_root / "src/app.py", "def hello():\n    return 'ok'\n")
+
+        cases = [
+            ("cotouch_brief", {"root": demo_root, "targets": ["OrderService"]}),
+            ("cotouch_brief", {"root": str(bare_root)}),
+            ("cotouch_route_map", {"root": demo_root}),
+            ("cotouch_route_map", {"root": demo_root, "filter": "nonexistent_zzz"}),
+            ("cotouch_shape_check", {"root": demo_root}),
+            ("cotouch_api_impact", {"root": demo_root, "target": "OrderController"}),
+            ("cotouch_api_impact", {"root": demo_root, "target": "/does/not/exist"}),
+            ("cotouch_trace", {"root": demo_root, "source": "OrderController", "target": "orders", "maxDepth": 99}),
+            ("cotouch_trace", {"root": demo_root, "source": "no_such_a", "target": "no_such_b"}),
+            ("cotouch_writers", {"root": demo_root, "target": "orders"}),
+            ("cotouch_writers", {"root": demo_root, "target": "ghost_table_xyz"}),
+            ("cotouch_check_diff", {"root": str(bare_root)}),
+            ("cotouch_verify", {"root": demo_root}),
+        ]
+        for idx, (tname, targs) in enumerate(cases, start=10):
+            resp = handle_mcp_request({
+                "jsonrpc": "2.0",
+                "id": idx,
+                "method": "tools/call",
+                "params": {"name": tname, "arguments": targs},
+            })
+            res = resp["result"]
+            self.assertIs(res["isError"], False, f"{tname}({targs}) unexpectedly errored: {res}")
+            self.assertTrue(res["content"] and res["content"][0]["type"] == "text")
+            self.assertIn("structuredContent", res, f"{tname} missing structuredContent")
+            _assert_conforms(tname, res["structuredContent"])
+
+        # Verify specific normalized edge cases
+        not_found_imp = handle_mcp_request({
+            "jsonrpc": "2.0", "id": 90, "method": "tools/call",
+            "params": {"name": "cotouch_api_impact", "arguments": {"root": demo_root, "target": "/does/not/exist"}},
+        })["result"]["structuredContent"]
+        self.assertIs(not_found_imp["found"], False)
+        self.assertEqual(not_found_imp["riskLevel"], "NONE")
+
+        # Verify cotouch_verify on bare repo without docs/cotouch returns helpful isError=True
+        bare_verify = handle_mcp_request({
+            "jsonrpc": "2.0", "id": 91, "method": "tools/call",
+            "params": {"name": "cotouch_verify", "arguments": {"root": str(bare_root)}},
+        })["result"]
+        self.assertIs(bare_verify["isError"], True)
+        self.assertIn("docs/cotouch/", bare_verify["content"][0]["text"])
+        self.assertIn("cotouch_brief", bare_verify["content"][0]["text"])
+
+        # Verify blank required arguments return isError=True
+        for req_name, bad_args in (
+            ("cotouch_api_impact", {"root": demo_root, "target": "  "}),
+            ("cotouch_trace", {"root": demo_root, "source": "a", "target": ""}),
+            ("cotouch_writers", {"root": demo_root, "target": ""}),
+        ):
+            bad_res = handle_mcp_request({
+                "jsonrpc": "2.0", "id": 92, "method": "tools/call",
+                "params": {"name": req_name, "arguments": bad_args},
+            })["result"]
+            self.assertIs(bad_res["isError"], True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
