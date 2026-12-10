@@ -1077,6 +1077,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         xinfo: dict[str, Any] = {"file": xi["file"], "role": "mapper_xml"}
         if xi.get("columnProps"):
             xinfo["columnProps"] = xi["columnProps"]
+        if xi.get("baseResultMaps"):
+            xinfo["baseResultMaps"] = xi["baseResultMaps"]
         if xi.get("paramProps"):
             xinfo["paramProps"] = xi["paramProps"]
         entity_nodes[f"be:xml:{key}"] = xinfo
@@ -1299,7 +1301,16 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         ep["normPath"] = normalize_url(ep["path"], [])
         by_norm[ep["normPath"]].append(ep)
         cnid = ctrl_node_by_file.get(ep["file"], f"be:class:{ep['controller']}")
-        add(f"api:{ep['method']} {ep['path']}", cnid, "HANDLED_BY", "EXTRACTED" if ep["parser"] in ("spring", "ast", "nextjs", "nuxt") else "INFERRED", ep["file"])
+        ep_hdl = ep.get("handler") or ""
+        ep_ev = f"{ep['file']}#{ep_hdl}" if ep_hdl else ep["file"]
+        add(
+            f"api:{ep['method']} {ep['path']}",
+            cnid,
+            "HANDLED_BY",
+            "EXTRACTED" if ep["parser"] in ("spring", "ast", "nextjs", "nuxt") else "INFERRED",
+            ep_ev,
+            [ep_hdl] if ep_hdl else None,
+        )
     for call in fe_calls:
         src = call["srcNode"]
         exact = by_norm.get(call["norm"], [])

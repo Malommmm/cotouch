@@ -72,6 +72,15 @@ _STATE_OR_LOCK_HUNK_RE = re.compile(
     r"|@Version\b|\bFOR\s+UPDATE\b",
     re.I,
 )
+_COTOUCH_ACK_RE = re.compile(r"\bcotouch-(?:ack|ignore)\s*:\s*([^\n\r*]+)", re.I)
+_LOG_STMT_RE = re.compile(
+    r"^(?:(?:this\.)?(?:log|logger|LOG|LOGGER|_log|_logger)\s*\.\s*(?:trace|debug|info|warn|warning|error|fatal|isDebugEnabled|isInfoEnabled|isWarnEnabled)\s*\("
+    r"|System\s*\.\s*(?:out|err)\s*\.\s*print(?:ln|f)?\s*\("
+    r"|console\s*\.\s*(?:log|debug|info|warn|error|trace)\s*\("
+    r"|(?:logging|logger|log)\s*\.\s*(?:debug|info|warning|warn|error|critical|exception)\s*\("
+    r"|fmt\s*\.\s*Print(?:ln|f)?\s*\()"
+)
+_BRACE_SCAFFOLD_RE = re.compile(r"^[\s{}();]*$|^\}?\s*else\s*\{?$|^\{\s*$")
 
 
 def _is_comment_or_blank(line: str) -> bool:
@@ -79,6 +88,139 @@ def _is_comment_or_blank(line: str) -> bool:
     if not s:
         return True
     return s.startswith(("//", "/*", "*", "*/", "#", "--", "<!--", "import ", "package "))
+
+
+def _strip_line_comments_by_ext(rel: str, line: str) -> str:
+    low = rel.lower()
+    s = line.strip()
+    if not s:
+        return ""
+    if low.endswith((".xml", ".html")):
+        return re.sub(r"<!--.*?-->", "", line).strip()
+    if low.endswith(".sql"):
+        if s.startswith("--") or s.startswith("/*") or s.startswith("*"):
+            return ""
+        in_q: str | None = None
+        out_chars: list[str] = []
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_q:
+                out_chars.append(ch)
+                if ch == in_q:
+                    in_q = None
+                i += 1
+            elif ch in ("'", '"', "`"):
+                in_q = ch
+                out_chars.append(ch)
+                i += 1
+            elif ch == "-" and i + 1 < len(line) and line[i + 1] == "-":
+                break
+            else:
+                out_chars.append(ch)
+                i += 1
+        return strip_comments_preserve_strings("".join(out_chars)).strip()
+    if low.endswith(".py"):
+        if s.startswith("#"):
+            return ""
+        in_q = None
+        out_chars = []
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_q:
+                out_chars.append(ch)
+                if ch == "\\" and i + 1 < len(line):
+                    out_chars.append(line[i + 1])
+                    i += 2
+                    continue
+                if ch == in_q:
+                    in_q = None
+                i += 1
+            elif ch in ("'", '"'):
+                in_q = ch
+                out_chars.append(ch)
+                i += 1
+            elif ch == "#":
+                break
+            else:
+                out_chars.append(ch)
+                i += 1
+        return "".join(out_chars).strip()
+    if s.startswith(("/*", "*", "*/", "//", "<!--")):
+        return ""
+    return strip_comments_preserve_strings(line).strip()
+
+
+def _normalize_code_for_cancel(rel: str, line: str) -> str:
+    cleaned = _strip_line_comments_by_ext(rel, line)
+    if not cleaned:
+        return ""
+    return " ".join(cleaned.split())
+
+
+def _annotate_effective_delta(rel: str, entry: dict[str, Any]) -> None:
+    """Cancel out removed/added line pairs that are identical after comment stripping & whitespace normalization,
+    and parse inline `cotouch-ack: <TargetOrRule>` acknowledgements from raw added lines.
+    """
+    acks: set[str] = set()
+    for raw_ln in entry.get("added", ()):
+        for m in _COTOUCH_ACK_RE.finditer(raw_ln):
+            for tok in re.split(r"[,;\s]+", m.group(1).strip()):
+                t = tok.strip().strip("`'\"").lower()
+                if t:
+                    acks.add(t)
+    entry["ackTokens"] = sorted(acks)
+
+    rem_pairs = [(ln, _normalize_code_for_cancel(rel, ln)) for ln in entry.get("removed", ())]
+    add_pairs = [(ln, _normalize_code_for_cancel(rel, ln)) for ln in entry.get("added", ())]
+
+    rem_counts = collections.Counter(norm for _, norm in rem_pairs if norm)
+    add_counts = collections.Counter(norm for _, norm in add_pairs if norm)
+    shared = rem_counts & add_counts
+
+    rem_cancel = dict(shared)
+    eff_rem: list[str] = []
+    for raw_ln, norm in rem_pairs:
+        if not norm:
+            continue
+        if rem_cancel.get(norm, 0) > 0:
+            rem_cancel[norm] -= 1
+            continue
+        eff_rem.append(raw_ln)
+
+    add_cancel = dict(shared)
+    eff_add: list[str] = []
+    for raw_ln, norm in add_pairs:
+        if not norm:
+            continue
+        if add_cancel.get(norm, 0) > 0:
+            add_cancel[norm] -= 1
+            continue
+        eff_add.append(raw_ln)
+
+    entry["effectiveRemoved"] = eff_rem
+    entry["effectiveAdded"] = eff_add
+
+
+def _is_log_only_delta(rel: str, delta: dict[str, Any]) -> bool:
+    """Return True when every effective code change in `delta` is purely logging (plus optional `{` / `} else {` braces)."""
+    eff_lines = [
+        _normalize_code_for_cancel(rel, ln)
+        for ln in (delta.get("effectiveAdded", ()) + delta.get("effectiveRemoved", ()))
+    ]
+    non_empty = [ln for ln in eff_lines if ln and not _is_comment_or_blank(ln)]
+    if not non_empty:
+        return True
+    has_log = False
+    for ln in non_empty:
+        if _BRACE_SCAFFOLD_RE.match(ln):
+            continue
+        if _LOG_STMT_RE.match(ln):
+            has_log = True
+            continue
+        return False
+    return has_log
 
 
 def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = False) -> dict[str, dict[str, Any]]:
@@ -165,13 +307,18 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
                         "isNew": True,
                         "isDeleted": False,
                     }
+    for rel, entry in deltas.items():
+        _annotate_effective_delta(rel, entry)
     return deltas
 
 
 def _extract_added_sql_columns(root: Path, rel: str, delta: dict[str, Any]) -> dict[str, list[str]]:
-    """Return {table_lower: [added_col_lower, ...]} from added lines in a .sql migration."""
+    """Return {table_lower: [added_col_lower, ...]} from effective added lines in a .sql migration."""
     out: dict[str, list[str]] = collections.defaultdict(list)
-    added_joined = "\n".join(delta.get("added") or ())
+    eff_added = delta.get("effectiveAdded") if "effectiveAdded" in delta else (delta.get("added") or ())
+    if not eff_added:
+        return {}
+    added_joined = "\n".join(_strip_line_comments_by_ext(rel, ln) for ln in eff_added)
     for tbl, col in _SQL_ALTER_ADD_COL_RE.findall(added_joined):
         tl, cl = tbl.lower(), col.lower()
         if cl not in _SQL_CONSTRAINT_KEYWORDS and cl not in out[tl]:
@@ -181,8 +328,8 @@ def _extract_added_sql_columns(root: Path, rel: str, delta: dict[str, Any]) -> d
     fp = root / rel
     if not fp.is_file():
         return dict(out)
-    full_txt = strip_comments_preserve_strings(read_text(fp))
-    added_set = {ln.strip() for ln in (delta.get("added") or ()) if ln.strip()}
+    full_txt = "\n".join(_strip_line_comments_by_ext(rel, ln) for ln in read_text(fp).splitlines())
+    added_set = {_strip_line_comments_by_ext(rel, ln).rstrip(",") for ln in eff_added if _strip_line_comments_by_ext(rel, ln)}
     for m in _SQL_CREATE_TABLE_HDR_RE.finditer(full_txt):
         tbl = m.group(1).lower()
         depth = 1
@@ -198,7 +345,7 @@ def _extract_added_sql_columns(root: Path, rel: str, delta: dict[str, Any]) -> d
         # Only report CREATE TABLE columns as unsynced if an Entity for `tbl` already exists (checked by caller)
         for bln in body.splitlines():
             s_ln = bln.strip().rstrip(",")
-            if not delta.get("isNew") and bln.strip() not in added_set:
+            if not delta.get("isNew") and s_ln not in added_set:
                 continue
             cm = _SQL_COL_DEF_LINE_RE.match(s_ln)
             if cm:
@@ -274,21 +421,36 @@ def run_check_diff(
         in_edges[e["target"]].append(e)
 
     findings: list[dict[str, Any]] = []
+    acknowledged_findings: list[dict[str, Any]] = []
     seen_finding_keys: set[tuple[str, str, str]] = set()
+    global_ack_tokens: set[str] = {
+        tok for d in deltas.values() for tok in (d.get("ackTokens") or ())
+    }
 
     def emit(code: str, severity: str, source_file: str, missing_file: str, message: str, details: dict[str, Any] | None = None) -> None:
         k = (code, source_file, missing_file)
         if k in seen_finding_keys:
             return
         seen_finding_keys.add(k)
-        findings.append({
+        row = {
             "code": code,
             "severity": severity,
             "editedFile": source_file,
             "missingFile": missing_file,
             "message": message,
             **(details or {}),
-        })
+        }
+        file_acks = set((deltas.get(source_file) or {}).get("ackTokens") or ()) | global_ack_tokens
+        if file_acks:
+            m_path = Path(missing_file)
+            match_keys = {
+                "all", "*", code.lower(),
+                m_path.stem.lower(), m_path.name.lower(), missing_file.lower(),
+            }
+            if file_acks & match_keys:
+                acknowledged_findings.append(row)
+                return
+        findings.append(row)
 
     # ------------------------------------------------------------------
     # Rule 1: UNBOUND_MAPPER_XML_METHOD (Java MyBatis Mapper added abstract method missing in bound XML)
@@ -322,7 +484,7 @@ def run_check_diff(
         )
         added_methods: list[str] = []
         prev_was_annot = False
-        for ln in delta["added"]:
+        for ln in delta.get("effectiveAdded", delta["added"]):
             st = ln.strip()
             if st.startswith("@") and any(a in st for a in ("Select", "Update", "Insert", "Delete")):
                 prev_was_annot = True
@@ -425,17 +587,23 @@ def run_check_diff(
         ent_nids = [n for n in file_to_ents.get(rel, ()) if (nodes.get(n) or {}).get("role") == "entity"]
         if not ent_nids:
             continue
+        eff_add = delta.get("effectiveAdded", delta["added"])
+        eff_rem = delta.get("effectiveRemoved", delta["removed"])
+        if not eff_add:
+            continue
         added_fields: list[tuple[str, str]] = []  # (field_name, col_name)
         if rel.endswith((".java", ".kt")):
             exist_false_pending = False
             explicit_col: str | None = None
-            for ln in delta["added"]:
+            for ln in eff_add:
                 if "@TableField" in ln and "exist" in ln and "false" in ln:
+                    exist_false_pending = True
+                if "@Transient" in ln:
                     exist_false_pending = True
                 cm = re.search(r'@TableField\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"', ln)
                 if cm:
                     explicit_col = cm.group(1).lower()
-                fm = _JAVA_FIELD_ADD_RE.match(ln)
+                fm = _JAVA_FIELD_ADD_RE.match(_strip_line_comments_by_ext(rel, ln))
                 if fm:
                     fn = fm.group(2)
                     if not exist_false_pending and fn not in ("serialVersionUID", "log", "logger", "LOG"):
@@ -443,8 +611,8 @@ def run_check_diff(
                     exist_false_pending = False
                     explicit_col = None
         elif rel.endswith(".py"):
-            for ln in delta["added"]:
-                pm = _PY_COL_ADD_RE.match(ln)
+            for ln in eff_add:
+                pm = _PY_COL_ADD_RE.match(_strip_line_comments_by_ext(rel, ln))
                 if pm:
                     fn = pm.group(1)
                     added_fields.append((fn, fn.lower()))
@@ -452,7 +620,7 @@ def run_check_diff(
         if not added_fields:
             continue
         removed_names = {
-            m.group(2) for ln in delta["removed"] for m in [_JAVA_FIELD_ADD_RE.match(ln)] if m
+            m.group(2) for ln in eff_rem for m in [_JAVA_FIELD_ADD_RE.match(_strip_line_comments_by_ext(rel, ln))] if m
         }
         truly_new_fields = [(fn, col) for fn, col in added_fields if fn not in removed_names]
         if not truly_new_fields:
@@ -461,19 +629,37 @@ def run_check_diff(
         for enid in ent_nids:
             emeta = nodes.get(enid) or {}
             tbl = (emeta.get("table") or "").lower()
-            # Check bound MyBatis XML explicit <resultMap>
+            ent_stem = enid.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+            # Check bound MyBatis XML explicit `<resultMap>` targeting this entity
             cand_xmls = set(table_to_xmls.get(tbl, ())) if tbl else set()
             for ie in in_edges.get(enid, ()):
                 if ie["relation"] == "MANAGES_ENTITY":
                     for me in out_edges.get(ie["source"], ()):
                         if me["relation"] == "BINDS_XML":
                             cand_xmls.add(me["target"])
+            for xnid, xmeta_cand in nodes.items():
+                if xnid.startswith("be:xml:"):
+                    for rm in (xmeta_cand.get("baseResultMaps") or ()):
+                        if (rm.get("type") or "").rsplit(".", 1)[-1] == ent_stem:
+                            cand_xmls.add(xnid)
             for xnid in sorted(cand_xmls):
                 xmeta = nodes.get(xnid) or {}
                 xfile = xmeta.get("file", "")
-                cprops = xmeta.get("columnProps") or []
-                if not xfile or len(cprops) < 3 or not (root / xfile).is_file():
+                if not xfile or xfile in changed_set or not (root / xfile).is_file():
                     continue
+                base_rms = xmeta.get("baseResultMaps")
+                if base_rms is not None:
+                    matching_rms = [
+                        rm for rm in base_rms
+                        if (rm.get("type") or "").rsplit(".", 1)[-1] == ent_stem and len(rm.get("columnProps") or ()) >= 3
+                    ]
+                    if not matching_rms:
+                        continue
+                    cprops = [cp for rm in matching_rms for cp in (rm.get("columnProps") or ())]
+                else:
+                    cprops = xmeta.get("columnProps") or []
+                    if len(cprops) < 3:
+                        continue
                 mapped_cols = {str(cp[0]).lower() for cp in cprops if len(cp) >= 2}
                 mapped_props = {str(cp[1]) for cp in cprops if len(cp) >= 2}
                 missing_pairs = [
@@ -518,8 +704,10 @@ def run_check_diff(
         if not enum_nids:
             continue
         pat_enum = _JAVA_ENUM_CONST_RE if rel.endswith((".java", ".kt")) else _PY_ENUM_CONST_RE
-        added_consts = {m.group(1) for ln in delta["added"] for m in [pat_enum.match(ln)] if m}
-        removed_consts = {m.group(1) for ln in delta["removed"] for m in [pat_enum.match(ln)] if m}
+        eff_add_enum = [_strip_line_comments_by_ext(rel, ln) for ln in delta.get("effectiveAdded", delta["added"])]
+        eff_rem_enum = [_strip_line_comments_by_ext(rel, ln) for ln in delta.get("effectiveRemoved", delta["removed"])]
+        added_consts = {m.group(1) for ln in eff_add_enum for m in [pat_enum.match(ln)] if m}
+        removed_consts = {m.group(1) for ln in eff_rem_enum for m in [pat_enum.match(ln)] if m}
         delta_consts = sorted((added_consts - removed_consts) | (removed_consts - added_consts))
         if not delta_consts:
             continue
@@ -544,11 +732,11 @@ def run_check_diff(
             for jnid, jfile in untouched_jobs[:3]:
                 emit(
                     "ENUM_CONSUMER_UNTOUCHED",
-                    "HIGH",
+                    "MEDIUM",
                     rel,
                     jfile,
-                    f"Enum `{_pretty_ent(enid)}` modified constant(s) `{c_lbl}`, but scheduled/async consumer `{_pretty_ent(jnid)}` (`{jfile}`) was untouched.",
-                    {"changedConstants": delta_consts},
+                    f"Enum `{_pretty_ent(enid)}` modified constant(s) `{c_lbl}`, while scheduled/async consumer `{_pretty_ent(jnid)}` (`{jfile}`) was untouched.",
+                    {"changedConstants": delta_consts, "consumerKind": "job"},
                 )
             if 0 < len(untouched_regular) <= 8:
                 for rnid, rfile in untouched_regular[:3]:
@@ -568,10 +756,11 @@ def run_check_diff(
     meaningful_changed_ents: dict[str, tuple[str, bool]] = {}  # ent_nid -> (rel, touches_state_or_lock)
     ent_scoped_tables: dict[str, set[str]] = {}
     for rel, delta in deltas.items():
-        if delta["isDeleted"]:
+        if delta["isDeleted"] or _is_log_only_delta(rel, delta):
             continue
-        raw_hunk = "\n".join(ln for ln in (delta["added"] + delta["removed"]) if not _is_comment_or_blank(ln))
-        clean_hunk = strip_comments_preserve_strings(raw_hunk).strip()
+        eff_all = delta.get("effectiveAdded", delta["added"]) + delta.get("effectiveRemoved", delta["removed"])
+        raw_hunk = "\n".join(ln for ln in eff_all if not _is_comment_or_blank(ln))
+        clean_hunk = "\n".join(_strip_line_comments_by_ext(rel, ln) for ln in eff_all if _strip_line_comments_by_ext(rel, ln)).strip()
         if not clean_hunk:
             continue
         touches_state = bool(_STATE_OR_LOCK_HUNK_RE.search(clean_hunk))
@@ -650,29 +839,30 @@ def run_check_diff(
                 elif tbl not in picked[bfile][0]:
                     picked[bfile][0].append(tbl)
             for bfile, (tbls, bw, any_state_hunk) in picked.items():
-                sev = "HIGH" if any_state_hunk else "MEDIUM"
                 bkind_lbl = "scheduled/async bypass" if bw.get("bypassKind") == "async_or_job" else "cross-module direct bypass"
                 why_state = " (diff modifies status/state/lock logic)" if any_state_hunk else ""
                 tbl_lbl = ", ".join(tbls[:3])
                 emit(
                     "BYPASS_WRITER_UNTOUCHED",
-                    sev,
+                    "MEDIUM",
                     src_rel,
                     bfile,
                     (
                         f"`{Path(src_rel).name}` modified write logic on table `{tbl_lbl}`{why_state}, "
-                        f"while {bkind_lbl} `{_pretty_ent(bw['entity'])}` (`{bfile}`) also mutates `{tbl_lbl}` and was untouched."
+                        f"while {bkind_lbl} `{_pretty_ent(bw['entity'])}` (`{bfile}`) also mutates `{tbl_lbl}` and was untouched "
+                        f"(add `// cotouch-ack: {Path(bfile).stem}` if intentional)."
                     ),
-                    {"table": tbls[0], "tables": tbls, "bypassKind": bw.get("bypassKind", "async_or_job")},
+                    {"table": tbls[0], "tables": tbls, "bypassKind": bw.get("bypassKind", "async_or_job"), "touchesStateLogic": any_state_hunk},
                 )
 
     # ------------------------------------------------------------------
     # Rule 6: STORE_OR_API_CONTRACT_UNSYNCED (Pinia/Zustand store bypass mutators & FE<-BE HTTP contract drift)
     # ------------------------------------------------------------------
     for rel, delta in deltas.items():
-        if delta["isDeleted"]:
+        if delta["isDeleted"] or _is_log_only_delta(rel, delta):
             continue
-        code_lines = [ln for ln in (delta["added"] + delta["removed"]) if not _is_comment_or_blank(ln)]
+        eff_lines = delta.get("effectiveAdded", delta["added"]) + delta.get("effectiveRemoved", delta["removed"])
+        code_lines = [ln for ln in eff_lines if _strip_line_comments_by_ext(rel, ln) and not _is_comment_or_blank(ln)]
         if not code_lines:
             continue
         for enid in file_to_ents.get(rel, ()):
@@ -687,7 +877,7 @@ def run_check_diff(
                         if bfile and bfile not in changed_set:
                             emit(
                                 "STORE_BYPASS_MUTATOR_UNTOUCHED",
-                                "HIGH",
+                                "MEDIUM",
                                 rel,
                                 bfile,
                                 f"Store `{st_id}` (`{rel}`) changed, while guard/interceptor mutator `{_pretty_ent(bw['entity'])}` (`{bfile}`) was untouched.",
@@ -697,7 +887,7 @@ def run_check_diff(
             if emeta.get("role") == "controller":
                 route_toks = ("Mapping", "@Get(", "@Post(", "@Put(", "@Delete(", "@Patch(", "@router.", "@app.")
                 rem_route_lines = [
-                    ln for ln in delta["removed"]
+                    ln for ln in delta.get("effectiveRemoved", delta["removed"])
                     if not _is_comment_or_blank(ln) and any(tok in ln for tok in route_toks)
                 ]
                 if rem_route_lines:
@@ -800,7 +990,7 @@ def run_check_diff(
                         if cfile and cfile not in changed_set and is_production_source(cfile):
                             emit(
                                 "EVENT_CONSUMER_UNTOUCHED",
-                                "HIGH",
+                                "MEDIUM",
                                 rel,
                                 cfile,
                                 f"Event payload `{estem}` (`{rel}`) changed, while `@EventListener` consumer `{_pretty_ent(cnid)}` (`{cfile}`) was untouched.",
@@ -818,8 +1008,14 @@ def run_check_diff(
     for rel, delta in deltas.items():
         if delta["isDeleted"]:
             continue
-        rem_perm_lines = [ln for ln in delta["removed"] if not _is_comment_or_blank(ln) and any(m in ln for m in perm_guard_markers)]
-        add_perm_lines = [ln for ln in delta["added"] if not _is_comment_or_blank(ln) and any(m in ln for m in perm_guard_markers)]
+        rem_perm_lines = [
+            ln for ln in delta.get("effectiveRemoved", delta["removed"])
+            if not _is_comment_or_blank(ln) and any(m in ln for m in perm_guard_markers)
+        ]
+        add_perm_lines = [
+            ln for ln in delta.get("effectiveAdded", delta["added"])
+            if not _is_comment_or_blank(ln) and any(m in ln for m in perm_guard_markers)
+        ]
         if not rem_perm_lines and not add_perm_lines:
             continue
         rem_codes = set(extract_permission_codes_from_text("\n".join(rem_perm_lines)))
@@ -863,7 +1059,9 @@ def run_check_diff(
         "changedFiles": changed_files,
         "highCount": high_cnt,
         "mediumCount": med_cnt,
+        "suppressedCount": len(acknowledged_findings),
         "findings": findings,
+        "acknowledgedFindings": acknowledged_findings,
     }
     result["markdown"] = render_check_diff_markdown(result)
     result["compact"] = render_check_diff_compact(result)
@@ -873,22 +1071,23 @@ def run_check_diff(
 def render_check_diff_markdown(d: dict[str, Any]) -> str:
     if d.get("changedFileCount", 0) == 0:
         return "# cotouch Post-Edit Diff Check\n- Working tree diff is clean (`0` changed files).\n"
+    ack_note = f" (`{d['suppressedCount']}` acknowledged via `cotouch-ack`)" if d.get("suppressedCount") else ""
     if d.get("clean"):
         return (
-            f"# cotouch Post-Edit Diff Check — PASS (`0` omissions across `{d['changedFileCount']}` edited file(s))\n"
+            f"# cotouch Post-Edit Diff Check — PASS (`0` omissions across `{d['changedFileCount']}` edited file(s)){ack_note}\n"
             f"- **Checked Files**: {', '.join(f'`{f}`' for f in d['changedFiles'][:10])}\n"
         )
     lines = [
-        f"# cotouch Post-Edit Diff Check (`{d['highCount']}` High · `{d['mediumCount']}` Medium across `{d['changedFileCount']}` edited file(s))",
+        f"# cotouch Post-Edit Diff Check (`{d['highCount']}` High Errors · `{d['mediumCount']}` Co-Change Reminders across `{d['changedFileCount']}` edited file(s)){ack_note}",
     ]
     highs = [f for f in d["findings"] if f["severity"] == "HIGH"]
     meds = [f for f in d["findings"] if f["severity"] != "HIGH"]
     if highs:
-        lines.append("\n## High-Risk Cross-Layer Omissions (Must Verify Before Commit)")
+        lines.append("\n## Deterministic Cross-Layer Contract Errors (`--strict` Blocks Commit)")
         for f in highs:
             lines.append(f"- **[HIGH · `{f['code']}`]** {f['message']}")
     if meds:
-        lines.append("\n## Coupled Checkpoints Worth Verifying")
+        lines.append("\n## Cross-Channel Co-Change Reminders (Non-Blocking in `--strict` · Suppress with `cotouch-ack: <Target>`)")
         for f in meds[:10]:
             lines.append(f"- **[MEDIUM · `{f['code']}`]** {f['message']}")
     return "\n".join(lines) + "\n"

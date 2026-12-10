@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cotouch"
-version = "2.8.1"
+version = "2.9.0"
 description = "Zero-setup pre-edit impact analysis and table/store write-channel check (Spring/MyBatis, FastAPI, Vue/Pinia) for AI coding agents."
 readme = "README.md"
 license = { text = "Apache-2.0" }

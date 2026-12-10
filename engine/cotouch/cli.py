@@ -276,7 +276,12 @@ def cmd_check_diff(a: argparse.Namespace) -> int:
             sys.stdout.write(res["compact"])
     else:
         sys.stdout.write(res["markdown"])
-    return 1 if (a.strict and not res["ok"]) else 0
+    fail_lvl = getattr(a, "fail_on", "") or ("high" if a.strict else "none")
+    if fail_lvl == "medium":
+        return 1 if not res["clean"] else 0
+    if fail_lvl == "high":
+        return 1 if not res["ok"] else 0
+    return 0
 
 
 def cmd_hook(a: argparse.Namespace) -> int:
@@ -498,7 +503,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--base", default="", help="optional git base ref (e.g. origin/main or HEAD~1)")
     s.add_argument("--staged", action="store_true", help="inspect staged index changes only (for pre-commit)")
     s.add_argument("--format", choices=["markdown", "json", "compact"], default="markdown")
-    s.add_argument("--strict", action="store_true", help="exit 1 when high-severity cross-layer omissions are found")
+    s.add_argument("--strict", action="store_true", help="exit 1 when deterministic HIGH cross-layer contract errors are found")
+    s.add_argument("--fail-on", choices=["none", "high", "medium"], default="", help="exit 1 threshold: high (same as --strict) or medium (also fail on co-change reminders)")
     s.add_argument("--refresh-code-graph", action="store_true")
     s.set_defaults(fn=cmd_check_diff)
 
@@ -510,9 +516,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--include-medium", action="store_true", help="also surface medium checkpoints in post-edit")
     s.set_defaults(fn=cmd_hook)
 
-    s = sub.add_parser("install-hooks", help="install opt-in Claude Code local hooks and/or Git pre-commit check-diff hook")
+    s = sub.add_parser("install-hooks", aliases=["setup"], help="one-command setup for Claude Code hooks, Cursor/MCP config, and safe Git pre-commit gate")
     s.add_argument("--root", default=".")
-    s.add_argument("--target", choices=["claude", "git", "all"], default="all")
+    s.add_argument("--target", choices=["auto", "all", "claude", "cursor", "mcp", "git"], default="auto")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_install_hooks)
 

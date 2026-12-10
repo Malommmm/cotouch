@@ -12,8 +12,8 @@ from typing import Any
 from . import __version__
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 10
-FILE_RECORDS_FORMAT_VERSION = 3
+CACHE_FORMAT_VERSION = 12
+FILE_RECORDS_FORMAT_VERSION = 4
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",

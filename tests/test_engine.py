@@ -2520,6 +2520,114 @@ class EngineTest(unittest.TestCase):
             if str(repo_root / "benchmarks") in sys.path:
                 sys.path.remove(str(repo_root / "benchmarks"))
 
+    def test_v290_mbg_resultmap_semantic_diff_log_filter_cotouch_ack_and_setup(self) -> None:
+        from cotouch.agent_hooks import install_hooks
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "v290_mbg_app"
+        _w(repo / "db/schema.sql", "CREATE TABLE oms_invoice (id BIGINT PRIMARY KEY, status INT, total_cents INT);\n")
+        # Plain MyBatis-Generator POJO with NO @TableName and NO DO/Entity suffix!
+        _w(repo / "src/main/java/acme/model/OmsInvoice.java", (
+            "package acme.model;\nimport java.io.Serializable;\n"
+            "public class OmsInvoice implements Serializable {\n"
+            "  private Long id;\n  private Integer status;\n  private Integer totalCents;\n"
+            "  public void setStatus(Integer s) { this.status = s; }\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/mapper/OmsInvoiceMapper.java", (
+            "package acme.mapper;\nimport acme.model.OmsInvoice;\n"
+            "public interface OmsInvoiceMapper {\n  OmsInvoice selectByPrimaryKey(Long id);\n  int updateByPrimaryKey(OmsInvoice row);\n}\n"
+        ))
+        _w(repo / "src/main/resources/mapper/OmsInvoiceMapper.xml", (
+            "<mapper namespace=\"acme.mapper.OmsInvoiceMapper\">\n"
+            "  <resultMap id=\"BaseResultMap\" type=\"acme.model.OmsInvoice\">\n"
+            "    <id column=\"id\" property=\"id\"/>\n"
+            "    <result column=\"status\" property=\"status\"/>\n"
+            "    <result column=\"total_cents\" property=\"totalCents\"/>\n"
+            "  </resultMap>\n"
+            "  <select id=\"selectByPrimaryKey\" resultMap=\"BaseResultMap\">SELECT id, status, total_cents FROM oms_invoice WHERE id = #{id}</select>\n"
+            "  <update id=\"updateByPrimaryKey\">UPDATE oms_invoice SET status = #{status} WHERE id = #{id}</update>\n"
+            "</mapper>\n"
+        ))
+        _w(repo / "src/main/java/acme/service/InvoiceService.java", (
+            "package acme.service;\nimport acme.mapper.OmsInvoiceMapper;\nimport acme.model.OmsInvoice;\n"
+            "import org.springframework.data.redis.core.StringRedisTemplate;\nimport org.springframework.stereotype.Service;\n"
+            "@Service\npublic class InvoiceService {\n  private OmsInvoiceMapper mapper;\n  private StringRedisTemplate redis;\n"
+            "  public OmsInvoice queryDetail(Long id) {\n    redis.opsForValue().set(\"inv:detail\", \"1\");\n    log.info(\"loaded invoice\");\n    return mapper.selectByPrimaryKey(id);\n  }\n"
+            "  public void closeInvoice(Long id) {\n    OmsInvoice row = new OmsInvoice();\n    row.setStatus(4);\n    mapper.updateByPrimaryKey(row);\n  }\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/service/InvoiceCacheCleaner.java", (
+            "package acme.service;\nimport org.springframework.data.redis.core.StringRedisTemplate;\nimport org.springframework.stereotype.Service;\n"
+            "@Service\npublic class InvoiceCacheCleaner {\n  private StringRedisTemplate redis;\n"
+            "  public void purge(Long id) { redis.delete(\"inv:detail\"); }\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/job/InvoiceExpireJob.java", (
+            "package acme.job;\nimport acme.mapper.OmsInvoiceMapper;\nimport acme.model.OmsInvoice;\n"
+            "import org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n"
+            "@Component\npublic class InvoiceExpireJob {\n  private OmsInvoiceMapper mapper;\n"
+            "  @Scheduled(cron = \"0 */5 * * * ?\")\n  public void sweep() { mapper.updateByPrimaryKey(new OmsInvoice()); }\n}\n"
+        ))
+        _w(repo / "src/main/java/acme/web/InvoiceController.java", (
+            "package acme.web;\nimport acme.model.OmsInvoice;\nimport acme.service.InvoiceService;\n"
+            "import org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.PostMapping;\n"
+            "import org.springframework.web.bind.annotation.RequestMapping;\nimport org.springframework.web.bind.annotation.RestController;\n"
+            "@RestController\n@RequestMapping(\"/invoice\")\npublic class InvoiceController {\n  private InvoiceService service;\n"
+            "  @GetMapping(\"/detail\")\n  public OmsInvoice detail(Long id) { return service.queryDetail(id); }\n"
+            "  @PostMapping(\"/close\")\n  public void close(Long id) { service.closeInvoice(id); }\n}\n"
+        ))
+        git(repo, "init", "-q")
+        git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        cg0 = build_code_graph_payload(scan(repo, prof, {}, use_cache=True))
+        # Verify MBG plain POJO promoted to `entity` with `table == oms_invoice` & method-scoped upstream entrypoints
+        self.assertEqual(cg0["nodes"]["be:class:OmsInvoice"]["role"], "entity")
+        self.assertEqual(cg0["nodes"]["be:class:OmsInvoice"]["table"], "oms_invoice")
+        br = build_brief(repo, prof, repo / "docs/cotouch", {}, ["InvoiceService#closeInvoice"], cg0)
+        ep_trigs = [ep["trigger"] for ep in br["upstreamEntrypoints"]]
+        self.assertIn("POST /invoice/close", ep_trigs)
+        self.assertNotIn("GET /invoice/detail", ep_trigs)
+
+        # 1. Trailing inline comment on status write (`row.setStatus(4); // closed`) -> 0 findings!
+        svc_fp = repo / "src/main/java/acme/service/InvoiceService.java"
+        orig_svc = svc_fp.read_text(encoding="utf-8")
+        _w(svc_fp, orig_svc.replace("row.setStatus(4);", "row.setStatus(4); // closed"))
+        cd_comment = run_check_diff(repo, prof, repo / "docs/cotouch", build_code_graph_payload(scan(repo, prof, {}, use_cache=True)))
+        self.assertTrue(cd_comment["clean"], cd_comment["findings"])
+
+        # 2. Pure log-only edit (`} else { log.info(...); }`) inside cache-writing method -> 0 findings!
+        _w(svc_fp, orig_svc.replace("log.info(\"loaded invoice\");", "log.warn(\"loaded invoice slow\");"))
+        cd_log = run_check_diff(repo, prof, repo / "docs/cotouch", build_code_graph_payload(scan(repo, prof, {}, use_cache=True)))
+        self.assertTrue(cd_log["clean"], cd_log["findings"])
+
+        # 3. Actual status write change -> MEDIUM non-blocking reminder (`ok == True` in `--strict`), suppressible via `cotouch-ack`!
+        _w(svc_fp, orig_svc.replace("row.setStatus(4);", "row.setStatus(5);"))
+        cd_adv = run_check_diff(repo, prof, repo / "docs/cotouch", build_code_graph_payload(scan(repo, prof, {}, use_cache=True)))
+        self.assertTrue(cd_adv["ok"])  # HIGH == 0 -> safe for `--strict` pre-commit
+        self.assertEqual(cd_adv["highCount"], 0)
+        self.assertEqual(cd_adv["mediumCount"], 1)
+        self.assertEqual(cd_adv["findings"][0]["code"], "BYPASS_WRITER_UNTOUCHED")
+        _w(svc_fp, orig_svc.replace("row.setStatus(4);", "row.setStatus(5); // cotouch-ack: InvoiceExpireJob"))
+        cd_acked = run_check_diff(repo, prof, repo / "docs/cotouch", build_code_graph_payload(scan(repo, prof, {}, use_cache=True)))
+        self.assertTrue(cd_acked["clean"])
+        self.assertEqual(cd_acked["suppressedCount"], 1)
+        _w(svc_fp, orig_svc)
+
+        # 4. MBG POJO field added without updating `<resultMap>` -> deterministic HIGH `ENTITY_FIELD_UNSYNCED`!
+        mbg_fp = repo / "src/main/java/acme/model/OmsInvoice.java"
+        _w(mbg_fp, mbg_fp.read_text(encoding="utf-8").replace("private Integer totalCents;", "private Integer totalCents;\n  private String taxCode;"))
+        cd_mbg = run_check_diff(repo, prof, repo / "docs/cotouch", build_code_graph_payload(scan(repo, prof, {}, use_cache=True)))
+        self.assertFalse(cd_mbg["ok"])
+        self.assertEqual(cd_mbg["highCount"], 1)
+        self.assertEqual(cd_mbg["findings"][0]["code"], "ENTITY_FIELD_UNSYNCED")
+
+        # 5. Multi-editor `cotouch setup --target cursor` wires `.cursor/mcp.json`
+        st_res = install_hooks(repo, target="cursor")
+        self.assertTrue(st_res["ok"])
+        self.assertTrue((repo / ".cursor/mcp.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

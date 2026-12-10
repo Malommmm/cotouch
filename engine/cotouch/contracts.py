@@ -80,6 +80,8 @@ _XML_FRAG_RE = re.compile(r'<sql\b[^>]*\bid\s*=\s*["\']([^"\']+)["\'][^>]*>([\s\
 _XML_INCLUDE_RE = re.compile(r'<include\b[^>]*\brefid\s*=\s*["\']([^"\']+)["\'][^>]*/?>', re.I)
 _XML_STMT_RE = re.compile(r'<(select|insert|update|delete)\b[^>]*\bid\s*=\s*["\']([^"\']+)["\'][^>]*>([\s\S]*?)</\1>', re.I)
 _XML_ANY_ID_RE = re.compile(r'<(?:select|insert|update|delete)\s+[^>]*\bid\s*=\s*["\']([^"\']+)["\']', re.I)
+_XML_RESULT_MAP_BLOCK_RE = re.compile(r"<resultMap\b([^>]*)>([\s\S]*?)</resultMap>", re.I)
+_XML_ATTR_PAIR_RE = re.compile(r'\b([A-Za-z_][A-Za-z0-9_:-]*)\s*=\s*["\']([^"\']*)["\']')
 _XML_RESULT_MAP_COL_FIRST_RE = re.compile(
     r'<(?:id|result)\b[^>]*\bcolumn\s*=\s*["\']([A-Za-z0-9_]+)["\'][^>]*\bproperty\s*=\s*["\']([A-Za-z0-9_]+)["\']', re.I
 )
@@ -635,6 +637,26 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
         pair = (cm.group(2).lower(), cm.group(1))
         if pair not in col_props:
             col_props.append(pair)
+    base_result_maps: list[dict[str, Any]] = []
+    for rmm in _XML_RESULT_MAP_BLOCK_RE.finditer(clean):
+        attrs = {k.lower(): v.strip() for k, v in _XML_ATTR_PAIR_RE.findall(rmm.group(1))}
+        rm_type = attrs.get("type", "")
+        if not rm_type or attrs.get("extends"):
+            continue
+        rm_body = rmm.group(2)
+        rm_cols: list[list[str]] = []
+        for cm in _XML_RESULT_MAP_COL_FIRST_RE.finditer(rm_body):
+            rm_cols.append([cm.group(1).lower(), cm.group(2)])
+        for cm in _XML_RESULT_MAP_PROP_FIRST_RE.finditer(rm_body):
+            pair_l = [cm.group(2).lower(), cm.group(1)]
+            if pair_l not in rm_cols:
+                rm_cols.append(pair_l)
+        if rm_cols:
+            base_result_maps.append({
+                "id": attrs.get("id", ""),
+                "type": rm_type,
+                "columnProps": rm_cols,
+            })
     param_props = sorted({p.split(".", 1)[-1] for p in _XML_PARAM_RE.findall(clean) if p})
 
     key = rel.split("resources/", 1)[-1] if "resources/" in rel else rel
@@ -651,6 +673,7 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
         "writeTables": {t: sorted(ids) for t, ids in write_tables.items()},
         "lockTables": {t: sorted(ids) for t, ids in lock_tables.items()},
         "columnProps": col_props,
+        "baseResultMaps": base_result_maps,
         "paramProps": param_props,
     }
 
@@ -1411,6 +1434,51 @@ def wire_jvm_and_xml_edges(
         entity_table[nid] = tname
         entity_Nodes[nid]["table"] = tname
         add_edge(nid, f"db:table:{tname}", "MAPS_TABLE", conf, it["file"])
+
+    # Resolve plain MyBatis / MyBatis-Generator (MBG) POJOs that lack `@TableName` / `@Entity` via XML `<resultMap type="...">`
+    _NON_ENTITY_RM_SUFFIXES = (
+        "VO", "Vo", "DTO", "Dto", "Bo", "BO", "Detail", "Result", "Param",
+        "Request", "Response", "Payload", "Example", "Criteria", "Node", "Tree",
+    )
+    for key, xi in mapper_xmls.items():
+        rm_list = xi.get("baseResultMaps") or ()
+        if not rm_list:
+            continue
+        ns = xi["namespace"]
+        m_nid = by_fqcn.get(ns) or by_simple_unique.get(xi["mapperClass"])
+        xml_tbls = [t for t in xi.get("tables", ()) if not known_tables or t in known_tables]
+        for rm in rm_list:
+            rm_type = rm.get("type") or ""
+            if not rm_type or rm_type.startswith(("java.", "javax.", "jakarta.", "map", "hashmap", "list")):
+                continue
+            ent_nid = by_fqcn.get(rm_type) or by_simple_unique.get(rm_type.rsplit(".", 1)[-1])
+            if not ent_nid or ent_nid not in meta_by_id:
+                continue
+            it = meta_by_id[ent_nid]
+            if it["role"] not in ("entity", "component") or it["stem"].endswith(_NON_ENTITY_RM_SUFFIXES):
+                continue
+            tname = entity_table.get(ent_nid) or ""
+            if not tname:
+                base = re.sub(r"(?:DO|PO|Entity|Model)$", "", it["stem"])
+                cand = camel_to_snake(base)
+                if cand and (cand in known_tables or cand in xi.get("tables", ())):
+                    tname = cand
+                elif len(xml_tbls) == 1 and (rm.get("id") or "").lower() in (
+                    "baseresultmap", "resultmapwithblobs", it["stem"].lower() + "result", it["stem"].lower() + "map"
+                ):
+                    tname = xml_tbls[0]
+            if not tname or (known_tables and tname not in known_tables):
+                continue
+            it["role"] = "entity"
+            entity_Nodes[ent_nid]["role"] = "entity"
+            if ent_nid not in entity_table:
+                entity_table[ent_nid] = tname
+                entity_Nodes[ent_nid]["table"] = tname
+                add_edge(ent_nid, f"db:table:{tname}", "MAPS_TABLE", "EXTRACTED", f"{xi['file']}#{rm.get('id') or 'resultMap'}")
+            if m_nid and m_nid in meta_by_id and not meta_by_id[m_nid].get("managedEntity"):
+                meta_by_id[m_nid]["managedEntity"] = it["stem"]
+                meta_by_id[m_nid]["managedEntityNode"] = ent_nid
+                add_edge(m_nid, ent_nid, "MANAGES_ENTITY", "EXTRACTED", f"{xi['file']}#{rm.get('id') or 'resultMap'}")
 
     # Precompute visible symbol scope per JVM class/interface
     visible_by_nid: dict[str, dict[str, str]] = {}

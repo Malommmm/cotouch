@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.9.0 — 2026-12-10
+
+三期全栈隐式数据通道收官、真实大仓零误拦 `HIGH/MEDIUM` 分级校准、MBG 无注解实体 `<resultMap>` 反向映射、上游入口链追溯、多编辑器一键 `setup` 及 7 仓公开基准 + 80 笔真实提交回放验证：
+
+- **两级 `check-diff` 阻断/提醒校准、行尾注释等价抵消、纯日志过滤与 `cotouch-ack` 行内确认（`check_diff.py` + `cli.py`）**：
+  - **确定性断链阻断（`HIGH`）vs 跨通道联动提醒（`MEDIUM`）严格分层**：`--strict`（及 `--fail-on high`）仅阻断 100% 确定性的跨层契约损坏（`UNBOUND_MAPPER_XML_METHOD`、`DDL_COLUMN_UNSYNCED` 实体缺列、`ENTITY_FIELD_UNSYNCED` 显式 `<resultMap>` 缺映射、`FRONTEND_API_CONTRACT_UNSYNCED` 后端删改路由致前端孤儿调用、`PERMISSION_CODE_UNSYNCED` 前后端权限码失配）；同表/同 Store 旁路写入方、枚举消费方、MQ 事件与缓存通道统一归为 `MEDIUM` 提醒（永不误拦 `git commit --strict`，可选 `--fail-on medium` 强制拦截），并支持在改动代码行或注释中通过 `// cotouch-ack: <TargetOrRule>` 显式确认消音。
+  - **等价代码行抵消与纯日志编辑静默**：在剥离各语言行内/行尾注释与归一化空白后对增删行做多重集抵消（如 `setStatus(4);` → `setStatus(4); // closed` 有效变更行归零），并自动识别纯日志改动（`log.*` / `logger.*` / `console.*` 及外围 `} else {` 括号骨架），在 `macrozheng/mall` + `dromara/RuoYi-Vue-Plus` 连续 **80 笔真实历史提交回放**中实现 **`0 / 80`（`0.0%`）`--strict` 误拦**与 **0 条纯日志误报**。
+- **传统 MyBatis / MyBatis-Generator（MBG）无 `@TableName` POJO 反向实体绑定（`contracts.py` + `scan.py`）**：
+  - 解析 MyBatis `.xml` 中独立 `<resultMap id="BaseResultMap" type="...">` 块（自动排除 `extends` 派生聚合视图与 `*VO/*DTO/*Detail/*Example`），将无 `@TableName` / `@Entity` 注解的标准 MyBatis POJO（如 `mall` 中的 70+ 个 MBG 模型类 `OmsOrder`）自动提升为 `entity` 节点并绑定 `MAPS_TABLE` 与非泛型 Mapper `MANAGES_ENTITY` 三角闭环，补齐 MBG 实体新增字段漏改 `<resultMap>` 与 DDL 新增列漏改 MBG 实体的双向 `HIGH` 检出。
+- **方法级切片、函数级 Git Hunk 共变与全栈隐式数据通道（`channels.py` + `evo.py` + `ts_ast.py` + `brief.py` + `agent_hooks.py`）**：
+  - **方法级精准切片与上游执行入口链追溯**：`brief`、`query`、`PreToolUse` Hook 与 `check-diff` 全面支持 `Class#method` 与 `file:line` 方法级切片，并在 `brief` 顶部新增方法级 **Upstream Entrypoints**（自动回溯调用该方法的具体 HTTP 路由、前端页面路由、`@RabbitListener` / MQ 消费者与 `@Scheduled` 任务）；`evo.py` 新增按需单文件函数级 Git diff hunk 历史共变挖掘。
+  - **全栈隐式通道全覆盖**：后端打通 `event:*`（Spring `@EventListener`、RabbitMQ 含 `QueueEnum` `.ttl` 死信延迟转发、Kafka、RocketMQ、Python Celery `@shared_task` ↔ `.delay()`）、`cache:*`（`@Cacheable`/`@CacheEvict`、`RedisTemplate`/`RedisUtils`/`CacheUtils`）、`lock:*`（Redisson、`@Lock4j`、`@DistributedLock`）与 `config:*`；前端打通 TanStack Query `queryKey`（含 TkDodo key 工厂）↔ `invalidateQueries`、SWR、RTK Query Tags、Nuxt `useAsyncData`、Vue/React 模块级单例 Composable / `createGlobalState` / Jotai & Valtio Atom，以及前后端跨栈 RBAC 权限桥接（`@PreAuthorize` / `@SaCheckPermission` / `@RequiresPermissions` ↔ `v-hasPermi` / `v-auth` / `hasAuth`）；新增 Go `struct` `json`/`gorm` 标签血缘与可选渐进式 `tree-sitter` AST 后端（`pip install "cotouch[ast]"`）。
+  - **单文件 `<0.15s~0.43s` 增量图缓存与一键多编辑器 `cotouch setup`**：新增单文件级增量重解析缓存（`.git/cotouch-file-records.json` + Git 快照戳）及 `cotouch setup`（兼容 `install-hooks`，支持 `--target auto|claude|cursor|mcp|git|all` 一键挂载 Claude Code 零轮次 Hook、Cursor/MCP 4 工具服务与安全 Git pre-commit 门禁）。
+- **冻结引擎全新盲测仓 `elunez/eladmin` + 真实大仓历史回放/故障注入审计 + `GitNexus 1.6.12` 同场对比（`benchmarks/`）**：
+  - 冻结 `v2.9.0` 引擎（`SHA-256: 7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47`）后，在从未接触的 `elunez/eladmin`（Spring Boot + JPA + Redis + `@PreAuthorize`）上完成纯盲测（静态 `R@10/38/71` 全面领先 `untyped_import` 与 `codebase-memory-mcp 0.12.1`，聚焦提交 `R@10` 达 `47.22%` vs `import+evo` `43.33%`），并新增 `benchmarks/run_real_repo_audit.py`（80 笔真实提交回放 + `mall`/`RuoYi-Vue-Plus` 13 组对抗注入 `6/6` 检出、`0/7` 误报）与 `benchmarks/run_omission_benchmark.py`。
+
 ## 2.8.1 — 2026-12-09
 
 全链路品牌统一为 **`cotouch`** 与 `brief` 必查层置顶/折叠信噪比加固补丁：

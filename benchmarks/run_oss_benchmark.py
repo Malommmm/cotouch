@@ -77,21 +77,28 @@ PRESET_REPOS: dict[str, dict[str, Any]] = {
         "commit": "909c80430912d03b9ebd090b64919a3e187cf183",
         "stack": "java-spring-mybatisplus-vue3-monorepo",
         "tables": [],
-        "split": "untouched-blind-holdout-v28",
+        "split": "blind-at-v28-reevaluated-v29",
     },
     "netflix-dispatch": {
         "clone_url": "https://github.com/Netflix/dispatch.git",
         "commit": "dd2837e82a0bf5565b1b4b4b91ea30b7262d4061",
         "stack": "python-fastapi-sqlalchemy-vue",
         "tables": [],
-        "split": "untouched-blind-holdout-v28",
+        "split": "blind-at-v28-reevaluated-v29",
     },
     "vue-pure-admin": {
         "clone_url": "https://github.com/pure-admin/vue-pure-admin.git",
         "commit": "02d4399d7c0f61f78c3d781a2936474eb227cf3f",
         "stack": "frontend-vue3-pinia-typescript",
         "tables": [],
-        "split": "untouched-blind-holdout-v28",
+        "split": "blind-at-v28-reevaluated-v29",
+    },
+    "eladmin": {
+        "clone_url": "https://github.com/elunez/eladmin.git",
+        "commit": "6d7cddc64178ad1e2574a5f8c57d1fee31620b1d",
+        "stack": "java-spring-jpa-redis-rbac",
+        "tables": ["sys_user", "sys_menu", "sys_role"],
+        "split": "untouched-blind-holdout-v29",
     },
 }
 

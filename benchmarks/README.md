@@ -4,7 +4,10 @@ Every metric in this directory is generated on public open-source repositories i
 
 ## Methodological & Anti-Overfitting Guarantees (`Schema v3`)
 
-1. **Post-Freeze Multi-Stack Blind Holdouts**: Before touching any of the three `v2.8.0` blind holdout repositories—**[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)** (Java Spring + MyBatis-Plus + Vue 3 monorepo), **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)** (Python FastAPI + SQLAlchemy + Pydantic), and **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)** (pure Vue 3 + Vite + Vue Router + Pinia + TypeScript)—all `engine/cotouch/*.py` logic files were frozen (`SHA-256: abf936d84615bdd1cefb1552a88d5536d00756fe287ec5a111dbdde9e1baf02b`) and never edited afterward.
+1. **Transparent Freeze & Split Provenance (`v2.8` vs `v2.9`)**:
+   - **Fresh Post-Freeze `v2.9.0` Blind Holdout**: Before cloning or evaluating **[`elunez/eladmin`](https://github.com/elunez/eladmin)** (`6d7cddc64178`, 21k+★ Spring Boot + JPA `@Entity` + `@Query` + Redis + `@PreAuthorize` RBAC), all 23 `engine/cotouch/*.py` files were frozen at `v2.9.0` (**`SHA-256: 7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47`**, verified via `benchmarks/run_real_repo_audit.py`) and never modified afterward.
+   - **Prior `v2.8` Holdouts (Re-evaluated at `v2.9`)**: **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**, **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)**, and **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)** were originally selected as blind holdouts at `v2.8.0` and re-evaluated after `v2.9.0`'s channel and incremental-cache upgrades; we label them `blind-at-v28-reevaluated-v29` rather than claiming untouched `v2.9` blindness.
+   - **Development Benchmarks**: **[`macrozheng/mall`](https://github.com/macrozheng/mall)**, **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**, and **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**.
 2. **Symmetric Top-`k` Truncation (`k = 10, 20, 38, 71`)**: Every ranked method produces an ordered candidate list `ordered` and is strictly truncated to `ordered[:k]` (`maxPredictedFiles <= k` on both sides).
 3. **Strict Separation of Static vs. Past-History Signals**:
    - **Static-only comparison (`0` Git commit history)**: `untyped_import_2hop_connectivity` (Adamic-Adar), `codebase_memory_mcp_native_calls_2hop`, `codebase_memory_mcp_2hop_connectivity`, and **`cotouch_static`** (`RRF(Typed Local-Push PPR, Smart-BFS)`).
@@ -19,7 +22,10 @@ Every metric in this directory is generated on public open-source repositories i
 ## Reproduce Any Repository in One Command
 
 ```bash
-# Post-freeze v2.8 blind holdouts (Java+Vue3, Python FastAPI, Pure Vue3+Pinia)
+# Post-freeze v2.9.0 untouched blind holdout (Spring Boot + JPA + Redis + @PreAuthorize RBAC)
+python benchmarks/run_oss_benchmark.py --preset eladmin          --with-codebase-memory --out benchmarks/results/eladmin.json
+
+# Prior v2.8 multi-stack holdouts re-evaluated at v2.9 (Java+Vue3, Python FastAPI, Pure Vue3+Pinia)
 python benchmarks/run_oss_benchmark.py --preset jeecg-boot       --with-codebase-memory --out benchmarks/results/jeecg-boot.json
 python benchmarks/run_oss_benchmark.py --preset netflix-dispatch --with-codebase-memory --out benchmarks/results/netflix-dispatch.json
 python benchmarks/run_oss_benchmark.py --preset vue-pure-admin   --with-codebase-memory --out benchmarks/results/vue-pure-admin.json
@@ -29,15 +35,19 @@ python benchmarks/run_oss_benchmark.py --preset mall             --with-codebase
 python benchmarks/run_oss_benchmark.py --preset ruoyi-vue-pro    --with-codebase-memory --out benchmarks/results/ruoyi-vue-pro.json
 python benchmarks/run_oss_benchmark.py --preset ruoyi-vue-plus   --with-codebase-memory --out benchmarks/results/ruoyi-vue-plus.json
 
-# Post-edit cross-layer omission & false-alarm benchmark (10 production faults + 6 clean negative controls)
+# Real-repository 80-commit historical false-block replay + 13 adversarial fault/benign injections (mall + RuoYi-Vue-Plus)
+python benchmarks/run_real_repo_audit.py --out benchmarks/results/real-repo-audit.json
+
+# Controlled 10-fault + 6-clean-control cross-layer omission benchmark (with codebase-memory-mcp)
 python benchmarks/run_omission_benchmark.py --with-codebase-memory --out benchmarks/results/omission-benchmark.json
 ```
 
 *(Omit `--with-codebase-memory` to run 100% offline with zero external binary download.)*
 
 Committed raw JSON artifacts:
+- [`results/eladmin.json`](results/eladmin.json) · [`results/real-repo-audit.json`](results/real-repo-audit.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)
 - [`results/jeecg-boot.json`](results/jeecg-boot.json) · [`results/netflix-dispatch.json`](results/netflix-dispatch.json) · [`results/vue-pure-admin.json`](results/vue-pure-admin.json)
-- [`results/mall.json`](results/mall.json) · [`results/ruoyi-vue-pro.json`](results/ruoyi-vue-pro.json) · [`results/ruoyi-vue-plus.json`](results/ruoyi-vue-plus.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)
+- [`results/mall.json`](results/mall.json) · [`results/ruoyi-vue-pro.json`](results/ruoyi-vue-pro.json) · [`results/ruoyi-vue-plus.json`](results/ruoyi-vue-plus.json)
 
 ---
 
@@ -45,9 +55,10 @@ Committed raw JSON artifacts:
 
 | Repository (`Pinned Commit`) | Ecosystem & Split | Prod Files | Extracted Assets (`Endpoints / FE Routes / Virtual Stores / Tables / XMLs / Methods`) | Invisible Channels (`Event·MQ / Cache / Lock / Perm / Config`) | `cotouch` Cold → Warm Cache | `codebase-memory-mcp` Code→Table Edges |
 | --- | --- | ---: | :---: | :---: | :---: | :---: |
-| **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)** (`909c80430912`) | Java + Vue 3 Monorepo · **v2.8 Blind Holdout** | 1,838 | `932 / 178 / 22 (11 Pinia + 11 Composable) / 174 / 74 / 7,705` | `52 / 22 / 0 / 277 / 6` | `27.73 s` → **`0.19 s`** | **0** |
-| **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)** (`dd2837e82a0b`) | Python FastAPI + SQLAlchemy · **v2.8 Blind Holdout** | 1,214 | `290 / 83 / 0 / 8 / 0 / 2,590` | `29 / 6 / 0 / 0 / 4` | `5.26 s` → **`0.12 s`** | **0** |
-| **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)** (`02d4399d7c0f`) | Pure Vue 3 + Pinia + TS · **v2.8 Blind Holdout** | 462 | `0 / 121 / 7 (6 Pinia + 1 Composable) / 0 / 0 / 618` | `10 / 0 / 0 / 3 / 0` | `2.73 s` → **`0.13 s`** | **0** |
+| **[`elunez/eladmin`](https://github.com/elunez/eladmin)** (`6d7cddc64178`) | Spring Boot + JPA + Redis + RBAC · **`v2.9` Untouched Blind Holdout** | 473 | `138 / 9 / 0 / 45 / 0 / 1,231` | `1 / 9 / 0 / 59 / 2` | `2.26 s` → **`0.11 s`** | **0** |
+| **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)** (`909c80430912`) | Java + Vue 3 Monorepo · `v2.8` Holdout *(re-run v2.9)* | 1,838 | `932 / 178 / 22 (11 Pinia + 11 Composable) / 174 / 74 / 7,705` | `52 / 22 / 0 / 277 / 6` | `27.73 s` → **`0.19 s`** | **0** |
+| **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)** (`dd2837e82a0b`) | Python FastAPI + SQLAlchemy · `v2.8` Holdout *(re-run v2.9)* | 1,214 | `290 / 83 / 0 / 8 / 0 / 2,590` | `29 / 6 / 0 / 0 / 4` | `5.26 s` → **`0.12 s`** | **0** |
+| **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)** (`02d4399d7c0f`) | Pure Vue 3 + Pinia + TS · `v2.8` Holdout *(re-run v2.9)* | 462 | `0 / 121 / 7 (6 Pinia + 1 Composable) / 0 / 0 / 618` | `10 / 0 / 0 / 3 / 0` | `2.73 s` → **`0.13 s`** | **0** |
 | **[`macrozheng/mall`](https://github.com/macrozheng/mall)** (`dcaa93b31503`) | Java Spring + MyBatis XML · Dev Benchmark | 625 | `246 / 0 / 0 / 76 / 104 / 3,945` | `1 / 4 / 0 / 0 / 8` | `2.64 s` → **`0.13 s`** | **0** |
 | **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)** (`8a508568ae57`) | Java Spring + MyBatis-Plus · Dev Benchmark | 7,331 | `3,619 / 0 / 0 / 443 / 29 / 25,756` | `25 / 26 / 4 / 1,481 / 3` | `28.23 s` → **`0.43 s`** | **0** |
 | **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)** (`835246ebeb7b`) | Java + `BaseMapperPlus<T,V>` · Dev Benchmark | 731 | `292 / 0 / 0 / 82 / 32 / 3,090` | `12 / 21 / 0 / 140 / 0` | `2.76 s` → **`0.15 s`** | **0** |
@@ -60,7 +71,8 @@ Committed raw JSON artifacts:
 
 | Repository | `cbm` Native `trace_path` (`R@10 / R@38`) | `cbm` Exported Graph + AA (`R@10 / R@38 / R@71`) | `untyped_import` + AA (`R@10 / R@38 / R@71`) | **`cotouch` Static (`RRF(PPR, BFS)`)** (`R@10 / R@38 / R@71`) |
 | --- | :---: | :---: | :---: | :---: |
-| **`JeecgBoot`** *(Java+Vue3 Blind)* | 16.53% / 28.93% | 29.82% / **47.94%** / **56.60%** | 29.20% / 39.60% / 42.27% | **30.17%** / 44.84% / 54.19% |
+| **`eladmin`** *(JPA+RBAC `v2.9` Blind)* | 18.38% / 40.63% | 22.30% / 49.02% / 59.43% | 22.65% / 43.36% / 47.20% | **22.78% / 49.32% / 64.16%** |
+| **`JeecgBoot`** *(Java+Vue3)* | 16.53% / 28.93% | 29.82% / **47.94%** / **56.60%** | 29.20% / 39.60% / 42.27% | **30.17%** / 44.84% / 54.19% |
 | **`vue-pure-admin`** *(Vue3+Pinia Blind)* | 11.82% / 24.20% | 22.14% / 41.29% / 47.73% | **32.33%** / 51.26% / 55.39% | 31.29% / **53.98%** / **64.83%** |
 | **`Netflix/dispatch`** *(FastAPI Blind)* | 17.22% / 28.14% | **22.21%** / 39.86% / 48.49% | 21.63% / **41.63%** / 49.04% | 20.52% / 41.31% / **50.52%** |
 | **`macrozheng/mall`** *(Java+XML)* | 14.38% / 23.73% | 30.75% / 49.62% / 58.34% | 34.56% / 46.58% / 49.69% | **42.86% / 63.00% / 70.26%** |
@@ -75,7 +87,8 @@ Both raw RRF (`cotouch_hybrid`) and the **exact user-facing `cotouch brief` outp
 
 | Repository | `import + Git history` `R@10 / R@38` | `cotouch` Raw Hybrid `R@10` | **`cotouch` Delivered `brief` `R@10`** *(All / Focused `2..10`f)* | **`cotouch` Delivered `brief` `R@38 / R@71`** | `MapperXML` Recall (`@38`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| **`JeecgBoot`** *(Java+Vue3 Blind)* | 32.30% / 42.00% | **32.92%** | **32.42%** / **43.52%** | **47.21% / 56.11%** | — |
+| **`eladmin`** *(JPA+RBAC `v2.9` Blind)* | **28.81%** / 52.40% | 27.15% | 27.17% / **47.22%** *(vs `43.33%`)* | **56.31% / 67.50%** | — |
+| **`JeecgBoot`** *(Java+Vue3)* | 32.30% / 42.00% | **32.92%** | **32.42%** / **43.52%** | **47.21% / 56.11%** | — |
 | **`vue-pure-admin`** *(Vue3+Pinia Blind)* | **37.89%** / 56.60% | 37.27% | 37.23% / **45.05%** | **59.34% / 68.83%** | — |
 | **`Netflix/dispatch`** *(FastAPI Blind)* | **30.25%** / **51.40%** | 28.48% | 27.35% / 32.85% | 49.44% / **60.40%** | — |
 | **`macrozheng/mall`** *(Java+XML)* | 41.35% / 53.49% | **44.77%** | **44.47%** / **60.76%** | **66.20% / 73.10%** | **62.96%** *(cbm: 0.29%)* |
@@ -127,4 +140,40 @@ Pre-edit Top-`k` ranking measures *"which files should an agent read first?"*, w
   - `N01_COMMENT_ONLY_EDIT` (Javadoc edit in core write service), `N02_READ_METHOD_IN_WRITE_SERVICE` (editing pure read method `getOrderSummary` inside a service that also writes DB & Redis), `N03_INLINE_SELECT_ANNOTATION_MAPPER` (`@Select` inline SQL needing no XML), `N04_TRANSIENT_ENTITY_FIELD` (`@TableField(exist = false)`), `N05_ADDITIVE_NEW_CONTROLLER_ENDPOINT` (adding `/health` without breaking existing routes), and `N06_SYNCED_FULLSTACK_RBAC_AND_MAPPER` (properly synced `Controller` + `Vue` + `Mapper` + `XML`).
 
 > **Scope Boundary**: This suite evaluates deterministic structural and cross-channel contract omissions across a controlled full-stack Spring + MyBatis + MQ + Redis + Vue 3 + Pinia fixture; `check-diff` does not claim to prove arbitrary algorithmic correctness inside business formulas.
+
+---
+
+## 5. Real-Repository Historical False-Block Audit & Adversarial Fault Injection ([`results/real-repo-audit.json`](results/real-repo-audit.json))
+
+Because synthetic fixtures can overstate real-world signal-to-noise ratio, [`run_real_repo_audit.py`](run_real_repo_audit.py) tests the frozen `v2.9.0` engine (`SHA-256: 7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47`) directly on **`macrozheng/mall`** (`625` prod files) and **`dromara/RuoYi-Vue-Plus`** (`731` prod files):
+
+1. **80-Commit Real Historical Replay (`40` consecutive commits on `mall` + `40` on `RuoYi-Vue-Plus`, `1..25` code files)**:
+   - **`--strict` (`HIGH`) False-Block Rate**: **`0 / 80` (`0.0%`)** — not a single merged historical commit was blocked by `--strict`.
+   - **`MEDIUM` Non-Blocking Reminder Rate**: **`2 / 80` (`2.5%`)** — surfaced only on `ae882b8e` (modified `sys_oss_config` cache initialization loop) and `56b73f04` (modified `WorkflowCopyEvent` publisher), with **`0` false warnings on pure log edits (`91a71f5c`, `42b5dd19`)**.
+2. **Real-Repo Adversarial Fault Injection + Benign Edit Controls (`13` diffs on `mall` & `RuoYi-Vue-Plus`)**:
+   - **6 / 6 Real Faults Caught (`100%`)**:
+     - `MALL_F1`: `PortalOrderDao.java` adds `markPaidBatch` without XML (`HIGH` · blocks `--strict` → `PortalOrderDao.xml`)
+     - `MALL_F2`: `OmsOrder.java` (plain MyBatis-Generator POJO **without** `@TableName`) adds `riskFlag` missing in `OmsOrderMapper.xml` `<resultMap>` (`HIGH` · blocks `--strict` → `OmsOrderMapper.xml`)
+     - `MALL_F3`: `document/sql/mall.sql` adds `oms_order.risk_flag` missing in `OmsOrder.java` (`HIGH` · blocks `--strict` → `OmsOrder.java`)
+     - `MALL_F4`: `OmsPortalOrderServiceImpl.java#cancelOrder` alters `oms_order` status write (`MEDIUM` non-blocking advisory → `OrderTimeOutCancelTask.java`, `CancelOrderReceiver.java`, `OmsOrderServiceImpl.java`)
+     - `MALL_F5`: `CancelOrderSender.java` alters RabbitMQ `QUEUE_TTL_ORDER_CANCEL` publish logic (`MEDIUM` non-blocking advisory → `CancelOrderReceiver.java`)
+     - `RVP_F6`: `SysOssConfigServiceImpl.java` alters `sys_oss_config` cache population (`MEDIUM` non-blocking advisory → `OssFactory.java`, `OssConfigChangeListener.java`)
+   - **0 / 7 False Alarms on Real Benign Edits (`0.0%`)**:
+     - Trailing inline comment on status write (`cancelOrder.setStatus(4); // closed`), own-line comment, blank line, read-only query comment, inline `// cotouch-ack: OrderTimeOutCancelTask, OmsOrderServiceImpl, CancelOrderReceiver` (`3` findings cleanly acknowledged), and real `RuoYi-Vue-Plus` log-only commits `91a71f5c` (`log.error` text edit) & `42b5dd19` (`} else { log.info(...); }`).
+
+---
+
+## 6. Architectural Comparison with `GitNexus 1.6.12` (Source-Verified Against Published Package)
+
+Direct inspection of `gitnexus@1.6.12` (`package/dist/_shared/lbug/schema-constants.js`, `languages.js`, and `package.json`) confirms how the two tools differ and complement each other:
+
+| Dimension | `GitNexus 1.6.12` | `cotouch 2.9.0` |
+| --- | --- | --- |
+| **License & Enterprise Use** | **`PolyForm-Noncommercial-1.0.0`** *(commercial / internal company repos require paid license)* | **`Apache-2.0`** *(100% free for commercial & internal company GitLab repos)* |
+| **Install Footprint & Telemetry** | `230.6 MB` unpacked + `node-gyp` C++ compile (`@ladybugdb/core`, `tree-sitter@0.21.1`) + `@scarf/scarf` telemetry | **`0` required dependencies** *(pure Python 3.10+ stdlib + optional `cotouch[ast]`)* · **`0` telemetry** · `0.11s–0.43s` warm cache |
+| **Language Breadth & Call Processes** | **18 languages** (Tree-sitter + Cobol), `Process` execution-flow clustering, `Route` & `Destination` nodes | Focused depth on **Java/Kotlin (Spring/MyBatis/JPA), Vue/React/TS, Python (FastAPI), Go** + upstream entrypoint tracing |
+| **DB Tables, `.sql` DDL & MyBatis `.xml`** | ❌ **No `Table` node in `NODE_TABLES`**; `.sql` and `.xml` are absent from `SupportedLanguages` | ✅ **`READS_TABLE` / `WRITES_TABLE` / `LOCKS_TABLE`**, `.sql` DDL replay, `.xml` SQL + MBG `<resultMap>` entity binding & bypass writer separation |
+| **Cache, Store, Lock & RBAC Channels** | ❌ No Cache, Frontend Store, Distributed Lock, or Permission nodes in `NODE_TABLES` | ✅ **Redis/`@Cacheable`/TanStack `queryKey`/SWR, Pinia/Zustand/Composable ↔ Router Guard, Redisson/`@Lock4j`, `@PreAuthorize`/`@SaCheckPermission` ↔ `v-hasPermi`/`v-auth`** |
+| **Post-Edit Git Diff Check** | `detect_changes`: maps `git diff` onto touched AST symbols & call-graph `Process` flows | `check-diff`: two-tier **`HIGH` deterministic contract errors** (`0/80` false blocks on real history) + **`MEDIUM` co-change reminders** (`cotouch-ack`) |
+
 

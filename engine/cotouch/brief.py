@@ -1,6 +1,7 @@
 """`brief`: one-shot, token-compact anti-omission briefing for AI coding agents (works in Zero-Doc & Full modes)."""
 from __future__ import annotations
 
+import collections
 import re
 from pathlib import Path
 from typing import Any
@@ -408,6 +409,134 @@ def _collect_brief_invisible_channels(
     }
 
 
+def _collect_upstream_entrypoints(
+    cg: dict[str, Any],
+    seed_entities: list[str],
+    active_symbol: str | None = None,
+) -> list[dict[str, Any]]:
+    """Trace 1-2 hops upstream from target entities/methods to surface HTTP endpoints, UI routes, MQ consumers & cron jobs."""
+    if not seed_entities:
+        return []
+    nodes = cg.get("nodes") or {}
+    edges = cg.get("edges") or []
+    out_edges: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    in_edges: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for e in edges:
+        out_edges[e["source"]].append(e)
+        in_edges[e["target"]].append(e)
+
+    # Expand seeds with any directly implemented interfaces (Spring controllers/jobs usually inject the interface)
+    seed_targets: set[str] = set(seed_entities)
+    for s in seed_entities:
+        for oe in out_edges.get(s, ()):
+            if oe["relation"] == "IMPLEMENTS":
+                seed_targets.add(oe["target"])
+
+    call_rels = {"DEPENDS_ON", "CALLS_REPO", "CALLS_REPO_WRITE", "USES_CONVERT", "MANAGES_ENTITY"}
+    reached: list[str] = []
+    seen_u: set[str] = set()
+    for s in seed_entities:
+        if s not in seen_u:
+            seen_u.add(s)
+            reached.append(s)
+
+    hop1: list[str] = []
+    for tgt in sorted(seed_targets):
+        for ie in in_edges.get(tgt, ()):
+            if ie["relation"] not in call_rels:
+                continue
+            src = ie["source"]
+            if src in seen_u:
+                continue
+            syms = ie.get("symbols") or []
+            # When slicing a single method, prefer callers whose extracted call symbols match `active_symbol`
+            if active_symbol and syms:
+                stem_only = [x for x in syms if x and not x[0].isupper()]
+                if stem_only and active_symbol not in stem_only:
+                    continue
+            seen_u.add(src)
+            hop1.append(src)
+            reached.append(src)
+
+    # Expand Hop-1 interfaces + 1 more hop upstream to reach Controller / Job / Listener / View layers
+    hop1_expanded = set(hop1)
+    for h in hop1:
+        for oe in out_edges.get(h, ()):
+            if oe["relation"] == "IMPLEMENTS":
+                hop1_expanded.add(oe["target"])
+    for tgt in sorted(hop1_expanded):
+        for ie in in_edges.get(tgt, ()):
+            if ie["relation"] in call_rels and ie["source"] not in seen_u:
+                seen_u.add(ie["source"])
+                reached.append(ie["source"])
+
+    entries: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for u in reached:
+        umeta = nodes.get(u) or {}
+        ufile = umeta.get("file", "")
+        # 1. HTTP endpoints handled by `u` (method-scoped when `active_symbol` and `functionCalls` are present)
+        active_ctrl_handlers: set[str] | None = None
+        if active_symbol and u not in seed_entities:
+            fcalls = umeta.get("functionCalls") or {}
+            if fcalls:
+                matched_hdls = {m_nm for m_nm, callees in fcalls.items() if active_symbol in (callees or ())}
+                if matched_hdls:
+                    active_ctrl_handlers = matched_hdls
+        elif active_symbol and u in seed_entities:
+            active_ctrl_handlers = {active_symbol}
+        for ie in in_edges.get(u, ()):
+            if ie["relation"] == "HANDLED_BY" and ie["source"].startswith("api:"):
+                ep_syms = ie.get("symbols") or []
+                if active_ctrl_handlers is not None and ep_syms and not (set(ep_syms) & active_ctrl_handlers):
+                    continue
+                ep = ie["source"][4:]
+                # If slicing a specific controller method or service method, cap noise per controller
+                fe_callers = sorted({
+                    _pretty_entity_name(ce["source"])
+                    for ce in in_edges.get(ie["source"], ())
+                    if ce["relation"] == "CALLS_HTTP"
+                })
+                key = ("http", ep)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    entries.append({
+                        "kind": "http",
+                        "trigger": ep,
+                        "handler": u,
+                        "file": ufile,
+                        "frontendCallers": fe_callers[:3],
+                    })
+        # 2. Event/MQ consumers or @Scheduled jobs reaching target
+        ev_trigs = [
+            (nodes.get(oe["target"]) or {}).get("channelKey") or oe["target"].split(":", 2)[-1]
+            for oe in out_edges.get(u, ())
+            if oe["relation"] == "HANDLES_EVENT" and oe["target"].startswith("event:")
+        ]
+        if ev_trigs:
+            for evk in sorted(set(ev_trigs))[:2]:
+                key = ("event", f"{u}:{evk}")
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    entries.append({"kind": "event_consumer", "trigger": evk, "handler": u, "file": ufile})
+        elif umeta.get("role") == "job" and u not in seed_entities:
+            key = ("job", u)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                entries.append({"kind": "scheduled_or_job", "trigger": "@Scheduled/Job", "handler": u, "file": ufile})
+        # 3. Frontend declarative routes rendering view `u`
+        for ie in in_edges.get(u, ()):
+            if ie["relation"] == "RENDERS_VIEW" and ie["source"].startswith("fe:route:"):
+                rpath = ie["source"][9:]
+                key = ("fe_route", rpath)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    entries.append({"kind": "fe_route", "trigger": rpath, "handler": u, "file": ufile})
+        if len(entries) >= 8:
+            break
+    return entries[:6]
+
+
 def build_brief(
     root: Path,
     prof: dict[str, Any],
@@ -536,6 +665,7 @@ def build_brief(
                     touched_stores.add(edge["target"][12:])
 
     invisible_channels = _collect_brief_invisible_channels(cg, all_matched_seeds, active_symbol=active_sym)
+    upstream_entrypoints = _collect_upstream_entrypoints(cg, all_matched_seeds, active_symbol=active_sym)
 
     table_writers = [run_writers_query(graph_dir, prof, f"db:table:{t}", cg) for t in sorted(touched_tables)[:6]]
     store_writers = [run_writers_query(graph_dir, prof, f"state:store:{s}", cg) for s in sorted(touched_stores)[:6]]
@@ -586,6 +716,7 @@ def build_brief(
         "tableWriteChannels": delivered["tableWriteChannels"],
         "storeWriteChannels": delivered["storeWriteChannels"],
         "invisibleChannels": invisible_channels,
+        "upstreamEntrypoints": upstream_entrypoints,
         "docNodes": list(doc_hits.values())[:8],
         "rules": rules[:15],
         "tlaSpecs": sorted(tla_specs),
@@ -627,6 +758,20 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
             loc = f" (lines {ms['span'][0]}–{ms['span'][1]})" if ms.get("span") else ""
             s_chips.append(f"`{_pretty_entity_name(ms['entity'])}#{ms['method']}`{loc}")
         lines.append(f"- **Method Slice**: {', '.join(s_chips)}")
+    if d.get("upstreamEntrypoints"):
+        ep_chips = []
+        for ep in d["upstreamEntrypoints"][:5]:
+            h_lbl = _pretty_entity_name(ep["handler"])
+            if ep["kind"] == "http":
+                fe_sfx = f" ← {', '.join(f'`{c}`' for c in ep['frontendCallers'])}" if ep.get("frontendCallers") else ""
+                ep_chips.append(f"`{ep['trigger']}` (`{h_lbl}`{fe_sfx})")
+            elif ep["kind"] == "event_consumer":
+                ep_chips.append(f"Event/MQ `{ep['trigger']}` → `{h_lbl}`")
+            elif ep["kind"] == "fe_route":
+                ep_chips.append(f"Route `{ep['trigger']}` → `{h_lbl}`")
+            else:
+                ep_chips.append(f"`{ep['trigger']}` `{h_lbl}`")
+        lines.append(f"- **Upstream Entrypoints**: {', '.join(ep_chips)}")
     hotspots = [f"`{r['file']}` ({'; '.join(r['reasons'])})" for r in d.get("triageFiles", []) if r.get("tier") == "T2"]
     if hotspots:
         lines.append(f"- **High-Risk Triggers**: {', '.join(hotspots[:6])}")

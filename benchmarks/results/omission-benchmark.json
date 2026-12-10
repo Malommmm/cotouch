@@ -1,7 +1,7 @@
 {
   "benchmarkSchemaVersion": 1,
-  "cotouchVersion": "2.8.1",
-  "elapsedSec": 11.332,
+  "cotouchVersion": "2.9.0",
+  "elapsedSec": 11.628,
   "totalFaultScenarios": 10,
   "totalCleanNegativeControls": 6,
   "codebaseMemoryMcp": {
@@ -61,11 +61,11 @@
       "faultsCaught": 2,
       "faultsTotal": 10,
       "detectionRate": 0.2,
-      "falseAlarms": 5,
+      "falseAlarms": 6,
       "cleanEditsTotal": 6,
-      "falseAlarmRate": 0.8333,
-      "precision": 0.2857,
-      "f1": 0.2353
+      "falseAlarmRate": 1.0,
+      "precision": 0.25,
+      "f1": 0.2222
     },
     "cotouch_check_diff": {
       "faultsCaught": 10,
@@ -109,6 +109,7 @@
           "flaggedFiles": [
             "src/main/java/acme/job/OrderExpireJob.java",
             "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
           "matchedExpectedMissingFile": false
@@ -220,8 +221,10 @@
           "matchedExpectedMissingFile": false
         },
         "naive_import_1hop_guard": {
-          "alerted": false,
-          "flaggedFiles": [],
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java"
+          ],
           "matchedExpectedMissingFile": false
         },
         "cotouch_check_diff": {
@@ -288,8 +291,8 @@
         },
         "cotouch_check_diff": {
           "alerted": true,
-          "highCount": 1,
-          "mediumCount": 1,
+          "highCount": 0,
+          "mediumCount": 2,
           "codes": [
             "ENUM_CONSUMER_UNTOUCHED"
           ],
@@ -412,8 +415,8 @@
         },
         "cotouch_check_diff": {
           "alerted": true,
-          "highCount": 1,
-          "mediumCount": 0,
+          "highCount": 0,
+          "mediumCount": 1,
           "codes": [
             "STORE_BYPASS_MUTATOR_UNTOUCHED"
           ],
@@ -826,6 +829,7 @@
           "flaggedFiles": [
             "src/main/java/acme/job/OrderExpireJob.java",
             "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
           "matchedExpectedMissingFile": null
@@ -882,8 +886,10 @@
           "matchedExpectedMissingFile": null
         },
         "naive_import_1hop_guard": {
-          "alerted": false,
-          "flaggedFiles": [],
+          "alerted": true,
+          "flaggedFiles": [
+            "src/main/java/acme/trade/OrderMapper.java"
+          ],
           "matchedExpectedMissingFile": null
         },
         "cotouch_check_diff": {
@@ -1004,6 +1010,7 @@
           "flaggedFiles": [
             "src/main/java/acme/job/OrderExpireJob.java",
             "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/trade/TradeOrderService.java",
             "web/src/api/orderApi.ts",
             "web/src/store/useAuthStore.ts"

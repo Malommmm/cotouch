@@ -1,0 +1,250 @@
+{
+  "auditSchemaVersion": 1,
+  "cotouchVersion": "2.9.0",
+  "frozenEngineSha256": "7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47",
+  "elapsedSec": 85.52,
+  "historicalReplaySummary": {
+    "totalCommitsEvaluated": 80,
+    "strictBlockedCommits": 0,
+    "strictFalseBlockRate": 0.0,
+    "commitsWithMediumReminders": 2,
+    "mediumReminderCommitRate": 0.025,
+    "repositories": [
+      {
+        "repository": "macrozheng/mall",
+        "commitsEvaluated": 40,
+        "strictBlockedCommits": 0,
+        "strictFalseBlockRate": 0.0,
+        "commitsWithMediumReminders": 0,
+        "mediumReminderCommitRate": 0.0,
+        "totalHighFindings": 0,
+        "totalMediumFindings": 0,
+        "ruleBreakdown": {},
+        "commitsWithAnyFinding": []
+      },
+      {
+        "repository": "dromara/RuoYi-Vue-Plus",
+        "commitsEvaluated": 40,
+        "strictBlockedCommits": 0,
+        "strictFalseBlockRate": 0.0,
+        "commitsWithMediumReminders": 2,
+        "mediumReminderCommitRate": 0.05,
+        "totalHighFindings": 0,
+        "totalMediumFindings": 3,
+        "ruleBreakdown": {
+          "MEDIUM:CACHE_CHANNEL_UNTOUCHED": 2,
+          "MEDIUM:EVENT_CONSUMER_UNTOUCHED": 1
+        },
+        "commitsWithAnyFinding": [
+          {
+            "commit": "ae882b8e",
+            "subject": "update 优化 oss初始化日志",
+            "changedFileCount": 1,
+            "strictExitCode": 0,
+            "highCount": 0,
+            "mediumCount": 2,
+            "codes": [
+              "MEDIUM:CACHE_CHANNEL_UNTOUCHED"
+            ]
+          },
+          {
+            "commit": "56b73f04",
+            "subject": "update 更新warm-flow2.0",
+            "changedFileCount": 13,
+            "strictExitCode": 0,
+            "highCount": 0,
+            "mediumCount": 1,
+            "codes": [
+              "MEDIUM:EVENT_CONSUMER_UNTOUCHED"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "realRepoAdversarialSuite": {
+    "faultsCaught": 6,
+    "faultsTotal": 6,
+    "falseAlarms": 0,
+    "cleanControlsTotal": 7,
+    "scenarios": [
+      {
+        "id": "MALL_F1_UNBOUND_MAPPER_XML",
+        "repo": "mall",
+        "kind": "fault",
+        "matchedExpected": true,
+        "strictGateMatchedExpected": true,
+        "strictExitCode": 1,
+        "highCount": 1,
+        "mediumCount": 0,
+        "codes": [
+          "UNBOUND_MAPPER_XML_METHOD"
+        ],
+        "flaggedTargets": [
+          "PortalOrderDao.xml"
+        ]
+      },
+      {
+        "id": "MALL_F2_MBG_ENTITY_FIELD_WITHOUT_RESULTMAP",
+        "repo": "mall",
+        "kind": "fault",
+        "matchedExpected": true,
+        "strictGateMatchedExpected": true,
+        "strictExitCode": 1,
+        "highCount": 1,
+        "mediumCount": 0,
+        "codes": [
+          "ENTITY_FIELD_UNSYNCED"
+        ],
+        "flaggedTargets": [
+          "OmsOrderMapper.xml"
+        ]
+      },
+      {
+        "id": "MALL_F3_DDL_COLUMN_WITHOUT_MBG_ENTITY",
+        "repo": "mall",
+        "kind": "fault",
+        "matchedExpected": true,
+        "strictGateMatchedExpected": true,
+        "strictExitCode": 1,
+        "highCount": 1,
+        "mediumCount": 1,
+        "codes": [
+          "DDL_COLUMN_UNSYNCED"
+        ],
+        "flaggedTargets": [
+          "OmsOrder.java",
+          "OmsOrderMapper.xml"
+        ]
+      },
+      {
+        "id": "MALL_F4_ORDER_STATUS_WRITE_BYPASS_ADVISORY",
+        "repo": "mall",
+        "kind": "fault",
+        "matchedExpected": true,
+        "strictGateMatchedExpected": true,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 3,
+        "codes": [
+          "BYPASS_WRITER_UNTOUCHED"
+        ],
+        "flaggedTargets": [
+          "CancelOrderReceiver.java",
+          "OmsOrderServiceImpl.java",
+          "OrderTimeOutCancelTask.java"
+        ]
+      },
+      {
+        "id": "MALL_F5_RABBITMQ_DLX_PUBLISHER_DRIFT",
+        "repo": "mall",
+        "kind": "fault",
+        "matchedExpected": true,
+        "strictGateMatchedExpected": true,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 1,
+        "codes": [
+          "EVENT_CONSUMER_UNTOUCHED"
+        ],
+        "flaggedTargets": [
+          "CancelOrderReceiver.java"
+        ]
+      },
+      {
+        "id": "RVP_F6_SHARED_CACHE_LOGIC_DRIFT",
+        "repo": "rvp",
+        "kind": "fault",
+        "matchedExpected": true,
+        "strictGateMatchedExpected": true,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 2,
+        "codes": [
+          "CACHE_CHANNEL_UNTOUCHED"
+        ],
+        "flaggedTargets": [
+          "OssConfigChangeListener.java",
+          "OssFactory.java"
+        ]
+      },
+      {
+        "id": "MALL_N1_TRAILING_COMMENT_ON_STATUS_WRITE",
+        "repo": "mall",
+        "kind": "clean",
+        "falseAlarm": false,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 0,
+        "suppressedCount": 0,
+        "findings": []
+      },
+      {
+        "id": "MALL_N2_OWN_LINE_COMMENT_IN_CANCEL_ORDER",
+        "repo": "mall",
+        "kind": "clean",
+        "falseAlarm": false,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 0,
+        "suppressedCount": 0,
+        "findings": []
+      },
+      {
+        "id": "MALL_N3_BLANK_LINE_IN_CANCEL_ORDER",
+        "repo": "mall",
+        "kind": "clean",
+        "falseAlarm": false,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 0,
+        "suppressedCount": 0,
+        "findings": []
+      },
+      {
+        "id": "MALL_N4_READ_ONLY_QUERY_COMMENT",
+        "repo": "mall",
+        "kind": "clean",
+        "falseAlarm": false,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 0,
+        "suppressedCount": 0,
+        "findings": []
+      },
+      {
+        "id": "MALL_N5_INLINE_COTOUCH_ACK_SUPPRESSION",
+        "repo": "mall",
+        "kind": "clean",
+        "falseAlarm": false,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 0,
+        "suppressedCount": 3,
+        "findings": []
+      },
+      {
+        "id": "RVP_N6_REAL_COMMIT_91A71F5C_LOG_ERROR_TEXT",
+        "repo": "rvp",
+        "kind": "clean",
+        "falseAlarm": false,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 0,
+        "suppressedCount": 0,
+        "findings": []
+      },
+      {
+        "id": "RVP_N7_REAL_COMMIT_42B5DD19_ELSE_LOG_INFO",
+        "repo": "rvp",
+        "kind": "clean",
+        "falseAlarm": false,
+        "strictExitCode": 0,
+        "highCount": 0,
+        "mediumCount": 0,
+        "suppressedCount": 0,
+        "findings": []
+      }
+    ]
+  }
+}

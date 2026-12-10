@@ -271,13 +271,25 @@ def _resolve_hook_cli_command() -> str:
     return "python -m cotouch"
 
 
+def _resolve_mcp_server_entry(root: Path) -> tuple[str, list[str]]:
+    cli_script = Path(__file__).resolve().parents[2] / "scripts" / "cotouch_cli.py"
+    if cli_script.is_file():
+        return "python", [cli_script.as_posix(), "mcp", "--root", root.resolve().as_posix()]
+    return "cotouch", ["mcp", "--root", root.resolve().as_posix()]
+
+
 def install_hooks(root: Path, target: str = "all", dry_run: bool = False) -> dict[str, Any]:
-    """Install opt-in zero-turn Claude Code local hooks and/or Git pre-commit check-diff hook."""
+    """Configure zero-turn AI editor hooks, stdio MCP server config, and/or Git pre-commit omission gate."""
     cmd_base = _resolve_hook_cli_command()
     installed: list[str] = []
     actions: list[dict[str, Any]] = []
 
-    if target in ("claude", "all"):
+    do_claude = target in ("claude", "all", "auto")
+    do_git = target in ("git", "all", "auto") and (root / ".git").is_dir()
+    do_cursor = target == "cursor" or (target == "auto" and (root / ".cursor").is_dir())
+    do_mcp = target == "mcp" or (target == "auto" and (root / ".mcp.json").is_file())
+
+    if do_claude:
         settings_path = root / ".claude" / "settings.local.json"
         cfg: dict[str, Any] = {}
         if settings_path.is_file():
@@ -303,12 +315,30 @@ def install_hooks(root: Path, target: str = "all", dry_run: bool = False) -> dic
             settings_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
             installed.append(str(settings_path))
 
-    if target in ("git", "all") and (root / ".git").is_dir():
+    for mcp_target, mcp_path in (("cursor", root / ".cursor" / "mcp.json"), ("mcp", root / ".mcp.json")):
+        if (mcp_target == "cursor" and not do_cursor) or (mcp_target == "mcp" and not do_mcp):
+            continue
+        m_cfg: dict[str, Any] = {}
+        if mcp_path.is_file():
+            try:
+                m_cfg = json.loads(mcp_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                m_cfg = {}
+        servers = m_cfg.setdefault("mcpServers", {})
+        m_cmd, m_args = _resolve_mcp_server_entry(root)
+        servers["cotouch"] = {"command": m_cmd, "args": m_args}
+        actions.append({"target": mcp_target, "path": str(mcp_path), "command": m_cmd, "args": m_args})
+        if not dry_run:
+            mcp_path.parent.mkdir(parents=True, exist_ok=True)
+            mcp_path.write_text(json.dumps(m_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            installed.append(str(mcp_path))
+
+    if do_git:
         git_hook = root / ".git" / "hooks" / "pre-commit"
         hook_line = f'{cmd_base} check-diff --root "$ROOT" --staged --format compact --strict'
         script_body = (
             "#!/usr/bin/env sh\n"
-            "# Managed by `cotouch install-hooks` — checks staged diff for high-risk cross-layer omissions.\n"
+            "# Managed by `cotouch setup` — blocks ONLY deterministic HIGH cross-layer contract breaks.\n"
             "set -eu\n"
             'ROOT="$(git rev-parse --show-toplevel)"\n'
             f"{hook_line}\n"

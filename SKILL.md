@@ -16,7 +16,7 @@ Zero-dependency impact & write-channel guardrail for multi-layer repositories (`
 
 ```bash
 # CLI entry point relative to this skill folder (never hardcode absolute paths):
-python <skill>/scripts/cotouch_cli.py <brief|check-diff|query|hook|install-hooks|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .]
+python <skill>/scripts/cotouch_cli.py <brief|check-diff|query|setup|hook|install-hooks|export|doctor|init|scan|draft|verify|fix-anchors|sync|triage|eval|fingerprint|vendor|mcp> [--root .]
 ```
 
 References: [profile-reference.md](references/profile-reference.md) ·
@@ -50,10 +50,10 @@ Whenever you are **about to modify** a service, mapper/repository, database tabl
    ```bash
    python <skill>/scripts/cotouch_cli.py check-diff --root <repo>
    ```
-   Catches unbound MyBatis `Mapper -> .xml` methods, new `.sql` DDL / Entity fields missing from `<resultMap>` or Entities, new `Enum` states missing in `@Scheduled` jobs, method-scoped untouched same-table/store bypass writers, untouched async Event/MQ consumers or Cache/QueryKey readers/evictors, and unsynced backend `@PreAuthorize`/`@SaCheckPermission` ↔ frontend `v-hasPermi`/`hasAuth` permission codes (`PERMISSION_CODE_UNSYNCED`).
-4. **Optional zero-turn automatic hooks & interactive HTML explorer**:
+   Separates **deterministic `HIGH` contract breaks** (`UNBOUND_MAPPER_XML_METHOD`, `DDL_COLUMN_UNSYNCED` on Entities, `ENTITY_FIELD_UNSYNCED` including plain MBG POJO `<resultMap>`, `FRONTEND_API_CONTRACT_UNSYNCED`, `PERMISSION_CODE_UNSYNCED` — safe to block in `--strict`) from **non-blocking `MEDIUM` co-change reminders** (`BYPASS_WRITER_UNTOUCHED`, `STORE_BYPASS_MUTATOR_UNTOUCHED`, `ENUM_CONSUMER_UNTOUCHED`, `EVENT_CONSUMER_UNTOUCHED`, `CACHE_CHANNEL_UNTOUCHED`, suppressible inline via `// cotouch-ack: <Target>`). Ignores trailing comments and log-only edits.
+4. **Optional one-command editor/Git setup & interactive HTML explorer**:
    ```bash
-   python <skill>/scripts/cotouch_cli.py install-hooks --root <repo> --target all
+   python <skill>/scripts/cotouch_cli.py setup --root <repo> --target auto
    python <skill>/scripts/cotouch_cli.py export --root <repo> --out <scratch>/graph.html
    ```
 
