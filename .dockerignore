@@ -1,0 +1,8 @@
+.git
+.github
+__pycache__/
+*.py[cod]
+.pytest_cache/
+benchmarks/results/
+docs/cotouch/_meta/graph.html
+docs/cotouch/_meta/code-graph.json
