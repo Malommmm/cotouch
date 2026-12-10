@@ -20,7 +20,6 @@
     "mybatis",
     "fastapi",
     "vue3",
-    "pinia",
     "mcp"
   ],
   "extensions": {
