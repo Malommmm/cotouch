@@ -150,7 +150,7 @@ def siblings(root: Path, prof: dict[str, Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for alias, cfg in prof.get("siblingRepos", {}).items():
         p = Path(cfg["path"])
-        absp = p if p.is_absolute() else (root / p).resolve()
+        absp = p.resolve() if p.is_absolute() else (root / p).resolve()
         out[alias] = {
             "alias": alias,
             "path": cfg["path"],
