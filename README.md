@@ -7,7 +7,7 @@
 <p align="center">
   <b>Zero-Token Code Knowledge Graph, Full-Stack Blast Radius &amp; Multi-Repo Microservice Contract Guard for AI Coding Agents.</b>
   <br/>
-  Catch "fix one place, forget three" omissions across <b>Monorepos, Separated Dual Git Repos, and Multi-Service Clusters</b>: trace cross-repo <code>VO/DTO &harr; Gateway &harr; Vue/React/TS</code> field drift, MyBatis <code>.xml</code> &amp; shared DB tables, Spring AOP, RocketMQ/Kafka tags, gRPC <code>.proto</code> contracts, and Pinia/Zustand store breaks in <b>0.11s–0.76s</b> with zero dependencies and zero LLM tokens.
+  Catch "fix one place, forget three" omissions across <b>Monorepos, Separated Dual Git Repos, and Multi-Service Clusters</b>: trace cross-repo <code>DTO / API contracts &harr; Gateway &harr; Vue/React/TS</code> field drift, shared DB tables &amp; MyBatis <code>.xml</code>, Spring AOP, Kafka/RocketMQ tags, gRPC <code>.proto</code> contracts, and Pinia/Zustand store breaks in <b>0.11s–0.76s</b> with zero dependencies and zero LLM tokens.
 </p>
 
 <p align="center">
@@ -25,13 +25,18 @@
   <a href="https://glama.ai/mcp/servers/Malommmm/cotouch"><img src="https://glama.ai/mcp/servers/Malommmm/cotouch/badges/score.svg" alt="Malommmm/cotouch MCP server"/></a>
 </p>
 
+```bash
+# Quick install (0 third-party packages · pure Python 3.10+ stdlib · MIT)
+uv tool install cotouch && cotouch setup   # or: npx skills add Malommmm/cotouch
+```
+
 ---
 
 ## The Pain Point: Where Static `import` Chains Break in Enterprise Systems
 
 In real-world frontend–backend separated and microservice architectures, AI coding agents can pass `javac` / `tsc` / `go test` and unit tests yet break production because **cross-layer contracts travel through protocols, frameworks, and data stores rather than direct `import` statements**:
-1. **Wrapped HTTP Clients, Multi-Hop Gateways &amp; Deep DTO Drift**: Frontend apps call custom Axios wrappers (`request.post<RespVO>({ url: \`${BASE}/create\` })`) routed through Vite proxy regexes, Nginx `proxy_pass`, Spring Cloud Gateway `StripPrefix`/`RewritePath`, and `server.servlet.context-path`. When the backend changes a 4-level nested VO field, a generic parent `BaseVO<T>`, or a MapStruct `@Mapping`, the separated frontend Git repo still compiles cleanly and fails at runtime.
-2. **Framework &amp; Data-Layer Implicit Channels (`0` `import` links)**: Updating a Service rarely surfaces unimported **`@Scheduled` cron jobs**, **RabbitMQ DLX / Kafka / RocketMQ `Topic:Tag` consumers**, **cross-language shared physical DB tables** (Java MyBatis ↔ Python SQLAlchemy), **Spring AOP `@Pointcut` / `bean()` / `IService+` interceptors**, **MyBatis cross-XML `<include>` fragments**, **`.proto` gRPC contracts**, **RBAC permission codes**, or **barrel-exported Pinia/Zustand store consumers**.
+1. **Wrapped HTTP Clients, Multi-Hop Gateways &amp; Deep DTO Drift**: Frontend apps call custom Axios wrappers (`request.post<RespDTO>({ url: \`${BASE}/create\` })`) routed through Vite proxy regexes, Nginx `proxy_pass`, Spring Cloud Gateway `StripPrefix`/`RewritePath`, and `server.servlet.context-path`. When the backend changes a nested DTO field, generic parent `BaseDTO<T>`, or MapStruct `@Mapping`, the separated frontend Git repo still compiles cleanly and fails at runtime.
+2. **Framework &amp; Data-Layer Implicit Channels (`0` `import` links)**: Updating a Service rarely surfaces unimported **`@Scheduled` cron jobs**, **Kafka / RabbitMQ DLX / RocketMQ `Topic:Tag` consumers**, **cross-language shared physical DB tables** (Java MyBatis ↔ Python SQLAlchemy), **Spring AOP `@Pointcut` / `bean()` / `IService+` interceptors**, **MyBatis cross-XML `<include>` fragments**, **`.proto` gRPC contracts**, **RBAC permission codes**, or **barrel-exported Pinia/Zustand store consumers**.
 
 <p align="center">
   <img src="assets/fullstack-5lane-lens.svg" width="960" alt="CoTouch 5-Lane Full-Stack Blast Radius Lens across separated mall and mall-admin-web Git repositories"/>
@@ -41,27 +46,27 @@ In real-world frontend–backend separated and microservice architectures, AI co
 
 | Command | When it runs | What it delivers (0 LLM tokens · pure Python stdlib · MIT) |
 | --- | --- | --- |
-| **`cotouch brief <target>`** | **Before editing** | **`ALLOW` / `WARN` / `HOLD` Decision Gate** · Top coupled files tagged `[EXACT]` / `[INFERRED]` / `[HEURISTIC]` · **Method-precise Spring AOP aspects** (`@annotation`, `@within`, cross-class `@Pointcut`, `bean()`, `IService+`) · `@Scheduled` / MQ / Redis / Pinia bypass writers · **Affected Tests (`mvn`/`pytest`/`vitest`/`go test`)** · **Zero-Doc `WHY` rationale** &amp; Git co-change (including `.json`/`.yml` business configs &amp; `scripts/*.py`) |
-| **`cotouch check-diff [--strict]`** | **After editing / PR** | Auto-inherits cluster gateway rewrites &amp; coupled peers from `.cotouch/contract-registry.json` · **`HIGH` deterministic breaks** (`BREAKING_API_ROUTE_CHANGE`, `FRONTEND_DTO_FIELD_UNSYNCED`, `MAPSTRUCT_MAPPING_BROKEN`, `STORE_MEMBER_REMOVED`, `PROTO_CONTRACT_BREAKING_CHANGE`, `AOP_ANNOTATION_REMOVED`, `XML_INCLUDE_COLUMN_UNSYNCED`, `PERMISSION_CODE_UNSYNCED`, `UNBOUND_MAPPER_XML_METHOD`, `DDL_COLUMN_UNSYNCED`, `ENTITY_FIELD_UNSYNCED`) · non-blocking **`MEDIUM`** reminders (inline `// cotouch-ack: <Target>`) |
-| **`cotouch shape-check`** | **Day-1 audit (0 diff)** | Whole-repo &amp; multi-repo contract audit across **3-hop Vite / Nginx / Spring Cloud Gateway rewrites + `context-path`** · catches **up to 6-level nested DTO &amp; TS `Omit`/`Pick`/`&` field drift**, **404 orphan frontend calls**, RBAC gaps, and **honest coverage telemetry** (`LOW_FE_EXTRACTION`, `--only-repo`, `--exclude`) |
-| **`cotouch setup [--strict]`** | **Once per repo** | Auto-wires **Claude Code** (`PreToolUse` / `PostToolUse` / `Stop` + optional `--strict` graph-first search &amp; `HOLD` edit guard), **Cursor**, **Codex**, **Gemini CLI**, **Windsurf**, **Trae**, plus **Git `pre-commit` + non-blocking `post-commit` / `post-checkout` auto-fresh cache** |
+| **`cotouch brief <target>`** | **Before editing** | **`ALLOW` / `WARN` / `HOLD` Decision Gate** · coupled files with `[EXACT]` / `[INFERRED]` / `[HEURISTIC]` badges · method-precise Spring AOP aspects · `@Scheduled` / MQ / Redis / Pinia bypass writers · affected test targets (`mvn`/`pytest`/`vitest`/`go test`) · Git co-change configs &amp; `WHY` rationale |
+| **`cotouch check-diff [--strict]`** | **After editing / PR** | Auto-inherits cluster gateway rewrites &amp; coupled peers from `.cotouch/contract-registry.json` · **`HIGH` deterministic breaks** (DTO/route drift, `.proto` breaks, deleted store members, removed AOP annotations, MapStruct / XML / DDL / RBAC omissions — see [error codes](references/error-codes.md)) · non-blocking **`MEDIUM`** reminders (`// cotouch-ack`) |
+| **`cotouch shape-check`** | **Day-1 audit (0 diff)** | Whole-repo &amp; multi-repo contract audit across **3-hop Vite / Nginx / Spring Cloud Gateway rewrites + `context-path`** · catches up to **6-level nested DTO &amp; TS `Omit`/`Pick`/`&` drift**, **404 orphan calls**, RBAC gaps, and honest coverage telemetry (`LOW_FE_EXTRACTION`) |
+| **`cotouch setup [--strict]`** | **Once per repo** | Auto-wires **Claude Code** (`PreToolUse` / `PostToolUse` / `Stop` + optional `--strict` guard), **Cursor**, **Codex**, **Gemini CLI**, **Windsurf**, **Trae**, plus **Git `pre-commit` + non-blocking `post-commit` / `post-checkout` cache refresh** |
 
 ### Built for Real-World Multi-Repo Enterprise Architecture (10 Core Capabilities)
 
-Unlike generic single-repo symbol indexers, `cotouch` is engineered specifically around the **10 cross-layer contract patterns** that appear daily in enterprise full-stack and microservice codebases:
+Unlike generic single-repo symbol indexers, `cotouch` focuses on the **10 cross-layer contract patterns** that break daily in separated full-stack and microservice codebases:
 
 | Capability | What `cotouch` Resolves Out of the Box (0 External Deps · 0 Indexing Tokens) |
 | --- | --- |
-| **1. Wrapped HTTP Clients &amp; Cross-File Constants** | Extracts URLs, verbs, and generic DTO types from custom Axios/Alova object wrappers (`request.post<VO>({ url })`), cross-file exported URL constants &amp; `index.ts` barrel re-exports, and custom route factories. |
-| **2. 3-Hop Gateway Rewrites &amp; `context-path`** | Chains up to 3 hops across **Vite** (escaped-slash regex `/^\/custom-api/` + `[env.VITE_PROXY]` `.env` keys) → **Nginx** (`location` / `proxy_pass`) → **Spring Cloud Gateway** (`StripPrefix` / `RewritePath`) + Spring `server.servlet.context-path`, with service `targetHint` affinity and mutually exclusive prefix-family guards (`/api/v1` vs `/app-api`). |
-| **3. Deep Cross-Repo DTO / VO / TS / Vue Drift** | Unwraps `CommonResult<PageResult<VO>>` envelopes, follows Java generic superclasses (`BaseVO<T>`) &amp; MapStruct `@Mapping` directional breaks, resolves **6-level nested DTOs**, multiline &amp; single-line TS/Zod interfaces, `Omit`/`Pick`/`Partial`/`&` utility types, and ES6 destructuring renames (`{ payUrl: img }`). |
-| **4. Method-Precise Spring AOP Interception** | Traces `@annotation`, `@within`, `execution(...)`, `bean(*Service)`, cross-class `@Pointcut` (`CommonPointcuts.sharedOps()`), and transitive `IService+.*(..)` subtype trees — keeping per-pointcut method scoping so un-annotated read-only methods stay `ALLOW` while removing a guarded annotation triggers `HIGH AOP_ANNOTATION_REMOVED`. |
-| **5. Shared Physical DB Tables &amp; MyBatis XML** | Maps Java MyBatis / MyBatis-Plus (`@TableName`, global `table-prefix`, cross-XML `<include refid>` fragments, `<resultMap>`, `JdbcTemplate`/native SQL), Python SQLAlchemy, Go SQL, and Prisma/Drizzle onto unified physical `db:table:*` nodes, separating normal vs `@Scheduled`/MQ bypass writers and catching `XML_INCLUDE_COLUMN_UNSYNCED`. |
-| **6. Tag-Isolated Message Queues &amp; Events** | Bridges Kafka, RabbitMQ Dead-Letter Queues (DLX), Spring Events, Celery, and **RocketMQ `Topic:Tag` isolation** (`TAG_A \|\| TAG_B`, constant tags, and `*`/default wildcards without cross-linking distinct business tags). |
-| **7. Cross-File Multi-Language Routers** | Resolves FastAPI/Flask multi-hop `include_router(prefix=...)` (including zero-prefix intermediate routers), Go Gin/Echo/Fiber/Chi cross-file `*gin.RouterGroup` mounts (receiver/package-qualified), and Spring composed meta-annotations (`@AdminRestController`). |
-| **8. Cross-Repo gRPC &amp; `.proto` Breaking Guard** | Connects Go / Java (`XxxGrpc.newBlockingStub` / `newBlockingV2Stub`) / Python / TS gRPC clients and servers across independent repositories, blocking breaking `.proto` service/RPC/message/field removals with `HIGH PROTO_CONTRACT_BREAKING_CHANGE`. |
-| **9. RBAC Permissions &amp; Store Member Guard** | Aligns `@PreAuthorize` / `@SaCheckPermission` / `@RequiresPermissions` with `v-hasPermi` / `v-auth`, and traces Pinia (Setup/Options) &amp; Zustand (including curried TS `create<S>()(...)`) across `stores/index.ts` barrels to catch both route-guard bypasses and deleted state/action breaks (`HIGH STORE_MEMBER_REMOVED`). |
-| **10. Unified Multi-Repo Mesh ↔ `check-diff`** | `cotouch mesh sync --auto` stitches Gateway + N microservices + M frontends into `.cotouch/contract-registry.json`, which `check-diff` &amp; `brief` auto-discover to inherit cluster gateway rules and coupled peers without manual `--peer` flags — alongside Git co-change mining for companion `.json`/`.yml` configs and `scripts/*.py`. |
+| **1. Wrapped HTTP Clients &amp; Cross-File Constants** | Extracts URLs, HTTP verbs, and generic DTOs from custom Axios/Alova wrappers (`request.post<DTO>({ url })`), exported URL constants, `index.ts` barrels, and route factories. |
+| **2. 3-Hop Gateway Rewrites &amp; `context-path`** | Chains **Vite** (escaped regex + `.env` proxy keys) → **Nginx** (`location` / `proxy_pass`) → **Spring Cloud Gateway** (`StripPrefix` / `RewritePath`) + `context-path`, with service affinity &amp; prefix-family isolation (`/api/v1` vs `/app-api`). |
+| **3. Deep Cross-Repo DTO / TS / Vue Drift** | Unwraps generic envelopes (`CommonResult<PageResult<T>>`), follows Java generic superclasses &amp; MapStruct `@Mapping`, resolves **6-level nested DTOs**, TS/Zod types (`Omit`/`Pick`/`Partial`/`&`), and ES6 destructuring renames. |
+| **4. Method-Precise Spring AOP Interception** | Traces `@annotation`, `@within`, `execution(...)`, `bean(*Service)`, cross-class `@Pointcut`, and transitive `IService+` subtypes — keeping un-annotated read-only methods `ALLOW` while catching removed guarded annotations. |
+| **5. Shared Physical DB Tables &amp; MyBatis XML** | Maps MyBatis / MyBatis-Plus (`@TableName`, `table-prefix`, cross-XML `<include>`, `<resultMap>`, native SQL), SQLAlchemy, Go SQL, and Prisma/Drizzle to unified `db:table:*` nodes, separating normal vs `@Scheduled`/MQ bypass writers. |
+| **6. Tag-Isolated Message Queues &amp; Events** | Bridges Kafka, RabbitMQ DLX, Spring Events, Celery, and **RocketMQ `Topic:Tag` isolation** (`TAG_A \|\| TAG_B`, constant tags, and `*` wildcards without cross-linking unrelated tags). |
+| **7. Cross-File Multi-Language Routers** | Resolves FastAPI/Flask multi-hop `include_router(prefix=...)`, Go Gin/Echo/Fiber/Chi cross-file `*RouterGroup` mounts, and Spring composed meta-annotations (`@AdminRestController`). |
+| **8. Cross-Repo gRPC &amp; `.proto` Breaking Guard** | Connects Go / Java (`newBlockingStub` / `newBlockingV2Stub`) / Python / TS gRPC clients and servers across repos, blocking breaking `.proto` service/RPC/message/field removals. |
+| **9. RBAC Permissions &amp; Store Member Guard** | Aligns `@PreAuthorize` / `@SaCheckPermission` / `@RequiresPermissions` with `v-hasPermi` / `v-auth`, and traces Pinia &amp; Zustand (incl. curried TS) across `stores/index.ts` barrels to catch deleted state/action breaks. |
+| **10. Unified Multi-Repo Mesh ↔ `check-diff`** | `cotouch mesh sync --auto` stitches Gateway + N services + M frontends into `.cotouch/contract-registry.json`, auto-discovered by `check-diff` &amp; `brief` without manual `--peer` flags — plus Git co-change mining for companion configs &amp; scripts. |
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="Actual zero-config cotouch brief output on macrozheng/mall OmsPortalOrderServiceImpl"/>
@@ -71,7 +76,7 @@ Unlike generic single-repo symbol indexers, `cotouch` is engineered specifically
 
 ## Quickstart (2 Steps — It's Just a Skill)
 
-No `pip install`, no database, no API keys, and **no CLI flags to memorize**—only Python 3.10+ (stdlib) and `git`.
+Zero third-party dependencies, no database, no API keys, and **no CLI flags to memorize**—just Python 3.10+ (stdlib) and `git`.
 
 ### 1. Add the `cotouch` Skill to your AI coding agent
 
@@ -102,6 +107,7 @@ Once installed, your agent automatically runs the underlying engine whenever you
 | **Pre-edit blast radius** *(supports `Class#method` / `file:line`)* | *"Use `cotouch brief` to check what tables, async jobs, MQ/cache channels, or frontend pages are coupled to `OrderService#cancelOrder` before editing."* |
 | **Post-edit omission check** *(0 LLM tokens)* | *"Run `cotouch check-diff` on my uncommitted changes to verify no DTO-to-Vue field, Mapper XML, bypass job, or cache evictor was missed."* |
 | **Multi-repo microservice mesh** | *"Run `cotouch mesh sync --repos gw=../gateway,svc=../order-svc,web=../admin-web` and check cross-repo HTTP, gRPC, and shared-table impact."* |
+| **Interactive 5-lane visual graph** *(zero-CDN single HTML)* | *"Run `cotouch export-html` to generate a standalone interactive blast-radius HTML explorer I can open locally in the browser."* |
 
 ### Supported AI Coding Tools &amp; CI Environments
 
@@ -153,6 +159,7 @@ python scripts/cotouch_cli.py shape-check --root <repo> [--only-repo web] [--inc
 python scripts/cotouch_cli.py api-impact  --root <repo> "POST /order/update/close"
 python scripts/cotouch_cli.py trace       --root <repo> orderDetail.vue oms_order
 python scripts/cotouch_cli.py mesh sync   --repos gw=../gateway,svc=../order-svc,web=../admin-web
+python scripts/cotouch_cli.py export-html --root <repo> --out graph.html
 
 # Knowledge hygiene & safe subtraction (decoupled working-agent flags + periodic Curator prune)
 python scripts/cotouch_cli.py flag        --root <repo> --kind custom-factory --target src/api/factory.ts --note "Uses custom wrapper"
@@ -190,7 +197,7 @@ docs/cotouch/
 | --- | --- | :---: | --- |
 | **Java / Kotlin Enterprise Backends** | **Spring MVC + MyBatis / MyBatis-Plus / JPA**<br/>*(XML mappers, custom `BaseMapperPlus`, `JdbcTemplate`, Flyway/DDL)* | **Production**<br/>*(4 public OSS benchmarks)* | Endpoint topology, `.xml` + ORM + raw SQL `READS` / `WRITES` / `LOCKS` separation, `@Scheduled` / listener / back-office bypass writers, and `DB ↔ Entity ↔ Convert ↔ DTO` field lineage. |
 | **Python Backends &amp; Pure Vue 3 Frontends** | **Python** *(FastAPI / Flask / Django + SQLAlchemy via stdlib `ast`)*<br/>**Vue 3 + Vite** *(Vue Router, Pinia, TypeScript)* | **Validated Beta**<br/>*(benchmarked on `Netflix/dispatch` &amp; `vue-pure-admin`)* | FastAPI route &amp; SQLAlchemy table write channels; nested Vue Router → view lineage and Pinia store **normal component writers vs. route-guard / interceptor mutators**. |
-| **Other Full-Stack &amp; Microservice Frameworks** | **Go** *(Gin / Echo / Fiber / Chi cross-file `*RouterGroup`, gRPC `.proto`)* · **Next.js / Nuxt** *(Route Handlers, Prisma, Drizzle, Zod)* · **React** *(Zustand/Redux)* · **NestJS** | **Beta / Experimental**<br/>*(multi-repo cluster &amp; E2E suite verified)* | Cross-file Go router groups, `.proto` breaking contract checks, file-system &amp; controller routes, Prisma/Drizzle table reads/writes, Zustand/Redux store deletion guards, and cross-package `@/` imports. |
+| **Other Full-Stack &amp; Microservice Frameworks** | **Go** *(Gin / Echo / Fiber / Chi cross-file `*RouterGroup`, gRPC `.proto`)* · **Next.js / Nuxt** *(Route Handlers, Prisma, Drizzle, Zod)* · **React** *(Zustand/Redux)* · **NestJS** | **Early Beta**<br/>*(multi-repo cluster &amp; E2E suite verified)* | Cross-file Go router groups, `.proto` breaking contract checks, file-system &amp; controller routes, Prisma/Drizzle table reads/writes, Zustand/Redux store deletion guards, and cross-package `@/` imports. |
 | **Monorepos, Separated Dual Repos &amp; N-Repo Microservice Clusters** | **Monorepos** *(`JeecgBoot`, `apps/*`)* · **Separated Dual Repos** *(`ruoyi-vue-pro` + Vue 3 Admin, `mall` &harr; `mall-admin-web`)* · **N-Repo Clusters** *(Gateway + Java/Go/Python services + multi-frontend)* | **Production** *(Java+Vue3/TS)* / **Beta** *(polyglot clusters)* | Zero-flag bidirectional pairing &amp; `cotouch mesh sync --auto`, 3-hop gateway rewrites, **3,155+ cross-repo HTTP bridges**, cross-repo `RespVO/ReqVO` &amp; `.proto` drift guards, shared-table &amp; RocketMQ Tag isolation, and unified multi-worktree `check-diff`. |
 
 > **When NOT to use it**: Pure algorithm scripts, tiny stateless CLI utilities, or non-code office folders (standalone financial Excel accounting, HR policies, or PMO schedules).
@@ -214,11 +221,11 @@ Different code-intelligence tools optimize for different layers of the stack. Ge
 
 ### Real-Repository &amp; Multi-Repo Verification Evidence (100% Reproducible)
 
-1. **Separated Dual-Repo Full-Stack Benchmark (`macrozheng/mall` + `mall-admin-web` &amp; `YunaiV/ruoyi-vue-pro` + Official Separated Vue 3 Admin UI, 13,619+ files)** — [`benchmarks/run_dual_repo_benchmark.py`](benchmarks/run_dual_repo_benchmark.py) ([`results/dual-repo-benchmark.json`](benchmarks/results/dual-repo-benchmark.json)):
+1. **Separated Dual-Repo Full-Stack Benchmark (`macrozheng/mall` + `mall-admin-web` &amp; `YunaiV/ruoyi-vue-pro` + Official Separated Vue 3 Admin UI, 13,619+ files)** — [`benchmarks/run_dual_repo_benchmark.py`](benchmarks/run_dual_repo_benchmark.py) ([`benchmarks/results/dual-repo-benchmark.json`](benchmarks/results/dual-repo-benchmark.json)):
    - **Zero-Flag Auto-Pairing &amp; Sub-Second Audit**: Automatically pairs `mall` &harr; `mall-admin-web` (**`0.28s`** warm cache, `145` cross-repo HTTP edges, `154` DTO edges, `51` endpoints verified by `shape-check` with **`0` `HIGH` false blocks**, `orderDetail.vue → oms_order` traced in **4 hops**) and `ruoyi-vue-pro` &harr; its separated Vue 3 Admin UI repo (**`0.76s`** warm cache across **13,619 files**, **`3,155` cross-repo HTTP edges**, **`3,410` DTO contract edges**, `1,481` RBAC channels, `api-impact /admin-api/pay/order/submit` in **`0.43s`** pinning `PayOrderExpireJob` &amp; `PayNotifyJob`).
    - **Bidirectional Penetration**: Running `cotouch brief src/views/oms/order/orderDetail.vue` *inside the frontend repo* penetrates across HTTP into the backend repo to flag **`db:table:oms_order`**, **`@Scheduled OrderTimeOutCancelTask`**, and **RabbitMQ `CancelOrderReceiver`**; running `cotouch brief UserRespVO` *inside the backend repo* directly flags `admin:api/system/user/index.ts` and `admin:views/system/user/index.vue`.
    - **Adversarial Dual-Repo Faults &amp; Synchronized Controls**: **`5 / 5` (`100%`) cross-repo faults caught** (renaming `OmsOrder.payType`, adding `@NotBlank receiverEmail`, renaming `/update/close`, renaming `UserRespVO.nickname`, changing `@PreAuthorize('system:user:create')`) and **`0 / 4` (`0.0%`) false alarms** when edits are synchronized across both Git worktrees.
-2. **Real-Repo Historical Replay Audit on `macrozheng/mall` (625 files) &amp; `dromara/RuoYi-Vue-Plus` (731 files)** — [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) ([`results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)):
+2. **Real-Repo Historical Replay Audit on `macrozheng/mall` (625 files) &amp; `dromara/RuoYi-Vue-Plus` (731 files)** — [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) ([`benchmarks/results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)):
    - **80 Consecutive Real Merged Commits (`40` `mall` + `40` `RuoYi-Vue-Plus`)**: **`0 / 80` (`0.0%`) false `--strict` blocks**, and only **`2 / 80` (`2.5%`) non-blocking `MEDIUM` reminders** (both on genuine shared-cache / workflow-event edits; **`0` false warnings** on pure `log.error` / `log.info` commits `91a71f5c` &amp; `42b5dd19`).
    - **13 Real-Repo Adversarial Faults &amp; Benign Controls**: **`6 / 6` (`100%`) real faults caught** (unbound `PortalOrderDao` method, plain MyBatis-Generator `OmsOrder` field missing from `OmsOrderMapper.xml` `<resultMap>`, `mall.sql` column missing from `OmsOrder`, `cancelOrder` status write bypassing `OrderTimeOutCancelTask`, RabbitMQ DLX `CancelOrderSender → CancelOrderReceiver`, and `RuoYi-Vue-Plus` `sys_oss_config` cache drift) with **`0 / 7` (`0.0%`) false alarms** on trailing inline comments (`setStatus(4); // closed`), own-line comments, blank lines, read-only queries, inline `// cotouch-ack`, and log-only commits.
 3. **Polyglot 7-Repo Microservice Cluster &amp; Controlled 10-Fault Cross-Layer Suite** — [`tests/test_engine.py`](tests/test_engine.py) (`62` stdlib unit tests) &amp; [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py):
@@ -260,10 +267,9 @@ Different code-intelligence tools optimize for different layers of the stack. Ge
 
 ---
 
-## How `cotouch` Relates to Other Tools &amp; Inspirations
+## Acknowledgments
 
-- **Complementary to LSP / [Serena](https://github.com/oraios/serena) &amp; [Graphify](https://github.com/Graphify-Labs/graphify)**: Use LSP tools for compiler-exact symbol renaming and Graphify for broad ~40-language multimodal codebase onboarding. Use `cotouch` right before editing data-touching code when you need **table/store write channels, `@Scheduled` / listener bypass detection, MyBatis `.xml` &amp; DTO field lineage, or optional CI contract gates** with zero runtime dependencies.
-- **Acknowledgments**: Inspired by **[Graphify](https://github.com/Graphify-Labs/graphify)** *(deterministic local graphs over vector stores &amp; zero-CDN HTML explorer; `cotouch` is an independent clean-room Python stdlib implementation)*, **[TLA+ (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *(feeding extracted table write/bypass channels into formal state-machine `Next` specs)*, **[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *(CLI-first multi-agent Skill packaging)*, **[Obsidian](https://obsidian.md/)** *(plain `[[wikilink]]` Markdown)*, and **[Andrej Karpathy's LLM Coding Guidelines](https://x.com/karpathy/status/2015883857489522876)**.
+Inspired by **[Graphify](https://github.com/Graphify-Labs/graphify)** *(deterministic local graphs over vector stores &amp; zero-CDN HTML explorer; `cotouch` is an independent clean-room Python stdlib implementation)*, **[TLA+ (`tlaplus/tlaplus`)](https://github.com/tlaplus/tlaplus)** *(feeding extracted table write/bypass channels into formal state-machine `Next` specs)*, **[Everything Claude Code (`affaan-m/ECC`)](https://github.com/affaan-m/ECC)** *(CLI-first multi-agent Skill packaging)*, **[Obsidian](https://obsidian.md/)** *(plain `[[wikilink]]` Markdown)*, and **[Andrej Karpathy's LLM Coding Guidelines](https://x.com/karpathy/status/2015883857489522876)**.
 
 ---
 
