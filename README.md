@@ -23,12 +23,21 @@
   <img src="https://img.shields.io/badge/Indexing%20Tokens-0%20(100%25%20Local)-8B5CF6" alt="Zero LLM Tokens"/>
   <a href="https://skills.sh/malommmm/cotouch"><img src="https://img.shields.io/badge/skills.sh-Malommmm%2Fcotouch-0f172a" alt="Agent Skill on skills.sh"/></a>
   <a href="https://glama.ai/mcp/servers/Malommmm/cotouch"><img src="https://glama.ai/mcp/servers/Malommmm/cotouch/badges/score.svg" alt="Malommmm/cotouch MCP server"/></a>
+  <a href="https://malommmm.github.io/cotouch/"><img src="https://img.shields.io/badge/Live%20Demo-Interactive%205--Lane%20Graph-2563EB" alt="Interactive Live Demo"/></a>
 </p>
 
 ```bash
 # Quick install (0 third-party packages · pure Python 3.10+ stdlib · MIT)
 uv tool install cotouch && cotouch setup   # or: npx skills add Malommmm/cotouch
 ```
+
+<p align="center">
+  <a href="https://malommmm.github.io/cotouch/">
+    <img src="assets/live-demo-preview.png" width="960" alt="Interactive 5-lane dual-repo blast radius demo on macrozheng/mall + mall-admin-web — click to try live"/>
+  </a>
+  <br/>
+  <sub><b><a href="https://malommmm.github.io/cotouch/">&#9654; Try the Interactive 5-Lane Live Demo</a></b> — real <code>macrozheng/mall</code> + <code>mall-admin-web</code> dual Git repos (zero-CDN single HTML exported by <code>cotouch export-html --diff</code>). Click any crimson alert pill or trace <code>order/index.vue &rarr; oms_order</code> across 4 hops.</sub>
+</p>
 
 ---
 
@@ -50,6 +59,18 @@ In real-world frontend–backend separated and microservice architectures, AI co
 | **`cotouch check-diff [--strict]`** | **After editing / PR** | Auto-inherits cluster gateway rewrites &amp; coupled peers from `.cotouch/contract-registry.json` · **`HIGH` deterministic breaks** (DTO/route drift, `.proto` breaks, deleted store members, removed AOP annotations, MapStruct / XML / DDL / RBAC omissions — see [error codes](references/error-codes.md)) · non-blocking **`MEDIUM`** reminders (`// cotouch-ack`) |
 | **`cotouch shape-check`** | **Day-1 audit (0 diff)** | Whole-repo &amp; multi-repo contract audit across **3-hop Vite / Nginx / Spring Cloud Gateway rewrites + `context-path`** · catches up to **6-level nested DTO &amp; TS `Omit`/`Pick`/`&` drift**, **404 orphan calls**, RBAC gaps, and honest coverage telemetry (`LOW_FE_EXTRACTION`) |
 | **`cotouch setup [--strict]`** | **Once per repo** | Auto-wires **Claude Code** (`PreToolUse` / `PostToolUse` / `Stop` + optional `--strict` guard), **Cursor**, **Codex**, **Gemini CLI**, **Windsurf**, **Trae**, plus **Git `pre-commit` + non-blocking `post-commit` / `post-checkout` cache refresh** |
+
+### Why It Also Saves Context Tokens (Even on a Single Repo)
+
+Without a local graph, coding agents spend 10–20 blind `grep` + `read_file` turns scanning irrelevant matches—and still miss unimported cron jobs, XML mappers, or sibling frontend pages. One local `cotouch` call (`0` indexing tokens, `~0.17s` warm cache, `~840` est. output tokens) pins the coupled files upfront:
+
+| Benchmark Scope (8 Real OSS Tasks) | Steelmanned Grep + Read | `cotouch` + Targeted Reads *(0 Indexing Tokens)* | Context Saved &amp; Recall Gain |
+| --- | :---: | :---: | :---: |
+| **Single-Repo** (`elunez/eladmin` + `macrozheng/mall`, 4 tasks) | `312,874` est. tokens · `56.2%` recall | **`83,817` est. tokens** · **`100.0%` recall** (`0.17s`) | **`-73.2%` tokens** · **`+43.8%` recall** |
+| **Separated Dual-Repo** (`mall` ↔ `mall-admin-web`, 4 tasks) | `412,820` est. tokens · `70.6%` recall | **`73,211` est. tokens** · **`100.0%` recall** (`0.17s`) | **`-82.3%` tokens** · **`+29.4%` recall** |
+| **Overall (8 tasks)** | `725,694` est. tokens · `14.2` calls/task · `63.6%` recall | **`157,028` est. tokens** · **`10.9` calls/task** · **`100.0%` recall** | **`-78.4%` tokens** · **`+36.4%` recall** |
+
+> *Methodology (100% reproducible via [`benchmarks/run_token_savings_benchmark.py`](benchmarks/run_token_savings_benchmark.py), raw data in [`benchmarks/results/token-savings-benchmark.json`](benchmarks/results/token-savings-benchmark.json))*: Counts unique context loaded (`ceil(chars / 4)`) including 100% of `cotouch`'s returned dossier plus every opened file—a conservative single-pass lower bound (real multi-turn agent loops re-send history on each turn). The grep baseline is steelmanned with both repos on dual-repo tasks, frequency ranking, and immediate stop once coupled files are found.
 
 ### Built for Real-World Multi-Repo Enterprise Architecture (10 Core Capabilities)
 

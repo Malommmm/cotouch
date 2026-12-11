@@ -23,12 +23,21 @@
   <img src="https://img.shields.io/badge/Indexing%20Tokens-0%20(100%25%20Local)-8B5CF6" alt="Zero LLM Tokens"/>
   <a href="https://skills.sh/malommmm/cotouch"><img src="https://img.shields.io/badge/skills.sh-Malommmm%2Fcotouch-0f172a" alt="Agent Skill on skills.sh"/></a>
   <a href="https://glama.ai/mcp/servers/Malommmm/cotouch"><img src="https://glama.ai/mcp/servers/Malommmm/cotouch/badges/score.svg" alt="Malommmm/cotouch MCP server"/></a>
+  <a href="https://malommmm.github.io/cotouch/"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E8%AF%95%E7%8E%A9-5%E6%B3%B3%E9%81%93%E4%BA%A4%E4%BA%92%E5%9B%BE%E8%B0%B1-2563EB" alt="在线交互式试玩"/></a>
 </p>
 
 ```bash
 # 一行快速安装（0 第三方依赖包 · 纯 Python 3.10+ 标准库 · MIT）
 uv tool install cotouch && cotouch setup   # 或: npx skills add Malommmm/cotouch
 ```
+
+<p align="center">
+  <a href="https://malommmm.github.io/cotouch/">
+    <img src="assets/live-demo-preview.png" width="960" alt="macrozheng/mall + mall-admin-web 双仓五泳道交互式爆炸半径在线试玩图 — 点击立即体验"/>
+  </a>
+  <br/>
+  <sub><b><a href="https://malommmm.github.io/cotouch/">&#9654; 点击打开在线交互式五泳道 Demo</a></b> —— 基于真实双仓 <code>macrozheng/mall</code> + <code>mall-admin-web</code> 由 <code>cotouch export-html --diff</code> 导出的零 CDN 单文件图谱。点顶部红色告警胶囊，或一键追踪 <code>order/index.vue &rarr; oms_order</code> 跨栈 4 跳链路。</sub>
+</p>
 
 ---
 
@@ -50,6 +59,18 @@ uv tool install cotouch && cotouch setup   # 或: npx skills add Malommmm/cotouc
 | **`cotouch check-diff [--strict]`** | **改完代码 / MR** | 自动发现并继承集群 `.cotouch/contract-registry.json` 中的网关重写与耦合仓 · **`HIGH` 确定性断链**（路由/DTO 漂移、`.proto` 破坏性变更、Store 删成员、AOP 注解被删、MapStruct/XML/DDL/权限码漏改，详见[错误码手册](references/error-codes.md)）· 非阻断 **`MEDIUM`** 提醒（支持 `// cotouch-ack`） |
 | **`cotouch shape-check`** | **Day-1 存量体检** | 无需 `git diff`，穿透 **3 跳 Vite / Nginx / Spring Cloud Gateway 路径重写与 `context-path`** · 揪出**最高 6 层嵌套 DTO 与 TS `Omit`/`Pick`/`&` 字段错位**、**404 孤儿请求**、权限缺口，并诚实报告覆盖率盲区（`LOW_FE_EXTRACTION`） |
 | **`cotouch setup [--strict]`** | **单仓一次接入** | 自动接线 **Claude Code**（`PreToolUse`/`PostToolUse`/`Stop` + 可选 `--strict` 硬拦截）、**Cursor**、**Codex**、**Gemini CLI**、**Windsurf**、**Trae**，并安装 **Git `pre-commit` + 非阻塞 `post-commit`/`post-checkout` 缓存保鲜钩子** |
+
+### 不止防漏改：单仓也能帮 AI 少走弯路、省下 70%+ 探索 Token
+
+平时用 Claude Code / Cursor 改需求，哪怕是单仓库项目，AI 没图谱也经常要连续 `grep` + 翻十几个无关文件，既烧额度又容易漏掉定时任务、XML 或隔壁前端页。改代码前跑一次本地 `cotouch`（`0` 索引 Token、热缓存约 `0.17s`、返回精简交底单平均仅约 `840` 估算 Token），直接一步定位关联文件：
+
+| 实测范围（8 项真实开源仓改前探索任务） | 常规 Grep + 翻文件基线（强基线） | `cotouch` + 精准读文件 *（0 索引 Token）* | 上下文节省与召回提升 |
+| --- | :---: | :---: | :---: |
+| **单仓项目**（`elunez/eladmin` + `macrozheng/mall`，4 项） | `312,874` 估算 Token · 召回 `56.2%` | **`83,817` 估算 Token** · **召回 `100.0%`**（`0.17s`） | **省 `73.2%` Token** · **召回 `+43.8%`** |
+| **前后端分离双仓**（`mall` ↔ `mall-admin-web`，4 项） | `412,820` 估算 Token · 召回 `70.6%` | **`73,211` 估算 Token** · **召回 `100.0%`**（`0.17s`） | **省 `82.3%` Token** · **召回 `+29.4%`** |
+| **总计（8 项任务）** | `725,694` 估算 Token · 均 `14.2` 次调用 · 召回 `63.6%` | **`157,028` 估算 Token** · 均 **`10.9` 次调用** · **召回 `100.0%`** | **省 `78.4%` Token** · **召回 `+36.4%`** |
+
+> *口径说明（可一行复现：[`benchmarks/run_token_savings_benchmark.py`](benchmarks/run_token_savings_benchmark.py)，原始数据见 [`benchmarks/results/token-savings-benchmark.json`](benchmarks/results/token-savings-benchmark.json)）*：按 `ceil(chars / 4)` 统计单次加载进上下文的去重字符量，且把 `cotouch` 返回的全部 Markdown/JSON 报告与后续打开的文件原文全部计入（保守下界，未按多轮对话重复重传放大）；Grep 基线已赋予跨双仓搜索与按命中频次排序能力，找齐目标文件立即停止。
 
 ### 专为真实企业级多仓架构打磨的 10 项核心能力
 

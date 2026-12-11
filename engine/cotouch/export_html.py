@@ -82,6 +82,20 @@ def _export_zero_doc_code_graph(
         if not nid.startswith("api:") or nid in active_apis:
             all_ids.add(nid)
 
+    # Map check-diff findings by file first so alert nodes are guaranteed inclusion
+    findings_by_file: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    raw_findings = (diff_report or {}).get("findings") or []
+    for fd in raw_findings:
+        if fd.get("missingFile"):
+            findings_by_file[fd["missingFile"]].append(fd)
+        if fd.get("editedFile"):
+            findings_by_file[fd["editedFile"]].append(fd)
+
+    alert_ids: set[str] = set()
+    for nid, meta in raw_nodes.items():
+        if meta.get("file") and meta["file"] in findings_by_file:
+            alert_ids.add(nid)
+
     # Resolve focus / diff seed entities so they + their neighborhood are guaranteed to be included and highlighted
     focus_seed_ids: set[str] = set()
     blast_ids: set[str] = set()
@@ -97,25 +111,114 @@ def _export_zero_doc_code_graph(
                 focus_seed_ids.add(sn)
         if focus_seed_ids:
             expanded = expand_smart_bfs(t_idx, sorted(focus_seed_ids), depth=2, hub_cap=20, table_hub_cap=12, hop2_cap=35)
-            blast_ids = set(expanded.keys())
-            # Also pull active api:* bridges touching blast_ids
+            blast_ids = set(expanded.keys()) | alert_ids
+            # Pull active api:* bridges directly touching focused/alert/blast nodes (prefer FE-linked endpoints)
             for e in raw_edges:
                 if e["source"] in blast_ids and e["target"].startswith("api:"):
-                    blast_ids.add(e["target"])
+                    if e["target"] in api_has_fe or e["source"] in focus_seed_ids or e["source"] in alert_ids:
+                        blast_ids.add(e["target"])
                 elif e["target"] in blast_ids and e["source"].startswith("api:"):
-                    blast_ids.add(e["source"])
+                    if e["source"] in api_has_fe or e["target"] in focus_seed_ids or e["target"] in alert_ids:
+                        blast_ids.add(e["source"])
 
-    priority_ids = sorted(focus_seed_ids) + sorted(blast_ids - focus_seed_ids)
-    ranked_rest = sorted(
-        (n for n in all_ids if n not in blast_ids and n not in focus_seed_ids),
+    def _lane_of_id(nid: str) -> str:
+        meta = raw_nodes.get(nid) or {}
+        role = meta.get("role") or (
+            "table" if nid.startswith("db:table:") else (
+                "store" if nid.startswith("state:store:") else (
+                    "api_endpoint" if nid.startswith("api:") else "code"
+                )
+            )
+        )
+        return _swimlane_of(nid, role)
+
+    def _is_bypass_id(nid: str) -> bool:
+        meta = raw_nodes.get(nid) or {}
+        role = meta.get("role") or (
+            "table" if nid.startswith("db:table:") else (
+                "store" if nid.startswith("state:store:") else (
+                    "api_endpoint" if nid.startswith("api:") else "code"
+                )
+            )
+        )
+        non_bypass_roles = {
+            "entity", "vo", "table", "mapper", "mapper_xml",
+            "api_endpoint", "external_api", "fe_api", "fe_view", "fe_route",
+        }
+        if role == "job":
+            return True
+        if role in non_bypass_roles:
+            return False
+        return any(x in nid.lower() for x in ("task", "job", "receiver", "listener", "consumer", "guard"))
+
+    # Keep swimlanes balanced so one lane (e.g. 150 api:* endpoints) never crowds out FE/DB/bypass lanes
+    cap = 150
+    lane_caps = {
+        "frontend": 32,
+        "contract": 38,
+        "service": 32,
+        "persistence": 32,
+        "data_bypass": 24,
+    }
+    lane_counts: collections.Counter[str] = collections.Counter()
+    ranked_ids: list[str] = []
+    chosen: set[str] = set()
+
+    def _try_add(nid: str, force: bool = False) -> None:
+        if nid in chosen or nid not in all_ids:
+            return
+        ln = _lane_of_id(nid)
+        if not force and (len(ranked_ids) >= cap or lane_counts[ln] >= lane_caps.get(ln, 32)):
+            return
+        chosen.add(nid)
+        ranked_ids.append(nid)
+        lane_counts[ln] += 1
+
+    # Tier 1: focused seeds and alert nodes (always included)
+    for nid in sorted(focus_seed_ids):
+        _try_add(nid, force=True)
+    for nid in sorted(alert_ids - focus_seed_ids):
+        _try_add(nid, force=True)
+
+    # Tier 2: blast neighborhood prioritized by bypass/FE/connectedness
+    blast_ordered = sorted(
+        blast_ids - chosen,
         key=lambda n: (
-            0 if n in api_has_fe else (1 if n.startswith("fe:") else 2),
+            0 if _is_bypass_id(n) else (1 if n.startswith(("fe:", "db:table:", "state:store:")) else (2 if n in api_has_fe else 3)),
             -(in_deg.get(n, 0) * 2 + out_deg.get(n, 0)),
             n,
         ),
     )
-    cap = 220
-    ranked_ids = (priority_ids + ranked_rest)[:cap]
+    for nid in blast_ordered:
+        _try_add(nid)
+
+    # Tier 3: round-robin balanced fill across lanes from remaining graph
+    rest_by_lane: dict[str, list[str]] = collections.defaultdict(list)
+    for n in all_ids:
+        if n not in chosen:
+            rest_by_lane[_lane_of_id(n)].append(n)
+    for ln, arr in rest_by_lane.items():
+        arr.sort(
+            key=lambda n: (
+                0 if _is_bypass_id(n) else (1 if n in api_has_fe or n.startswith("fe:") else 2),
+                -(in_deg.get(n, 0) * 2 + out_deg.get(n, 0)),
+                n,
+            )
+        )
+    lane_order = ["frontend", "data_bypass", "service", "persistence", "contract"]
+    while len(ranked_ids) < cap:
+        progressed = False
+        for ln in lane_order:
+            arr = rest_by_lane.get(ln)
+            while arr and len(ranked_ids) < cap and lane_counts[ln] < lane_caps[ln]:
+                cand = arr.pop(0)
+                if cand not in chosen:
+                    _try_add(cand)
+                    progressed = True
+                    break
+        if not progressed:
+            break
+
     keep = set(ranked_ids)
 
     edges: list[dict[str, Any]] = []
@@ -130,15 +233,6 @@ def _export_zero_doc_code_graph(
             kout[s] += 1
             kin[t] += 1
 
-    # Map check-diff findings by file for visual badge highlighting
-    findings_by_file: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-    raw_findings = (diff_report or {}).get("findings") or []
-    for fd in raw_findings:
-        if fd.get("missingFile"):
-            findings_by_file[fd["missingFile"]].append(fd)
-        if fd.get("editedFile"):
-            findings_by_file[fd["editedFile"]].append(fd)
-
     nodes: list[dict[str, Any]] = []
     for nid in ranked_ids:
         meta = raw_nodes.get(nid) or {}
@@ -150,14 +244,19 @@ def _export_zero_doc_code_graph(
             )
         )
         lane = _swimlane_of(nid, role)
-        is_bypass = role == "job" or any(
-            x in nid.lower() for x in ("task", "job", "receiver", "listener", "consumer", "guard")
-        ) and role not in ("entity", "vo", "table", "mapper", "mapper_xml")
+        is_bypass = _is_bypass_id(nid)
         if nid.startswith("api:"):
             label = nid[4:]
         else:
             tail = nid.split(":", 2)[-1] if nid.count(":") >= 2 else nid.split(":", 1)[-1]
-            label = Path(tail).name if "/" in tail and not nid.startswith("route:") else tail
+            if "/" in tail and not nid.startswith("route:"):
+                p_tail = Path(tail)
+                if p_tail.name.lower() in {"index.vue", "index.ts", "index.js", "index.tsx", "index.jsx", "page.tsx", "page.ts", "route.ts", "route.js", "__init__.py"} and p_tail.parent.name:
+                    label = f"{p_tail.parent.name}/{p_tail.name}"
+                else:
+                    label = p_tail.name
+            else:
+                label = tail
         f_path = meta.get("file", "")
         node_findings = findings_by_file.get(f_path, [])
         has_high_alert = any(f.get("severity") == "HIGH" for f in node_findings)
@@ -185,6 +284,7 @@ def _export_zero_doc_code_graph(
             "role": role,
             "lane": lane,
             "layer": _legacy_layer_of(lane),
+            "file": f_path,
             "isBypass": bool(is_bypass),
             "isFocus": nid in focus_seed_ids,
             "inBlast": nid in blast_ids,
@@ -203,10 +303,56 @@ def _export_zero_doc_code_graph(
     for n in nodes:
         n["isGodNode"] = (n["inDegree"] * 2 + n["outDegree"]) >= th and n["degree"] >= 3
 
+    # Build quick-jump presets (focused seed, alert targets, bypass writers, top FE page & DB table)
+    presets: list[dict[str, str]] = []
+    seen_preset: set[str] = set()
+
+    def _add_preset(nid: str, tag: str, label: str) -> None:
+        if nid in keep and nid not in seen_preset and len(presets) < 6:
+            seen_preset.add(nid)
+            presets.append({"id": nid, "tag": tag, "label": label})
+
+    for n in nodes:
+        if n["isFocus"]:
+            _add_preset(n["id"], "SEED", n["label"])
+    for n in nodes:
+        if n["status"] == "ALERT_HIGH" and n["lane"] == "frontend":
+            _add_preset(n["id"], "FE ALERT", n["label"])
+    for n in nodes:
+        if n["status"] == "ALERT_HIGH" and n["lane"] != "frontend":
+            _add_preset(n["id"], "ALERT", n["label"])
+    for n in nodes:
+        if n["isBypass"]:
+            _add_preset(n["id"], "BYPASS", n["label"])
+    for n in nodes:
+        if n["lane"] == "data_bypass" and n["role"] == "table":
+            _add_preset(n["id"], "TABLE", n["label"])
+    for n in nodes:
+        if n["lane"] == "frontend":
+            _add_preset(n["id"], "FRONTEND", n["label"])
+
+    # Suggest a default cross-stack trace pair (Frontend -> DB table) when both exist
+    trace_pair: list[str] = []
+    fe_cands = [n for n in nodes if n["lane"] == "frontend" and n["degree"] > 0]
+    fe_cands.sort(key=lambda n: (0 if n["status"] == "ALERT_HIGH" else 1, -n["degree"]))
+    tbl_cands = [n for n in nodes if n["role"] == "table" and n["degree"] > 0]
+    tbl_cands.sort(key=lambda n: -n["degree"])
+    if fe_cands and tbl_cands:
+        trace_pair = [fe_cands[0]["id"], tbl_cands[0]["id"]]
+
     payload = {
         "mode": "swimlane",
         "focusIds": sorted(focus_seed_ids),
         "findings": raw_findings[:20],
+        "presets": presets,
+        "tracePair": trace_pair,
+        "summary": {
+            "totalNodes": len(nodes),
+            "totalEdges": len(edges),
+            "bypassCount": sum(1 for n in nodes if n["isBypass"]),
+            "alertCount": sum(1 for n in nodes if n["status"] != "ACTIVE"),
+            "laneCounts": dict(collections.Counter(n["lane"] for n in nodes)),
+        },
         "nodes": nodes,
         "edges": edges,
     }

@@ -1,0 +1,510 @@
+{
+  "benchmark": "cotouch-pre-edit-token-savings-benchmark",
+  "cotouchVersion": "3.4.0",
+  "generatedAtUtc": "2026-12-11T08:22:28Z",
+  "methodology": {
+    "tokenEstimator": "ceil(chars / 4) on unique context loaded (entry file + grep output / cotouch dossier + read files)",
+    "multiTurnNote": "Measures unique context loaded (single-pass conservative lower bound). Real multi-turn agent loops re-send accumulated history on each turn, further amplifying turn-count savings.",
+    "grepBudgetMaxReads": 20,
+    "cotouchBudgetMaxReads": 14,
+    "grepSteelmanned": "Grep baseline is given both repos on dual-repo tasks, ranked by match frequency, and stops immediately once all expected coupled files are read."
+  },
+  "repos": {
+    "elunez/eladmin": "8d5466dba40f",
+    "macrozheng/mall": "dcaa93b31503",
+    "macrozheng/mall-admin-web": "81fc17e5a19f"
+  },
+  "summary": {
+    "overall": {
+      "taskCount": 8,
+      "grepTotalEstTokens": 725694,
+      "cotouchTotalEstTokens": 157028,
+      "tokenReductionPct": 78.4,
+      "grepAvgToolCalls": 14.2,
+      "cotouchAvgToolCalls": 10.9,
+      "grepRecallPct": 63.6,
+      "cotouchRecallPct": 100.0,
+      "cotouchAvgDossierEstTokens": 840,
+      "cotouchAvgWarmSeconds": 0.173,
+      "cotouchIndexingTokens": 0
+    },
+    "singleRepo": {
+      "taskCount": 4,
+      "grepTotalEstTokens": 312874,
+      "cotouchTotalEstTokens": 83817,
+      "tokenReductionPct": 73.2,
+      "grepAvgToolCalls": 14.2,
+      "cotouchAvgToolCalls": 12.8,
+      "grepRecallPct": 56.2,
+      "cotouchRecallPct": 100.0,
+      "cotouchAvgDossierEstTokens": 1246,
+      "cotouchAvgWarmSeconds": 0.174,
+      "cotouchIndexingTokens": 0
+    },
+    "dualRepo": {
+      "taskCount": 4,
+      "grepTotalEstTokens": 412820,
+      "cotouchTotalEstTokens": 73211,
+      "tokenReductionPct": 82.3,
+      "grepAvgToolCalls": 14.2,
+      "cotouchAvgToolCalls": 9.0,
+      "grepRecallPct": 70.6,
+      "cotouchRecallPct": 100.0,
+      "cotouchAvgDossierEstTokens": 434,
+      "cotouchAvgWarmSeconds": 0.171,
+      "cotouchIndexingTokens": 0
+    }
+  },
+  "tasks": [
+    {
+      "id": "SR01",
+      "scope": "single-repo",
+      "repo": "elunez/eladmin",
+      "description": "Edit RoleServiceImpl (find controller, entity, repository & coupled Dept/Menu services)",
+      "cotouchCommand": "cotouch brief RoleServiceImpl",
+      "expectedCoupledFiles": [
+        "eladmin/eladmin-system/src/main/java/vip/eladmin/system/controller/RoleController.java",
+        "eladmin/eladmin-system/src/main/java/vip/eladmin/system/convert/RoleMapper.java",
+        "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/Role.java",
+        "eladmin/eladmin-system/src/main/java/vip/eladmin/system/repository/RoleRepository.java"
+      ],
+      "grepBaseline": {
+        "toolCalls": 15,
+        "grepCalls": 2,
+        "filesRead": 13,
+        "charsRead": 155479,
+        "estTokens": 38870,
+        "matchedCandidatePool": 12,
+        "expectedFound": [
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/controller/RoleController.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/Role.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/repository/RoleRepository.java"
+        ],
+        "expectedMissed": [
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/convert/RoleMapper.java"
+        ],
+        "recall": 0.75
+      },
+      "cotouch": {
+        "command": "cotouch brief RoleServiceImpl",
+        "indexingTokens": 0,
+        "warmWallSeconds": 0.146,
+        "dossierChars": 5385,
+        "dossierEstTokens": 1347,
+        "toolCalls": 10,
+        "filesRead": 9,
+        "charsRead": 74344,
+        "estTokens": 18586,
+        "surfacedTotal": 32,
+        "expectedFound": [
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/controller/RoleController.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/convert/RoleMapper.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/Role.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/repository/RoleRepository.java"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "delta": {
+        "tokensSaved": 20284,
+        "tokenReductionPct": 52.2,
+        "toolCallsSaved": 5,
+        "recallGainPctPoints": 25.0
+      }
+    },
+    {
+      "id": "SR02",
+      "scope": "single-repo",
+      "repo": "elunez/eladmin",
+      "description": "Edit UserServiceImpl (find RoleRepository, RoleServiceImpl, Dept & UserService interface)",
+      "cotouchCommand": "cotouch brief UserServiceImpl",
+      "expectedCoupledFiles": [
+        "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/Dept.java",
+        "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/User.java",
+        "eladmin/eladmin-system/src/main/java/vip/eladmin/system/repository/RoleRepository.java",
+        "eladmin/eladmin-system/src/main/java/vip/eladmin/system/service/impl/RoleServiceImpl.java"
+      ],
+      "grepBaseline": {
+        "toolCalls": 13,
+        "grepCalls": 2,
+        "filesRead": 11,
+        "charsRead": 141826,
+        "estTokens": 35457,
+        "matchedCandidatePool": 10,
+        "expectedFound": [
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/User.java"
+        ],
+        "expectedMissed": [
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/Dept.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/repository/RoleRepository.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/service/impl/RoleServiceImpl.java"
+        ],
+        "recall": 0.25
+      },
+      "cotouch": {
+        "command": "cotouch brief UserServiceImpl",
+        "indexingTokens": 0,
+        "warmWallSeconds": 0.123,
+        "dossierChars": 6003,
+        "dossierEstTokens": 1501,
+        "toolCalls": 12,
+        "filesRead": 11,
+        "charsRead": 90094,
+        "estTokens": 22524,
+        "surfacedTotal": 34,
+        "expectedFound": [
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/Dept.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/model/entity/User.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/repository/RoleRepository.java",
+          "eladmin/eladmin-system/src/main/java/vip/eladmin/system/service/impl/RoleServiceImpl.java"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "delta": {
+        "tokensSaved": 12933,
+        "tokenReductionPct": 36.5,
+        "toolCallsSaved": 1,
+        "recallGainPctPoints": 75.0
+      }
+    },
+    {
+      "id": "SR03",
+      "scope": "single-repo",
+      "repo": "macrozheng/mall",
+      "description": "Edit OmsPortalOrderServiceImpl#cancelOrder (find @Scheduled timeout task, RabbitMQ receiver, PortalOrderDao.xml & OmsOrder)",
+      "cotouchCommand": "cotouch brief OmsPortalOrderServiceImpl#cancelOrder",
+      "expectedCoupledFiles": [
+        "mall-mbg/src/main/java/com/macro/mall/model/OmsOrder.java",
+        "mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+        "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+        "mall-portal/src/main/resources/dao/PortalOrderDao.xml"
+      ],
+      "grepBaseline": {
+        "toolCalls": 12,
+        "grepCalls": 2,
+        "filesRead": 10,
+        "charsRead": 464276,
+        "estTokens": 116069,
+        "matchedCandidatePool": 9,
+        "expectedFound": [
+          "mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+          "mall-portal/src/main/resources/dao/PortalOrderDao.xml"
+        ],
+        "expectedMissed": [
+          "mall-mbg/src/main/java/com/macro/mall/model/OmsOrder.java",
+          "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+        ],
+        "recall": 0.5
+      },
+      "cotouch": {
+        "command": "cotouch brief OmsPortalOrderServiceImpl#cancelOrder",
+        "indexingTokens": 0,
+        "warmWallSeconds": 0.228,
+        "dossierChars": 4589,
+        "dossierEstTokens": 1148,
+        "toolCalls": 16,
+        "filesRead": 15,
+        "charsRead": 100037,
+        "estTokens": 25010,
+        "surfacedTotal": 46,
+        "expectedFound": [
+          "mall-mbg/src/main/java/com/macro/mall/model/OmsOrder.java",
+          "mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+          "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+          "mall-portal/src/main/resources/dao/PortalOrderDao.xml"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "delta": {
+        "tokensSaved": 91059,
+        "tokenReductionPct": 78.5,
+        "toolCallsSaved": -4,
+        "recallGainPctPoints": 50.0
+      }
+    },
+    {
+      "id": "SR04",
+      "scope": "single-repo",
+      "repo": "macrozheng/mall",
+      "description": "Modify OmsOrder entity (find XML resultMap, Dao XML, OrderServiceImpl & @Scheduled bypass task)",
+      "cotouchCommand": "cotouch brief OmsOrder",
+      "expectedCoupledFiles": [
+        "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+        "mall-admin/src/main/resources/dao/OmsOrderDao.xml",
+        "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderMapper.xml",
+        "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+      ],
+      "grepBaseline": {
+        "toolCalls": 17,
+        "grepCalls": 2,
+        "filesRead": 15,
+        "charsRead": 489911,
+        "estTokens": 122478,
+        "matchedCandidatePool": 14,
+        "expectedFound": [
+          "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+          "mall-admin/src/main/resources/dao/OmsOrderDao.xml",
+          "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderMapper.xml"
+        ],
+        "expectedMissed": [
+          "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+        ],
+        "recall": 0.75
+      },
+      "cotouch": {
+        "command": "cotouch brief OmsOrder",
+        "indexingTokens": 0,
+        "warmWallSeconds": 0.201,
+        "dossierChars": 3945,
+        "dossierEstTokens": 987,
+        "toolCalls": 13,
+        "filesRead": 12,
+        "charsRead": 70787,
+        "estTokens": 17697,
+        "surfacedTotal": 31,
+        "expectedFound": [
+          "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+          "mall-admin/src/main/resources/dao/OmsOrderDao.xml",
+          "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderMapper.xml",
+          "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "delta": {
+        "tokensSaved": 104781,
+        "tokenReductionPct": 85.6,
+        "toolCallsSaved": 4,
+        "recallGainPctPoints": 25.0
+      }
+    },
+    {
+      "id": "DR01",
+      "scope": "dual-repo",
+      "repo": "mall + mall-admin-web",
+      "description": "Rename OmsOrder.payType field across separated repos (XML + controller + separated Vue pages)",
+      "cotouchCommand": "cotouch field OmsOrder.payType",
+      "expectedCoupledFiles": [
+        "admin:src/views/oms/order/index.vue",
+        "admin:src/views/oms/order/orderDetail.vue",
+        "mall-admin/src/main/java/com/macro/mall/controller/OmsOrderController.java",
+        "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderMapper.xml"
+      ],
+      "grepBaseline": {
+        "toolCalls": 14,
+        "grepCalls": 2,
+        "filesRead": 12,
+        "charsRead": 620126,
+        "estTokens": 155032,
+        "matchedCandidatePool": 11,
+        "expectedFound": [
+          "admin:src/views/oms/order/index.vue",
+          "admin:src/views/oms/order/orderDetail.vue",
+          "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderMapper.xml"
+        ],
+        "expectedMissed": [
+          "mall-admin/src/main/java/com/macro/mall/controller/OmsOrderController.java"
+        ],
+        "recall": 0.75
+      },
+      "cotouch": {
+        "command": "cotouch field OmsOrder.payType",
+        "indexingTokens": 0,
+        "warmWallSeconds": 0.129,
+        "dossierChars": 2521,
+        "dossierEstTokens": 631,
+        "toolCalls": 6,
+        "filesRead": 5,
+        "charsRead": 92376,
+        "estTokens": 23094,
+        "surfacedTotal": 8,
+        "expectedFound": [
+          "admin:src/views/oms/order/index.vue",
+          "admin:src/views/oms/order/orderDetail.vue",
+          "mall-admin/src/main/java/com/macro/mall/controller/OmsOrderController.java",
+          "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderMapper.xml"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "delta": {
+        "tokensSaved": 131938,
+        "tokenReductionPct": 85.1,
+        "toolCallsSaved": 8,
+        "recallGainPctPoints": 25.0
+      }
+    },
+    {
+      "id": "DR02",
+      "scope": "dual-repo",
+      "repo": "mall + mall-admin-web",
+      "description": "Change POST /order/update/close route (service, XML, separated Vue API/views & same-table bypass jobs)",
+      "cotouchCommand": "cotouch api-impact POST /order/update/close",
+      "expectedCoupledFiles": [
+        "admin:src/apis/order.ts",
+        "admin:src/views/oms/order/index.vue",
+        "admin:src/views/oms/order/orderDetail.vue",
+        "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+        "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+      ],
+      "grepBaseline": {
+        "toolCalls": 11,
+        "grepCalls": 3,
+        "filesRead": 8,
+        "charsRead": 460328,
+        "estTokens": 115082,
+        "matchedCandidatePool": 7,
+        "expectedFound": [
+          "admin:src/apis/order.ts",
+          "admin:src/views/oms/order/index.vue",
+          "admin:src/views/oms/order/orderDetail.vue"
+        ],
+        "expectedMissed": [
+          "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+          "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+        ],
+        "recall": 0.6
+      },
+      "cotouch": {
+        "command": "cotouch api-impact POST /order/update/close",
+        "indexingTokens": 0,
+        "warmWallSeconds": 0.147,
+        "dossierChars": 1208,
+        "dossierEstTokens": 302,
+        "toolCalls": 13,
+        "filesRead": 12,
+        "charsRead": 100932,
+        "estTokens": 25233,
+        "surfacedTotal": 12,
+        "expectedFound": [
+          "admin:src/apis/order.ts",
+          "admin:src/views/oms/order/index.vue",
+          "admin:src/views/oms/order/orderDetail.vue",
+          "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+          "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "delta": {
+        "tokensSaved": 89849,
+        "tokenReductionPct": 78.1,
+        "toolCallsSaved": -2,
+        "recallGainPctPoints": 40.0
+      }
+    },
+    {
+      "id": "DR03",
+      "scope": "dual-repo",
+      "repo": "mall-admin-web + mall",
+      "description": "Edit orderDetail.vue in frontend repo (penetrate HTTP into backend controller, DTO & bypass jobs)",
+      "cotouchCommand": "cotouch brief src/views/oms/order/orderDetail.vue",
+      "expectedCoupledFiles": [
+        "backend:mall-admin/src/main/java/com/macro/mall/controller/OmsOrderController.java",
+        "backend:mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+        "backend:mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+        "src/apis/order.ts"
+      ],
+      "grepBaseline": {
+        "toolCalls": 22,
+        "grepCalls": 2,
+        "filesRead": 20,
+        "charsRead": 512520,
+        "estTokens": 128130,
+        "matchedCandidatePool": 19,
+        "expectedFound": [
+          "backend:mall-admin/src/main/java/com/macro/mall/controller/OmsOrderController.java",
+          "src/apis/order.ts"
+        ],
+        "expectedMissed": [
+          "backend:mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+          "backend:mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+        ],
+        "recall": 0.5
+      },
+      "cotouch": {
+        "command": "cotouch brief src/views/oms/order/orderDetail.vue",
+        "indexingTokens": 0,
+        "warmWallSeconds": 0.246,
+        "dossierChars": 2426,
+        "dossierEstTokens": 607,
+        "toolCalls": 10,
+        "filesRead": 9,
+        "charsRead": 61833,
+        "estTokens": 15459,
+        "surfacedTotal": 27,
+        "expectedFound": [
+          "backend:mall-admin/src/main/java/com/macro/mall/controller/OmsOrderController.java",
+          "backend:mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+          "backend:mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+          "src/apis/order.ts"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "delta": {
+        "tokensSaved": 112671,
+        "tokenReductionPct": 87.9,
+        "toolCallsSaved": 12,
+        "recallGainPctPoints": 50.0
+      }
+    },
+    {
+      "id": "DR04",
+      "scope": "dual-repo",
+      "repo": "mall + mall-admin-web",
+      "description": "Change GET /returnApply/list endpoint (service, XML mapper, separated Vue API & list page)",
+      "cotouchCommand": "cotouch api-impact GET /returnApply/list",
+      "expectedCoupledFiles": [
+        "admin:src/apis/returnApply.ts",
+        "admin:src/views/oms/apply/index.vue",
+        "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderReturnApplyServiceImpl.java",
+        "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderReturnApplyMapper.xml"
+      ],
+      "grepBaseline": {
+        "toolCalls": 10,
+        "grepCalls": 2,
+        "filesRead": 8,
+        "charsRead": 58303,
+        "estTokens": 14576,
+        "matchedCandidatePool": 20,
+        "expectedFound": [
+          "admin:src/apis/returnApply.ts",
+          "admin:src/views/oms/apply/index.vue",
+          "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderReturnApplyServiceImpl.java",
+          "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderReturnApplyMapper.xml"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "cotouch": {
+        "command": "cotouch api-impact GET /returnApply/list",
+        "indexingTokens": 0,
+        "warmWallSeconds": 0.161,
+        "dossierChars": 781,
+        "dossierEstTokens": 196,
+        "toolCalls": 7,
+        "filesRead": 6,
+        "charsRead": 37699,
+        "estTokens": 9425,
+        "surfacedTotal": 7,
+        "expectedFound": [
+          "admin:src/apis/returnApply.ts",
+          "admin:src/views/oms/apply/index.vue",
+          "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderReturnApplyServiceImpl.java",
+          "mall-mbg/src/main/resources/com/macro/mall/mapper/OmsOrderReturnApplyMapper.xml"
+        ],
+        "expectedMissed": [],
+        "recall": 1.0
+      },
+      "delta": {
+        "tokensSaved": 5151,
+        "tokenReductionPct": 35.3,
+        "toolCallsSaved": 3,
+        "recallGainPctPoints": 0.0
+      }
+    }
+  ]
+}

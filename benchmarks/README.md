@@ -43,12 +43,15 @@ python benchmarks/run_omission_benchmark.py --with-codebase-memory --out benchma
 
 # Separated Dual-Repo (Frontend Git Repo + Backend Git Repo) full-stack benchmark (mall + mall-admin-web & ruoyi-vue-pro + yudao-ui-admin-vue3)
 python benchmarks/run_dual_repo_benchmark.py --workspace <dir-with-repo-pairs> --out benchmarks/results/dual-repo-benchmark.json
+
+# Pre-edit exploration token & turn savings benchmark (steelmanned grep+read vs cotouch brief/query/api-impact across eladmin + mall dual-repo)
+python benchmarks/run_token_savings_benchmark.py --workspace /tmp/cotouch-bench-repos --out benchmarks/results/token-savings-benchmark.json
 ```
 
 *(Omit `--with-codebase-memory` to run 100% offline with zero external binary download.)*
 
 Committed raw JSON artifacts:
-- [`results/dual-repo-benchmark.json`](results/dual-repo-benchmark.json) · [`results/eladmin.json`](results/eladmin.json) · [`results/real-repo-audit.json`](results/real-repo-audit.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)
+- [`results/token-savings-benchmark.json`](results/token-savings-benchmark.json) · [`results/dual-repo-benchmark.json`](results/dual-repo-benchmark.json) · [`results/eladmin.json`](results/eladmin.json) · [`results/real-repo-audit.json`](results/real-repo-audit.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)
 - [`results/jeecg-boot.json`](results/jeecg-boot.json) · [`results/netflix-dispatch.json`](results/netflix-dispatch.json) · [`results/vue-pure-admin.json`](results/vue-pure-admin.json)
 - [`results/mall.json`](results/mall.json) · [`results/ruoyi-vue-pro.json`](results/ruoyi-vue-pro.json) · [`results/ruoyi-vue-plus.json`](results/ruoyi-vue-plus.json)
 
