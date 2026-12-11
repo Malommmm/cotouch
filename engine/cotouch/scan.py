@@ -34,6 +34,7 @@ from .contracts import (
     analyze_python_file,
     analyze_ts_file,
     parse_mapper_xml_v2,
+    resolve_ts_cross_file_consts_and_types,
     resolve_ts_import,
     strip_comments_preserve_strings,
     unwrap_dto_type_names,
@@ -44,8 +45,11 @@ from .gateway import (
     extract_grpc_refs,
     load_external_snapshots,
     parse_go_routes_with_groups,
+    parse_go_routes_with_groups_and_meta,
     parse_proto_file,
+    prefix_families_compatible,
     rewrite_url_candidates,
+    rewrite_url_candidates_rich,
 )
 from .ts_ast import ast_backend_status
 
@@ -174,11 +178,229 @@ def _mapping(annotations: list[tuple[str, str]]) -> tuple[list[str], list[str]] 
     return paths, methods
 
 
-def parse_spring_controller(source: str, rel: str) -> list[dict[str, Any]]:
-    """Endpoints of a @RestController/@Controller class ([] for @ControllerAdvice etc.)."""
+_META_SKIP_ANNS = {
+    "Target", "Retention", "Documented", "Inherited", "RequestMapping", "ResponseBody",
+    "Component", "Indexed", "SuppressWarnings",
+}
+
+
+def parse_spring_controller_meta_annotation(source: str) -> dict[str, Any] | None:
+    """Detect custom Spring composed controller meta-annotations (e.g. `@AdminRestController` annotated with `@RestController`)."""
+    if "@interface" not in source:
+        return None
+    clean = _without_comments(source)
+    masked = _STRING.sub(lambda m: " " * len(m.group()), clean)
+    decl = re.search(r"@interface\s+(\w+)\s*\{", masked)
+    if decl is None:
+        return None
+    ann_name = decl.group(1)
+    meta_anns: list[tuple[str, str]] = []
+    i = 0
+    while i < decl.start():
+        if clean[i] == "@" and re.match(r"@[\w.]+", clean[i:]):
+            ann, i = _annotation(clean, i)
+            meta_anns.append(ann)
+        else:
+            i += 1
+    names = [n for n, _ in meta_anns]
+    is_direct = any(n in ("RestController", "Controller") for n in names)
+    parent_anns = [n for n in names if n not in _META_SKIP_ANNS and n not in ("RestController", "Controller")]
+    if not is_direct and not parent_anns:
+        return None
+    base_paths: list[str] = []
+    try:
+        mm = _mapping(meta_anns)
+        if mm:
+            base_paths = [p for p in mm[0] if p]
+    except ValueError:
+        base_paths = []
+    # Also capture literal path args passed to parent custom meta-annotations (e.g. `@AdminRestController("/billing")`)
+    parent_call_paths: dict[str, list[str]] = {}
+    for p_nm, p_txt in meta_anns:
+        if p_nm in parent_anns and p_txt.strip():
+            attrs_p = _attributes(p_txt)
+            raw_pa = attrs_p.get("path", attrs_p.get("value", ""))
+            if raw_pa:
+                try:
+                    p_lits = [p for p in _literal_array(raw_pa) if p]
+                    if p_lits:
+                        parent_call_paths[p_nm] = p_lits
+                except ValueError:
+                    pass
+    body = clean[decl.end():]
+    has_path_alias = bool(re.search(r"@AliasFor\s*\([^)]*RequestMapping", body))
+    value_is_bean_name = bool(
+        not has_path_alias
+        and re.search(r"@AliasFor\s*\([^)]*(?:RestController|Controller|Component)\.class", body)
+    )
+    return {
+        "name": ann_name,
+        "isDirect": is_direct,
+        "parentAnns": parent_anns,
+        "parentCallPaths": parent_call_paths,
+        "basePaths": base_paths,
+        "hasPathAlias": has_path_alias,
+        "valueIsBeanName": value_is_bean_name,
+    }
+
+
+def _extract_java_top_annotations(source: str) -> list[str]:
+    clean = _without_comments(source)
+    masked = _STRING.sub(lambda m: " " * len(m.group()), clean)
+    decl = re.search(r"(?<!@)\b(?:class|interface)\s+\w+\s*[^{}]*\{", masked)
+    if decl is None:
+        return []
+    out: list[str] = []
+    i = 0
+    while i < decl.start():
+        if clean[i] == "@" and re.match(r"@[\w.]+", clean[i:]):
+            (aname, _), i = _annotation(clean, i)
+            if aname not in out:
+                out.append(aname)
+        else:
+            i += 1
+    return out
+
+
+_MYBATIS_YAML_PREFIX_RE = re.compile(r"""^\s*table[-_]?[pP]refix\s*:\s*['"]?([A-Za-z0-9_]+)['"]?\s*(?:#.*)?$""")
+_MYBATIS_PROP_PREFIX_RE = re.compile(r"""^\s*mybatis[-_]?plus\.[^\n=]*table[-_]?[pP]refix\s*=\s*([A-Za-z0-9_]+)\s*$""", re.M)
+
+
+_SPRING_CTX_YAML_RE = re.compile(r"""^\s*context[-_]?[pP]ath\s*:\s*['"]?(/[A-Za-z0-9_./-]+)['"]?\s*(?:#.*)?$""")
+_SPRING_CTX_PROP_RE = re.compile(r"""^\s*server\.servlet\.context-path\s*=\s*(/[A-Za-z0-9_./-]+)\s*$""", re.M)
+
+
+def _extract_spring_context_paths(repo_file_lists: list[tuple[str, Path, list[Path]]]) -> dict[str, str]:
+    """Extract Spring Boot `server.servlet.context-path` per repo/module scope (`""`, `"submod/"`, or `"alias:"`)."""
+    ctx_map: dict[str, str] = {}
+    for repo_prefix, base_dir, flist in repo_file_lists:
+        for fp in flist:
+            ext = fp.suffix.lower()
+            if ext not in (".yml", ".yaml", ".properties"):
+                continue
+            low_name = fp.name.lower()
+            if not low_name.startswith(("application", "bootstrap")):
+                continue
+            try:
+                rel = fp.relative_to(base_dir).as_posix()
+            except ValueError:
+                rel = fp.name
+            if "/test/" in f"/{rel}" or "/tests/" in f"/{rel}" or rel.startswith(_NON_PROD_TOP_DIRS):
+                continue
+            txt = read_text(fp)
+            if "context-path" not in txt.lower() and "contextpath" not in txt.lower():
+                continue
+            found_ctx = ""
+            if ext == ".properties":
+                m_p = _SPRING_CTX_PROP_RE.search(txt)
+                if m_p:
+                    found_ctx = m_p.group(1).strip().rstrip("/")
+            else:
+                srv_indent: int | None = None
+                for raw_ln in txt.splitlines():
+                    st = raw_ln.strip()
+                    if not st or st.startswith("#"):
+                        continue
+                    if st == "---":
+                        srv_indent = None
+                        continue
+                    ind = len(raw_ln) - len(raw_ln.lstrip(" \t"))
+                    if srv_indent is not None and ind <= srv_indent:
+                        srv_indent = None
+                    if re.match(r"^server\s*:", st, re.I):
+                        srv_indent = ind
+                        continue
+                    if srv_indent is not None:
+                        m_y = _SPRING_CTX_YAML_RE.match(raw_ln)
+                        if m_y:
+                            found_ctx = m_y.group(1).strip().rstrip("/")
+                            break
+            if not found_ctx or found_ctx == "/":
+                continue
+            mod_prefix = rel.split("/src/", 1)[0] + "/" if "/src/" in rel else ""
+            scope_key = f"{repo_prefix}{mod_prefix}"
+            # Prefer base `application.yml` over profile-specific `application-dev.yml`
+            is_base_cfg = low_name in ("application.yml", "application.yaml", "application.properties")
+            if scope_key not in ctx_map or is_base_cfg:
+                ctx_map[scope_key] = found_ctx
+    return ctx_map
+
+
+def _spring_context_path_for_file(rel: str, ctx_map: dict[str, str]) -> str:
+    if not ctx_map:
+        return ""
+    best_k = ""
+    best_v = ""
+    is_sib = ":" in rel and not Path(rel).drive
+    sib_pfx = rel.split(":", 1)[0] + ":" if is_sib else ""
+    for sk, sv in ctx_map.items():
+        if is_sib:
+            if sk.startswith(sib_pfx) and rel.startswith(sk) and len(sk) >= len(best_k):
+                best_k, best_v = sk, sv
+        else:
+            if ":" not in sk and (sk == "" or rel.startswith(sk)) and len(sk) >= len(best_k):
+                best_k, best_v = sk, sv
+    return best_v
+
+
+def _extract_mybatis_table_prefixes(file_lists: list[tuple[Path, list[Path]]]) -> list[str]:
+    """Scan Spring `application*.yml`/`yaml`/`properties` and `bootstrap*` configs for MyBatis-Plus global `table-prefix` (scoped under `mybatis` YAML blocks)."""
+    prefixes: list[str] = []
+    for base_dir, flist in file_lists:
+        for fp in flist:
+            ext = fp.suffix.lower()
+            if ext not in (".yml", ".yaml", ".properties"):
+                continue
+            low_name = fp.name.lower()
+            if not (low_name.startswith(("application", "bootstrap")) or "mybatis" in low_name):
+                continue
+            try:
+                rel = fp.relative_to(base_dir).as_posix()
+            except ValueError:
+                rel = fp.name
+            if "/test/" in f"/{rel}" or "/tests/" in f"/{rel}" or rel.startswith(_NON_PROD_TOP_DIRS):
+                continue
+            txt = read_text(fp)
+            if "mybatis" not in txt.lower():
+                continue
+            if ext == ".properties":
+                for m in _MYBATIS_PROP_PREFIX_RE.finditer(txt):
+                    pfx = m.group(1).strip().lower()
+                    if pfx and pfx not in prefixes:
+                        prefixes.append(pfx)
+            else:
+                mb_indent: int | None = None
+                for raw_ln in txt.splitlines():
+                    stripped = raw_ln.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    if stripped == "---":
+                        mb_indent = None
+                        continue
+                    indent = len(raw_ln) - len(raw_ln.lstrip(" \t"))
+                    if mb_indent is not None and indent <= mb_indent:
+                        mb_indent = None
+                    if re.match(r"^mybatis[-_]?plus\s*:", stripped, re.I) or re.match(r"^mybatis\s*:", stripped, re.I):
+                        mb_indent = indent
+                        continue
+                    if mb_indent is not None:
+                        m_y = _MYBATIS_YAML_PREFIX_RE.match(raw_ln)
+                        if m_y:
+                            pfx = m_y.group(1).strip().lower()
+                            if pfx and pfx not in prefixes:
+                                prefixes.append(pfx)
+    return prefixes
+
+
+def parse_spring_controller(
+    source: str,
+    rel: str,
+    custom_ctrl_anns: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Endpoints of a @RestController/@Controller (or custom composed controller meta-annotation) class."""
     source = _without_comments(source)
     masked = _STRING.sub(lambda m: " " * len(m.group()), source)
-    decl = re.search(r"\b(?:class|interface)\s+(\w+)\s*[^{}]*\{", masked)
+    decl = re.search(r"(?<!@)\b(?:class|interface)\s+(\w+)\s*[^{}]*\{", masked)
     if decl is None:
         return []
     class_ann: list[tuple[str, str]] = []
@@ -189,9 +411,49 @@ def parse_spring_controller(source: str, rel: str) -> list[dict[str, Any]]:
             class_ann.append(ann)
         else:
             i += 1
-    if not any(n in ("RestController", "Controller") for n, _ in class_ann):
+    is_std_ctrl = any(n in ("RestController", "Controller") for n, _ in class_ann)
+    matched_custom = [
+        (n, t, custom_ctrl_anns[n])
+        for n, t in class_ann
+        if custom_ctrl_anns and n in custom_ctrl_anns
+    ]
+    if not is_std_ctrl and not matched_custom:
         return []
-    class_paths, class_methods = _mapping(class_ann) or ([""], [])
+    explicit_map = _mapping(class_ann)
+    if explicit_map is not None:
+        class_paths, class_methods = explicit_map
+    elif matched_custom:
+        class_paths, class_methods = [""], []
+        for _, c_args_txt, c_meta in matched_custom:
+            meta_bases = [p for p in (c_meta.get("basePaths") or ()) if p]
+            arg_paths: list[str] = []
+            if c_args_txt.strip() and not c_meta.get("valueIsBeanName"):
+                attrs_c = _attributes(c_args_txt)
+                raw_p_attr = attrs_c.get("path", attrs_c.get("value", ""))
+                if raw_p_attr:
+                    try:
+                        arg_paths = [p for p in _literal_array(raw_p_attr) if p]
+                    except ValueError:
+                        arg_paths = []
+            if arg_paths:
+                if meta_bases and not c_meta.get("hasPathAlias"):
+                    combined: list[str] = []
+                    for bp in meta_bases:
+                        bp_s = bp.rstrip("/")
+                        for ap in arg_paths:
+                            if ap == bp_s or ap.startswith(bp_s + "/"):
+                                combined.append(ap)
+                            else:
+                                combined.append(bp_s + "/" + ap.lstrip("/"))
+                    class_paths = combined or arg_paths
+                else:
+                    class_paths = arg_paths
+                break
+            elif meta_bases:
+                class_paths = meta_bases
+                break
+    else:
+        class_paths, class_methods = [""], []
     i = decl.end()
     out: list[dict[str, Any]] = []
     while i < len(source):
@@ -875,6 +1137,10 @@ def scan(
     proto_defs: list[dict[str, Any]] = []
     grpc_refs_by_node: list[tuple[str, dict[str, list[str]], str]] = []
     test_index: list[dict[str, Any]] = []
+    raw_meta_ctrls: list[dict[str, Any]] = []
+    custom_ctrl_candidates: list[tuple[Path, str, list[str], dict[str, Any]]] = []
+    go_group_calls_by_repo: dict[str, dict[str, list[str]]] = collections.defaultdict(lambda: collections.defaultdict(list))
+    go_router_func_defs_by_repo: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
 
     for fp, rel in zip(files, rels):
         name = fp.name
@@ -947,6 +1213,18 @@ def scan(
                             is_ctrl = True
                     jinfo = analyze_jvm_file(txt, rel, fp.stem, is_controller=is_ctrl)
                     grefs = extract_grpc_refs(txt, ext)
+                    meta_ctrl: dict[str, Any] | None = None
+                    if ext == ".java" and "@interface" in txt:
+                        try:
+                            meta_ctrl = parse_spring_controller_meta_annotation(txt)
+                        except (ValueError, AttributeError):
+                            meta_ctrl = None
+                    cls_anns: list[str] = []
+                    if ext == ".java" and not is_ctrl and in_ep_scope and "@" in txt:
+                        try:
+                            cls_anns = _extract_java_top_annotations(txt)
+                        except (ValueError, AttributeError):
+                            cls_anns = []
                     rec = {
                         "kind": "jvm",
                         "hotspot": rec_hotspot,
@@ -956,6 +1234,8 @@ def scan(
                         "stem": fp.stem,
                         "jvm": _serialize_jvm_record(jinfo),
                         "grpcRefs": grefs,
+                        "metaCtrl": meta_ctrl,
+                        "classAnns": cls_anns,
                     }
             elif ext == ".py" and is_production_source(rel) and not fp.stem.startswith("test_"):
                 pinfo = analyze_python_file(txt, rel)
@@ -983,7 +1263,7 @@ def scan(
                     "grpcRefs": extract_grpc_refs(txt, ext),
                 }
             elif ext == ".go" and is_production_source(rel) and not fp.stem.endswith("_test"):
-                eps_go: list[dict[str, Any]] = parse_go_routes_with_groups(txt, rel, fp.stem) if in_ep_scope else []
+                eps_go, go_rmeta = parse_go_routes_with_groups_and_meta(txt, rel, fp.stem) if in_ep_scope else ([], {"groupCalls": {}})
                 sql_refs = sorted({t.lower() for t in _SQL_TABLE_REF_RE.findall(txt)})
                 sql_writes = sorted(
                     t for t in sql_refs
@@ -1000,6 +1280,7 @@ def scan(
                     "sqlRefs": sql_refs,
                     "sqlWrites": sql_writes,
                     "go": ginfo,
+                    "goRouteMeta": go_rmeta,
                     "grpcRefs": extract_grpc_refs(txt, ext),
                 }
             elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and rel in ts_known:
@@ -1138,6 +1419,10 @@ def scan(
         if rkind == "jvm":
             jinfo_hyd = _hydrate_jvm_record(rec["jvm"])
             jvm_items.append(jinfo_hyd)
+            if rec.get("metaCtrl"):
+                raw_meta_ctrls.append(dict(rec["metaCtrl"]))
+            if rec.get("classAnns") and not rec.get("endpoints"):
+                custom_ctrl_candidates.append((fp, rel, list(rec["classAnns"]), jinfo_hyd))
             if jinfo_hyd["role"] == "service":
                 services[rec["stem"]] = rel
             elif jinfo_hyd["role"] == "mapper":
@@ -1150,6 +1435,12 @@ def scan(
                 grpc_refs_by_node.append((f"be:py:{rel}", rec["grpcRefs"], rel))
         elif rkind == "go":
             go_parsed.append((rel, bool(rec["hasRoutes"]), list(rec["sqlRefs"]), list(rec["sqlWrites"]), dict(rec.get("go") or {})))
+            for fn_k, pfxs in ((rec.get("goRouteMeta") or {}).get("groupCalls") or {}).items():
+                for gp in pfxs:
+                    if gp not in go_group_calls_by_repo["primary"][fn_k]:
+                        go_group_calls_by_repo["primary"][fn_k].append(gp)
+            for qdef in ((rec.get("goRouteMeta") or {}).get("routerFuncDefs") or ()):
+                go_router_func_defs_by_repo["primary"][qdef.rsplit(".", 1)[-1]] += 1
             if rec.get("grpcRefs") and (rec["grpcRefs"].get("clients") or rec["grpcRefs"].get("servers")):
                 grpc_refs_by_node.append((f"be:go:{rel}", rec["grpcRefs"], rel))
         elif rkind == "ts":
@@ -1231,6 +1522,10 @@ def scan(
     for alias, s in sib.items():
         if not s["available"]:
             sib_inv[alias] = {"available": False, "files": set(), "routeKeys": set(), "routePaths": set()}
+            if s.get("explicit") or not s.get("optional"):
+                warnings.append(
+                    f"SIBLING_REPO_UNAVAILABLE [{alias}]: path `{s['path']}` (resolved `{s['abs'].as_posix()}`) does not exist — cross-repo analysis skipped."
+                )
             continue
         src_root = s["abs"] / s["srcBase"] if s["srcBase"] else s["abs"]
         sfiles = sib_walked.get(alias) or walk_source(src_root)
@@ -1302,7 +1597,23 @@ def scan(
                         except ValueError:
                             seps = []
                     sjinfo = analyze_jvm_file(ftxt, qual_rel, p.stem, is_controller=bool(seps))
-                    s_rec = {"kind": "jvm", "stem": p.stem, "endpoints": seps, "jvm": _serialize_jvm_record(sjinfo), "grpcRefs": extract_grpc_refs(ftxt, s_ext)}
+                    s_meta_ctrl: dict[str, Any] | None = None
+                    if s_ext == ".java" and "@interface" in ftxt:
+                        try:
+                            s_meta_ctrl = parse_spring_controller_meta_annotation(ftxt)
+                        except (ValueError, AttributeError):
+                            s_meta_ctrl = None
+                    s_cls_anns: list[str] = []
+                    if s_ext == ".java" and not seps and "@" in ftxt:
+                        try:
+                            s_cls_anns = _extract_java_top_annotations(ftxt)
+                        except (ValueError, AttributeError):
+                            s_cls_anns = []
+                    s_rec = {
+                        "kind": "jvm", "stem": p.stem, "endpoints": seps,
+                        "jvm": _serialize_jvm_record(sjinfo), "grpcRefs": extract_grpc_refs(ftxt, s_ext),
+                        "metaCtrl": s_meta_ctrl, "classAnns": s_cls_anns,
+                    }
                 elif s_ext == ".xml" and is_production_source(frel):
                     ftxt = read_text(p)
                     if "<mapper" in ftxt:
@@ -1316,7 +1627,7 @@ def scan(
                     s_rec = {"kind": "py", "py": spinfo, "grpcRefs": extract_grpc_refs(ftxt, s_ext)}
                 elif s_ext == ".go" and is_production_source(frel) and not p.stem.endswith("_test"):
                     ftxt = read_text(p)
-                    seps_go = parse_go_routes_with_groups(ftxt, qual_rel, p.stem)
+                    seps_go, s_go_rmeta = parse_go_routes_with_groups_and_meta(ftxt, qual_rel, p.stem)
                     s_sql_refs = sorted({t.lower() for t in _SQL_TABLE_REF_RE.findall(ftxt)})
                     s_sql_writes = sorted(
                         t for t in s_sql_refs
@@ -1331,6 +1642,7 @@ def scan(
                         "sqlRefs": s_sql_refs,
                         "sqlWrites": s_sql_writes,
                         "go": sginfo,
+                        "goRouteMeta": s_go_rmeta,
                         "grpcRefs": extract_grpc_refs(ftxt, s_ext),
                     }
                 elif s_ext == ".proto" and is_production_source(frel):
@@ -1375,7 +1687,12 @@ def scan(
                 if seps_h:
                     endpoints.extend(seps_h)
                     controllers[seps_h[0]["controller"]] = qual_rel
-                jvm_items.append(_hydrate_jvm_record(s_rec["jvm"]))
+                sj_hyd = _hydrate_jvm_record(s_rec["jvm"])
+                jvm_items.append(sj_hyd)
+                if s_rec.get("metaCtrl"):
+                    raw_meta_ctrls.append(dict(s_rec["metaCtrl"]))
+                if s_rec.get("classAnns") and not seps_h:
+                    custom_ctrl_candidates.append((p, qual_rel, list(s_rec["classAnns"]), sj_hyd))
                 if s_rec.get("grpcRefs") and (s_rec["grpcRefs"].get("clients") or s_rec["grpcRefs"].get("servers")):
                     grpc_refs_by_node.append((f"be:class:{s_rec['stem']}", s_rec["grpcRefs"], qual_rel))
             elif sk == "xml":
@@ -1396,6 +1713,12 @@ def scan(
                     endpoints.extend(seps_g)
                     controllers[s_rec["stem"]] = qual_rel
                 go_parsed.append((qual_rel, bool(s_rec.get("hasRoutes")), list(s_rec.get("sqlRefs") or ()), list(s_rec.get("sqlWrites") or ()), dict(s_rec.get("go") or {})))
+                for fn_k, pfxs in ((s_rec.get("goRouteMeta") or {}).get("groupCalls") or {}).items():
+                    for gp in pfxs:
+                        if gp not in go_group_calls_by_repo[alias][fn_k]:
+                            go_group_calls_by_repo[alias][fn_k].append(gp)
+                for qdef in ((s_rec.get("goRouteMeta") or {}).get("routerFuncDefs") or ()):
+                    go_router_func_defs_by_repo[alias][qdef.rsplit(".", 1)[-1]] += 1
                 if s_rec.get("grpcRefs") and (s_rec["grpcRefs"].get("clients") or s_rec["grpcRefs"].get("servers")):
                     grpc_refs_by_node.append((f"be:go:{qual_rel}", s_rec["grpcRefs"], qual_rel))
             elif sk == "proto":
@@ -1428,7 +1751,7 @@ def scan(
                 if ts_info.get("methodSpans"):
                     fmeta["methodSpans"] = ts_info["methodSpans"]
                 if ts_info.get("functionCalls"):
-                    fmeta["functionCalls"] = ts_info["functionCalls"]
+                    fmeta["functionCalls"] = {k: list(v) for k, v in ts_info["functionCalls"].items()}
                 if ts_info.get("apiTelemetry"):
                     fmeta["apiTelemetry"] = ts_info["apiTelemetry"]
                 fe_node_meta[fnode] = fmeta
@@ -1450,7 +1773,239 @@ def scan(
                 apply_sql(read_text(sp), sib_mig_t, sib_views_t)
             for t, cols in itertools.chain(sib_mig_t.items(), sib_views_t.items()):
                 tables.setdefault(t.lower(), set()).update(c.lower() for c in cols)
+        # Pass-2 cross-file TS URL const & utility-type resolution for this sibling repo
+        sib_repo_ts = [(fn, ti["file"], alias, ti) for fn, ti in sib_ts_parsed if fn.startswith(f"fe:{alias}:")]
+        if sib_repo_ts:
+            extra_sib_calls = resolve_ts_cross_file_consts_and_types(sib_repo_ts, strip, normalize_url)
+            if extra_sib_calls:
+                fe_calls.extend(extra_sib_calls)
+            for fn, _, _, ti in sib_repo_ts:
+                fm = fe_node_meta.get(fn)
+                if fm is not None:
+                    s_role = ti.get("role") or fm.get("role") or "fe_module"
+                    fm["role"] = "fe_module" if s_role == "ts_module" else s_role
+                    if ti.get("fields"):
+                        fm["fields"] = ti["fields"]
+                    if ti.get("apiTelemetry"):
+                        fm["apiTelemetry"] = ti["apiTelemetry"]
         sib_inv[alias] = {"available": True, "files": frels, "routeKeys": keys, "routePaths": paths, "srcRoot": src_root}
+
+    # Resolve custom Spring composed controller meta-annotations (up to 2 hops) and re-parse annotated controllers
+    custom_ctrl_anns: dict[str, dict[str, Any]] = {}
+    for mc in raw_meta_ctrls:
+        if mc.get("isDirect"):
+            custom_ctrl_anns[mc["name"]] = {
+                "basePaths": list(mc.get("basePaths") or ()),
+                "hasPathAlias": bool(mc.get("hasPathAlias")),
+                "valueIsBeanName": bool(mc.get("valueIsBeanName")),
+            }
+    for _ in range(2):
+        added_mc = False
+        for mc in raw_meta_ctrls:
+            if mc["name"] in custom_ctrl_anns:
+                continue
+            parent_pair = next(((p, custom_ctrl_anns[p]) for p in (mc.get("parentAnns") or ()) if p in custom_ctrl_anns), None)
+            if parent_pair is not None:
+                p_name, parent_hit = parent_pair
+                own_bases = list(mc.get("basePaths") or ())
+                p_call_paths = list((mc.get("parentCallPaths") or {}).get(p_name) or ())
+                p_bases = list(parent_hit.get("basePaths") or ())
+                if own_bases:
+                    eff_bases = own_bases
+                elif p_call_paths:
+                    if p_bases and not parent_hit.get("hasPathAlias"):
+                        eff_bases = [
+                            ap if (ap == bp.rstrip("/") or ap.startswith(bp.rstrip("/") + "/")) else (bp.rstrip("/") + "/" + ap.lstrip("/"))
+                            for bp in p_bases for ap in p_call_paths
+                        ]
+                    else:
+                        eff_bases = p_call_paths
+                else:
+                    eff_bases = p_bases
+                custom_ctrl_anns[mc["name"]] = {
+                    "basePaths": eff_bases,
+                    "hasPathAlias": bool(mc.get("hasPathAlias")) or bool(parent_hit.get("hasPathAlias")),
+                    "valueIsBeanName": bool(mc.get("valueIsBeanName")),
+                }
+                added_mc = True
+        if not added_mc:
+            break
+    if custom_ctrl_anns and custom_ctrl_candidates:
+        for cand_fp, cand_rel, cand_anns, cand_jinfo in custom_ctrl_candidates:
+            if not any(a in custom_ctrl_anns for a in cand_anns):
+                continue
+            try:
+                cand_eps = parse_spring_controller(read_text(cand_fp), cand_rel, custom_ctrl_anns=custom_ctrl_anns)
+            except (ValueError, AttributeError) as ex:
+                warnings.append(f"ROUTE_PARSE_SKIPPED [{cand_rel}]: {ex}")
+                cand_eps = []
+            except OSError:
+                cand_eps = []
+            if cand_eps:
+                endpoints.extend(cand_eps)
+                controllers[cand_eps[0]["controller"]] = cand_rel
+                cand_jinfo["role"] = "controller"
+                services.pop(cand_jinfo.get("stem") or "", None)
+
+    # Pass-2 cross-file TS URL const & utility-type resolution for primary repo
+    if ts_parsed:
+        prim_ts_entries = [(tnid, tinfo["file"], "primary", tinfo) for tnid, tinfo in ts_parsed]
+        extra_prim_calls = resolve_ts_cross_file_consts_and_types(prim_ts_entries, strip, normalize_url)
+        if extra_prim_calls:
+            primary_fe_calls.extend(extra_prim_calls)
+
+    # Extract MyBatis-Plus global table-prefix & Spring Boot `server.servlet.context-path` across primary + siblings
+    mb_file_lists: list[tuple[Path, list[Path]]] = [(root, files)]
+    ctx_file_lists: list[tuple[str, Path, list[Path]]] = [("", root, files)]
+    for alias, s in sib.items():
+        if s["available"] and alias in sib_walked:
+            src_root_s = s["abs"] / s["srcBase"] if s.get("srcBase") else s["abs"]
+            mb_file_lists.append((src_root_s, sib_walked[alias]))
+            ctx_file_lists.append((f"{alias}:", src_root_s, sib_walked[alias]))
+    mybatis_table_prefixes = _extract_mybatis_table_prefixes(mb_file_lists)
+    spring_context_paths = _extract_spring_context_paths(ctx_file_lists)
+    router_mount_prefixes: dict[str, list[str]] = collections.defaultdict(list)
+
+    # Apply Spring Boot `server.servlet.context-path` to matching Spring controller endpoints
+    if spring_context_paths:
+        for ep in endpoints:
+            if ep.get("parser") != "spring":
+                continue
+            ctx_p = _spring_context_path_for_file(ep.get("file", ""), spring_context_paths)
+            if ctx_p and not (ep["path"] == ctx_p or ep["path"].startswith(ctx_p + "/")):
+                ep["path"] = ctx_p + ("/" + ep["path"].lstrip("/") if ep["path"] != "/" else "")
+
+    # Pass-2 cross-file Go `*gin.RouterGroup` prefix propagation (qualified receiver/pkg first; bare only when unique in repo)
+    if go_group_calls_by_repo:
+        extra_go_eps: list[dict[str, Any]] = []
+        for ep in endpoints:
+            gfn = ep.get("goMountFunc") or ""
+            if not gfn:
+                continue
+            ef = ep.get("file", "")
+            repo_k = ef.split(":", 1)[0] if (":" in ef and not Path(ef).drive) else "primary"
+            repo_calls = go_group_calls_by_repo.get(repo_k) or {}
+            pfxs = list(repo_calls.get(gfn) or ())
+            if not pfxs and "." in gfn:
+                bare_fn = gfn.rsplit(".", 1)[-1]
+                if go_router_func_defs_by_repo.get(repo_k, {}).get(bare_fn, 0) <= 1:
+                    pfxs = list(repo_calls.get(bare_fn) or ())
+            if not pfxs:
+                continue
+            orig_p = ep["path"]
+            first_pfx = pfxs[0].rstrip("/")
+            if first_pfx and not (orig_p == first_pfx or orig_p.startswith(first_pfx + "/")):
+                ep["path"] = first_pfx + ("/" + orig_p.lstrip("/") if orig_p != "/" else "")
+                ep["parser"] = "go-group"
+                if first_pfx not in router_mount_prefixes[ef]:
+                    router_mount_prefixes[ef].append(first_pfx)
+            for alt_pfx in pfxs[1:]:
+                ap = alt_pfx.rstrip("/")
+                if ap and not (orig_p == ap or orig_p.startswith(ap + "/")):
+                    alt_ep = dict(ep)
+                    alt_ep["path"] = ap + ("/" + orig_p.lstrip("/") if orig_p != "/" else "")
+                    alt_ep["parser"] = "go-group"
+                    extra_go_eps.append(alt_ep)
+                    if ap not in router_mount_prefixes[ef]:
+                        router_mount_prefixes[ef].append(ap)
+        if extra_go_eps:
+            endpoints.extend(extra_go_eps)
+
+    # Pass-2 cross-file FastAPI `include_router(prefix=...)` / Flask `register_blueprint(url_prefix=...)` propagation
+    if py_items:
+        py_by_repo: dict[str, list[tuple[str, dict[str, Any]]]] = collections.defaultdict(list)
+        for prel, pinfo in py_items:
+            rk = prel.split(":", 1)[0] if (":" in prel and not Path(prel).drive) else "primary"
+            py_by_repo[rk].append((prel, pinfo))
+        for rk, repo_pys in py_by_repo.items():
+            if not any(pi.get("routerIncludes") for _, pi in repo_pys):
+                continue
+            mod_to_rel: dict[str, str] = {}
+            for prel, _ in repo_pys:
+                raw_p = prel.split(":", 1)[1] if rk != "primary" and prel.startswith(rk + ":") else prel
+                if raw_p.endswith(".py"):
+                    mod_to_rel[raw_p[:-3].replace("/", ".")] = prel
+                if raw_p.endswith("/__init__.py"):
+                    mod_to_rel[raw_p[:-12].replace("/", ".")] = prel
+            # Map `(target_file_rel, router_var_or_empty) -> list[mount_prefix]`
+            mount_prefixes: dict[tuple[str, str], list[str]] = collections.defaultdict(list)
+
+            def _resolve_py_mod(mod_str: str) -> str | None:
+                if not mod_str:
+                    return None
+                if mod_str in mod_to_rel:
+                    return mod_to_rel[mod_str]
+                for mk, r_hit in mod_to_rel.items():
+                    if mk.endswith("." + mod_str):
+                        return r_hit
+                return None
+
+            # Direct include_router bindings (up to 3 hops for chained `app -> v2_router -> sub_router`)
+            edges_inc: list[tuple[str, str, str, str, str]] = []  # (src_rel, parent_var, tgt_rel, tgt_var, prefix)
+            for prel, pinfo in repo_pys:
+                bindings = pinfo.get("importedBindings") or ()
+                by_loc = {b["local"]: b for b in bindings if b.get("local")}
+                for inc in (pinfo.get("routerIncludes") or ()):
+                    texpr = inc.get("targetExpr") or ""
+                    ipfx = (inc.get("prefix") or "").rstrip("/")
+                    pvar = inc.get("parentVar") or ""
+                    if not texpr:
+                        continue
+                    tgt_rel: str | None = None
+                    tgt_var = ""
+                    if "." in texpr:
+                        head, attr = texpr.rsplit(".", 1)
+                        b_h = by_loc.get(head)
+                        if b_h:
+                            cands_m = [f"{b_h['module']}.{b_h['symbol']}" if b_h["module"] and b_h["symbol"] != "*" else b_h["module"], b_h["module"]]
+                            for cm in cands_m:
+                                tgt_rel = _resolve_py_mod(cm)
+                                if tgt_rel:
+                                    break
+                            tgt_var = attr
+                    else:
+                        b_l = by_loc.get(texpr)
+                        if b_l:
+                            cands_m = [f"{b_l['module']}.{b_l['symbol']}" if b_l["module"] and b_l["symbol"] != "*" else b_l["module"], b_l["module"]]
+                            for cm in cands_m:
+                                tgt_rel = _resolve_py_mod(cm)
+                                if tgt_rel:
+                                    break
+                            tgt_var = "" if b_l["symbol"] == "*" else b_l["symbol"]
+                        elif texpr in (pinfo.get("routerPrefixes") or {}):
+                            tgt_rel = prel
+                            tgt_var = texpr
+                    if tgt_rel and (ipfx or pvar):
+                        edges_inc.append((prel, pvar, tgt_rel, tgt_var, ipfx))
+            for src_r, pvar, tgt_r, tvar, ipfx in edges_inc:
+                if ipfx and ipfx not in mount_prefixes[(tgt_r, tvar)]:
+                    mount_prefixes[(tgt_r, tvar)].append(ipfx)
+            for _ in range(3):
+                progressed_py = False
+                for src_r, pvar, tgt_r, tvar, ipfx in edges_inc:
+                    parent_pfxs = list(mount_prefixes.get((src_r, pvar), ())) + (list(mount_prefixes.get((src_r, ""), ())) if pvar else [])
+                    for pp in parent_pfxs:
+                        joined = "/" + "/".join(x.strip("/") for x in (pp, ipfx) if x.strip("/"))
+                        if joined != "/" and joined not in mount_prefixes[(tgt_r, tvar)]:
+                            mount_prefixes[(tgt_r, tvar)].append(joined)
+                            progressed_py = True
+                if not progressed_py:
+                    break
+            if mount_prefixes:
+                # Prefer longest/most-specific chained mount prefix for each `(file, routerVar)`
+                for ep in endpoints:
+                    ef = ep.get("file", "")
+                    if ep.get("parser") != "ast" or not ef.endswith(".py"):
+                        continue
+                    rvar = ep.get("routerVar") or ""
+                    cand_pfxs = mount_prefixes.get((ef, rvar)) or mount_prefixes.get((ef, "")) or []
+                    if not cand_pfxs:
+                        continue
+                    best_pfx = max(cand_pfxs, key=len).rstrip("/")
+                    if best_pfx and not (ep["path"] == best_pfx or ep["path"].startswith(best_pfx + "/")):
+                        ep["path"] = best_pfx + ("/" + ep["path"].lstrip("/") if ep["path"] != "/" else "")
+                        if best_pfx not in router_mount_prefixes[ef]:
+                            router_mount_prefixes[ef].append(best_pfx)
 
     # Register Drizzle tables, frontend stores, HTTP calls & routes from pre-parsed primary TS/JS/Vue records
     drizzle_var_tables: dict[str, str] = {}
@@ -1470,19 +2025,54 @@ def scan(
     edges: list[dict[str, Any]] = []
     seen: dict[tuple[str, str, str], dict[str, Any]] = {}
 
-    def add(src: str, dst: str, rel_type: str, conf: str, ev: str, symbols: list[str] | None = None) -> None:
+    def add(
+        src: str,
+        dst: str,
+        rel_type: str,
+        conf: str,
+        ev: str,
+        symbols: list[str] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         k = (src, dst, rel_type)
         existing = seen.get(k)
         if existing is None:
             e_obj: dict[str, Any] = {"source": src, "target": dst, "relation": rel_type, "confidence": conf, "evidence": ev}
             if symbols:
                 e_obj["symbols"] = sorted(set(symbols))
+            if extra:
+                for ek, ev_val in extra.items():
+                    if ek == "advisedPoints" and isinstance(ev_val, list):
+                        e_obj["advisedPoints"] = [dict(ap) for ap in ev_val]
+                    else:
+                        e_obj[ek] = ev_val
             seen[k] = e_obj
             edges.append(e_obj)
-        elif symbols:
-            merged = sorted(set(existing.get("symbols") or ()) | set(symbols))
-            if merged:
-                existing["symbols"] = merged
+        else:
+            if conf == "EXTRACTED" and existing.get("confidence") != "EXTRACTED":
+                existing["confidence"] = "EXTRACTED"
+            if symbols:
+                merged = sorted(set(existing.get("symbols") or ()) | set(symbols))
+                if merged:
+                    existing["symbols"] = merged
+            if extra and isinstance(extra.get("advisedPoints"), list):
+                cur_aps = list(existing.get("advisedPoints") or ())
+                by_pt = {ap["pointcut"]: ap for ap in cur_aps if isinstance(ap, dict) and ap.get("pointcut")}
+                for ap in extra["advisedPoints"]:
+                    pt_k = ap.get("pointcut", "")
+                    if not pt_k:
+                        continue
+                    prev = by_pt.get(pt_k)
+                    if prev is None:
+                        cp_ap = dict(ap)
+                        cur_aps.append(cp_ap)
+                        by_pt[pt_k] = cp_ap
+                    else:
+                        prev["methods"] = sorted(set(prev.get("methods") or ()) | set(ap.get("methods") or ()))
+                        prev["classWide"] = bool(prev.get("classWide") or ap.get("classWide"))
+                        if ap.get("confidence") == "EXTRACTED":
+                            prev["confidence"] = "EXTRACTED"
+                existing["advisedPoints"] = cur_aps
 
     for it in jvm_items:
         for t in itertools.chain(it.get("rawSqlWriteTables", ()), it.get("rawSqlReadTables", ()), it.get("rawSqlLockTables", ())):
@@ -1491,7 +2081,9 @@ def scan(
         for t in itertools.chain(pinfo.get("rawSqlWriteTables", ()), pinfo.get("rawSqlReadTables", ())):
             tables.setdefault(t, set())
     known_tables = set(tables)
-    entity_nodes, table_xmls = wire_jvm_and_xml_edges(jvm_items, mapper_xmls, known_tables, add)
+    entity_nodes, table_xmls = wire_jvm_and_xml_edges(
+        jvm_items, mapper_xmls, known_tables, add, table_prefixes=mybatis_table_prefixes
+    )
     for key, xi in mapper_xmls.items():
         xinfo: dict[str, Any] = {"file": xi["file"], "role": "mapper_xml"}
         if xi.get("columnProps"):
@@ -1500,6 +2092,8 @@ def scan(
             xinfo["baseResultMaps"] = xi["baseResultMaps"]
         if xi.get("paramProps"):
             xinfo["paramProps"] = xi["paramProps"]
+        if xi.get("sqlFragments"):
+            xinfo["sqlFragments"] = xi["sqlFragments"]
         entity_nodes[f"be:xml:{key}"] = xinfo
     entity_nodes.update(fe_node_meta)
 
@@ -1519,7 +2113,7 @@ def scan(
         if pinfo.get("methodSpans"):
             pmeta["methodSpans"] = pinfo["methodSpans"]
         if pinfo.get("functionCalls"):
-            pmeta["functionCalls"] = pinfo["functionCalls"]
+            pmeta["functionCalls"] = {k: list(v) for k, v in pinfo["functionCalls"].items()}
         if pinfo.get("classes"):
             pmeta["classes"] = pinfo["classes"]
         if pinfo["tables"]:
@@ -1609,7 +2203,7 @@ def scan(
             if tinfo.get("methodSpans"):
                 tmeta["methodSpans"] = tinfo["methodSpans"]
             if tinfo.get("functionCalls"):
-                tmeta["functionCalls"] = tinfo["functionCalls"]
+                tmeta["functionCalls"] = {k: list(v) for k, v in tinfo["functionCalls"].items()}
             if tinfo.get("apiTelemetry"):
                 tmeta["apiTelemetry"] = tinfo["apiTelemetry"]
             if tinfo["tables"]:
@@ -1716,7 +2310,7 @@ def scan(
         if ginfo.get("methodSpans"):
             gmeta["methodSpans"] = ginfo["methodSpans"]
         if ginfo.get("functionCalls"):
-            gmeta["functionCalls"] = ginfo["functionCalls"]
+            gmeta["functionCalls"] = {k: list(v) for k, v in ginfo["functionCalls"].items()}
         entity_nodes[gnid] = gmeta
         w_set = set(sql_writes)
         for t in set(sql_refs) & known_tables:
@@ -1809,15 +2403,16 @@ def scan(
                 return same_mod[:2]
         return cands[:2]
 
-    by_norm: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    by_exact: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    by_stripped: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     for ep in endpoints:
         raw_norm = normalize_url(ep["path"], [])
         stripped_norm = normalize_url(ep["path"], strip) if strip else raw_norm
         ep["normPath"] = raw_norm
         ep["strippedNormPath"] = stripped_norm
-        by_norm[raw_norm].append(ep)
+        by_exact[raw_norm].append(ep)
         if stripped_norm != raw_norm:
-            by_norm[stripped_norm].append(ep)
+            by_stripped[stripped_norm].append(ep)
         cnid = ctrl_node_by_file.get(ep["file"], f"be:class:{ep['controller']}")
         ep_hdl = ep.get("handler") or ""
         ep_ev = f"{ep['file']}#{ep_hdl}" if ep_hdl else ep["file"]
@@ -1855,6 +2450,27 @@ def scan(
             for dto_nid in _pick_dto_nodes(q_dt, ep["file"]):
                 add(api_nid, dto_nid, "ACCEPTS_DTO", "EXTRACTED", ep_ev, [q_dt])
 
+    def _ep_repo_key(ep: dict[str, Any]) -> str:
+        ef = str(ep.get("file") or "")
+        return ef.split(":", 1)[0] if (":" in ef and not Path(ef).drive) else root.name
+
+    def _narrow_by_hints(eps_pool: list[dict[str, Any]], hints: list[str]) -> list[dict[str, Any]]:
+        if len(eps_pool) <= 1 or not hints:
+            return eps_pool
+        hint_toks: list[str] = []
+        for h in hints:
+            m_h = re.search(r"://([^/:?#]+)", str(h))
+            host = (m_h.group(1) if m_h else str(h)).lower().strip()
+            if host and host not in ("localhost", "127.0.0.1", "0.0.0.0", "backend", "gateway", "api"):
+                hint_toks.append(host)
+        if not hint_toks:
+            return eps_pool
+        matched_h = [
+            ep for ep in eps_pool
+            if any(ht in _ep_repo_key(ep).lower() or _ep_repo_key(ep).lower() in ht for ht in hint_toks)
+        ]
+        return matched_h or eps_pool
+
     unmatched_fe_calls: list[dict[str, Any]] = []
     for call in fe_calls:
         src = call["srcNode"]
@@ -1863,15 +2479,29 @@ def scan(
         c_dtos = [d for d in (call.get("dtoTypes") or ()) if d]
         c_resp_dtos = [d for d in (call.get("responseDtoTypes") or ()) if d]
         raw_u = call["raw"]
-        cands = rewrite_url_candidates(raw_u, gateway_rewrites, strip, normalize_url)
+        rich_cands = rewrite_url_candidates_rich(raw_u, gateway_rewrites, strip, normalize_url)
+        exact_cands = [(u, lbl, hts) for u, lbl, hts, is_s in rich_cands if not is_s]
+        stripped_cands = [(u, lbl, hts) for u, lbl, hts, is_s in rich_cands if is_s]
         matched_via: str | None = None
         exact: list[dict[str, Any]] = []
-        for cand_norm, rw_label in cands:
-            hit_e = by_norm.get(cand_norm, [])
+        for cand_norm, rw_label, rhints in exact_cands:
+            hit_e = by_exact.get(cand_norm, [])
             if hit_e:
-                exact = hit_e
+                exact = _narrow_by_hints(hit_e, rhints)
                 matched_via = rw_label
                 break
+        if not exact:
+            for cand_norm, rw_label, rhints in stripped_cands + exact_cands:
+                pool_s = [
+                    ep for ep in (list(by_exact.get(cand_norm, ())) + list(by_stripped.get(cand_norm, ())))
+                    if prefix_families_compatible(raw_u, ep["normPath"], via_rewrite=rw_label)
+                ]
+                if pool_s:
+                    narrowed_s = _narrow_by_hints(pool_s, rhints)
+                    if len({_ep_repo_key(ep) for ep in narrowed_s}) == 1 or rhints:
+                        exact = narrowed_s
+                        matched_via = rw_label
+                        break
         if exact:
             verb_filtered = [ep for ep in exact if c_verb == "ANY" or ep["method"] in (c_verb, "ANY")]
             chosen_exact = verb_filtered or exact
@@ -1894,15 +2524,25 @@ def scan(
                             e_rec["responseDtoTypes"] = sorted(set(e_rec.get("responseDtoTypes") or ()) | set(c_resp_dtos))
         else:
             shaped: list[dict[str, Any]] = []
-            for cand_norm, rw_label in cands:
-                sh = [
-                    ep for ep in endpoints
-                    if url_shapes_match(cand_norm, ep["normPath"]) or url_shapes_match(cand_norm, ep.get("strippedNormPath", ep["normPath"]))
-                ]
+            for cand_norm, rw_label, rhints in exact_cands:
+                sh = [ep for ep in endpoints if url_shapes_match(cand_norm, ep["normPath"])]
                 if sh:
-                    shaped = sh
+                    shaped = _narrow_by_hints(sh, rhints)
                     matched_via = rw_label
                     break
+            if not shaped:
+                for cand_norm, rw_label, rhints in stripped_cands + exact_cands:
+                    sh = [
+                        ep for ep in endpoints
+                        if (url_shapes_match(cand_norm, ep["normPath"]) or url_shapes_match(cand_norm, ep.get("strippedNormPath", ep["normPath"])))
+                        and prefix_families_compatible(raw_u, ep["normPath"], via_rewrite=rw_label)
+                    ]
+                    if sh:
+                        narrowed_sh = _narrow_by_hints(sh, rhints)
+                        if len({_ep_repo_key(ep) for ep in narrowed_sh}) == 1 or rhints:
+                            shaped = narrowed_sh
+                            matched_via = rw_label
+                            break
             if shaped:
                 verb_shaped = [ep for ep in shaped if c_verb == "ANY" or ep["method"] in (c_verb, "ANY")]
                 ev_txt = f"template {raw_u} [via {matched_via}]" if matched_via else f"template {raw_u}"
@@ -1937,7 +2577,7 @@ def scan(
                         "verb": c_verb,
                         "raw": raw_u,
                         "norm": call["norm"],
-                        "candidatesTried": [c for c, _ in cands[:6]],
+                        "candidatesTried": [c for c, _, _, _ in rich_cands[:6]],
                     })
     for fsrc, fdst, fsyms in fe_imports:
         add(fsrc, fdst, "FE_IMPORTS", "EXTRACTED", "module import", fsyms)
@@ -2001,6 +2641,9 @@ def scan(
         "multiQueryTables": multi,
         "stateHotspots": hotspots,
         "testIndex": sorted(test_index, key=lambda x: x["file"]),
+        "customControllerAnnotations": custom_ctrl_anns,
+        "springContextPaths": spring_context_paths,
+        "routerMountPrefixes": dict(router_mount_prefixes),
         "warnings": warnings,
     }
     if use_cache and persist_cache:
@@ -2066,6 +2709,9 @@ def build_code_graph_payload(inv: dict[str, Any]) -> dict[str, Any]:
         "snapshots": inv.get("snapshots", []),
         "siblingScopes": inv.get("siblingScopes", {}),
         "testIndex": inv.get("testIndex", []),
+        "customControllerAnnotations": inv.get("customControllerAnnotations", {}),
+        "springContextPaths": inv.get("springContextPaths", {}),
+        "routerMountPrefixes": inv.get("routerMountPrefixes", {}),
     }
 
 

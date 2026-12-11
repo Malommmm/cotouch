@@ -66,6 +66,9 @@ _JVM_FIELD_LINE_RE = re.compile(
     r"^\s*(?:private|protected|public)\s+(?!static\b)(?:final\s+|transient\s+|volatile\s+)*"
     r"([A-Za-z_][\w.<>, ?\[\]]*?)\s+([a-zA-Z_]\w*)\s*(?:=[^;]+)?;"
 )
+_JVM_JACKSON_GETTER_RE = re.compile(
+    r"^\s*public\s+(?!static\b)(?:final\s+)?([A-Za-z_][\w.<>, ?\[\]]*?)\s+(get|is)([A-Z]\w*)\s*\(\s*\)\s*(?:\{|throws\b)"
+)
 _MAPSTRUCT_MAPPING_RE = re.compile(
     r'@Mapping\s*\((?=[^)]*\bsource\s*=\s*"([\w.]+)")(?=[^)]*\btarget\s*=\s*"([\w.]+)")[^)]*\)'
 )
@@ -130,7 +133,10 @@ _PY_FIELD_RE = re.compile(r"^\s+([a-zA-Z_]\w*)\s*(?::\s*([A-Za-z_][\w.\[\], |]*)
 _PY_FROM_IMPORT_RE = re.compile(r"^\s*from\s+([\w.]+)\s+import\s+([^\n#]+)", re.M)
 _PY_WRITE_RE = re.compile(r"\b(?:session|db)\s*\.\s*(?:add|add_all|delete|execute)\s*\(|\b(?:insert|update|delete)\s*\(\s*([A-Z]\w*)")
 
-_TS_IMPORT_FROM_RE = re.compile(r"""\b(?:import|export)\s+(?:type\s+)?([^;'"`]+?)\s+from\s+['"]([^'"]+)['"]""")
+_TS_IMPORT_FROM_RE = re.compile(
+    r"""^[ \t]*(import|export)\s+(?:type\s+)?(\*\s+as\s+[A-Za-z_$][\w$]*|\*|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\}))?|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]""",
+    re.M,
+)
 _TS_SIDE_EFFECT_IMPORT_RE = re.compile(r"""\bimport\s+['"]([^'"]+)['"]""")
 _TS_DYN_IMPORT_RE = re.compile(r"""\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)""")
 _TS_ENTITY_RE = re.compile(r"""@Entity\s*\(\s*['"]([A-Za-z0-9_]+)['"]""")
@@ -153,8 +159,40 @@ _TS_TYPE_BLOCK_RE = re.compile(
     r"\b(?:export\s+)?(?:interface|type|class)\s+([A-Z]\w*(?:Dto|DTO|VO|Req|Resp|Request|Response|Form|Row|Item|Entity|Model|State|Props|Payload|Input|Output|Params|Query))\b[^{=]*(?:=\s*)?\{([^}]{1,4000})\}"
 )
 _TS_ANY_INTERFACE_RE = re.compile(
-    r"\b(?:export\s+)?(?:interface|type)\s+([A-Z]\w*)\b[^{=]*(?:=\s*)?\{([^}]{1,4000})\}"
+    r"\b(?:export\s+)?(interface|type)\s+([A-Z]\w*)(?:\s*<[^>{=]*>)?(?:\s+extends\s+([^{=]+?))?\s*(?:=\s*)?\{([^}]{1,4000})\}"
 )
+_TS_TYPE_ALIAS_HEAD_RE = re.compile(
+    r"\b(?:export\s+)?type\s+([A-Z]\w*)(?:\s*<[^=\n]*>)?\s*="
+)
+_TS_UTILITY_CALL_RE = re.compile(r"^(Omit|Pick|Partial|Required|Readonly)\s*<([\s\S]+)>$")
+_TS_EXPORT_CONST_URL_RE = re.compile(
+    r"""^\s*export\s+const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*['"`](/[A-Za-z0-9_./:-]+)['"`]\s*(?:as\s+const\b)?\s*(?:;|$)""",
+    re.M,
+)
+_TS_EXPORT_CONST_EXPR_RE = re.compile(
+    r"""^\s*(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([^\n;]+)""",
+    re.M,
+)
+_TS_EXPORT_ENUM_OR_OBJ_BLOCK_RE = re.compile(
+    r"""\b(export\s+)?(?:const\s+enum|enum|const)\s+([A-Za-z_$][\w$]*)\s*(?:=\s*)?\{([^}]{1,3500})\}""",
+    re.S,
+)
+_TS_ENUM_TPL_ENTRY_RE = re.compile(r"""\b([A-Za-z_$][\w$]*)\s*[:=]\s*(`[^`]{1,200}`|[A-Za-z_$][\w$.]*\s*\+\s*[^\n,}]+)""")
+_TS_DESTR_VAR_RE = re.compile(
+    r"""\b(?:const|let|var)\s*\{((?:[^{}]|\{[^{}]{0,220}\}){1,450})\}\s*=\s*(?:await\s+)?([A-Za-z_$][\w$.]*(?:\s*\([^()\n]{0,120}\))?)"""
+)
+_TS_DESTR_SKIP_RHS = {
+    "vue", "pinia", "router", "useRouter", "useRoute", "useI18n", "useSlots", "useAttrs",
+    "defineProps", "defineEmits", "defineModel", "defineExpose", "props", "emit", "slots",
+    "attrs", "process", "window", "document", "import", "Object", "Array", "Math", "JSON",
+    "console", "React", "useMemo", "useCallback", "useRef", "useContext",
+}
+_TS_DESTR_NOISE_KEYS = {
+    "ref", "reactive", "computed", "watch", "watchEffect", "onMounted", "onUnmounted",
+    "nextTick", "toRef", "toRefs", "unref", "shallowRef", "useState", "useEffect",
+    "t", "d", "n", "te", "tm", "push", "replace", "back", "go", "params", "query",
+    "meta", "path", "fullPath", "matched", "headers", "statusText", "config", "request",
+}
 _TS_ZOD_OBJECT_RE = re.compile(
     r"\b(?:export\s+)?const\s+([A-Za-z_]\w*)\s*=\s*z\.object\s*\(\s*\{([^}]{1,4000})\}",
     re.S,
@@ -361,6 +399,31 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
                 if refs:
                     fobj["refTypes"] = refs
                 fields.append(fobj)
+            pending_col = None
+            pending_persisted = True
+            pending_json = None
+            pending_req = False
+            pending_ignore = False
+        elif not pending_ignore and _JVM_JACKSON_GETTER_RE.match(line):
+            gm = _JVM_JACKSON_GETTER_RE.match(line)
+            assert gm is not None
+            gtype, gverb, gtail = gm.group(1).strip(), gm.group(2), gm.group(3)
+            if gtype != "void" and gtail != "Class" and not (gverb == "is" and gtype.lower() != "boolean"):
+                gprop = gtail[0].lower() + gtail[1:]
+                if gprop not in seen:
+                    seen.add(gprop)
+                    gobj: dict[str, Any] = {
+                        "name": gprop,
+                        "column": camel_to_snake(gprop),
+                        "persisted": False,
+                        "type": gtype[:60],
+                    }
+                    if pending_json and pending_json != gprop:
+                        gobj["jsonName"] = pending_json
+                    refs_g = unwrap_dto_type_names(gtype)
+                    if refs_g:
+                        gobj["refTypes"] = refs_g
+                    fields.append(gobj)
             pending_col = None
             pending_persisted = True
             pending_json = None
@@ -585,8 +648,25 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
     if role in ("entity", "vo") or kind == "record" or is_data_model_path or (role == "component" and kind == "class" and not is_controller):
         fields = _extract_jvm_fields(clean, record_params)
     mappings: list[tuple[str, str]] = []
+    mapping_specs: list[dict[str, Any]] = []
     if role == "convert":
-        mappings = [(m.group(1), m.group(2)) for m in _MAPSTRUCT_MAPPING_RE.finditer(clean)]
+        for m_ms in _MAPSTRUCT_MAPPING_RE.finditer(clean):
+            s_f, t_f = m_ms.group(1), m_ms.group(2)
+            mappings.append((s_f, t_f))
+            # Scan forward past stacked @Mapping/@Mappings annotations to the converter method signature
+            tail_ms = clean[m_ms.end() : m_ms.end() + 900]
+            sig_m = re.search(
+                r"(?:^|\n)\s*(?:default\s+|public\s+|protected\s+)?([A-Za-z_][\w.<>, ?\[\]]+?)\s+[a-zA-Z_]\w*\s*\(([^)]{1,400})\)\s*(?:;|\{|throws\b)",
+                tail_ms,
+            )
+            src_ts = unwrap_dto_type_names(sig_m.group(2)) if sig_m else []
+            tgt_ts = unwrap_dto_type_names(sig_m.group(1)) if sig_m else []
+            mapping_specs.append({
+                "source": s_f,
+                "target": t_f,
+                "sourceTypes": src_ts,
+                "targetTypes": tgt_ts,
+            })
 
     mapper_vars: dict[str, str] = {}
     for mv in _MAPPER_VAR_RE.finditer(clean):
@@ -673,6 +753,7 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "explicitTable": explicit_table,
         "fields": fields,
         "mappings": mappings,
+        "mappingSpecs": mapping_specs,
         "mapperCalls": dict(mapper_calls),
         "collabCalls": dict(collab_calls),
         "rawSqlWriteTables": sorted(raw_w),
@@ -695,7 +776,10 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "configsRead": ch_data["configsRead"],
         "dlxForwards": ch_data["dlxForwards"],
         "isAspect": ch_data["isAspect"],
+        "springBeanName": ch_data.get("springBeanName", ""),
+        "aopPointcuts": ch_data.get("aopPointcuts", {}),
         "aopAdvices": ch_data["aopAdvices"],
+        "aopRawAdvices": ch_data.get("aopRawAdvices", []),
         "aopAnnotationsUsed": ch_data["aopAnnotationsUsed"],
         "tokens": tokens,
     }
@@ -706,11 +790,30 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
     ns_m = _XML_NS_RE.search(clean)
     ns = ns_m.group(1).strip() if ns_m else ""
     frags = {m.group(1).strip(): m.group(2) for m in _XML_FRAG_RE.finditer(clean)}
+    external_include_refs: list[str] = []
+    seen_ext_inc: set[str] = set()
+    for im in _XML_INCLUDE_RE.finditer(clean):
+        refid = im.group(1).strip()
+        if not refid:
+            continue
+        local_id = refid.rsplit(".", 1)[-1]
+        is_cross_ns = "." in refid and (not ns or refid.rsplit(".", 1)[0] != ns)
+        if is_cross_ns or local_id not in frags:
+            if refid not in seen_ext_inc:
+                seen_ext_inc.add(refid)
+                external_include_refs.append(refid)
 
     def expand_includes(sql_body: str) -> str:
         cur = sql_body
         for _ in range(2):
-            nxt = _XML_INCLUDE_RE.sub(lambda m: " " + frags.get(m.group(1).strip().rsplit(".", 1)[-1], "") + " ", cur)
+            def _sub_local(m: re.Match[str]) -> str:
+                ref = m.group(1).strip()
+                if "." in ref and (not ns or ref.rsplit(".", 1)[0] != ns):
+                    return m.group(0)
+                lid = ref.rsplit(".", 1)[-1]
+                return (" " + frags[lid] + " ") if lid in frags else m.group(0)
+
+            nxt = _XML_INCLUDE_RE.sub(_sub_local, cur)
             if nxt == cur:
                 break
             cur = nxt
@@ -722,19 +825,23 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
     sql_ids: set[str] = set(_XML_ANY_ID_RE.findall(clean))
     write_sql_ids: set[str] = set()
     lock_sql_ids: set[str] = set()
+    raw_statements: list[list[str]] = []
 
     for sm in _XML_STMT_RE.finditer(clean):
-        tag, sid, body = sm.group(1).lower(), sm.group(2).strip(), expand_includes(sm.group(3))
+        tag, sid, raw_body = sm.group(1).lower(), sm.group(2).strip(), sm.group(3)
+        body = expand_includes(raw_body)
+        if _XML_INCLUDE_RE.search(body):
+            raw_statements.append([tag, sid, body[:6000]])
         sql_ids.add(sid)
         if tag in ("insert", "update", "delete"):
             write_sql_ids.add(sid)
-            wt = {t.lower() for t in _SQL_WRITE_TABLE_RE.findall(body)}
+            wt = {t.lower() for t in _SQL_WRITE_TABLE_RE.findall(body) if t.lower() not in _SQL_KEYWORDS_BLACKLIST}
             for t in wt:
                 write_tables[t].add(sid)
-            for t in {t.lower() for t in _SQL_READ_TABLE_RE.findall(body)} - wt:
+            for t in {t.lower() for t in _SQL_READ_TABLE_RE.findall(body) if t.lower() not in _SQL_KEYWORDS_BLACKLIST} - wt:
                 read_tables[t].add(sid)
         else:
-            rt = {t.lower() for t in _SQL_READ_TABLE_RE.findall(body)}
+            rt = {t.lower() for t in _SQL_READ_TABLE_RE.findall(body) if t.lower() not in _SQL_KEYWORDS_BLACKLIST}
             is_lock = bool(re.search(r"\bFOR\s+UPDATE\b", body, re.I))
             if is_lock:
                 lock_sql_ids.add(sid)
@@ -744,7 +851,14 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
                     lock_tables[t].add(sid)
 
     # Fallback if statements used unclosed/unusual formatting
-    all_tables = sorted(set(read_tables) | set(write_tables) | {t.lower() for t in _SQL_READ_TABLE_RE.findall(clean)} | {t.lower() for t in _SQL_WRITE_TABLE_RE.findall(clean)})
+    all_tables = sorted(
+        t for t in (
+            set(read_tables) | set(write_tables)
+            | {t.lower() for t in _SQL_READ_TABLE_RE.findall(clean)}
+            | {t.lower() for t in _SQL_WRITE_TABLE_RE.findall(clean)}
+        )
+        if t not in _SQL_KEYWORDS_BLACKLIST
+    )
     for t in all_tables:
         if t not in read_tables and t not in write_tables:
             read_tables[t].add("*")
@@ -779,7 +893,7 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
     param_props = sorted({p.split(".", 1)[-1] for p in _XML_PARAM_RE.findall(clean) if p})
 
     key = rel.split("resources/", 1)[-1] if "resources/" in rel else rel
-    return {
+    out_xml: dict[str, Any] = {
         "key": key,
         "file": rel,
         "namespace": ns,
@@ -795,6 +909,13 @@ def parse_mapper_xml_v2(txt: str, rel: str) -> dict[str, Any]:
         "baseResultMaps": base_result_maps,
         "paramProps": param_props,
     }
+    if frags:
+        out_xml["sqlFragments"] = {fid: expand_includes(body).strip()[:4000] for fid, body in frags.items() if body.strip()}
+    if external_include_refs:
+        out_xml["includeRefs"] = external_include_refs
+    if raw_statements:
+        out_xml["rawStatements"] = raw_statements
+    return out_xml
 
 
 _PY_HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
@@ -822,7 +943,8 @@ def _ast_name(node: ast.AST | None) -> str:
 
 
 def _resolve_py_relative_module(rel: str, level: int, mod: str | None) -> str:
-    parts = list(Path(rel).with_suffix("").parts)
+    clean_rel = rel.split(":", 1)[1] if (":" in rel and not Path(rel).drive) else rel
+    parts = list(Path(clean_rel).with_suffix("").parts)
     if parts and parts[-1] == "__init__":
         pkg = parts[:-1]
     else:
@@ -870,6 +992,7 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         return _analyze_python_regex_fallback(txt, rel, has_routes=has_routes)
 
     router_prefixes: dict[str, str] = {}
+    router_includes: list[dict[str, str]] = []
     default_prefix = ""
     endpoints: list[dict[str, Any]] = []
     tables: list[str] = []
@@ -1014,6 +1137,11 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                             f_entry["jsonName"] = json_alias
                         if not has_default and not is_nullable:
                             f_entry["required"] = True
+                        py_refs = unwrap_dto_type_names(t_str)
+                        if py_refs:
+                            f_entry["refTypes"] = py_refs
+                        if "list[" in t_str.lower() or "sequence[" in t_str.lower() or "set[" in t_str.lower():
+                            f_entry["isArray"] = True
                         cls_fields.append(f_entry)
                 elif isinstance(stmt, ast.ClassDef) and stmt.name == "Meta":
                     for mstmt in stmt.body:
@@ -1083,6 +1211,7 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                     ep_obj: dict[str, Any] = {
                         "method": attr_l.upper(), "path": full_p, "controller": stem,
                         "handler": node.name, "file": rel, "parser": "ast",
+                        "routerVar": recv,
                     }
                     if resp_types:
                         ep_obj["responseTypes"] = list(dict.fromkeys(resp_types))
@@ -1098,10 +1227,25 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                             methods = [m for m in ms if m] or ["GET"]
                     full_p = "/" + "/".join(p.strip("/") for p in (pref, raw_p) if p.strip("/"))
                     for mth in methods:
-                        endpoints.append({"method": mth, "path": full_p, "controller": stem, "handler": node.name, "file": rel, "parser": "ast"})
+                        endpoints.append({"method": mth, "path": full_p, "controller": stem, "handler": node.name, "file": rel, "parser": "ast", "routerVar": recv})
         elif isinstance(node, ast.Call):
             cname = _ast_name(node.func)
             csimple = cname.rsplit(".", 1)[-1]
+            # FastAPI `app.include_router(sub_router, prefix="/risk/v2")` / Flask `app.register_blueprint(bp, url_prefix=...)`
+            if csimple in ("include_router", "register_blueprint") and node.args:
+                parent_v = cname.rsplit(".", 1)[0] if "." in cname else ""
+                tgt_expr = _ast_name(node.args[0])
+                inc_pref = ""
+                for kw in node.keywords:
+                    if kw.arg in ("prefix", "url_prefix"):
+                        inc_pref = _ast_const_str(kw.value) or ""
+                if tgt_expr:
+                    eff_pref = "/" + "/".join(p.strip("/") for p in (router_prefixes.get(parent_v, ""), inc_pref) if p.strip("/"))
+                    router_includes.append({
+                        "parentVar": parent_v,
+                        "targetExpr": tgt_expr,
+                        "prefix": eff_pref if eff_pref != "/" else "",
+                    })
             # Django urls.py: path("orders/<int:id>/", view)
             if csimple in ("path", "re_path") and rel.endswith("urls.py") and len(node.args) >= 2:
                 raw_u = _ast_const_str(node.args[0])
@@ -1185,6 +1329,8 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         "locks": py_ch["locks"],
         "permsCheck": py_ch["permsCheck"],
         "configsRead": py_ch["configsRead"],
+        "routerIncludes": router_includes,
+        "routerPrefixes": router_prefixes,
         "endpoints": endpoints,
         "parser": "ast",
     }
@@ -1462,33 +1608,104 @@ def _resolve_fe_url_expr(expr: str, url_consts: dict[str, str]) -> str:
     return joined
 
 
-def extract_ts_http_calls_with_stats(clean_txt: str, method_spans: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+_CONST_LIKE_REF_RE = re.compile(r"^(?:[A-Z][A-Z0-9_]{1,}|[A-Za-z_$][\w$]*\.[A-Z][A-Za-z0-9_]*)$")
+
+
+def _expr_has_unresolved_const_ref(expr: str, url_consts: dict[str, str], imported_names: set[str] | None = None) -> bool:
+    """Return True when a URL expression references an uppercase/dotted/imported constant not yet in `url_consts`."""
+    imp = imported_names or set()
+    for m_t in re.finditer(r"\$\{\s*([A-Za-z_$][\w$.]*)\s*\}", expr):
+        tok = m_t.group(1).strip()
+        head = tok.split(".", 1)[0]
+        if tok not in url_consts and (_CONST_LIKE_REF_RE.match(tok) or head in imp):
+            return True
+    if "+" in expr:
+        for seg in _split_top_level_ts(expr, "+"):
+            s = seg.strip()
+            if s and not s.startswith(("'", '"', "`")) and re.fullmatch(r"[A-Za-z_$][\w$.]*", s):
+                head = s.split(".", 1)[0]
+                if s not in url_consts and (_CONST_LIKE_REF_RE.match(s) or head in imp):
+                    return True
+    return False
+
+
+def extract_ts_http_calls_with_stats(
+    clean_txt: str,
+    method_spans: list[dict[str, Any]],
+    extra_url_consts: dict[str, str] | None = None,
+    imported_names: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Extract frontend HTTP requests with generic DTO unwrapping, 2-level const URL folding, and unresolved/factory telemetry."""
-    url_consts: dict[str, str] = {}
+    url_consts: dict[str, str] = dict(extra_url_consts or {})
+    exported_url_consts: dict[str, str] = {}
+    pending_const_exprs: list[dict[str, Any]] = []
     for cm in _TS_CONST_URL_RE.finditer(clean_txt):
         url_consts[cm.group(1)] = cm.group(2)
-    for bm in _TS_ENUM_OR_OBJ_BLOCK_RE.finditer(clean_txt):
-        owner = bm.group(1)
-        for em in _TS_ENUM_ENTRY_RE.finditer(bm.group(2)):
+    for cm in _TS_EXPORT_CONST_URL_RE.finditer(clean_txt):
+        exported_url_consts[cm.group(1)] = cm.group(2)
+    for bm in _TS_EXPORT_ENUM_OR_OBJ_BLOCK_RE.finditer(clean_txt):
+        is_exp = bool(bm.group(1))
+        owner = bm.group(2)
+        blk_body = bm.group(3)
+        for em in _TS_ENUM_ENTRY_RE.finditer(blk_body):
             k, v = em.group(1), em.group(2)
             url_consts[f"{owner}.{k}"] = v
             url_consts.setdefault(k, v)
+            if is_exp:
+                exported_url_consts[f"{owner}.{k}"] = v
+        # Also capture object/const-map entries whose values are template/concat expressions (`export const Api = { LIST: `${BASE}/list` }`)
+        for tm_e in _TS_ENUM_TPL_ENTRY_RE.finditer(blk_body):
+            k, expr_v = tm_e.group(1), tm_e.group(2).strip()
+            full_k = f"{owner}.{k}"
+            if full_k in url_consts:
+                continue
+            if not _expr_has_unresolved_const_ref(expr_v, url_consts, imported_names):
+                folded_v = _resolve_fe_url_expr(expr_v, url_consts)
+                if folded_v:
+                    url_consts[full_k] = folded_v
+                    if is_exp:
+                        exported_url_consts[full_k] = folded_v
+                    continue
+            if len(pending_const_exprs) < 40:
+                pending_const_exprs.append({"name": full_k, "expr": expr_v[:220], "exported": is_exp})
     # Two-pass same-file const URL chaining (e.g. `const SUB = `${BASE}/detail`` or `const BASE = '/api' + '/billing'`)
-    if url_consts or "+" in clean_txt or "`" in clean_txt:
+    exported_const_names: set[str] = set()
+    if url_consts or "+" in clean_txt or "`" in clean_txt or "export const" in clean_txt or imported_names:
         for _ in range(2):
             added_any = False
-            for cm in _TS_CONST_EXPR_RE.finditer(clean_txt):
-                cname, cexpr = cm.group(1), cm.group(2).strip()
+            for cm in _TS_EXPORT_CONST_EXPR_RE.finditer(clean_txt):
+                is_exp, cname, cexpr = bool(cm.group(1)), cm.group(2), cm.group(3).strip()
+                if is_exp:
+                    exported_const_names.add(cname)
                 if cname in url_consts or not cexpr or cexpr.startswith("{"):
+                    if is_exp and cname in url_consts:
+                        exported_url_consts.setdefault(cname, url_consts[cname])
+                    continue
+                if _expr_has_unresolved_const_ref(cexpr, url_consts, imported_names):
                     continue
                 if "/" not in cexpr and not any(k in cexpr for k in url_consts):
                     continue
                 folded_c = _resolve_fe_url_expr(cexpr, url_consts)
                 if folded_c:
                     url_consts[cname] = folded_c
+                    if is_exp:
+                        exported_url_consts[cname] = folded_c
                     added_any = True
             if not added_any:
                 break
+        # Collect unresolved const expressions that reference template/concatenation/imported consts (for Pass 2 cross-file folding)
+        for cm in _TS_EXPORT_CONST_EXPR_RE.finditer(clean_txt):
+            is_exp, cname, cexpr = bool(cm.group(1)), cm.group(2), cm.group(3).strip()
+            if cname in url_consts or not cexpr or cexpr.startswith(("{", "(", "[")) or "=>" in cexpr:
+                continue
+            is_const_alias = bool(
+                re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?", cexpr)
+                and (is_exp or _CONST_LIKE_REF_RE.match(cexpr) or cexpr.split(".", 1)[0] in (imported_names or set()))
+            )
+            if ("${" in cexpr or "+" in cexpr or is_const_alias) and len(cexpr) <= 220:
+                pending_const_exprs.append({"name": cname, "expr": cexpr, "exported": is_exp})
+                if len(pending_const_exprs) >= 40:
+                    break
 
     fn_sigs: dict[str, list[str]] = {}
     fn_ret_sigs: dict[str, list[str]] = {}
@@ -1517,6 +1734,7 @@ def extract_ts_http_calls_with_stats(clean_txt: str, method_spans: list[dict[str
         return hi + 1
 
     calls: list[dict[str, Any]] = []
+    pending_calls: list[dict[str, Any]] = []
     unresolved_calls = 0
     for hm in _TS_HTTP_CALL_HEAD_RE.finditer(clean_txt):
         prefix_win = clean_txt[max(0, hm.start() - 32) : hm.start()]
@@ -1598,12 +1816,8 @@ def extract_ts_http_calls_with_stats(clean_txt: str, method_spans: list[dict[str
                 idx_c += 1
             url_expr = arg_trim[:end_i].strip()
 
-        resolved_url = _resolve_fe_url_expr(url_expr, url_consts)
-        if not resolved_url:
-            if url_expr and not url_expr.startswith(("{", "http://", "https://", "'http", '"http', "`http")):
-                unresolved_calls += 1
-            continue
-
+        defer_to_pass2 = bool(url_expr and _expr_has_unresolved_const_ref(url_expr, url_consts, imported_names))
+        resolved_url = "" if defer_to_pass2 else _resolve_fe_url_expr(url_expr, url_consts)
         ln_no = _line_at(hm.start())
         enclosing_fn = ""
         for sp in method_spans:
@@ -1611,7 +1825,9 @@ def extract_ts_http_calls_with_stats(clean_txt: str, method_spans: list[dict[str
                 enclosing_fn = sp["name"]
                 break
         gen_dtos = unwrap_dto_type_names(gen_str)
-        resp_dtos = list(gen_dtos)
+        # In `request<Resp, Req>(...)` / `axios.post<Resp, Req>(...)`, only the first generic arg is the response DTO
+        first_gen_arg = _split_top_level_ts(gen_str[1:-1], ",")[0] if (len(gen_str) >= 2 and gen_str.startswith("<") and gen_str.endswith(">")) else gen_str
+        resp_dtos = unwrap_dto_type_names(first_gen_arg)
         if enclosing_fn and enclosing_fn in fn_ret_sigs:
             for rdt in fn_ret_sigs[enclosing_fn]:
                 if rdt not in resp_dtos:
@@ -1621,6 +1837,18 @@ def extract_ts_http_calls_with_stats(clean_txt: str, method_spans: list[dict[str
             for dt in fn_sigs[enclosing_fn]:
                 if dt not in dtos:
                     dtos.append(dt)
+        if not resolved_url:
+            if url_expr and not url_expr.startswith(("{", "http://", "https://", "'http", '"http', "`http")):
+                unresolved_calls += 1
+                pend_rec: dict[str, Any] = {"verb": verb, "urlExpr": url_expr[:240]}
+                if enclosing_fn:
+                    pend_rec["fnName"] = enclosing_fn
+                if dtos:
+                    pend_rec["dtoTypes"] = dtos[:6]
+                if resp_dtos:
+                    pend_rec["responseDtoTypes"] = resp_dtos[:6]
+                pending_calls.append(pend_rec)
+            continue
         call_rec: dict[str, Any] = {"verb": verb, "raw": resolved_url}
         if enclosing_fn:
             call_rec["fnName"] = enclosing_fn
@@ -1639,6 +1867,10 @@ def extract_ts_http_calls_with_stats(clean_txt: str, method_spans: list[dict[str
     return calls, {
         "unresolvedHttpCalls": unresolved_calls,
         "customFactoryCalls": custom_factory_calls,
+        "exportedUrlConsts": exported_url_consts,
+        "localUrlConsts": url_consts,
+        "pendingConstExprs": pending_const_exprs,
+        "pendingHttpCalls": pending_calls,
     }
 
 
@@ -1695,8 +1927,303 @@ def _looks_like_ts_api_module(
     return bool("(" in stripped or "=>" in stripped)
 
 
+def _split_top_level_ts(expr: str, sep: str) -> list[str]:
+    parts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    in_q = ""
+    i, n = 0, len(expr)
+    while i < n:
+        ch = expr[i]
+        if in_q:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < n:
+                cur.append(expr[i + 1])
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+        else:
+            if ch in ("'", '"', "`"):
+                in_q = ch
+                cur.append(ch)
+            elif ch in "([{<":
+                depth += 1
+                cur.append(ch)
+            elif ch in ")]}>":
+                if ch == ">" and i > 0 and expr[i - 1] == "=":
+                    cur.append(ch)
+                else:
+                    depth = max(0, depth - 1)
+                    cur.append(ch)
+            elif ch == sep and depth == 0:
+                parts.append("".join(cur).strip())
+                cur = []
+            else:
+                cur.append(ch)
+        i += 1
+    if cur:
+        parts.append("".join(cur).strip())
+    return [p for p in parts if p]
+
+
+def _split_ts_interface_members(body: str) -> list[str]:
+    """Split a TS interface / object-type body into top-level member entries (supports multiline AND compact single-line `{ a: string; b: number }`)."""
+    entries: list[str] = []
+    cur: list[str] = []
+    d_brace = d_brack = d_paren = d_angle = 0
+    in_q = ""
+    esc = False
+    for ch in body:
+        if in_q:
+            cur.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = ""
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            cur.append(ch)
+        elif ch == "{":
+            d_brace += 1
+            cur.append(ch)
+        elif ch == "}":
+            d_brace = max(0, d_brace - 1)
+            cur.append(ch)
+        elif ch == "[":
+            d_brack += 1
+            cur.append(ch)
+        elif ch == "]":
+            d_brack = max(0, d_brack - 1)
+            cur.append(ch)
+        elif ch == "(":
+            d_paren += 1
+            cur.append(ch)
+        elif ch == ")":
+            d_paren = max(0, d_paren - 1)
+            cur.append(ch)
+        elif ch == "<":
+            d_angle += 1
+            cur.append(ch)
+        elif ch == ">":
+            d_angle = max(0, d_angle - 1)
+            cur.append(ch)
+        elif ch in (";", ",", "\n") and d_brace == 0 and d_brack == 0 and d_paren == 0 and d_angle == 0:
+            seg = "".join(cur).strip()
+            if seg:
+                entries.append(seg)
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        entries.append(tail)
+    return entries
+
+
+def _extract_ts_fields_from_brace_body(body: str, owner_nm: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in _split_ts_interface_members(body):
+        pm = _TS_PROP_RE.match(entry)
+        if not pm:
+            continue
+        fn, opt_q, raw_t = pm.group(1), pm.group(2), (pm.group(3) or "").strip()
+        if fn in seen:
+            continue
+        seen.add(fn)
+        f_entry: dict[str, Any] = {
+            "name": fn,
+            "column": camel_to_snake(fn),
+            "persisted": True,
+            "type": raw_t[:80],
+            "owner": owner_nm,
+        }
+        if not opt_q:
+            f_entry["required"] = True
+        if raw_t:
+            ts_refs = [
+                r for r in unwrap_dto_type_names(raw_t)
+                if r not in ("Record", "Partial", "Pick", "Omit", "Readonly", "Required", "Date", "Blob", "File", "Array", "ReadonlyArray", "Promise", "Map", "Set", "Function")
+                and r != owner_nm
+            ]
+            if ts_refs:
+                f_entry["refTypes"] = ts_refs
+            if "[]" in raw_t or "Array<" in raw_t or "ReadonlyArray<" in raw_t:
+                f_entry["isArray"] = True
+        out.append(f_entry)
+    return out
+
+
+def _read_ts_type_rhs(clean_txt: str, start_idx: int, max_len: int = 2400) -> str:
+    n = min(len(clean_txt), start_idx + max_len)
+    i = start_idx
+    while i < n and clean_txt[i] in " \t":
+        i += 1
+    buf: list[str] = []
+    depth = 0
+    in_q = ""
+    while i < n:
+        ch = clean_txt[i]
+        if in_q:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(clean_txt[i + 1])
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in "([{<":
+            depth += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in ")]}>":
+            if not (ch == ">" and i > 0 and clean_txt[i - 1] == "="):
+                depth = max(0, depth - 1)
+            buf.append(ch)
+            i += 1
+            continue
+        if depth == 0:
+            if ch == ";":
+                break
+            if ch == "\n":
+                # Allow continuation if current buffer ends with `&`/`|` or next non-blank line starts with `&`/`|`
+                cur_s = "".join(buf).rstrip()
+                j = i + 1
+                while j < n and clean_txt[j] in " \t\r\n":
+                    j += 1
+                nxt_ch = clean_txt[j] if j < n else ""
+                if cur_s and not cur_s.endswith(("&", "|", "=", ",")) and nxt_ch not in ("&", "|"):
+                    break
+        buf.append(ch)
+        i += 1
+    return "".join(buf).strip()
+
+
+def _parse_ts_type_expr_terms(expr: str, owner_nm: str, depth: int = 0) -> list[dict[str, Any]]:
+    if depth > 4 or not expr:
+        return []
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        # Only strip outer parens if they match each other
+        d = 0
+        matched_end = True
+        for idx, ch in enumerate(expr):
+            if ch == "(":
+                d += 1
+            elif ch == ")":
+                d -= 1
+                if d == 0 and idx < len(expr) - 1:
+                    matched_end = False
+                    break
+        if matched_end:
+            expr = expr[1:-1].strip()
+        else:
+            break
+    terms: list[dict[str, Any]] = []
+    for part in _split_top_level_ts(expr, "&"):
+        p = part.strip()
+        if not p:
+            continue
+        if p.startswith("{") and p.endswith("}"):
+            inl = _extract_ts_fields_from_brace_body(p[1:-1], owner_nm)
+            if inl:
+                terms.append({"op": "inline", "fields": inl})
+            continue
+        um = _TS_UTILITY_CALL_RE.match(p)
+        if um:
+            op = um.group(1).lower()
+            args = _split_top_level_ts(um.group(2), ",")
+            if not args:
+                continue
+            inner = _parse_ts_type_expr_terms(args[0], owner_nm, depth + 1)
+            if not inner:
+                continue
+            if op in ("omit", "pick"):
+                keys = sorted(set(re.findall(r"""['"]([A-Za-z_$][\w$]*)['"]""", args[1]))) if len(args) >= 2 else []
+                if keys:
+                    terms.append({"op": op, "inner": inner, "keys": keys})
+            else:
+                terms.append({"op": op, "inner": inner})
+            continue
+        rm = re.match(r"^([A-Z][A-Za-z0-9_]*)(?:\s*<[\s\S]*>)?$", p)
+        if rm:
+            bname = rm.group(1)
+            if bname not in _DTO_WRAPPER_TYPES and bname != owner_nm:
+                terms.append({"op": "ref", "base": bname})
+    return terms
+
+
+def _extract_es6_destructuring_groups(clean_txt: str) -> dict[str, set[str]]:
+    """Extract original property keys from ES6 object destructuring (including renames `{ url: voucherImg } = data` and nested `{ data: { url: img } }`)."""
+    groups: dict[str, set[str]] = collections.defaultdict(set)
+
+    def _collect_keys_from_body(blk: str, recv_key: str, depth: int = 0) -> None:
+        if depth > 2:
+            return
+        for part in _split_top_level_ts(blk, ","):
+            p = part.strip()
+            if not p or p.startswith("..."):
+                continue
+            lhs_p = _split_top_level_ts(p, "=")[0].strip()
+            if ":" in lhs_p:
+                orig_k, rhs_k = [x.strip() for x in lhs_p.split(":", 1)]
+                orig_k = orig_k.strip("'\"")
+                if rhs_k.startswith("{") and rhs_k.endswith("}"):
+                    _collect_keys_from_body(rhs_k[1:-1], recv_key, depth + 1)
+                    if orig_k in ("data", "result", "payload", "body", "rows", "records"):
+                        continue
+            else:
+                orig_k = lhs_p
+            if (
+                re.fullmatch(r"[a-zA-Z_][A-Za-z0-9_]*", orig_k)
+                and len(orig_k) >= 2
+                and orig_k not in _UI_FIELD_IGNORE
+                and orig_k not in _TS_DESTR_NOISE_KEYS
+            ):
+                groups[recv_key].add(orig_k)
+
+    for m in _TS_DESTR_VAR_RE.finditer(clean_txt):
+        body, rhs = m.group(1), m.group(2).strip()
+        if not body or not rhs:
+            continue
+        # Unwrap common Vue/React helper wrappers like `toRefs(detail.value)` / `unref(data)`
+        unwrap_m = re.match(r"^(?:toRefs|unref|reactive|readonly|shallowRef)\s*\(\s*([^()]+?)\s*\)$", rhs)
+        if unwrap_m:
+            rhs = unwrap_m.group(1).strip()
+        call_m = re.match(r"^(?:[A-Za-z_$][\w$]*\.)*([A-Za-z_$][\w$]*)\s*\(", rhs)
+        if call_m:
+            fn_nm = call_m.group(1)
+            # Skip framework hooks AND custom Vue/React composables (`usePaymentVoucher()`, `useOrderModal()`) whose returned
+            # wrapper properties (`viewModel`, `loading`, `refresh`) are composable view state rather than raw backend DTO fields
+            if fn_nm in _TS_DESTR_SKIP_RHS or (
+                re.match(r"^use[A-Z]", fn_nm) and fn_nm not in ("useFetch", "useAsyncData", "useRequest", "useQuery")
+            ):
+                continue
+            recv_key = f"__destr:{fn_nm}__"
+        else:
+            head_tok = rhs.split(".", 1)[0].strip()
+            if head_tok in _TS_DESTR_SKIP_RHS:
+                continue
+            tail_tok = rhs.replace(".value", "").rsplit(".", 1)[-1].strip()
+            recv_key = f"__destr:{tail_tok or head_tok}__"
+        _collect_keys_from_body(body, recv_key, 0)
+    return groups
+
+
 def extract_ui_field_refs(raw_txt: str, clean_txt: str, rel: str) -> list[str]:
-    """Extract DTO/row/form field property names bound in Vue/TSX templates, table columns, and forms."""
+    """Extract DTO/row/form field property names bound in Vue/TSX templates, table columns, forms, and ES6 destructuring."""
     found: set[str] = set()
     for m in _UI_PROP_ATTR_RE.finditer(raw_txt):
         fn = m.group(1)
@@ -1716,6 +2243,8 @@ def extract_ui_field_refs(raw_txt: str, clean_txt: str, rel: str) -> list[str]:
             fn = m.group(1)
             if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
                 found.add(fn)
+    for ks in _extract_es6_destructuring_groups(clean_txt).values():
+        found.update(ks)
     return sorted(found)[:120]
 
 
@@ -1762,6 +2291,8 @@ def extract_ui_field_groups(raw_txt: str, clean_txt: str, rel: str) -> dict[str,
             recv, fn = m.group(1), m.group(2)
             if recv not in _UI_RECEIVER_SKIP and fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
                 groups[recv].add(fn)
+    for recv_d, ks_d in _extract_es6_destructuring_groups(clean_txt).items():
+        groups[recv_d].update(ks_d)
     return {k: sorted(v)[:80] for k, v in sorted(groups.items()) if v}
 
 
@@ -1813,28 +2344,58 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
     clean = strip_comments_preserve_strings(txt)
     imports: list[str] = []
     imported_symbols: dict[str, set[str]] = collections.defaultdict(set)
+    import_bindings: list[dict[str, str]] = []
+    reexports: list[dict[str, str]] = []
     for m in _TS_IMPORT_FROM_RE.finditer(clean):
-        clause, spec = m.group(1), m.group(2)
+        kw, clause, spec = m.group(1), m.group(2), m.group(3)
         target = resolve_ts_import(rel, spec, known_files)
-        if target and target != rel:
-            imports.append(target)
-            cleaned_clause = re.sub(r"\btype\b", " ", clause).replace("{", " ").replace("}", " ")
-            for part in cleaned_clause.split(","):
+        if not target or target == rel:
+            continue
+        imports.append(target)
+        raw_clause = clause.strip()
+        if kw == "export":
+            if raw_clause == "*":
+                reexports.append({"target": target, "orig": "*", "exported": "*", "kind": "star"})
+                continue
+            m_ns_re = re.fullmatch(r"\*\s+as\s+([A-Za-z_$][\w$]*)", raw_clause)
+            if m_ns_re:
+                reexports.append({"target": target, "orig": "*", "exported": m_ns_re.group(1), "kind": "namespace"})
+                continue
+        cleaned_clause = re.sub(r"\btype\b", " ", raw_clause)
+        # Split `{ ... }` named block vs default/namespace head
+        brace_m = re.search(r"\{([^}]*)\}", cleaned_clause)
+        head_part = cleaned_clause[: brace_m.start()].strip().rstrip(",").strip() if brace_m else cleaned_clause.strip()
+        if head_part:
+            if head_part.startswith("* as "):
+                alias_nm = head_part[5:].strip()
+                if alias_nm:
+                    imported_symbols[target].add(alias_nm)
+                    if kw == "import":
+                        import_bindings.append({"target": target, "orig": "*", "local": alias_nm, "kind": "namespace"})
+            elif re.fullmatch(r"[A-Za-z_$][\w$]*", head_part):
+                imported_symbols[target].add(head_part)
+                if kw == "import":
+                    import_bindings.append({"target": target, "orig": "default", "local": head_part, "kind": "default"})
+        if brace_m:
+            for part in brace_m.group(1).split(","):
                 p = part.strip()
-                if not p or p == "*":
+                if not p:
                     continue
-                if p.startswith("* as "):
-                    alias_nm = p[5:].strip()
-                    if alias_nm:
-                        imported_symbols[target].add(alias_nm)
-                elif " as " in p:
+                if " as " in p:
                     orig, loc = [x.strip() for x in p.split(" as ", 1)]
-                    if orig:
+                    if orig and loc:
                         imported_symbols[target].add(orig)
-                    if loc:
                         imported_symbols[target].add(loc)
+                        if kw == "import":
+                            import_bindings.append({"target": target, "orig": orig, "local": loc, "kind": "named"})
+                        else:
+                            reexports.append({"target": target, "orig": orig, "exported": loc, "kind": "named"})
                 elif re.fullmatch(r"[A-Za-z_$][\w$]*", p):
                     imported_symbols[target].add(p)
+                    if kw == "import":
+                        import_bindings.append({"target": target, "orig": p, "local": p, "kind": "named"})
+                    else:
+                        reexports.append({"target": target, "orig": p, "exported": p, "kind": "named"})
     for rx in (_TS_SIDE_EFFECT_IMPORT_RE, _TS_DYN_IMPORT_RE):
         for m in rx.finditer(clean):
             target = resolve_ts_import(rel, m.group(1), known_files)
@@ -1862,37 +2423,44 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
 
     fields: list[dict[str, Any]] = []
     seen: set[str] = set()
+    brace_owners: set[str] = set()
+    type_aliases: list[dict[str, Any]] = []
     low_rel = f"/{rel.lower()}"
     for bm in _TS_ANY_INTERFACE_RE.finditer(clean):
-        owner_nm = bm.group(1)
-        for pm in _TS_PROP_RE.finditer(bm.group(2)):
-            fn, opt_q, raw_t = pm.group(1), pm.group(2), (pm.group(3) or "").strip()
-            key_f = f"{owner_nm}.{fn}"
+        decl_kw, owner_nm, ext_clause, body_blk = bm.group(1), bm.group(2), (bm.group(3) or "").strip(), bm.group(4)
+        brace_owners.add(owner_nm)
+        for f_entry_ts in _extract_ts_fields_from_brace_body(body_blk, owner_nm):
+            key_f = f"{owner_nm}.{f_entry_ts['name']}"
             if key_f not in seen:
                 seen.add(key_f)
-                f_entry_ts: dict[str, Any] = {
-                    "name": fn,
-                    "column": camel_to_snake(fn),
-                    "persisted": True,
-                    "type": raw_t[:80],
-                    "owner": owner_nm,
-                }
-                if not opt_q:
-                    f_entry_ts["required"] = True
-                if raw_t:
-                    ts_refs = [
-                        r for r in unwrap_dto_type_names(raw_t)
-                        if r not in ("Record", "Partial", "Pick", "Omit", "Readonly", "Required", "Date", "Blob", "File", "Array", "ReadonlyArray", "Promise", "Map", "Set", "Function")
-                        and r != owner_nm
-                    ]
-                    if ts_refs:
-                        f_entry_ts["refTypes"] = ts_refs
-                    if "[]" in raw_t or "Array<" in raw_t or "ReadonlyArray<" in raw_t:
-                        f_entry_ts["isArray"] = True
                 fields.append(f_entry_ts)
+        if decl_kw == "interface" and ext_clause:
+            ext_terms: list[dict[str, Any]] = []
+            for ext_part in _split_top_level_ts(ext_clause, ","):
+                ext_terms.extend(_parse_ts_type_expr_terms(ext_part, owner_nm))
+            if ext_terms:
+                type_aliases.append({
+                    "name": owner_nm,
+                    "kind": "extends",
+                    "terms": ext_terms,
+                })
+    for tm in _TS_TYPE_ALIAS_HEAD_RE.finditer(clean):
+        alias_nm = tm.group(1)
+        rhs_expr = _read_ts_type_rhs(clean, tm.end())
+        if not rhs_expr:
+            continue
+        # Plain `{ ... }` without intersection `&` was already extracted by `_TS_ANY_INTERFACE_RE`
+        if alias_nm in brace_owners and "&" not in rhs_expr and not _TS_UTILITY_CALL_RE.match(rhs_expr):
+            continue
+        terms = _parse_ts_type_expr_terms(rhs_expr, alias_nm)
+        if terms:
+            type_aliases.append({"name": alias_nm, "kind": "alias", "terms": terms})
     for zm in _TS_ZOD_OBJECT_RE.finditer(clean):
         owner_nm = zm.group(1)
-        for pm in _TS_PROP_RE.finditer(zm.group(2)):
+        for z_entry in _split_ts_interface_members(zm.group(2)):
+            pm = _TS_PROP_RE.match(z_entry)
+            if not pm:
+                continue
             fn = pm.group(1)
             key_f = f"{owner_nm}.{fn}"
             if key_f not in seen:
@@ -2025,10 +2593,14 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
                 is_aw = True
         used_composable_hooks[atom_nm] = used_composable_hooks.get(atom_nm, False) or is_aw
 
+    imp_local_names = {b["local"] for b in import_bindings if b.get("local")}
     if has_routes:
-        http_calls, http_stats = [], {"unresolvedHttpCalls": 0, "customFactoryCalls": 0}
+        http_calls, http_stats = [], {
+            "unresolvedHttpCalls": 0, "customFactoryCalls": 0,
+            "exportedUrlConsts": {}, "localUrlConsts": {}, "pendingConstExprs": [], "pendingHttpCalls": [],
+        }
     else:
-        http_calls, http_stats = extract_ts_http_calls_with_stats(clean, ts_ch["methodSpans"])
+        http_calls, http_stats = extract_ts_http_calls_with_stats(clean, ts_ch["methodSpans"], imported_names=imp_local_names)
     if not has_routes and http_calls and role == "ts_module":
         role = "fe_api"
     is_api_mod = _looks_like_ts_api_module(
@@ -2046,7 +2618,7 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
     ui_fields = extract_ui_field_refs(txt, clean, rel) if not has_routes else []
     ui_field_groups = extract_ui_field_groups(txt, clean, rel) if not has_routes else {}
 
-    return {
+    out_ts: dict[str, Any] = {
         "file": rel,
         "role": role,
         "imports": sorted(set(imports)),
@@ -2063,7 +2635,7 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "prismaWriteModels": prisma_writes,
         "prismaReadModels": prisma_reads,
         "hasRepoWrites": has_repo_writes,
-        "fields": fields[:80],
+        "fields": fields[:240],
         "storesDefined": stores_defined,
         "singletonStoresDefined": singleton_stores_defined,
         "usedStoreHooks": used_store_hooks,
@@ -2080,6 +2652,326 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "permsGuard": ts_ch["permsGuard"],
         "configsRead": ts_ch["configsRead"],
     }
+    if import_bindings:
+        out_ts["importBindings"] = import_bindings
+    if reexports:
+        out_ts["reexports"] = reexports
+    if type_aliases:
+        out_ts["typeAliases"] = type_aliases
+    if http_stats.get("exportedUrlConsts"):
+        out_ts["exportedUrlConsts"] = http_stats["exportedUrlConsts"]
+    if http_stats.get("localUrlConsts"):
+        out_ts["localUrlConsts"] = http_stats["localUrlConsts"]
+    if http_stats.get("pendingConstExprs"):
+        out_ts["pendingConstExprs"] = http_stats["pendingConstExprs"]
+    if http_stats.get("pendingHttpCalls"):
+        out_ts["pendingHttpCalls"] = http_stats["pendingHttpCalls"]
+    return out_ts
+
+
+def resolve_ts_cross_file_consts_and_types(
+    ts_entries: list[tuple[str, str, str, dict[str, Any]]],
+    strip_pfxs: list[str],
+    normalize_url_fn: Any,
+) -> list[dict[str, Any]]:
+    """Pass-2 cross-file resolver for one TS/Vue repo: resolves imported URL constants (including barrel re-exports) and TS utility types (`Omit`/`Pick`/`Partial`/`Required`/`Readonly`/`&`/`extends`)."""
+    if not ts_entries:
+        return []
+    by_rel: dict[str, tuple[str, str, dict[str, Any]]] = {
+        rel: (nid, repo_al, info) for nid, rel, repo_al, info in ts_entries
+    }
+
+    # --- Phase A: Cross-file URL constant propagation (with barrel `export *` / `export { X as Y }` re-exports)
+    exp_consts: dict[str, dict[str, str]] = {
+        rel: dict(info.get("exportedUrlConsts") or {}) for _, rel, _, info in ts_entries
+    }
+    loc_consts: dict[str, dict[str, str]] = {
+        rel: dict(info.get("localUrlConsts") or {}) for _, rel, _, info in ts_entries
+    }
+
+    def _imported_consts_for(info: dict[str, Any]) -> dict[str, str]:
+        out_c: dict[str, str] = {}
+        for b in (info.get("importBindings") or ()):
+            tgt = b.get("target") or ""
+            tgt_exp = exp_consts.get(tgt)
+            if not tgt_exp:
+                continue
+            bkind, orig, loc = b.get("kind", "named"), b.get("orig", ""), b.get("local", "")
+            if bkind == "namespace" and loc:
+                for k, v in tgt_exp.items():
+                    out_c[f"{loc}.{k}"] = v
+            elif bkind == "named" and orig and loc:
+                if orig in tgt_exp:
+                    out_c[loc] = tgt_exp[orig]
+                pfx = f"{orig}."
+                for k, v in tgt_exp.items():
+                    if k.startswith(pfx):
+                        out_c[f"{loc}.{k[len(pfx):]}"] = v
+            elif bkind == "default" and loc:
+                if "default" in tgt_exp:
+                    out_c[loc] = tgt_exp["default"]
+                for k, v in tgt_exp.items():
+                    out_c.setdefault(f"{loc}.{k}", v)
+        return out_c
+
+    for _ in range(4):
+        changed_c = False
+        # 1. Propagate barrel re-exports
+        for _, rel, _, info in ts_entries:
+            cur_e = exp_consts[rel]
+            for rx in (info.get("reexports") or ()):
+                tgt_e = exp_consts.get(rx.get("target") or "")
+                if not tgt_e:
+                    continue
+                rk = rx.get("kind", "named")
+                if rk == "star":
+                    for k, v in tgt_e.items():
+                        if k not in cur_e:
+                            cur_e[k] = v
+                            changed_c = True
+                elif rk == "namespace":
+                    ns_n = rx.get("exported") or ""
+                    if ns_n:
+                        for k, v in tgt_e.items():
+                            nk = f"{ns_n}.{k}"
+                            if nk not in cur_e:
+                                cur_e[nk] = v
+                                changed_c = True
+                else:
+                    orig, ex_n = rx.get("orig") or "", rx.get("exported") or ""
+                    if orig in tgt_e and ex_n not in cur_e:
+                        cur_e[ex_n] = tgt_e[orig]
+                        changed_c = True
+                    pfx = f"{orig}."
+                    for k, v in tgt_e.items():
+                        if k.startswith(pfx):
+                            nk = f"{ex_n}.{k[len(pfx):]}"
+                            if nk not in cur_e:
+                                cur_e[nk] = v
+                                changed_c = True
+        # 2. Fold pending const expressions using imported + local consts
+        for _, rel, _, info in ts_entries:
+            p_exprs = info.get("pendingConstExprs") or ()
+            if not p_exprs:
+                continue
+            merged = _imported_consts_for(info)
+            merged.update(loc_consts[rel])
+            if not merged:
+                continue
+            for pe in p_exprs:
+                cn, ce, is_e = pe["name"], pe["expr"], bool(pe.get("exported"))
+                if cn in loc_consts[rel]:
+                    continue
+                val = _resolve_fe_url_expr(ce, merged)
+                if val:
+                    loc_consts[rel][cn] = val
+                    merged[cn] = val
+                    if is_e:
+                        exp_consts[rel][cn] = val
+                    changed_c = True
+        if not changed_c:
+            break
+
+    # 3. Resolve previously unresolved HTTP calls using merged cross-file constants
+    resolved_fe_calls: list[dict[str, Any]] = []
+    for nid, rel, repo_al, info in ts_entries:
+        p_calls = info.get("pendingHttpCalls") or ()
+        if not p_calls:
+            continue
+        merged = _imported_consts_for(info)
+        merged.update(loc_consts[rel])
+        if not merged:
+            continue
+        still_pending: list[dict[str, Any]] = []
+        newly_ok = 0
+        for pc in p_calls:
+            raw_u = _resolve_fe_url_expr(pc["urlExpr"], merged)
+            if raw_u:
+                newly_ok += 1
+                resolved_fe_calls.append({
+                    "srcNode": nid,
+                    "repo": repo_al,
+                    "file": rel,
+                    "verb": pc["verb"],
+                    "raw": raw_u,
+                    "norm": normalize_url_fn(raw_u, strip_pfxs),
+                    "fnName": pc.get("fnName", ""),
+                    "dtoTypes": pc.get("dtoTypes") or [],
+                    "responseDtoTypes": pc.get("responseDtoTypes") or [],
+                })
+            else:
+                still_pending.append(pc)
+        if newly_ok > 0:
+            info["pendingHttpCalls"] = still_pending
+            if info.get("role") in ("ts_module", "fe_module"):
+                info["role"] = "fe_api"
+            tel = dict(info.get("apiTelemetry") or {"isApiModule": True, "extractedCalls": 0, "unresolvedCalls": 0, "customFactoryCalls": 0})
+            tel["isApiModule"] = True
+            tel["extractedCalls"] = int(tel.get("extractedCalls") or 0) + newly_ok
+            tel["unresolvedCalls"] = max(0, int(tel.get("unresolvedCalls") or 0) - newly_ok)
+            info["apiTelemetry"] = tel
+
+    # --- Phase B: Cross-file TS utility type (`Omit`/`Pick`/`Partial`/`Required`/`Readonly`/`&`) & `interface extends` expansion
+    types_by_file: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for _, rel, _, info in ts_entries:
+        tmap: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+        for fobj in (info.get("fields") or ()):
+            if isinstance(fobj, dict) and fobj.get("owner") and fobj.get("name"):
+                tmap[str(fobj["owner"])].append(dict(fobj))
+        types_by_file[rel] = dict(tmap)
+
+    def _build_unique_type_map() -> dict[str, list[dict[str, Any]]]:
+        counts: dict[str, int] = collections.Counter()
+        last_val: dict[str, list[dict[str, Any]]] = {}
+        for tmap in types_by_file.values():
+            for tnm, fls in tmap.items():
+                if fls:
+                    counts[tnm] += 1
+                    last_val[tnm] = fls
+        return {tnm: last_val[tnm] for tnm, c in counts.items() if c == 1}
+
+    def _lookup_type(rel: str, info: dict[str, Any], tname: str, unique_map: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]] | None:
+        if tname in types_by_file.get(rel, {}) and types_by_file[rel][tname]:
+            return types_by_file[rel][tname]
+        for b in (info.get("importBindings") or ()):
+            tgt = b.get("target") or ""
+            if b.get("kind") == "named" and b.get("local") == tname:
+                hit = types_by_file.get(tgt, {}).get(b.get("orig") or "")
+                if hit:
+                    return hit
+        # Also inspect direct imported files even if imported via barrel or type-only wildcard
+        for imp_f in (info.get("imports") or ()):
+            hit = types_by_file.get(imp_f, {}).get(tname)
+            if hit:
+                return hit
+        return unique_map.get(tname)
+
+    def _eval_terms(
+        terms: list[dict[str, Any]],
+        rel: str,
+        info: dict[str, Any],
+        owner_nm: str,
+        unique_map: dict[str, list[dict[str, Any]]],
+        strict_all_refs: bool = False,
+    ) -> list[dict[str, Any]] | None:
+        merged_by_name: dict[str, dict[str, Any]] = {}
+        resolved_any = False
+        for term in terms:
+            op = term.get("op")
+            if op == "inline":
+                for f in (term.get("fields") or ()):
+                    nf = dict(f)
+                    nf["owner"] = owner_nm
+                    merged_by_name[nf["name"]] = nf
+                    resolved_any = True
+            elif op == "ref":
+                base_fls = _lookup_type(rel, info, str(term.get("base") or ""), unique_map)
+                if base_fls is None:
+                    if strict_all_refs:
+                        return None
+                    continue
+                for f in base_fls:
+                    nf = dict(f)
+                    nf["owner"] = owner_nm
+                    merged_by_name[nf["name"]] = nf
+                    resolved_any = True
+            elif op in ("omit", "pick", "partial", "required", "readonly"):
+                inner_fls = _eval_terms(term.get("inner") or [], rel, info, owner_nm, unique_map, strict_all_refs=True)
+                if inner_fls is None:
+                    if strict_all_refs:
+                        return None
+                    continue
+                kset = set(term.get("keys") or ())
+                for f in inner_fls:
+                    fname = f["name"]
+                    if op == "omit" and fname in kset:
+                        continue
+                    if op == "pick" and fname not in kset:
+                        continue
+                    nf = dict(f)
+                    nf["owner"] = owner_nm
+                    if op == "partial":
+                        nf.pop("required", None)
+                    elif op == "required":
+                        nf["required"] = True
+                    merged_by_name[fname] = nf
+                    resolved_any = True
+        return list(merged_by_name.values()) if resolved_any else None
+
+    def _field_sig(fls: list[dict[str, Any]]) -> list[tuple[str, bool, tuple[str, ...]]]:
+        return [
+            (str(f.get("name") or ""), bool(f.get("required")), tuple(f.get("refTypes") or ()))
+            for f in fls
+        ]
+
+    for _ in range(5):
+        changed_t = False
+        # Propagate and refresh type re-exports through barrel `index.ts` files
+        for _, rel, _, info in ts_entries:
+            cur_tm = types_by_file[rel]
+            for rx in (info.get("reexports") or ()):
+                tgt_tm = types_by_file.get(rx.get("target") or "")
+                if not tgt_tm:
+                    continue
+                if rx.get("kind") == "star":
+                    for tnm, fls in tgt_tm.items():
+                        if fls and _field_sig(cur_tm.get(tnm) or []) != _field_sig(fls):
+                            cur_tm[tnm] = [dict(f) for f in fls]
+                            changed_t = True
+                elif rx.get("kind") == "named":
+                    orig, ex_n = rx.get("orig") or "", rx.get("exported") or ""
+                    if orig in tgt_tm and tgt_tm[orig]:
+                        re_fls = [{**f, "owner": ex_n} for f in tgt_tm[orig]]
+                        if _field_sig(cur_tm.get(ex_n) or []) != _field_sig(re_fls):
+                            cur_tm[ex_n] = re_fls
+                            changed_t = True
+        unique_tmap = _build_unique_type_map()
+        for _, rel, _, info in ts_entries:
+            aliases = info.get("typeAliases") or ()
+            if not aliases:
+                continue
+            cur_tm = types_by_file[rel]
+            for al in aliases:
+                aname = al["name"]
+                akind = al.get("kind", "alias")
+                res_fls = _eval_terms(al.get("terms") or [], rel, info, aname, unique_tmap)
+                if not res_fls:
+                    continue
+                if akind == "extends":
+                    existing_fls = list(cur_tm.get(aname) or ())
+                    known_n = {f["name"] for f in existing_fls}
+                    added_ext = [f for f in res_fls if f["name"] not in known_n]
+                    if added_ext:
+                        cur_tm[aname] = existing_fls + added_ext
+                        changed_t = True
+                else:
+                    if _field_sig(cur_tm.get(aname) or []) != _field_sig(res_fls):
+                        cur_tm[aname] = res_fls
+                        changed_t = True
+        if not changed_t:
+            break
+
+    # Materialize expanded fields back into each TS node's `info["fields"]`
+    for _, rel, _, info in ts_entries:
+        if not info.get("typeAliases"):
+            continue
+        alias_names = {al["name"] for al in info["typeAliases"]}
+        cur_fields = list(info.get("fields") or ())
+        seen_k = {(f.get("owner"), f.get("name")) for f in cur_fields}
+        added_any_f = False
+        for aname in sorted(alias_names):
+            for fobj in (types_by_file.get(rel, {}).get(aname) or ()):
+                kf = (aname, fobj["name"])
+                if kf not in seen_k:
+                    seen_k.add(kf)
+                    nf = dict(fobj)
+                    nf["owner"] = aname
+                    cur_fields.append(nf)
+                    added_any_f = True
+        if added_any_f:
+            info["fields"] = cur_fields[:400]
+
+    return resolved_fe_calls
 
 
 def analyze_go_file(txt: str, rel: str, has_routes: bool = False) -> dict[str, Any]:
@@ -2108,8 +3000,103 @@ def wire_jvm_and_xml_edges(
     mapper_xmls: dict[str, dict[str, Any]],
     known_tables: set[str],
     add_edge: Any,
+    table_prefixes: list[str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, set[str]]]:
     """Assign collision-free entity IDs to all JVM production types and wire typed + READ/WRITE edges."""
+    tbl_pfxs = [p.strip().lower() for p in (table_prefixes or ()) if p and p.strip()]
+    # Expand cross-XML `<include refid="namespace.fragId"/>` across all mapper XMLs before wiring table edges
+    global_xml_frags_by_ns: dict[str, dict[str, tuple[str, str]]] = collections.defaultdict(dict)
+    global_xml_frags_by_id: dict[str, list[tuple[str, str, str]]] = collections.defaultdict(list)
+    for xkey, xi in mapper_xmls.items():
+        xns = xi.get("namespace") or ""
+        for fid, fbody in (xi.get("sqlFragments") or {}).items():
+            if xns:
+                global_xml_frags_by_ns[xns][fid] = (fbody, xkey)
+            global_xml_frags_by_id[fid].append((xns, fbody, xkey))
+
+    def _resolve_xml_frag(refid: str, cur_ns: str, local_frags: dict[str, str]) -> tuple[str, str] | None:
+        if "." in refid:
+            r_ns, r_fid = refid.rsplit(".", 1)
+            hit = global_xml_frags_by_ns.get(r_ns, {}).get(r_fid)
+            if hit:
+                return hit
+            # Allow short mapper-class prefix (e.g. CommonSqlMapper.baseCols)
+            cands = [(b, k) for n, b, k in global_xml_frags_by_id.get(r_fid, ()) if n.endswith("." + r_ns) or n == r_ns]
+            if len(cands) == 1:
+                return cands[0]
+            return None
+        if refid in local_frags:
+            return local_frags[refid], ""
+        if cur_ns and refid in global_xml_frags_by_ns.get(cur_ns, {}):
+            return global_xml_frags_by_ns[cur_ns][refid]
+        cands_id = global_xml_frags_by_id.get(refid) or []
+        if len(cands_id) == 1:
+            return cands_id[0][1], cands_id[0][2]
+        return None
+
+    for xkey, xi in mapper_xmls.items():
+        inc_refs = xi.get("includeRefs") or ()
+        raw_stmts = xi.get("rawStatements") or ()
+        if not inc_refs and not raw_stmts:
+            continue
+        cur_ns = xi.get("namespace") or ""
+        local_frags = xi.get("sqlFragments") or {}
+        prov_syms: dict[str, set[str]] = collections.defaultdict(set)
+        for refid in inc_refs:
+            res_f = _resolve_xml_frag(refid, cur_ns, local_frags)
+            if res_f and res_f[1] and res_f[1] != xkey:
+                prov_syms[res_f[1]].add(refid.rsplit(".", 1)[-1])
+        for prov_key, fids in sorted(prov_syms.items()):
+            add_edge(f"be:xml:{xkey}", f"be:xml:{prov_key}", "DEPENDS_ON", "EXTRACTED", "cross-XML <include>", sorted(fids))
+        if raw_stmts:
+            rt_map = {k: set(v) for k, v in (xi.get("readTables") or {}).items()}
+            wt_map = {k: set(v) for k, v in (xi.get("writeTables") or {}).items()}
+            lt_map = {k: set(v) for k, v in (xi.get("lockTables") or {}).items()}
+            p_props = set(xi.get("paramProps") or ())
+            for tag, sid, raw_b in raw_stmts:
+                cur_b = raw_b
+                for _ in range(3):
+                    def _sub_cross(m: re.Match[str]) -> str:
+                        rf = m.group(1).strip()
+                        hit = _resolve_xml_frag(rf, cur_ns, local_frags)
+                        if not hit:
+                            return " "
+                        if hit[1] and hit[1] != xkey:
+                            prov_syms[hit[1]].add(rf.rsplit(".", 1)[-1])
+                        return " " + hit[0] + " "
+
+                    nxt_b = _XML_INCLUDE_RE.sub(_sub_cross, cur_b)
+                    if nxt_b == cur_b:
+                        break
+                    cur_b = nxt_b
+                p_props.update(p.split(".", 1)[-1] for p in _XML_PARAM_RE.findall(cur_b) if p)
+                if tag in ("insert", "update", "delete"):
+                    wt = {t.lower() for t in _SQL_WRITE_TABLE_RE.findall(cur_b) if t.lower() not in _SQL_KEYWORDS_BLACKLIST}
+                    for t in wt:
+                        wt_map.setdefault(t, set()).add(sid)
+                    for t in {t.lower() for t in _SQL_READ_TABLE_RE.findall(cur_b) if t.lower() not in _SQL_KEYWORDS_BLACKLIST} - wt:
+                        rt_map.setdefault(t, set()).add(sid)
+                else:
+                    rt = {t.lower() for t in _SQL_READ_TABLE_RE.findall(cur_b) if t.lower() not in _SQL_KEYWORDS_BLACKLIST}
+                    is_lk = bool(re.search(r"\bFOR\s+UPDATE\b", cur_b, re.I))
+                    if is_lk:
+                        xi["lockSqlIds"] = sorted(set(xi.get("lockSqlIds") or ()) | {sid})
+                    for t in rt:
+                        rt_map.setdefault(t, set()).add(sid)
+                        if is_lk:
+                            lt_map.setdefault(t, set()).add(sid)
+            for prov_key, fids in sorted(prov_syms.items()):
+                add_edge(f"be:xml:{xkey}", f"be:xml:{prov_key}", "DEPENDS_ON", "EXTRACTED", "cross-XML <include>", sorted(fids))
+            xi["readTables"] = {t: sorted(ids) for t, ids in rt_map.items()}
+            xi["writeTables"] = {t: sorted(ids) for t, ids in wt_map.items()}
+            xi["lockTables"] = {t: sorted(ids) for t, ids in lt_map.items()}
+            xi["tables"] = sorted(set(xi.get("tables") or ()) | set(rt_map) | set(wt_map) | set(lt_map))
+            xi["paramProps"] = sorted(p_props)
+
+    xml_all_tables: set[str] = {
+        t for xi in mapper_xmls.values() for t in (xi.get("tables") or ())
+        if t and t not in _SQL_KEYWORDS_BLACKLIST
+    }
     stem_counts = collections.Counter(it["stem"] for it in jvm_items)
     by_fqcn: dict[str, str] = {}
     by_pkg: dict[str, dict[str, str]] = collections.defaultdict(dict)
@@ -2137,12 +3124,14 @@ def wire_jvm_and_xml_edges(
             node_info["fields"] = it["fields"]
         if it["mappings"]:
             node_info["mappings"] = it["mappings"]
+        if it.get("mappingSpecs"):
+            node_info["mappingSpecs"] = it["mappingSpecs"]
         if it.get("functions"):
             node_info["functions"] = it["functions"]
         if it.get("methods"):
             node_info["methodSpans"] = it["methods"]
         if it.get("functionCalls"):
-            node_info["functionCalls"] = it["functionCalls"]
+            node_info["functionCalls"] = {k: list(v) for k, v in it["functionCalls"].items()}
         aop_anns = sorted({
             a["target"] for a in (it.get("aopAdvices") or ())
             if a.get("matchKind") in ("annotation", "within_annotation") and a.get("target")
@@ -2184,34 +3173,49 @@ def wire_jvm_and_xml_edges(
         elif xi["mapperClass"]:
             add_edge(f"be:class:{xi['mapperClass']}", xnode, "BINDS_XML", "INFERRED", ns, xi.get("sqlIds") or None)
         for t, sids in xi.get("writeTables", {}).items():
-            if t in known_tables:
+            if (not known_tables or t in known_tables) and t not in _SQL_KEYWORDS_BLACKLIST:
                 add_edge(xnode, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}")
                 table_xmls[t].add(key)
         for t, sids in xi.get("lockTables", {}).items():
-            if t in known_tables and t not in xi.get("writeTables", {}):
+            if (not known_tables or t in known_tables) and t not in _SQL_KEYWORDS_BLACKLIST and t not in xi.get("writeTables", {}):
                 add_edge(xnode, f"db:table:{t}", "LOCKS_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}")
                 table_xmls[t].add(key)
         for t, sids in xi.get("readTables", {}).items():
-            if t in known_tables:
+            if (not known_tables or t in known_tables) and t not in _SQL_KEYWORDS_BLACKLIST:
                 add_edge(xnode, f"db:table:{t}", "READS_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}")
                 table_xmls[t].add(key)
 
-    # Resolve DO -> Table bindings
+    # Resolve DO -> Table bindings (supports explicit @TableName/@Table + MyBatis-Plus global table-prefix)
     entity_table: dict[str, str] = {}
+    table_universe = known_tables | xml_all_tables
+
+    def _infer_entity_table(it: dict[str, Any], allow_unseen_base: bool = False) -> tuple[str, str] | None:
+        if it["explicitTable"]:
+            return it["explicitTable"], "EXTRACTED"
+        base = re.sub(r"(?:DO|PO|Entity|Model)$", "", it["stem"])
+        cand = camel_to_snake(base)
+        if not cand:
+            return None
+        for pfx in tbl_pfxs:
+            prefixed = cand if cand.startswith(pfx) else f"{pfx}{cand}"
+            if prefixed in table_universe:
+                return prefixed, "EXTRACTED"
+        if cand in table_universe:
+            return cand, "INFERRED"
+        if tbl_pfxs:
+            prefixed0 = cand if cand.startswith(tbl_pfxs[0]) else f"{tbl_pfxs[0]}{cand}"
+            return prefixed0, "INFERRED"
+        if allow_unseen_base and not known_tables:
+            return cand, "INFERRED"
+        return None
+
     for nid, it in meta_by_id.items():
         if it["role"] != "entity":
             continue
-        if it["explicitTable"] and (not known_tables or it["explicitTable"] in known_tables):
-            tname, conf = it["explicitTable"], "EXTRACTED"
-        elif it["explicitTable"]:
-            tname, conf = it["explicitTable"], "EXTRACTED"
-        else:
-            base = re.sub(r"(?:DO|PO|Entity|Model)$", "", it["stem"])
-            cand = camel_to_snake(base)
-            if cand in known_tables:
-                tname, conf = cand, "INFERRED"
-            else:
-                continue
+        inferred = _infer_entity_table(it)
+        if not inferred:
+            continue
+        tname, conf = inferred
         entity_table[nid] = tname
         entity_Nodes[nid]["table"] = tname
         add_edge(nid, f"db:table:{tname}", "MAPS_TABLE", conf, it["file"])
@@ -2242,7 +3246,17 @@ def wire_jvm_and_xml_edges(
             if not tname:
                 base = re.sub(r"(?:DO|PO|Entity|Model)$", "", it["stem"])
                 cand = camel_to_snake(base)
-                if cand and (cand in known_tables or cand in xi.get("tables", ())):
+                pref_hit = next(
+                    (
+                        (cand if cand.startswith(pfx) else f"{pfx}{cand}")
+                        for pfx in tbl_pfxs
+                        if cand and ((cand if cand.startswith(pfx) else f"{pfx}{cand}") in known_tables or (cand if cand.startswith(pfx) else f"{pfx}{cand}") in xi.get("tables", ()))
+                    ),
+                    "",
+                )
+                if pref_hit:
+                    tname = pref_hit
+                elif cand and (cand in known_tables or cand in xi.get("tables", ())):
                     tname = cand
                 elif len(xml_tbls) == 1 and (rm.get("id") or "").lower() in (
                     "baseresultmap", "resultmapwithblobs", it["stem"].lower() + "result", it["stem"].lower() + "map"
@@ -2327,8 +3341,29 @@ def wire_jvm_and_xml_edges(
                     it["managedEntity"] = matched_ent
                     break
 
-    # Inherit superclass fields across JVM model hierarchies (e.g. OmsOrderDetail extends OmsOrder)
-    for _ in range(2):
+    # Ensure entities managed by BaseMapper<T>/JpaRepository<T> without `@TableName` resolve via `table-prefix` or snake_case
+    for nid, it in meta_by_id.items():
+        me_sym = it.get("managedEntity")
+        if not me_sym:
+            continue
+        vis = visible_by_nid.get(nid, {})
+        ent_nid = vis.get(me_sym) or by_simple_unique.get(me_sym)
+        if not ent_nid or ent_nid not in meta_by_id or ent_nid in entity_table:
+            continue
+        ent_it = meta_by_id[ent_nid]
+        if ent_it["role"] in ("entity", "component", "vo"):
+            inferred_me = _infer_entity_table(ent_it, allow_unseen_base=True)
+            if inferred_me:
+                tname_me, conf_me = inferred_me
+                if ent_it["role"] == "component":
+                    ent_it["role"] = "entity"
+                    entity_Nodes[ent_nid]["role"] = "entity"
+                entity_table[ent_nid] = tname_me
+                entity_Nodes[ent_nid]["table"] = tname_me
+                add_edge(ent_nid, f"db:table:{tname_me}", "MAPS_TABLE", conf_me, ent_it["file"])
+
+    # Inherit superclass fields across JVM model hierarchies (up to 6 levels, e.g. BaseSettlementVO<T> -> SubVO -> OrderRespVO)
+    for _ in range(6):
         progressed_fields = False
         for nid, it in meta_by_id.items():
             if it["isConstants"] or it["kind"] != "class":

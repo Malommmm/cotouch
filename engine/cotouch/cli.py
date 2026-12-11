@@ -112,6 +112,15 @@ def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, d
         if cli_act:
             snaps["actuator"] = list(snaps.get("actuator") or []) + cli_act
         prof["snapshots"] = snaps
+    explicit_reg = str(getattr(args, "mesh_registry", "") or os.environ.get("COTOUCH_MESH_REGISTRY", "")).strip()
+    if explicit_reg or not required:
+        from .audit import discover_and_apply_mesh_registry
+        discover_and_apply_mesh_registry(
+            root,
+            prof,
+            explicit_registry=explicit_reg,
+            has_explicit_peers=bool(repo_specs or (has_prof and prof.get("siblingRepos"))),
+        )
     return root, gdir, prof, siblings(root, prof)
 
 
@@ -529,7 +538,8 @@ def cmd_trace(a: argparse.Namespace) -> int:
 def cmd_mesh(a: argparse.Namespace) -> int:
     from .audit import run_mesh_impact, run_mesh_status, run_mesh_sync
     root = Path(a.root).resolve()
-    reg_path = Path(a.registry).resolve() if a.registry else (root / ".cotouch" / "contract-registry.json")
+    raw_reg = a.registry or getattr(a, "mesh_registry", "") or ""
+    reg_path = Path(raw_reg).resolve() if raw_reg else (root / ".cotouch" / "contract-registry.json")
     action = a.action
     if action == "sync":
         specs = list(a.repos or []) + list(a.peer or [])
@@ -551,7 +561,14 @@ def cmd_mesh(a: argparse.Namespace) -> int:
         if not reg_path.is_file():
             _dump({"ok": False, "error": f"REGISTRY_NOT_FOUND: {reg_path} (run `cotouch mesh sync` first)"})
             return 1
-        reg = json.loads(reg_path.read_text(encoding="utf-8"))
+        try:
+            reg = json.loads(reg_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            _dump({"ok": False, "error": f"REGISTRY_INVALID: {reg_path} ({exc})"})
+            return 1
+        if not isinstance(reg, dict):
+            _dump({"ok": False, "error": f"REGISTRY_INVALID: {reg_path} (root must be JSON object)"})
+            return 1
         links = reg.get("crossRepoHttpLinks") or []
         if a.target:
             ql = a.target.lower()
@@ -625,6 +642,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--peer", action="append", default=[], help="sibling frontend/backend repo path for separated multi-repo workspaces")
         sp.add_argument("--openapi", action="append", default=[], help="optional OpenAPI/Swagger JSON snapshot to enrich routes & response schemas")
         sp.add_argument("--actuator", action="append", default=[], help="optional Spring Boot Actuator /actuator/mappings JSON snapshot")
+        sp.add_argument("--mesh-registry", default="", help="optional path to contract-registry.json from `cotouch mesh sync`")
 
     s = sub.add_parser("scan", help="inventory + code graph + hotspots (summary to stdout)")
     common(s)

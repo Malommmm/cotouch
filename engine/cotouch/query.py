@@ -652,7 +652,7 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
     ent_locks: dict[str, set[str]] = collections.defaultdict(set)
     ent_perms: dict[str, set[str]] = collections.defaultdict(set)
     ent_configs: dict[str, set[str]] = collections.defaultdict(set)
-    ent_aop_pairs: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    ent_aop_pairs: dict[tuple[str, str], tuple[str, list[str], list[dict[str, Any]]]] = {}
     xml_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
     mapper_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
     raw_edges = t_idx.get("rawEdges", ())
@@ -690,7 +690,7 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
             ent_configs[s_e].add(t_e[7:])
         elif r_e == "ADVISES":
             syms_a = [x for x in (e.get("symbols") or ()) if x != "*"]
-            ent_aop_pairs[(s_e, t_e)] = (e.get("confidence", "INFERRED"), syms_a)
+            ent_aop_pairs[(s_e, t_e)] = (e.get("confidence", "INFERRED"), syms_a, list(e.get("advisedPoints") or ()))
     for e in raw_edges:
         if e["relation"] == "BINDS_XML" and e["target"] in xml_write_tbls:
             mapper_write_tbls[e["source"]].update(xml_write_tbls[e["target"]])
@@ -962,16 +962,26 @@ def rank_coupled_files(
         resolved_edge_conf = ""
         for sd in seed_with_partners:
             if (ent_id, sd) in aop_pairs:
-                ac, asyms = aop_pairs[(ent_id, sd)]
-                resolved_edge_conf = ac
-                lbl_a = ", ".join([s for s in asyms if s.startswith(("@", "execution:", "within:"))][:2]) or ", ".join(asyms[:2])
+                ac, asyms, a_pts = aop_pairs[(ent_id, sd)]
+                if a_pts and target_symbol:
+                    pts_hit = [
+                        ap for ap in a_pts
+                        if ap.get("classWide") or target_symbol in (ap.get("methods") or ())
+                    ]
+                    if not pts_hit:
+                        continue
+                    resolved_edge_conf = "EXTRACTED" if any(ap.get("confidence") == "EXTRACTED" for ap in pts_hit) else "INFERRED"
+                    lbl_a = ", ".join(ap["pointcut"] for ap in pts_hit[:2])
+                else:
+                    resolved_edge_conf = ac
+                    lbl_a = ", ".join([s for s in asyms if s.startswith(("@", "execution:", "within:", "bean:"))][:2]) or ", ".join(asyms[:2])
                 tag_a = f"AOP aspect advising this file: {lbl_a}" if lbl_a else "Spring AOP aspect advising this file"
                 reasons = [tag_a] + [r for r in reasons if r != "Spring AOP aspect advising this file"]
                 break
             if (sd, ent_id) in aop_pairs:
-                ac, asyms = aop_pairs[(sd, ent_id)]
+                ac, asyms, _ = aop_pairs[(sd, ent_id)]
                 resolved_edge_conf = ac
-                lbl_a = ", ".join([s for s in asyms if s.startswith(("@", "execution:", "within:"))][:2]) or ", ".join(asyms[:2])
+                lbl_a = ", ".join([s for s in asyms if s.startswith(("@", "execution:", "within:", "bean:"))][:2]) or ", ".join(asyms[:2])
                 tag_a = f"advised by this AOP aspect via {lbl_a}" if lbl_a else "advised target intercepted by this AOP aspect"
                 reasons = [tag_a] + [r for r in reasons if r != "advised target intercepted by this AOP aspect"]
                 break

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cotouch",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Zero-token code knowledge graph, full-stack blast radius & cross-repo frontend-backend contract guard (Spring/MyBatis, FastAPI, Vue/Pinia). Traces DTO-to-Vue field lineage, MyBatis XMLs, and @Scheduled/MQ/route-guard bypass writers across single or separated Git repos.",
   "author": {
     "name": "Malommmm",

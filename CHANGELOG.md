@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.4.0 — 2026-12-11
+
+面向真实企业级双仓与多语言微服务集群的全面闭环升级（两轮共 21 项极限盲区对抗回归全线通关，62 项单元测试全绿，继续保持纯 Python 3.10+ 标准库零依赖）：
+
+- **3 跳网关重写、Vite 正则与 `.env` 动态代理键、Spring `context-path` 与多服务防串台（`gateway.py` + `scan.py` + `audit.py` + `check_diff.py`）**：
+  - 修复 Vite 官方转义斜杠正则 `path.replace(/^\/custom-api/, '')` 匹配失效 Bug，支持 `new RegExp(..., flags)`、`.env*`（`development` 覆盖 `production`，含子目录 `vite.config.*` 与反斜杠安全转义）及 `[env.VITE_PROXY]` 动态代理键展开。
+  - `rewrite_url_candidates_rich` 升级为真 3 跳链式重写（`Vite → Nginx → Spring Cloud Gateway`）并透传 `targetHint` 与 `is_stripped` 标记；提取并应用 `server.servlet.context-path`（同步接入 `check-diff` Rule 11）。
+  - `run_mesh_sync` 与 `scan.py` 拆分 `ep_by_exact` / `ep_by_stripped` 严格分层 + `targetHint` 亲和性过滤 + 互斥 API 前缀族守卫（`prefix_families_compatible`，禁止 `/api/v1/*` 与 `/app-api/*` 跨前缀族误连），消除多微服务 `/list` 串台。
+- **多仓网格 `mesh` ↔ `check-diff` 合脑、RocketMQ `Topic:Tag` 隔离与多语言跨文件路由（`audit.py` + `channels.py` + `contracts.py` + `gateway.py` + `cli.py` + `mcp_server.py`）**：
+  - 新增 `discover_and_apply_mesh_registry` 与 `--mesh-registry`（及 MCP 参数透传）：`check-diff` / `brief` / `shape-check` 自动发现同集群 `.cotouch/contract-registry.json`，自动继承全集群 `gatewayRewrites` 与耦合仓，无需手动拼长串 `--peer`。
+  - RocketMQ 全面保留 `Topic:Tag` 隔离：解析 `@RocketMQMessageListener(topic, selectorExpression)`（含 `TAG_A || TAG_B`、常量 Tag `MqConst.TAG_A` 与 `*`/默认通配符）及 `TOPIC_CONST + ":TAG"` 拼接，异 Tag 零串台且无 Tag 发布者与 `*`/默认消费者双向连通。
+  - 打通 FastAPI/Flask 3 跳跨文件 `include_router(prefix=...)`（含零前缀中间 router 与 sibling 相对导入）、Go Gin/Echo/Fiber/Chi 跨文件 `*gin.RouterGroup` 挂载（按 receiver/包限定，消除重名 `Register` 笛卡尔冲突）并持久化 `routerMountPrefixes` 供 Rule 11 使用；支持 Java gRPC 静态工厂 `XxxGrpc.newBlockingStub`/`newBlockingV2Stub`。
+- **深度跨仓契约守卫：6 层嵌套 DTO、TS 工具类型、MapStruct、MyBatis `<include>`、Pinia/Zustand 删成员与 `.proto` 破坏性拦截（`contracts.py` + `check_diff.py` + `evo.py` + `profile.py`）**：
+  - 支持前端跨文件 `import` URL 常量与桶重导出、TS `Omit`/`Pick`/`Partial`/`Required`/`Readonly`/`&` 工具类型、单行紧凑 TS/Zod 接口解析、6 层深度嵌套 DTO（+ Jackson 无参 getter 与 7 跳 TS 导入 BFS）、ES6 解构重命名（并过滤 `useXxx()` 自定义 Composable 包装对象误伤）及后端自定义组合路由元注解（如 `@AdminRestController`）。
+  - 新增 4 项 `HIGH` 确定性跨层阻断规则：`MAPSTRUCT_MAPPING_BROKEN`（`@Mapping(source, target)` 异名破坏）、`XML_INCLUDE_COLUMN_UNSYNCED`（跨 XML `<include refid>` 改列 + 全局 MyBatis-Plus `table-prefix`）、`STORE_MEMBER_REMOVED`（Pinia Setup/Options 与柯里化 TS Zustand `create<S>()(...)` 经 `stores/index.ts` 桶导出删改成员阻断）与 Rule 13 `PROTO_CONTRACT_BREAKING_CHANGE`（`.proto` 删改服务/RPC/消息字段跨仓阻断）。
+  - 修复 `--peer` 含 `=` 号路径劈裂 Bug 并补充 `SIBLING_REPO_UNAVAILABLE` 预警；`evo.py` Git 历史共变扩展至 `.json`/`.yml`/`.properties` 业务配置字典与 `scripts/*.py` 伴生脚本。
+- **Spring AOP 跨类 `@Pointcut`、`bean()`、`IService+` 与方法级防连坐（`channels.py` + `scan.py` + `brief.py` + `query.py`）**：
+  - 全 JVM 扫描 `@Pointcut` 并在 Pass-2 展开跨类 `CommonPointcuts.sharedOps()`（同步剔除 `!pointcut()` / `!(...)` 反向误命中并注册到 Rule 10b）；支持 `bean(*Service)` 与显式 `@Service("name")`；修复 `IService+.*(..)` 先剥方法 glob 再匹配传递 `superTypes` 祖先树；`ADVISES` 边引入按切点隔离的 `advisedPoints`，`brief Class#readOnlyMethod` 与 `query` 逐切点精确过滤，未切只读方法不再被连坐误报。
+- **缓存一致性与文档升级（`cache.py` + `README.md` + `README.zh-CN.md`）**：
+  - 缓存格式升级至 `CACHE_FORMAT_VERSION = 26` / `FILE_RECORDS_FORMAT_VERSION = 18`，纳入 `.cjs` 与 `.env*` 哈希，修复 sibling `srcBase` 路径偏移与 `functionCalls` 缓存原地脏写；同步更新中英文 README 展示 10 项企业级多仓核心能力与客观互补的生态定位。
+
 ## 3.3.0 — 2026-12-11
 
 全面补齐隐式链路、强执行门禁、嵌套契约与自动化分发短板：新增 **Spring AOP 切面解析（`ADVISES`）**、**受影响测试反推（`affectedTests`）**、**三档边置信度透出（`EXACT` / `INFERRED` / `HEURISTIC`）**、**改前决策门禁（`ALLOW` / `WARN` / `HOLD`）**、**`--strict` 强拦截钩子（`pre-search` / `pre-edit` / `stop`）**、**6 大 IDE 一键 `setup` + `post-commit` / `post-checkout` 自动保鲜**、**2–3 层嵌套 DTO 契约比对**、**破坏性路由变更守卫**、**零配置 `WHY` 历史决策挖掘** 与 **PyPI OIDC 自动发布流水线**：

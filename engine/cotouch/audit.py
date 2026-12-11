@@ -17,7 +17,13 @@ from typing import Any
 from .cache import try_load_git_fast_scan
 from .common import glob_match, read_text
 from .contracts import camel_to_snake, snake_to_camel
-from .gateway import extract_gateway_rewrites, load_external_snapshots, rewrite_url_candidates
+from .gateway import (
+    extract_gateway_rewrites,
+    load_external_snapshots,
+    prefix_families_compatible,
+    rewrite_url_candidates,
+    rewrite_url_candidates_rich,
+)
 from .query import resolve_code_target
 from .scan import normalize_url, scan, url_shapes_match
 
@@ -175,11 +181,15 @@ def _pick_nested_dto_candidate(parent_file: str, candidates: list[str], nodes: d
     return best_nid
 
 
+def _canon_nested_path(path_str: str) -> str:
+    return ".".join(re.sub(r"_+", "", seg.lower()) for seg in path_str.split(".") if seg)
+
+
 def _collect_nested_be_children(
     nodes: dict[str, Any],
     dto_nids: list[str],
     dto_lookup: dict[str, list[str]],
-    max_depth: int = 2,
+    max_depth: int = 6,
 ) -> dict[str, tuple[str, set[str]]]:
     """Build `nested_field_path -> (child_dto_name, child_field_names)` up to `max_depth` nested containers."""
     out: dict[str, tuple[str, set[str]]] = {}
@@ -217,15 +227,12 @@ def _collect_nested_be_children(
                                 child_flds.add(v)
                                 child_flds.add(snake_to_camel(v))
                                 child_flds.add(camel_to_snake(v))
-                if len(child_flds) >= 2:
-                    for fn_var in {fname, snake_to_camel(fname), camel_to_snake(fname)}:
-                        if not fn_var:
-                            continue
-                        path_key = f"{prefix}.{fn_var}" if prefix else fn_var
-                        for variant in (path_key, path_key.lower()):
-                            if variant not in out:
-                                out[variant] = (rtype, child_flds)
-                    canon_path = f"{prefix}.{fname}" if prefix else fname
+                if child_flds:
+                    canon_seg = re.sub(r"_+", "", fname.lower())
+                    canon_path = f"{prefix}.{canon_seg}" if prefix else canon_seg
+                    for variant in (canon_path, f"{prefix}.{fname}".lstrip("."), f"{prefix}.{fname}".lstrip(".").lower()):
+                        if variant and variant not in out:
+                            out[variant] = (rtype, child_flds)
                     _walk(child_nid, canon_path, depth + 1, visited2)
 
     for dnid in dto_nids:
@@ -293,6 +300,7 @@ def _collect_frontend_consumers(
 
     return {
         "uiNodes": sorted(ui_nodes),
+        "hookNodes": sorted(hook_nodes),
         "uiFiles": sorted({_node_file(nodes, n) for n in ui_nodes}),
         "hookFiles": sorted({_node_file(nodes, n) for n in hook_nodes}),
         "queryKeys": sorted(query_keys),
@@ -594,7 +602,10 @@ def _compute_fe_coverage(inv: dict[str, Any], in_scope_fn, only_repos: list[str]
 
     rate = round(api_files_with_calls / api_files_scanned, 3) if api_files_scanned else None
     unresolved_share = unresolved_calls_total / max(1, extracted_calls_total + unresolved_calls_total)
-    warnings: list[str] = []
+    warnings: list[str] = [
+        str(w) for w in (inv.get("warnings") or ())
+        if isinstance(w, str) and w.startswith("SIBLING_REPO_UNAVAILABLE")
+    ]
 
     only_list = _flatten_csv_args(only_repos)
     if only_list:
@@ -1041,13 +1052,13 @@ def run_shape_check(
         if not cons_list:
             continue
         verified_endpoints.add(api_nid)
-        be_nested = _collect_nested_be_children(nodes, api_resp_dto_nids.get(api_nid, []), dto_lookup, max_depth=2)
+        be_nested = _collect_nested_be_children(nodes, api_resp_dto_nids.get(api_nid, []), dto_lookup, max_depth=6)
 
         for client_nid, fns, cons in cons_list:
             client_meta = nodes.get(client_nid) or {}
             client_file = _node_file(nodes, client_nid)
 
-            # Check A: Endpoint-bound TS response interface check (top-level + recursive 2–3 level nested DTO paths)
+            # Check A: Endpoint-bound TS response interface check (top-level + recursive nested DTO paths up to 6 levels)
             ts_by_owner: dict[str, set[str]] = collections.defaultdict(set)
             ts_prop_objs_by_owner: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
             for fobj in (client_meta.get("fields") or ()):
@@ -1055,13 +1066,25 @@ def run_shape_check(
                     own = str(fobj.get("owner") or "TsResponse")
                     ts_by_owner[own].add(str(fobj["name"]))
                     ts_prop_objs_by_owner[own].append(fobj)
-            # Group imported TS interface definitions cleanly per file (never mutating local definitions or merging colliding names)
+            # Group imported TS interface definitions cleanly per file via BFS up to 4 hops (never mutating local definitions)
             ts_imported_owners: dict[str, list[dict[str, Any]]] = {k: list(v) for k, v in ts_prop_objs_by_owner.items()}
             ts_imported_field_sets: dict[str, set[str]] = {k: set(v) for k, v in ts_by_owner.items()}
-            for oe_ts in out_by.get(client_nid, ()):
-                if oe_ts["relation"] in ("FE_IMPORTS", "DEPENDS_ON"):
+            imp_frontier: list[tuple[str, int]] = [(client_nid, 0)]
+            imp_visited: set[str] = {client_nid}
+            while imp_frontier:
+                cur_imp_nid, imp_d = imp_frontier.pop(0)
+                if imp_d >= 7:
+                    continue
+                for oe_ts in out_by.get(cur_imp_nid, ()):
+                    if oe_ts["relation"] not in ("FE_IMPORTS", "DEPENDS_ON"):
+                        continue
+                    tgt_imp = oe_ts["target"]
+                    if tgt_imp in imp_visited:
+                        continue
+                    imp_visited.add(tgt_imp)
+                    imp_frontier.append((tgt_imp, imp_d + 1))
                     imp_syms = set(oe_ts.get("symbols") or ())
-                    tmeta_imp = nodes.get(oe_ts["target"]) or {}
+                    tmeta_imp = nodes.get(tgt_imp) or {}
                     per_file_owners: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
                     for fobj_i in (tmeta_imp.get("fields") or ()):
                         if isinstance(fobj_i, dict) and fobj_i.get("name") and fobj_i.get("owner"):
@@ -1075,7 +1098,10 @@ def run_shape_check(
                 own: flds for own, flds in ts_by_owner.items()
                 if not _TS_REQUEST_TYPE_RE.search(own)
             }
-            edge_resp_names = [d for d in (cons.get("edgeResponseDtoTypes") or ()) if d in ts_imported_field_sets]
+            edge_resp_names = [
+                d for d in (cons.get("edgeResponseDtoTypes") or ())
+                if d in ts_imported_field_sets and not _TS_REQUEST_TYPE_RE.search(d)
+            ]
             be_stems = {_norm_dto_stem(bn.rsplit(".", 1)[-1]) for bn in api_resp_dto_names.get(api_nid, ()) if _norm_dto_stem(bn.rsplit(".", 1)[-1])}
             req_ep_lower = {f.lower() for f in (api_req_fields.get(api_nid) or ())}
 
@@ -1112,7 +1138,14 @@ def run_shape_check(
             for owner_nm, ts_flds in selected_owners.items():
                 non_ign = {f for f in ts_flds if f not in _SHAPE_IGNORE_FIELDS}
                 overlap = {f for f in non_ign if f in be_fields or f.lower() in be_fields_lower}
-                if len(overlap) >= 2:
+                ov_ratio = (len(overlap) / len(non_ign)) if non_ign else 0.0
+                is_explicit_tier1 = owner_nm in edge_resp_names
+                small_tier1_ok = (
+                    is_explicit_tier1
+                    and 1 <= len(non_ign) <= 3
+                    and (len(overlap) >= 1 or _norm_dto_stem(owner_nm) in be_stems)
+                )
+                if (len(overlap) >= 2 and ov_ratio >= 0.35) or small_tier1_ok:
                     missing = sorted(
                         f for f in non_ign
                         if f not in be_fields
@@ -1136,10 +1169,10 @@ def run_shape_check(
                                 "reason": f"TS type `{owner_nm}` in `{client_file}` declares `{mf}` (overlapping {len(overlap)} fields with {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}), but backend response DTO has no matching field.",
                             })
 
-                # Check A2: Recursive nested child DTO field-path verification (depth 2–3, e.g., `items[].unitPrice` or `buyer.phone`)
+                # Check A2: Recursive nested child DTO field-path verification (up to 6 levels, e.g., `shipping.originNode.manager.mobile`)
                 if be_nested:
                     def _walk_ts_nested(cur_own: str, raw_prefix: str, disp_prefix: str, depth: int, seen_owns: set[str]) -> None:
-                        if depth > 2 or cur_own in seen_owns:
+                        if depth > 6 or cur_own in seen_owns:
                             return
                         seen2 = seen_owns | {cur_own}
                         for pobj in ts_imported_owners.get(cur_own, ()):
@@ -1150,9 +1183,9 @@ def run_shape_check(
                             seg_disp = f"{pname}[]" if pobj.get("isArray") else pname
                             disp_p = f"{disp_prefix}.{seg_disp}" if disp_prefix else seg_disp
                             be_child = (
-                                be_nested.get(raw_p)
+                                be_nested.get(_canon_nested_path(raw_p))
+                                or be_nested.get(raw_p)
                                 or be_nested.get(raw_p.lower())
-                                or be_nested.get(f"{raw_prefix}.{camel_to_snake(pname)}".lstrip(".").lower())
                             )
                             if not be_child:
                                 continue
@@ -1164,13 +1197,21 @@ def run_shape_check(
                                 child_props = ts_imported_owners.get(ts_child_type)
                                 if not child_props:
                                     continue
+                                child_prop_by_name = {
+                                    str(cp["name"]): cp for cp in child_props if cp.get("name")
+                                }
                                 child_non_ign = {
-                                    str(cp["name"]) for cp in child_props
-                                    if cp.get("name") and str(cp["name"]) not in _SHAPE_IGNORE_FIELDS
+                                    nm for nm in child_prop_by_name
+                                    if nm not in _SHAPE_IGNORE_FIELDS
                                 }
                                 child_ov = {f for f in child_non_ign if f in be_child_fields or f.lower() in be_child_lower}
                                 min_child_ov = 1 if len(child_non_ign) <= 2 else 2
-                                if len(child_ov) >= min_child_ov:
+                                child_stem_match = bool(
+                                    _norm_dto_stem(ts_child_type)
+                                    and _norm_dto_stem(ts_child_type) == _norm_dto_stem(be_child_name)
+                                    and len(child_non_ign) >= 1
+                                )
+                                if len(child_ov) >= min_child_ov or child_stem_match:
                                     child_missing = sorted(
                                         f for f in child_non_ign
                                         if f not in be_child_fields
@@ -1178,11 +1219,15 @@ def run_shape_check(
                                         and f.lower() not in req_ep_lower
                                     )
                                     for cmf in child_missing:
+                                        close_c = difflib.get_close_matches(cmf, sorted(be_child_fields), n=2, cutoff=0.58)
+                                        # Skip purely optional (`?`) superset fields on shared multi-variant nested types when >=4 fields match and no close rename exists
+                                        cp_meta = child_prop_by_name.get(cmf) or {}
+                                        if not cp_meta.get("required") and len(child_ov) >= 4 and not close_c:
+                                            continue
                                         full_path = f"{disp_p}.{cmf}"
                                         k_n = ("TS_NESTED_FIELD_MISMATCH", api_nid, client_file, full_path)
                                         if k_n not in seen_mm:
                                             seen_mm.add(k_n)
-                                            close_c = difflib.get_close_matches(cmf, sorted(be_child_fields), n=2, cutoff=0.58)
                                             mismatches.append({
                                                 "severity": "HIGH",
                                                 "code": "TS_NESTED_FIELD_MISMATCH",
@@ -1201,40 +1246,81 @@ def run_shape_check(
 
                     _walk_ts_nested(owner_nm, "", "", 1, set())
 
-            # Check B (opt-in): Receiver-grouped UI template field reads (susceptible to aggregated ViewModel & nested-loop noise)
+            # Check B (opt-in): Receiver-grouped UI template & composable destructuring field reads
             if include_ui_heuristics:
-                for ui_nid in cons["uiNodes"]:
+                ui_and_hook_nids = list(dict.fromkeys(list(cons["uiNodes"]) + list(cons.get("hookNodes") or ())))
+                if not selected_owners and client_nid not in ui_and_hook_nids:
+                    # Untyped (`any`) API client that destructures response in-place
+                    if any(k.startswith("__destr:") for k in ((client_meta.get("uiFieldGroups") or {}).keys())):
+                        ui_and_hook_nids.append(client_nid)
+                for ui_nid in ui_and_hook_nids:
                     ui_meta = nodes.get(ui_nid) or {}
                     ui_file = _node_file(nodes, ui_nid)
                     groups = ui_meta.get("uiFieldGroups") or {}
                     allowed_union = ui_union_backend_fields.get(ui_nid) or be_fields
                     allowed_lower = {f.lower() for f in allowed_union}
                     for recv, flds in groups.items():
+                        is_destr = recv.startswith("__destr:")
+                        destr_src = recv[len("__destr:"):-2] if is_destr and recv.endswith("__") else ""
                         # Skip single-character nested loop variables (e.g. `v-for="d in row.children"` -> `d.content`, `d.sub.content`)
-                        if recv != "__table_props__" and any(len(seg) <= 1 for seg in recv.split(".")):
+                        if not is_destr and recv != "__table_props__" and any(len(seg) <= 1 for seg in recv.split(".")):
                             continue
                         non_ign = [f for f in flds if f not in _SHAPE_IGNORE_FIELDS and len(f) >= 3]
                         overlap = [f for f in non_ign if f in be_fields or f.lower() in be_fields_lower]
-                        # Require strong receiver-to-DTO binding (>=2 shared non-generic DTO fields)
-                        min_overlap = 2 if recv != "__table_props__" else 3
-                        if len(overlap) < min_overlap:
+                        overlap_all = [f for f in flds if f in be_fields or f.lower() in be_fields_lower]
+                        _resp_like_destr = {"data", "res", "result", "resp", "response", "detail", "row", "item", "record"}
+                        is_direct_api_destr = bool(is_destr and destr_src and destr_src in fns)
+                        is_resp_like_destr = bool(is_destr and (is_direct_api_destr or destr_src.lower() in _resp_like_destr))
+                        if is_direct_api_destr:
+                            min_overlap = 0
+                        elif is_destr:
+                            min_overlap = 1
+                        else:
+                            min_overlap = 2 if recv != "__table_props__" else 3
+
+                        def _word_tokens(ident: str) -> set[str]:
+                            return {w for w in camel_to_snake(ident).split("_") if len(w) >= 3}
+
+                        token_matched_mfs: set[str] = set()
+                        if is_resp_like_destr and not selected_owners and ui_nid in (cons.get("hookNodes") or ()):
+                            be_tok_sets = {bf: _word_tokens(bf) for bf in be_fields if len(bf) >= 3}
+                            for mf_c in non_ign:
+                                if mf_c in allowed_union or mf_c.lower() in allowed_lower:
+                                    continue
+                                if difflib.get_close_matches(mf_c, sorted(be_fields), n=1, cutoff=0.6):
+                                    token_matched_mfs.add(mf_c)
+                                    continue
+                                mf_toks = _word_tokens(mf_c)
+                                if mf_toks and any(mf_toks & bt for bt in be_tok_sets.values()):
+                                    token_matched_mfs.add(mf_c)
+
+                        passed_overlap = (
+                            len(overlap) >= min_overlap
+                            or (is_resp_like_destr and len(overlap_all) >= 1)
+                        )
+                        if not passed_overlap and not token_matched_mfs:
                             continue
-                        for mf in non_ign:
+                        emit_candidates = non_ign if passed_overlap else sorted(token_matched_mfs)
+                        disp_recv = f"destructured({destr_src})" if is_destr else recv
+                        for mf in emit_candidates:
                             if mf not in allowed_union and mf.lower() not in allowed_lower:
                                 k = ("UI_TEMPLATE_FIELD_MISMATCH", api_nid, ui_file, mf)
                                 if k not in seen_mm:
                                     seen_mm.add(k)
-                                    close = difflib.get_close_matches(mf, sorted(be_fields), n=2, cutoff=0.58)
+                                    close = difflib.get_close_matches(mf, sorted(be_fields), n=2, cutoff=0.55)
+                                    if not close and is_destr:
+                                        mf_t = _word_tokens(mf)
+                                        close = [bf for bf in sorted(be_fields) if mf_t and (mf_t & _word_tokens(bf))][:2]
                                     mismatches.append({
                                         "severity": "MEDIUM",
                                         "code": "UI_TEMPLATE_FIELD_MISMATCH",
                                         "endpoint": api_label,
                                         "backendDtos": api_resp_dto_names.get(api_nid, []),
                                         "frontendFile": ui_file,
-                                        "consumerSymbol": recv,
+                                        "consumerSymbol": disp_recv,
                                         "missingField": mf,
                                         "closestBackendFields": close,
-                                        "reason": f"UI receiver `{recv}` in `{ui_file}` binds {len(overlap)} fields from {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}, but `{recv}.{mf}` is absent from the backend response DTO.",
+                                        "reason": f"UI receiver `{disp_recv}` in `{ui_file}` binds fields from {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}, but `{mf}` is absent from the backend response DTO.",
                                     })
 
     # Check C: Orphan frontend HTTP calls (404 candidates)
@@ -1717,25 +1803,27 @@ def _parse_mesh_member_specs(root: Path, repo_specs: list[str], auto_discover: b
         clean_alias = re.sub(r"[^a-zA-Z0-9_-]", "_", alias or rp.name)
         members.append({"alias": clean_alias, "path": str(rp)})
 
+    _mesh_alias_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]{0,31})=(.+)$")
     for spec in repo_specs:
         for piece in spec.split(","):
             item = piece.strip()
             if not item:
                 continue
-            if "=" in item and not re.match(r"^[A-Za-z]:[\\/]", item):
-                al, raw_p = item.split("=", 1)
+            bare_p = Path(item) if Path(item).is_absolute() else (root / item)
+            m_al = None if bare_p.is_dir() else _mesh_alias_re.match(item)
+            if m_al:
+                al, raw_p = m_al.group(1), m_al.group(2)
                 cand = Path(raw_p) if Path(raw_p).is_absolute() else (root / raw_p)
                 _add_member(al.strip(), cand)
             else:
-                cand = Path(item) if Path(item).is_absolute() else (root / item)
-                _add_member(cand.name, cand)
+                _add_member(bare_p.name, bare_p)
 
-    if not members:
+    if not members and not any(s.strip() for s in repo_specs):
         _add_member(root.name, root)
         if auto_discover and root.parent.is_dir():
-            for d in sorted(root.parent.iterdir()):
+            for d in sorted(root.parent.iterdir())[:64]:
                 if d.is_dir() and not d.name.startswith(".") and d.resolve() != root.resolve():
-                    if any((d / m).exists() for m in ("pom.xml", "build.gradle", "package.json", "pyproject.toml", "go.mod", "nginx.conf")):
+                    if any((d / m).exists() for m in ("pom.xml", "build.gradle", "build.gradle.kts", "package.json", "pyproject.toml", "requirements.txt", "go.mod", "nginx.conf", "application.yml", "application.yaml")):
                         _add_member(d.name, d)
     return members
 
@@ -1775,7 +1863,8 @@ def run_mesh_sync(
     member_invs: dict[str, dict[str, Any]] = {}
     member_summaries: list[dict[str, Any]] = []
     all_endpoints: list[dict[str, Any]] = []
-    ep_by_norm: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    ep_by_exact: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    ep_by_stripped: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
     all_fe_calls: list[dict[str, Any]] = []
     grpc_clients: list[dict[str, Any]] = []
     grpc_servers: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
@@ -1821,9 +1910,9 @@ def run_mesh_sync(
                 "bypassWriters": be_down.get("bypassWriters", []),
             }
             all_endpoints.append(rec)
-            ep_by_norm[rec["normPath"]].append(rec)
+            ep_by_exact[rec["normPath"]].append(rec)
             if rec["strippedNormPath"] != rec["normPath"]:
-                ep_by_norm[rec["strippedNormPath"]].append(rec)
+                ep_by_stripped[rec["strippedNormPath"]].append(rec)
 
         # Collect frontend HTTP calls (both matched locally to external_api and unmatched)
         for e in inv.get("edges") or ():
@@ -1879,23 +1968,86 @@ def run_mesh_sync(
         })
 
     # 3. Stitch cross-repo HTTP links across the full cluster using shared cluster_rewrites
+    #    Strictly separate exact path matches from stripped-prefix fallback and honor gateway targetHint affinity
+    def _filter_eps_by_target_hints(cands_ep: list[dict[str, Any]], hints: list[str]) -> list[dict[str, Any]]:
+        if len(cands_ep) <= 1 or not hints:
+            return cands_ep
+        hint_tokens: set[str] = set()
+        for h in hints:
+            hl = str(h or "").lower()
+            # Extract host/service slug from `lb://svc-order-java`, `http://svc-pay:8080`, or route id
+            hl_no_scheme = re.sub(r"^[a-z0-9+.-]+://", "", hl).split("/", 1)[0].split(":", 1)[0]
+            if hl_no_scheme and hl_no_scheme not in ("localhost", "127.0.0.1", "gateway", "api-gateway", "nginx"):
+                hint_tokens.add(hl_no_scheme)
+                for seg in re.split(r"[-_.]", hl_no_scheme):
+                    if len(seg) >= 3 and seg not in ("svc", "service", "api", "app", "java", "go", "py", "python", "node", "web", "backend", "server"):
+                        hint_tokens.add(seg)
+        if not hint_tokens:
+            return cands_ep
+        exact_repo_hits = [
+            ep for ep in cands_ep
+            if ep["repo"].lower() in hint_tokens or ep["repo"].lower().replace("_", "-") in hint_tokens
+        ]
+        if exact_repo_hits:
+            return exact_repo_hits
+        slug_hits = [
+            ep for ep in cands_ep
+            if any(tok in ep["repo"].lower().replace("_", "-") for tok in hint_tokens)
+        ]
+        return slug_hits or cands_ep
+
     cross_http: list[dict[str, Any]] = []
     mesh_orphans: list[dict[str, Any]] = []
     seen_http: set[tuple[str, str, str, str, str]] = set()
     for fc in all_fe_calls:
-        cands = rewrite_url_candidates(fc["rawUrl"], cluster_rewrites, strip, normalize_url)
+        rich_cands = rewrite_url_candidates_rich(fc["rawUrl"], cluster_rewrites, strip, normalize_url)
+        exact_cands = [(u, l, h) for u, l, h, is_s in rich_cands if not is_s]
+        stripped_cands = [(u, l, h) for u, l, h, is_s in rich_cands if is_s]
         hit_eps: list[dict[str, Any]] = []
         via_rw = ""
-        for cnorm, rlbl in cands:
-            if cnorm in ep_by_norm:
-                hit_eps = ep_by_norm[cnorm]
-                via_rw = rlbl or ""
-                break
+        # Tier 1: Exact unstripped / gateway-rewritten path lookup (prefer verb match when multiple candidates match)
+        fallback_tier1: tuple[list[dict[str, Any]], str] | None = None
+        for cnorm, rlbl, rhints in exact_cands:
+            if cnorm in ep_by_exact:
+                narrowed_e = _filter_eps_by_target_hints(ep_by_exact[cnorm], rhints)[:4]
+                if fc["verb"] == "ANY" or any(ep["method"] in (fc["verb"], "ANY") for ep in narrowed_e):
+                    hit_eps = narrowed_e
+                    via_rw = rlbl or ""
+                    break
+                if fallback_tier1 is None:
+                    fallback_tier1 = (narrowed_e, rlbl or "")
+        if not hit_eps and fallback_tier1 is not None:
+            hit_eps, via_rw = fallback_tier1
+        # Tier 2: Exact shape match (`{id}` path params) on unstripped / gateway-rewritten paths
         if not hit_eps:
-            for cnorm, rlbl in cands:
-                sh = [ep for ep in all_endpoints if url_shapes_match(cnorm, ep["normPath"]) or url_shapes_match(cnorm, ep["strippedNormPath"])]
+            for cnorm, rlbl, rhints in exact_cands:
+                sh = [ep for ep in all_endpoints if url_shapes_match(cnorm, ep["normPath"])]
                 if sh:
-                    hit_eps = sh[:4]
+                    hit_eps = _filter_eps_by_target_hints(sh, rhints)[:4]
+                    via_rw = rlbl or ""
+                    break
+        # Tier 3: Stripped-prefix fallback (checks BOTH exact & stripped BE tables) ONLY when targetHint disambiguates OR a single backend repo owns the path
+        if not hit_eps:
+            for cnorm, rlbl, rhints in stripped_cands + exact_cands:
+                pool = list(ep_by_exact.get(cnorm, ())) + list(ep_by_stripped.get(cnorm, ()))
+                if not pool:
+                    pool = [
+                        ep for ep in all_endpoints
+                        if url_shapes_match(cnorm, ep["normPath"])
+                        or (ep["strippedNormPath"] != ep["normPath"] and url_shapes_match(cnorm, ep["strippedNormPath"]))
+                    ]
+                if not pool:
+                    continue
+                pool = [
+                    ep for ep in pool
+                    if prefix_families_compatible(fc["rawUrl"], ep["normPath"], via_rewrite=rlbl)
+                ]
+                if not pool:
+                    continue
+                narrowed = _filter_eps_by_target_hints(pool, rhints)
+                distinct_repos = {ep["repo"] for ep in narrowed}
+                if len(distinct_repos) == 1:
+                    hit_eps = narrowed[:4]
                     via_rw = rlbl or ""
                     break
         if hit_eps:
@@ -1930,11 +2082,19 @@ def run_mesh_sync(
         for sv in grpc_servers.get(gc["service"], ())
         if gc["repo"] != sv["repo"] or gc["file"] != sv["file"]
     ]
-    cross_events = [
-        {"channel": ch, "publishers": pubs, "subscribers": event_subs[ch]}
-        for ch, pubs in sorted(event_pubs.items())
-        if ch in event_subs
-    ]
+    # Match cross-repo events preserving RocketMQ `topic:tag` isolation (wildcard `*` & untagged subscribers match both tagged & untagged publishers)
+    cross_events = []
+    for ch, pubs in sorted(event_pubs.items()):
+        matched_subs = list(event_subs.get(ch, ()))
+        if ch.startswith("mq:"):
+            base_mq = ch[3:].split(":", 1)[0]
+            wild_keys = (f"mq:{base_mq}:*", f"mq:{base_mq}") if ":" in ch[3:] else (f"mq:{base_mq}:*",)
+            for wild_k in wild_keys:
+                for sub_it in event_subs.get(wild_k, ()):
+                    if sub_it not in matched_subs:
+                        matched_subs.append(sub_it)
+        if matched_subs:
+            cross_events.append({"channel": ch, "publishers": pubs, "subscribers": matched_subs})
     shared_tables = [
         {"table": tbl, "repos": {r: sorted(ws) for r, ws in sorted(rmap_t.items())}}
         for tbl, rmap_t in sorted(table_repos.items())
@@ -1976,21 +2136,163 @@ def run_mesh_sync(
     return registry
 
 
+def discover_and_apply_mesh_registry(
+    root: Path,
+    prof: dict[str, Any],
+    explicit_registry: str = "",
+    has_explicit_peers: bool = False,
+) -> Path | None:
+    """Locate a matching `.cotouch/contract-registry.json` containing `root` as a cluster member, inheriting its `gatewayRewrites` and coupled peer repos."""
+    root_res = root.resolve()
+    cands: list[Path] = []
+    if explicit_registry:
+        cands.append(Path(explicit_registry).resolve())
+    else:
+        cands.append(root_res / ".cotouch" / "contract-registry.json")
+        if root_res.parent != root_res:
+            cands.append(root_res.parent / ".cotouch" / "contract-registry.json")
+            try:
+                for sib_dir in sorted(root_res.parent.iterdir())[:64]:
+                    if sib_dir.is_dir() and not sib_dir.name.startswith("."):
+                        reg_c = sib_dir / ".cotouch" / "contract-registry.json"
+                        if reg_c.is_file():
+                            cands.append(reg_c)
+            except OSError:
+                pass
+    seen_p: set[Path] = set()
+    for reg_p in cands:
+        if reg_p in seen_p or not reg_p.is_file():
+            continue
+        seen_p.add(reg_p)
+        try:
+            reg = json.loads(read_text(reg_p))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(reg, dict):
+            continue
+        members = reg.get("members") or ()
+        if not isinstance(members, list):
+            continue
+        alias_to_path: dict[str, Path] = {}
+        my_alias = ""
+        for m in members:
+            if not isinstance(m, dict):
+                continue
+            raw_mp = str(m.get("path") or "").strip()
+            if not raw_mp:
+                continue
+            try:
+                mp = Path(raw_mp).resolve()
+            except OSError:
+                continue
+            if not mp.is_dir():
+                continue
+            # Confine auto-discovered member repos inside workspace parent dir (explicit --mesh-registry may span dirs)
+            if not explicit_registry and root_res.parent != root_res:
+                try:
+                    mp.relative_to(root_res.parent)
+                except ValueError:
+                    continue
+            al = str(m.get("alias") or mp.name)
+            alias_to_path[al] = mp
+            if mp == root_res:
+                my_alias = al
+        if not my_alias and not explicit_registry:
+            continue
+        # 1. Always inherit cluster-wide `gatewayRewrites` (so gateway rules in a separate api-gateway repo apply automatically!)
+        reg_rws = [r for r in (reg.get("gatewayRewrites") or ()) if isinstance(r, dict)]
+        if reg_rws:
+            def _safe_strip_int(val: Any) -> int:
+                try:
+                    return int(val or 0)
+                except (ValueError, TypeError):
+                    return 0
+
+            cur_rws = list(prof.get("gatewayRewrites") or ())
+            seen_rw = {
+                (str(r.get("matchPrefix") or ""), str(r.get("regexPattern") or ""), str(r.get("replacement") or ""), _safe_strip_int(r.get("stripSegments")))
+                for r in cur_rws if isinstance(r, dict)
+            }
+            for r in reg_rws:
+                rk = (str(r.get("matchPrefix") or ""), str(r.get("regexPattern") or ""), str(r.get("replacement") or ""), _safe_strip_int(r.get("stripSegments")))
+                if rk not in seen_rw:
+                    seen_rw.add(rk)
+                    cur_rws.append(r)
+            prof["gatewayRewrites"] = cur_rws
+        # 2. When caller did not restrict peers manually, also attach coupled member repos from the mesh registry
+        if my_alias and not has_explicit_peers:
+            coupled_aliases: set[str] = set()
+            for hl in (reg.get("crossRepoHttpLinks") or ()):
+                if not isinstance(hl, dict):
+                    continue
+                if hl.get("toRepo") == my_alias and hl.get("fromRepo"):
+                    coupled_aliases.add(str(hl["fromRepo"]))
+                elif hl.get("fromRepo") == my_alias and hl.get("toRepo"):
+                    coupled_aliases.add(str(hl["toRepo"]))
+            for gl in (reg.get("crossRepoGrpcLinks") or ()):
+                if not isinstance(gl, dict):
+                    continue
+                if gl.get("serverRepo") == my_alias and gl.get("clientRepo"):
+                    coupled_aliases.add(str(gl["clientRepo"]))
+                elif gl.get("clientRepo") == my_alias and gl.get("serverRepo"):
+                    coupled_aliases.add(str(gl["serverRepo"]))
+            for ev in (reg.get("crossRepoEventLinks") or ()):
+                if not isinstance(ev, dict):
+                    continue
+                pub_rs = {str(p.get("repo") or "") for p in (ev.get("publishers") or ()) if isinstance(p, dict)}
+                sub_rs = {str(s.get("repo") or "") for s in (ev.get("subscribers") or ()) if isinstance(s, dict)}
+                if my_alias in pub_rs:
+                    coupled_aliases.update(sub_rs)
+                if my_alias in sub_rs:
+                    coupled_aliases.update(pub_rs)
+            for st in (reg.get("crossRepoSharedTables") or ()):
+                if not isinstance(st, dict) or not isinstance(st.get("repos"), dict):
+                    continue
+                rs = set(st["repos"].keys())
+                if my_alias in rs:
+                    coupled_aliases.update(rs)
+            coupled_aliases.discard(my_alias)
+            existing_abs = {
+                (Path(c["path"]) if Path(c["path"]).is_absolute() else (root_res / c["path"])).resolve()
+                for c in (prof.get("siblingRepos") or {}).values()
+                if isinstance(c, dict) and c.get("path")
+            }
+            for cal in sorted(coupled_aliases):
+                mp = alias_to_path.get(cal)
+                if not mp or mp in existing_abs or mp == root_res:
+                    continue
+                is_be = any((mp / f).is_file() for f in ("pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "pyproject.toml", "manage.py"))
+                src_b = "" if is_be else ("src" if (mp / "src").is_dir() else "")
+                # Keep readOnly=False so check-diff reads sibling git diffs when multiple repos are edited together!
+                prof.setdefault("siblingRepos", {})[cal] = {"path": str(mp), "readOnly": False, "srcBase": src_b}
+                existing_abs.add(mp)
+        prof["_meshRegistryPath"] = str(reg_p)
+        return reg_p
+    return None
+
+
 def run_mesh_status(registry_path: Path) -> dict[str, Any]:
     if not registry_path.is_file():
         return {"ok": False, "error": f"REGISTRY_NOT_FOUND: {registry_path} (run `cotouch mesh sync` first)"}
-    reg = json.loads(read_text(registry_path))
+    try:
+        reg = json.loads(read_text(registry_path))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"ok": False, "error": f"REGISTRY_INVALID: {registry_path} ({exc})"}
+    if not isinstance(reg, dict):
+        return {"ok": False, "error": f"REGISTRY_INVALID: {registry_path} (root must be JSON object)"}
     statuses: list[dict[str, Any]] = []
     stale = 0
     for m in reg.get("members") or ():
-        mp = Path(m["path"])
+        if not isinstance(m, dict) or not m.get("path"):
+            continue
+        mp = Path(str(m["path"]))
         live = _git_head(mp) if mp.is_dir() else "MISSING"
         is_stale = bool(m.get("gitHead") and live != m["gitHead"]) or live == "MISSING"
         if is_stale:
             stale += 1
         statuses.append({
-            "alias": m["alias"],
-            "path": m["path"],
+            "alias": str(m.get("alias") or mp.name),
+            "path": str(m["path"]),
             "recordedHead": m.get("gitHead", ""),
             "liveHead": live,
             "status": "STALE" if is_stale else "FRESH",
@@ -2008,7 +2310,12 @@ def run_mesh_status(registry_path: Path) -> dict[str, Any]:
 def run_mesh_impact(registry_path: Path, target: str) -> dict[str, Any]:
     if not registry_path.is_file():
         return {"ok": False, "error": f"REGISTRY_NOT_FOUND: {registry_path} (run `cotouch mesh sync` first)"}
-    reg = json.loads(read_text(registry_path))
+    try:
+        reg = json.loads(read_text(registry_path))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"ok": False, "error": f"REGISTRY_INVALID: {registry_path} ({exc})"}
+    if not isinstance(reg, dict):
+        return {"ok": False, "error": f"REGISTRY_INVALID: {registry_path} (root must be JSON object)"}
     q = (target or "").strip().lower()
     if not q:
         return {"ok": False, "error": "TARGET_REQUIRED"}

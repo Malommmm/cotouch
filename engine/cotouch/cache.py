@@ -12,14 +12,37 @@ from typing import Any
 from . import __version__
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 21
-FILE_RECORDS_FORMAT_VERSION = 13
+CACHE_FORMAT_VERSION = 26
+FILE_RECORDS_FORMAT_VERSION = 18
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
-    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue",
+    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue",
     ".xml", ".sql", ".prisma", ".bpmn", ".docx", ".tla", ".md",
-    ".proto", ".conf", ".yml", ".yaml",
+    ".proto", ".conf", ".yml", ".yaml", ".properties",
 }
+_ENV_CFG_NAMES = (".env", ".env.local", ".env.development", ".env.development.local", ".env.production")
+
+
+def _is_env_cfg_name(name: str) -> bool:
+    return name in _ENV_CFG_NAMES or name.startswith(".env.")
+
+
+def _iter_env_cfg_files(base: Path) -> list[Path]:
+    found: list[Path] = []
+    for en in _ENV_CFG_NAMES:
+        fp = base / en
+        if fp.is_file():
+            found.append(fp)
+    try:
+        for child in sorted(base.iterdir()):
+            if child.is_dir() and not child.name.startswith(".") and child.name not in ("node_modules", "target", "dist", "build", ".git"):
+                for en in _ENV_CFG_NAMES:
+                    fp = child / en
+                    if fp.is_file():
+                        found.append(fp)
+    except OSError:
+        pass
+    return found
 
 
 def cache_path(root: Path) -> Path:
@@ -75,7 +98,7 @@ def compute_git_fast_stamp(root: Path) -> str | None:
             idx += 1  # skip orig_path in -z rename output
         fp = root / rel
         ext = fp.suffix.lower()
-        if ext not in _SCAN_EXTS and not rel.endswith(".bpmn20.xml"):
+        if ext not in _SCAN_EXTS and not rel.endswith(".bpmn20.xml") and not _is_env_cfg_name(fp.name):
             continue
         if fp.is_file():
             try:
@@ -88,6 +111,15 @@ def compute_git_fast_stamp(root: Path) -> str | None:
             dirty_items.append(f"{xy}:{rel}:GONE")
     for line in sorted(dirty_items):
         h.update((line + "\n").encode("utf-8"))
+    # Include gitignored `.env*` files so proxy env edits always invalidate fast git cache
+    for efp in _iter_env_cfg_files(root):
+        try:
+            if efp.stat().st_size <= 65536:
+                erel = efp.relative_to(root).as_posix()
+                eh = hashlib.sha256(efp.read_bytes()).hexdigest()[:24]
+                h.update(f"ENV:{erel}:{eh}\n".encode("utf-8"))
+        except OSError:
+            pass
     return h.hexdigest()
 
 
@@ -123,9 +155,9 @@ def compute_tree_manifest(
     racy: dict[str, str] = {}
     prev = prev_racy or {}
 
-    def feed(prefix: str, base: Path, files: list[Path]) -> None:
+    def feed(prefix: str, base: Path, files: list[Path], env_base: Path | None = None) -> None:
         for fp in files:
-            if fp.suffix.lower() not in _SCAN_EXTS and not fp.name.endswith(".bpmn20.xml"):
+            if fp.suffix.lower() not in _SCAN_EXTS and not fp.name.endswith(".bpmn20.xml") and not _is_env_cfg_name(fp.name):
                 continue
             rel = f"{prefix}:{fp.relative_to(base).as_posix()}"
             st = fp.stat()
@@ -135,15 +167,24 @@ def compute_tree_manifest(
                 h.update(f"{rel}\0{st.st_size}\0H:{ch}\n".encode("utf-8"))
             else:
                 h.update(f"{rel}\0{st.st_size}\0T:{st.st_mtime_ns}\n".encode("utf-8"))
+        for efp in _iter_env_cfg_files(env_base or base):
+            try:
+                st = efp.stat()
+                if st.st_size <= 65536:
+                    erel = f"{prefix}:env:{efp.relative_to(env_base or base).as_posix()}"
+                    ch = _quick_content_hash(efp)
+                    h.update(f"{erel}\0{st.st_size}\0H:{ch}\n".encode("utf-8"))
+            except OSError:
+                pass
 
-    feed("primary", root, primary_files)
+    feed("primary", root, primary_files, env_base=root)
     for alias in sorted(sib):
         s = sib[alias]
         if not s["available"]:
             h.update(f"sib:{alias}:UNAVAILABLE\n".encode("utf-8"))
             continue
         src_root = s["abs"] / s["srcBase"] if s["srcBase"] else s["abs"]
-        feed(f"sib:{alias}", src_root, sib_files.get(alias, []))
+        feed(f"sib:{alias}", src_root, sib_files.get(alias, []), env_base=s["abs"])
     return h.hexdigest(), racy
 
 
@@ -189,6 +230,9 @@ def _serialize_inv(inv: dict[str, Any]) -> dict[str, Any]:
         "multiQueryTables": inv["multiQueryTables"],
         "stateHotspots": inv["stateHotspots"],
         "testIndex": inv.get("testIndex", []),
+        "customControllerAnnotations": inv.get("customControllerAnnotations", {}),
+        "springContextPaths": inv.get("springContextPaths", {}),
+        "routerMountPrefixes": inv.get("routerMountPrefixes", {}),
         "warnings": inv["warnings"],
     }
 
@@ -224,6 +268,9 @@ def _deserialize_inv(data: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
         "snapshots": data.get("snapshots", []),
         "siblingScopes": data.get("siblingScopes", {}),
         "testIndex": data.get("testIndex", []),
+        "customControllerAnnotations": data.get("customControllerAnnotations", {}),
+        "springContextPaths": data.get("springContextPaths", {}),
+        "routerMountPrefixes": data.get("routerMountPrefixes", {}),
         "astBackend": data.get("astBackend") or ast_backend_status(),
         "cacheHit": True,
     }

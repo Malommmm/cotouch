@@ -4139,6 +4139,1852 @@ public class OrderCancelController {
         why_noise = mine_file_why_context(repo, ["web/src/views/noise.vue"])
         self.assertEqual([w for w in why_noise if w["source"] == "comment"], [])
 
+    def test_v331_stress_peer_equals_and_custom_meta_controller(self) -> None:
+        from cotouch.audit import build_route_map, run_shape_check
+        from cotouch.check_diff import run_check_diff
+        from cotouch.profile import load_profile, siblings
+        from cotouch.scan import build_code_graph_payload, scan
+
+        ws = Path(self._tmp.name) / "ws_stress_meta"
+        be = ws / "trade-backend"
+        # Intentionally place frontend peer inside a CI-style directory containing `=`!
+        fe = ws / "env=prod" / "trade-admin-web"
+        _w(be / "pom.xml", "<project/>")
+        _w(be / "src/main/java/com/acme/common/AdminRestController.java", """
+package com.acme.common;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import java.lang.annotation.*;
+
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@RestController
+@RequestMapping("/admin-api")
+public @interface AdminRestController {
+    String[] value() default {};
+}
+""")
+        _w(be / "src/main/java/com/acme/common/VipAdminApi.java", """
+package com.acme.common;
+import java.lang.annotation.*;
+
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@AdminRestController
+public @interface VipAdminApi {}
+""")
+        _w(be / "src/main/java/com/acme/trade/vo/DealRespVO.java", """
+package com.acme.trade.vo;
+public class DealRespVO {
+    private Long id;
+    private String dealNo;
+    private Integer dealStatus;
+}
+""")
+        _w(be / "src/main/java/com/acme/trade/controller/DealAdminController.java", """
+package com.acme.trade.controller;
+import com.acme.common.AdminRestController;
+import com.acme.trade.vo.DealRespVO;
+import org.springframework.web.bind.annotation.*;
+
+@AdminRestController("/trade/deal")
+public class DealAdminController {
+    @GetMapping("/detail")
+    public DealRespVO getDealDetail() { return new DealRespVO(); }
+}
+""")
+        _w(be / "src/main/java/com/acme/trade/controller/VipDealController.java", """
+package com.acme.trade.controller;
+import com.acme.common.VipAdminApi;
+import org.springframework.web.bind.annotation.*;
+
+@VipAdminApi
+public class VipDealController {
+    @GetMapping("/vip/ping")
+    public String ping() { return "ok"; }
+}
+""")
+        _w(fe / "package.json", '{"name":"trade-admin-web"}')
+        _w(fe / "src/api/deal.ts", """
+import request from '@/utils/request'
+export interface DealRespVO {
+  id: number
+  dealNo: string
+  dealStatus: number
+}
+export function getDealDetail() {
+  return request<DealRespVO>({ url: '/admin-api/trade/deal/detail', method: 'get' })
+}
+export function pingVip() {
+  return request<string>({ url: '/admin-api/vip/ping', method: 'get' })
+}
+""")
+        for r in (be, fe):
+            subprocess.run(["git", "-C", str(r), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(r), "config", "user.email", "t@acme.test"], check=True)
+            subprocess.run(["git", "-C", str(r), "config", "user.name", "T"], check=True)
+            subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(r), "commit", "-q", "-m", "init"], check=True)
+
+        # 1. Bare `--peer` path containing `=` must NOT split at `=`!
+        prof = load_profile(be, be / "docs/cotouch", repo_args=[str(fe)], required=False)
+        sib = siblings(be, prof)
+        self.assertEqual(len(sib), 1)
+        peer_info = next(iter(sib.values()))
+        self.assertTrue(peer_info["available"], sib)
+        self.assertEqual(peer_info["abs"], fe.resolve())
+
+        # Also test explicit alias + `=` inside path: `web=/.../env=prod/trade-admin-web`
+        prof_aliased = load_profile(be, be / "docs/cotouch", repo_args=[f"web={fe}"], required=False)
+        sib_a = siblings(be, prof_aliased)
+        self.assertTrue(sib_a["web"]["available"], sib_a)
+
+        # Unavailable explicit peer emits warning instead of silent zero
+        prof_bad = load_profile(be, be / "docs/cotouch", repo_args=[str(ws / "env=missing/nope")], required=False)
+        inv_bad = scan(be, prof_bad, siblings(be, prof_bad), use_cache=False)
+        self.assertTrue(any("SIBLING_REPO_UNAVAILABLE" in w for w in inv_bad["warnings"]), inv_bad["warnings"])
+
+        # 2. Custom composed `@AdminRestController` & transitive `@VipAdminApi` endpoints extracted & linked (0 orphan 404s)
+        inv = scan(be, prof, sib, use_cache=False)
+        ep_paths = {(ep["method"], ep["path"]) for ep in inv["endpoints"]}
+        self.assertIn(("GET", "/admin-api/trade/deal/detail"), ep_paths, ep_paths)
+        self.assertIn(("GET", "/admin-api/vip/ping"), ep_paths, ep_paths)
+        sc = run_shape_check(inv)
+        self.assertEqual(sc["orphanCalls"], [], sc["orphanCalls"])
+        rm = build_route_map(inv)
+        self.assertGreaterEqual(rm["summary"]["matchedEndpoints"], 2)
+
+        # 3. Renaming route on `@AdminRestController` triggers Rule 11 HIGH BREAKING_API_ROUTE_CHANGE
+        _w(be / "src/main/java/com/acme/trade/controller/DealAdminController.java", """
+package com.acme.trade.controller;
+import com.acme.common.AdminRestController;
+import com.acme.trade.vo.DealRespVO;
+import org.springframework.web.bind.annotation.*;
+
+@AdminRestController("/trade/deal")
+public class DealAdminController {
+    @PostMapping("/detail")
+    public DealRespVO getDealDetail() { return new DealRespVO(); }
+}
+""")
+        cg_after = build_code_graph_payload(scan(be, prof, sib, use_cache=False))
+        cd = run_check_diff(be, prof, be / "docs/cotouch", cg_after)
+        self.assertTrue(
+            any(f["code"] == "BREAKING_API_ROUTE_CHANGE" and f["severity"] == "HIGH" for f in cd["findings"]),
+            cd["findings"],
+        )
+
+    def test_v331_stress_cross_file_ts_consts_utility_types_and_destructuring(self) -> None:
+        from cotouch.audit import build_route_map, run_shape_check
+        from cotouch.check_diff import run_check_diff
+        from cotouch.profile import load_profile, siblings
+        from cotouch.scan import build_code_graph_payload, scan
+
+        ws = Path(self._tmp.name) / "ws_stress_fe"
+        be = ws / "trade-backend"
+        fe = ws / "trade-admin-web"
+        _w(be / "pom.xml", "<project/>")
+        _w(be / "src/main/java/com/acme/card/vo/CardRespVO.java", """
+package com.acme.card.vo;
+public class CardRespVO {
+    private Long id;
+    private String cardNo;
+    private Integer cardStatus;
+    private String secretInternalNote;
+}
+""")
+        _w(be / "src/main/java/com/acme/card/vo/VoucherRespVO.java", """
+package com.acme.card.vo;
+public class VoucherRespVO {
+    private Long id;
+    private String voucherUrl;
+    private Integer amount;
+    private String title;
+}
+""")
+        _w(be / "src/main/java/com/acme/card/vo/UnrelatedRespVO.java", """
+package com.acme.card.vo;
+public class UnrelatedRespVO {
+    private Long id;
+    private String unrelatedDupField;
+}
+""")
+        _w(be / "src/main/java/com/acme/card/controller/CardController.java", """
+package com.acme.card.controller;
+import com.acme.card.vo.*;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/admin-api/trade")
+public class CardController {
+    @GetMapping("/card/detail")
+    public CardRespVO getCard() { return new CardRespVO(); }
+
+    @GetMapping("/card/summary")
+    public CardRespVO getCardSummary() { return new CardRespVO(); }
+
+    @GetMapping("/voucher/detail")
+    public VoucherRespVO getVoucher() { return new VoucherRespVO(); }
+
+    @GetMapping("/unrelated/detail")
+    public UnrelatedRespVO getUnrelated() { return new UnrelatedRespVO(); }
+}
+""")
+
+        _w(fe / "package.json", '{"name":"trade-admin-web"}')
+        # Cross-file URL constant + barrel re-export
+        _w(fe / "src/constants/apiPaths.ts", """
+export const TRADE_API_PREFIX = '/admin-api/trade'
+""")
+        _w(fe / "src/constants/index.ts", """
+export * from './apiPaths'
+""")
+        # Base TS model in separate types file
+        _w(fe / "src/types/card.ts", """
+export interface FullCardModel {
+  id: number
+  cardNo: string
+  cardStatus: number
+  secretInternalNote: string
+}
+""")
+        # API client using barrel-imported URL const + Omit/Pick/& utility types + unrelated interface
+        _w(fe / "src/api/card.ts", """
+import request from '@/utils/request'
+import { TRADE_API_PREFIX } from '@/constants'
+import type { FullCardModel } from '@/types/card'
+
+const CARD_BASE = `${TRADE_API_PREFIX}/card`
+
+export type CardRespVO = Omit<FullCardModel, 'secretInternalNote'>
+export type CardSummaryVO = Pick<FullCardModel, 'id' | 'cardNo'> & { displayTag: string }
+export interface UnrelatedLocalVO {
+  id: number
+  unrelatedDupField: string
+}
+
+export function getCardDetail() {
+  return request<CardRespVO>({ url: `${CARD_BASE}/detail`, method: 'get' })
+}
+export function getCardSummary() {
+  return request<CardSummaryVO>({ url: `${CARD_BASE}/summary`, method: 'get' })
+}
+""")
+        # Untyped (`any`) voucher API + composable using ES6 destructuring rename `{ url: voucherImg }`
+        _w(fe / "src/api/voucher.ts", """
+import request from '@/utils/request'
+import { TRADE_API_PREFIX } from '@/constants'
+
+export function getVoucher(id: number): Promise<any> {
+  return request({ url: `${TRADE_API_PREFIX}/voucher/detail`, method: 'get', params: { id } })
+}
+""")
+        _w(fe / "src/composables/useVoucher.ts", """
+import { getVoucher } from '@/api/voucher'
+
+export async function useVoucher(id: number) {
+  const data: any = await getVoucher(id)
+  const { voucherUrl: voucherImg, amount, title } = data
+  return { voucherImg, amount, title }
+}
+""")
+        for r in (be, fe):
+            subprocess.run(["git", "-C", str(r), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(r), "config", "user.email", "t@acme.test"], check=True)
+            subprocess.run(["git", "-C", str(r), "config", "user.name", "T"], check=True)
+            subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(r), "commit", "-q", "-m", "init"], check=True)
+
+        prof = load_profile(be, be / "docs/cotouch", repo_args=[f"web={fe}"], required=False)
+        sib = siblings(be, prof)
+        inv = scan(be, prof, sib, use_cache=False)
+
+        # 1. Cross-file barrel URL constant resolved all 3 endpoints with 0 unresolved calls!
+        rm = build_route_map(inv)
+        matched_eps = {f"{m['method']} {m['path']}" for m in rm["routes"] if m["status"] in ("MATCHED", "MATCHED_REWRITTEN")}
+        self.assertIn("GET /admin-api/trade/card/detail", matched_eps, matched_eps)
+        self.assertIn("GET /admin-api/trade/card/summary", matched_eps, matched_eps)
+        self.assertIn("GET /admin-api/trade/voucher/detail", matched_eps, matched_eps)
+        self.assertEqual(rm["coverage"]["unresolvedHttpCalls"], 0)
+
+        # 2. shape-check catches `displayTag` on `Pick<FullCardModel, ...> & { displayTag }` without false-firing on CardRespVO
+        sc = run_shape_check(inv)
+        self.assertTrue(
+            any(m["code"] == "TS_INTERFACE_FIELD_MISMATCH" and m["missingField"] == "displayTag" for m in sc["mismatches"]),
+            sc["mismatches"],
+        )
+        self.assertFalse(any(m["missingField"] == "secretInternalNote" for m in sc["mismatches"]))
+
+        # 3. Removing `secretInternalNote` (which frontend explicitly Omit'd) must NOT false-positive check-diff!
+        _w(be / "src/main/java/com/acme/card/vo/CardRespVO.java", """
+package com.acme.card.vo;
+public class CardRespVO {
+    private Long id;
+    private String cardNo;
+    private Integer cardStatus;
+}
+""")
+        cg_omit = build_code_graph_payload(scan(be, prof, sib, use_cache=False))
+        cd_omit = run_check_diff(be, prof, be / "docs/cotouch", cg_omit)
+        self.assertFalse(
+            any(f["code"] == "FRONTEND_DTO_FIELD_UNSYNCED" for f in cd_omit["findings"]),
+            cd_omit["findings"],
+        )
+
+        # 4. Removing `cardNo` (kept by Omit/Pick!) MUST trigger HIGH FRONTEND_DTO_FIELD_UNSYNCED!
+        _w(be / "src/main/java/com/acme/card/vo/CardRespVO.java", """
+package com.acme.card.vo;
+public class CardRespVO {
+    private Long id;
+    private String cardCode;
+    private Integer cardStatus;
+    private String secretInternalNote;
+}
+""")
+        cg_card = build_code_graph_payload(scan(be, prof, sib, use_cache=False))
+        cd_card = run_check_diff(be, prof, be / "docs/cotouch", cg_card)
+        self.assertTrue(
+            any(f["code"] == "FRONTEND_DTO_FIELD_UNSYNCED" and f["severity"] == "HIGH" and "cardNo" in (f.get("brokenFields") or []) for f in cd_card["findings"]),
+            cd_card["findings"],
+        )
+
+        # 5. Renaming `voucherUrl` -> `voucherImageUrl` on untyped `any` endpoint MUST catch ES6 destructuring rename `{ voucherUrl: voucherImg }` in BOTH check-diff AND shape-check --include-ui-heuristics!
+        _w(be / "src/main/java/com/acme/card/vo/VoucherRespVO.java", """
+package com.acme.card.vo;
+public class VoucherRespVO {
+    private Long id;
+    private String voucherImageUrl;
+    private Integer amount;
+    private String title;
+}
+""")
+        inv_v = scan(be, prof, sib, use_cache=False)
+        cd_v = run_check_diff(be, prof, be / "docs/cotouch", build_code_graph_payload(inv_v))
+        self.assertTrue(
+            any(
+                f["code"] == "FRONTEND_DTO_FIELD_UNSYNCED"
+                and f["severity"] == "HIGH"
+                and "useVoucher.ts" in f["missingFile"]
+                and "voucherUrl" in (f.get("brokenFields") or [])
+                for f in cd_v["findings"]
+            ),
+            cd_v["findings"],
+        )
+        sc_ui = run_shape_check(inv_v, include_ui_heuristics=True)
+        self.assertTrue(
+            any(
+                m["code"] == "UI_TEMPLATE_FIELD_MISMATCH"
+                and "useVoucher.ts" in m["frontendFile"]
+                and m["missingField"] == "voucherUrl"
+                for m in sc_ui["mismatches"]
+            ),
+            sc_ui["mismatches"],
+        )
+
+    def test_v331_stress_deep_4_level_dto_and_mapstruct_break(self) -> None:
+        from cotouch.audit import run_shape_check
+        from cotouch.check_diff import run_check_diff
+        from cotouch.profile import load_profile, siblings
+        from cotouch.scan import build_code_graph_payload, scan
+
+        ws = Path(self._tmp.name) / "ws_stress_deep"
+        be = ws / "trade-backend"
+        fe = ws / "trade-admin-web"
+        _w(be / "pom.xml", "<project/>")
+        _w(be / "src/main/java/com/acme/trade/entity/OrderDO.java", """
+package com.acme.trade.entity;
+import com.baomidou.mybatisplus.annotation.TableName;
+@TableName("trade_order")
+public class OrderDO {
+    private Long id;
+    private Integer origAmt;
+}
+""")
+        _w(be / "src/main/java/com/acme/trade/vo/ManagerContactVO.java", """
+package com.acme.trade.vo;
+public class ManagerContactVO {
+    private String managerName;
+    private String mobile;
+}
+""")
+        _w(be / "src/main/java/com/acme/trade/vo/OriginNodeVO.java", """
+package com.acme.trade.vo;
+public class OriginNodeVO {
+    private String warehouseCode;
+    private ManagerContactVO manager;
+}
+""")
+        _w(be / "src/main/java/com/acme/trade/vo/ShippingVO.java", """
+package com.acme.trade.vo;
+public class ShippingVO {
+    private String carrier;
+    private OriginNodeVO originNode;
+}
+""")
+        _w(be / "src/main/java/com/acme/trade/vo/OrderRespVO.java", """
+package com.acme.trade.vo;
+public class OrderRespVO {
+    private Long id;
+    private Integer displayAmount;
+    private ShippingVO shipping;
+}
+""")
+        _w(be / "src/main/java/com/acme/trade/convert/OrderConverter.java", """
+package com.acme.trade.convert;
+import com.acme.trade.entity.OrderDO;
+import com.acme.trade.vo.OrderRespVO;
+import org.mapstruct.Mapper;
+import org.mapstruct.Mapping;
+
+@Mapper
+public interface OrderConverter {
+    @Mapping(source = "origAmt", target = "displayAmount")
+    OrderRespVO toResp(OrderDO src);
+}
+""")
+        _w(be / "src/main/java/com/acme/trade/controller/OrderController.java", """
+package com.acme.trade.controller;
+import com.acme.trade.vo.OrderRespVO;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/order")
+public class OrderController {
+    @GetMapping("/detail")
+    public OrderRespVO getDetail() { return new OrderRespVO(); }
+}
+""")
+        _w(fe / "package.json", '{"name":"trade-admin-web"}')
+        _w(fe / "src/types/contact.ts", """
+export interface ManagerContactVO {
+  managerName: string
+  mobile: string
+}
+""")
+        _w(fe / "src/types/shipping.ts", """
+import type { ManagerContactVO } from './contact'
+export interface OriginNodeVO {
+  warehouseCode: string
+  manager: ManagerContactVO
+}
+export interface ShippingVO {
+  carrier: string
+  originNode: OriginNodeVO
+}
+""")
+        _w(fe / "src/api/order.ts", """
+import request from '@/utils/request'
+import type { ShippingVO } from '@/types/shipping'
+export interface OrderRespVO {
+  id: number
+  displayAmount: number
+  shipping: ShippingVO
+}
+export function getOrderDetail() {
+  return request<OrderRespVO>({ url: '/api/order/detail', method: 'get' })
+}
+""")
+        for r in (be, fe):
+            subprocess.run(["git", "-C", str(r), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(r), "config", "user.email", "t@acme.test"], check=True)
+            subprocess.run(["git", "-C", str(r), "config", "user.name", "T"], check=True)
+            subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(r), "commit", "-q", "-m", "init"], check=True)
+
+        prof = load_profile(be, be / "docs/cotouch", repo_args=[f"web={fe}"], required=False)
+        sib = siblings(be, prof)
+
+        # 1. Edit ONLY 4th-level leaf `ManagerContactVO.mobile` -> `contactMobile`
+        _w(be / "src/main/java/com/acme/trade/vo/ManagerContactVO.java", """
+package com.acme.trade.vo;
+public class ManagerContactVO {
+    private String managerName;
+    private String contactMobile;
+}
+""")
+        inv_deep = scan(be, prof, sib, use_cache=False)
+        sc_deep = run_shape_check(inv_deep)
+        self.assertTrue(
+            any(
+                m["code"] == "TS_NESTED_FIELD_MISMATCH"
+                and m["missingField"] == "shipping.originNode.manager.mobile"
+                for m in sc_deep["mismatches"]
+            ),
+            sc_deep["mismatches"],
+        )
+        cd_deep = run_check_diff(be, prof, be / "docs/cotouch", build_code_graph_payload(inv_deep))
+        self.assertTrue(
+            any(
+                f["code"] == "FRONTEND_DTO_FIELD_UNSYNCED"
+                and f["severity"] == "HIGH"
+                and "contact.ts" in f["missingFile"]
+                and "mobile" in (f.get("brokenFields") or [])
+                for f in cd_deep["findings"]
+            ),
+            cd_deep["findings"],
+        )
+
+        # 2. Edit ONLY `OrderDO.origAmt` -> `rawAmount` while MapStruct `@Mapping(source="origAmt", target="displayAmount")` is untouched
+        _w(be / "src/main/java/com/acme/trade/entity/OrderDO.java", """
+package com.acme.trade.entity;
+import com.baomidou.mybatisplus.annotation.TableName;
+@TableName("trade_order")
+public class OrderDO {
+    private Long id;
+    private Integer rawAmount;
+}
+""")
+        inv_ms = scan(be, prof, sib, use_cache=False)
+        cd_ms = run_check_diff(be, prof, be / "docs/cotouch", build_code_graph_payload(inv_ms))
+        ms_hits = [f for f in cd_ms["findings"] if f["code"] == "MAPSTRUCT_MAPPING_BROKEN" and f["severity"] == "HIGH"]
+        self.assertEqual(len(ms_hits), 1, cd_ms["findings"])
+        self.assertIn("OrderConverter.java", ms_hits[0]["missingFile"])
+        self.assertIn("OrderRespVO", ms_hits[0].get("downstreamVos") or [])
+
+    def test_v331_stress_mybatis_table_prefix_cross_xml_include_and_evo_configs(self) -> None:
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.profile import load_profile
+        from cotouch.scan import build_code_graph_payload, scan
+
+        repo = Path(self._tmp.name) / "ws_stress_mybatis_evo"
+        _w(repo / "pom.xml", "<project/>")
+        _w(repo / "src/main/resources/application.yml", """
+mybatis-plus:
+  global-config:
+    db-config:
+      table-prefix: oms_
+""")
+        # Entity WITHOUT @TableName — relies purely on `table-prefix: oms_` -> `oms_order_info`
+        _w(repo / "src/main/java/com/acme/oms/entity/OrderInfo.java", """
+package com.acme.oms.entity;
+public class OrderInfo {
+    private Long id;
+    private String orderNo;
+    private String legacyCol;
+}
+""")
+        _w(repo / "src/main/java/com/acme/oms/mapper/OrderInfoMapper.java", """
+package com.acme.oms.mapper;
+import com.acme.oms.entity.OrderInfo;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+public interface OrderInfoMapper extends BaseMapper<OrderInfo> {
+    OrderInfo selectOrderWithSharedCols(Long id);
+}
+""")
+        _w(repo / "src/main/java/com/acme/oms/job/OrderTimeoutJob.java", """
+package com.acme.oms.job;
+import com.acme.oms.entity.OrderInfo;
+import com.acme.oms.mapper.OrderInfoMapper;
+import org.springframework.scheduling.annotation.Scheduled;
+
+public class OrderTimeoutJob {
+    private OrderInfoMapper orderInfoMapper;
+    @Scheduled(fixedDelay = 60000)
+    public void closeExpired() {
+        orderInfoMapper.update(null, null);
+    }
+}
+""")
+        _w(repo / "src/main/resources/mapper/CommonSqlMapper.xml", """
+<mapper namespace="com.acme.oms.mapper.CommonSqlMapper">
+  <sql id="orderBaseCols">id, order_no, legacy_col</sql>
+  <sql id="orderTableFrom">FROM oms_order_info</sql>
+</mapper>
+""")
+        _w(repo / "src/main/resources/mapper/OrderInfoMapper.xml", """
+<mapper namespace="com.acme.oms.mapper.OrderInfoMapper">
+  <resultMap id="BaseResultMap" type="com.acme.oms.entity.OrderInfo">
+    <id column="id" property="id"/>
+    <result column="order_no" property="orderNo"/>
+    <result column="legacy_col" property="legacyCol"/>
+  </resultMap>
+  <select id="selectOrderWithSharedCols" resultMap="BaseResultMap">
+    SELECT <include refid="com.acme.oms.mapper.CommonSqlMapper.orderBaseCols"/>
+    <include refid="com.acme.oms.mapper.CommonSqlMapper.orderTableFrom"/>
+    WHERE id = #{id}
+  </select>
+</mapper>
+""")
+        # Evo co-change files: enum + config JSON dictionary + reconciliation script + noisy lockfile
+        _w(repo / "src/main/java/com/acme/oms/enums/OrderStatusEnum.java", "package com.acme.oms.enums;\npublic enum OrderStatusEnum { INIT }\n")
+        _w(repo / "src/main/resources/dict/biz_status.json", '{"INIT": "init"}\n')
+        _w(repo / "scripts/finance_reconcile_dict.py", 'STATUSES = ["INIT"]\n')
+        _w(repo / "package-lock.json", '{"lockfileVersion": 3}\n')
+
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@acme.test"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+        # 5 paired commits touching enum + json dict + python script + noisy package-lock.json
+        for idx in range(1, 6):
+            _w(repo / "src/main/java/com/acme/oms/enums/OrderStatusEnum.java", f"package com.acme.oms.enums;\npublic enum OrderStatusEnum {{ INIT, S{idx} }}\n")
+            _w(repo / "src/main/resources/dict/biz_status.json", f'{{"INIT": "init", "S{idx}": "s{idx}"}}\n')
+            _w(repo / "scripts/finance_reconcile_dict.py", f'STATUSES = ["INIT", "S{idx}"]\n')
+            _w(repo / "package-lock.json", f'{{"lockfileVersion": 3, "rev": {idx}}}\n')
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", f"add status S{idx}"], check=True)
+
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        inv = scan(repo, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. `brief oms_order_info` discovers tableWriteChannels + OrderTimeoutJob bypass writer via `table-prefix: oms_`!
+        br_tbl = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["oms_order_info"], cg=cg)
+        self.assertTrue(br_tbl["tableWriteChannels"], br_tbl)
+        ch = br_tbl["tableWriteChannels"][0]
+        self.assertIn("oms_order_info", ch["tables"])
+        self.assertTrue(
+            any("OrderTimeoutJob" in str(w) for w in (ch.get("bypassAndAsyncWriters") or []) + (ch.get("normalWriters") or [])),
+            ch,
+        )
+
+        # 2. Cross-XML `<include>` wires DEPENDS_ON edge and expands table reference `oms_order_info`!
+        self.assertTrue(
+            any(
+                e["relation"] == "DEPENDS_ON"
+                and "OrderInfoMapper.xml" in e["source"]
+                and "CommonSqlMapper.xml" in e["target"]
+                for e in cg["edges"]
+            ),
+            [e for e in cg["edges"] if e["source"].startswith("be:xml:")],
+        )
+        self.assertTrue(
+            any(
+                e["relation"] == "READS_TABLE"
+                and "OrderInfoMapper.xml" in e["source"]
+                and e["target"] == "db:table:oms_order_info"
+                for e in cg["edges"]
+            ),
+            [e for e in cg["edges"] if e["source"].startswith("be:xml:")],
+        )
+
+        # 3. Removing `legacy_col` from shared `CommonSqlMapper.xml` triggers HIGH XML_INCLUDE_COLUMN_UNSYNCED!
+        _w(repo / "src/main/resources/mapper/CommonSqlMapper.xml", """
+<mapper namespace="com.acme.oms.mapper.CommonSqlMapper">
+  <sql id="orderBaseCols">id, order_no, new_col</sql>
+  <sql id="orderTableFrom">FROM oms_order_info</sql>
+</mapper>
+""")
+        cg_x = build_code_graph_payload(scan(repo, prof, {}, use_cache=False))
+        cd_x = run_check_diff(repo, prof, repo / "docs/cotouch", cg_x)
+        self.assertTrue(
+            any(
+                f["code"] == "XML_INCLUDE_COLUMN_UNSYNCED"
+                and f["severity"] == "HIGH"
+                and "legacy_col" in (f.get("brokenColumns") or [])
+                for f in cd_x["findings"]
+            ),
+            cd_x["findings"],
+        )
+
+        # 4. Evo co-change recalls BOTH `biz_status.json` AND `scripts/finance_reconcile_dict.py`, while excluding `package-lock.json`!
+        br_enum = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["OrderStatusEnum"], cg=cg)
+        all_coupled_files = {c["file"] for c in (br_enum["mustCheckTouchpoints"] + br_enum["extendedTouchpoints"])}
+        self.assertIn("src/main/resources/dict/biz_status.json", all_coupled_files, all_coupled_files)
+        self.assertIn("scripts/finance_reconcile_dict.py", all_coupled_files, all_coupled_files)
+        self.assertNotIn("package-lock.json", all_coupled_files)
+
+    def test_v331_review_hardening_all_critical_and_important_edge_cases(self) -> None:
+        from cotouch.audit import build_route_map, run_shape_check
+        from cotouch.check_diff import run_check_diff
+        from cotouch.profile import load_profile, siblings
+        from cotouch.scan import _extract_mybatis_table_prefixes, build_code_graph_payload, scan
+
+        ws = Path(self._tmp.name) / "ws_review_harden"
+        be = ws / "be"
+        fe = be / "work=v2" / "fe"  # bare relative path containing `=` inside `be`!
+        _w(be / "pom.xml", "<project/>")
+        # I8: quartz tablePrefix MUST NOT hijack mybatis-plus table-prefix!
+        _w(be / "src/main/resources/application.yml", """
+spring:
+  quartz:
+    properties:
+      org:
+        quartz:
+          jobStore:
+            tablePrefix: QRTZ_
+mybatis-plus:
+  global-config:
+    db-config:
+      table-prefix: oms_
+""")
+        self.assertEqual(
+            _extract_mybatis_table_prefixes([(be, [be / "src/main/resources/application.yml"])]),
+            ["oms_"],
+        )
+
+        # C1 + C2 + I2: Custom meta-annotations (beanName AliasFor + 2-hop parent call arg + class-level route rename)
+        _w(be / "src/main/java/com/acme/ann/AdminRestController.java", """
+package com.acme.ann;
+import org.springframework.web.bind.annotation.*;
+import java.lang.annotation.*;
+
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@RestController
+@RequestMapping("/admin-api")
+public @interface AdminRestController {
+    String[] value() default {};
+}
+""")
+        _w(be / "src/main/java/com/acme/ann/BeanNamedController.java", """
+package com.acme.ann;
+import org.springframework.core.annotation.AliasFor;
+import org.springframework.web.bind.annotation.*;
+import java.lang.annotation.*;
+
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@RestController
+@RequestMapping("/bean-api")
+public @interface BeanNamedController {
+    @AliasFor(annotation = RestController.class)
+    String value() default "";
+}
+""")
+        _w(be / "src/main/java/com/acme/ann/BillingAdminApi.java", """
+package com.acme.ann;
+import java.lang.annotation.*;
+
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@AdminRestController("/billing")
+public @interface BillingAdminApi {}
+""")
+        _w(be / "src/main/java/com/acme/vo/ItemRespVO.java", """
+package com.acme.vo;
+import com.fasterxml.jackson.annotation.JsonProperty;
+public class ItemRespVO {
+    private Long id;
+    private String itemCode;
+    private String title;
+    private Integer status;
+    private String extraUnused;
+}
+""")
+        _w(be / "src/main/java/com/acme/entity/ItemDO.java", """
+package com.acme.entity;
+import com.fasterxml.jackson.annotation.JsonProperty;
+public class ItemDO {
+    private Long id;
+    @JsonProperty("orig_code")
+    private String origCode;
+}
+""")
+        _w(be / "src/main/java/com/acme/convert/ItemConverter.java", """
+package com.acme.convert;
+import com.acme.entity.ItemDO;
+import com.acme.vo.ItemRespVO;
+import org.mapstruct.Mapper;
+import org.mapstruct.Mapping;
+
+@Mapper
+public interface ItemConverter {
+    @Mapping(source = "origCode", target = "itemCode")
+    ItemRespVO toResp(ItemDO src);
+}
+""")
+        _w(be / "src/main/java/com/acme/controller/BillingController.java", """
+package com.acme.controller;
+import com.acme.ann.BillingAdminApi;
+import com.acme.vo.ItemRespVO;
+import org.springframework.web.bind.annotation.*;
+
+@BillingAdminApi
+public class BillingController {
+    @GetMapping("/items")
+    public ItemRespVO listItems() { return new ItemRespVO(); }
+}
+""")
+        _w(be / "src/main/java/com/acme/controller/BeanCtrl.java", """
+package com.acme.controller;
+import com.acme.ann.BeanNamedController;
+import org.springframework.web.bind.annotation.*;
+
+@BeanNamedController("customSpringBeanName")
+public class BeanCtrl {
+    @GetMapping("/ping")
+    public String ping() { return "ok"; }
+}
+""")
+        _w(be / "src/main/java/com/acme/controller/OrderAdminController.java", """
+package com.acme.controller;
+import com.acme.ann.AdminRestController;
+import com.acme.vo.ItemRespVO;
+import org.springframework.web.bind.annotation.*;
+
+@AdminRestController("/v1/orders")
+public class OrderAdminController {
+    @GetMapping("/detail")
+    public ItemRespVO detail() { return new ItemRespVO(); }
+}
+""")
+        # C5: Shared XML with both `<sql>` and an unrelated `<select>`
+        _w(be / "src/main/resources/mapper/SharedSqlMapper.xml", """
+<mapper namespace="com.acme.mapper.SharedSqlMapper">
+  <sql id="baseCols">id, item_code, status</sql>
+  <select id="unrelatedPing">SELECT old_unused_col FROM oms_item</select>
+</mapper>
+""")
+        _w(be / "src/main/resources/mapper/ItemMapper.xml", """
+<mapper namespace="com.acme.mapper.ItemMapper">
+  <resultMap id="BaseResultMap" type="com.acme.entity.ItemDO">
+    <id column="id" property="id"/>
+    <result column="item_code" property="itemCode"/>
+    <result column="status" property="status"/>
+    <result column="old_unused_col" property="oldUnusedCol"/>
+  </resultMap>
+  <select id="listAll" resultMap="BaseResultMap">
+    SELECT <include refid="com.acme.mapper.SharedSqlMapper.baseCols"/> FROM oms_item
+  </select>
+</mapper>
+""")
+
+        # C3 + I3 + C4 + I4 + C6 + I6: Semicolon-free TS barrel, `/api/${MOD}/...` deferred const, `interface extends Omit<>`, `=>` arrow type, and unrelated destructuring
+        _w(fe / "package.json", '{"name":"fe"}')
+        _w(fe / "src/constants/paths.ts", """
+export const MOD_PREFIX = 'billing'
+export const ORDER_V1_BASE = '/admin-api/v1/orders'
+export const ApiMap = {
+  LIST: `/admin-api/${MOD_PREFIX}/items`
+}
+""")
+        # Semicolon-free file with `export const` BEFORE `export * from` (C3!)
+        _w(fe / "src/constants/index.ts", """
+export const cfg = { a: 1 }
+export * from './paths'
+""")
+        _w(fe / "src/types/base.ts", """
+export interface BaseItemModel {
+  id: number
+  itemCode: string
+  title: string
+  status: number
+  legacyField: string
+}
+""")
+        _w(fe / "src/api/item.ts", """
+import request from '@/utils/request'
+import { MOD_PREFIX, ORDER_V1_BASE, ApiMap } from '@/constants'
+import type { BaseItemModel } from '@/types/base'
+
+const LIST_URL = ApiMap.LIST
+
+// C4: interface extends Omit<> must NOT inherit legacyField!
+export interface ItemSummary extends Omit<BaseItemModel, 'legacyField'> {
+  status: number
+}
+// I4: arrow `=>` inside intersection must NOT truncate following property `title`!
+export type ItemForm = Omit<BaseItemModel, 'legacyField'> & { onDone?: () => void; title: string }
+
+export function fetchBillingItems() {
+  return request<ItemSummary>({ url: `/admin-api/${MOD_PREFIX}/items`, method: 'get' })
+}
+export function fetchViaAlias() {
+  return request<ItemForm>({ url: LIST_URL, method: 'get' })
+}
+export function fetchOrderDetail() {
+  return request<ItemSummary>({ url: `${ORDER_V1_BASE}/detail`, method: 'get' })
+}
+export function fetchBeanPing() {
+  return request<string>({ url: '/bean-api/ping', method: 'get' })
+}
+""")
+        # C6: Vue page with unrelated destructuring `{ id, themeMode, collapsed } = useLayoutConfig()` must produce 0 UI heuristic FPs!
+        _w(fe / "src/views/ItemView.vue", """
+<template><div>{{ themeMode }}</div></template>
+<script setup lang="ts">
+import { fetchBillingItems } from '@/api/item'
+const { id, themeMode, collapsed } = useLayoutConfig()
+const load = async () => { await fetchBillingItems() }
+</script>
+""")
+
+        for r in (be, fe):
+            subprocess.run(["git", "-C", str(r), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(r), "config", "user.email", "t@acme.test"], check=True)
+            subprocess.run(["git", "-C", str(r), "config", "user.name", "T"], check=True)
+            subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(r), "commit", "-q", "-m", "init"], check=True)
+
+        # I1: Bare relative path containing `=` (`work=v2/fe`) resolves on disk cleanly!
+        prof = load_profile(be, be / "docs/cotouch", repo_args=["work=v2/fe"], required=False)
+        sib = siblings(be, prof)
+        self.assertTrue(next(iter(sib.values()))["available"], sib)
+        # I1: Missing explicit peer warning surfaces in route-map & shape-check coverage!
+        prof_miss = load_profile(be, be / "docs/cotouch", repo_args=[str(ws / "does-not-exist")], required=False)
+        inv_miss = scan(be, prof_miss, siblings(be, prof_miss), use_cache=False)
+        rm_miss = build_route_map(inv_miss)
+        sc_miss = run_shape_check(inv_miss)
+        self.assertTrue(any("SIBLING_REPO_UNAVAILABLE" in w for w in rm_miss["coverage"]["warnings"]))
+        self.assertTrue(any("SIBLING_REPO_UNAVAILABLE" in w for w in sc_miss["coverage"]["warnings"]))
+
+        inv = scan(be, prof, sib, use_cache=False)
+        ep_paths = {(ep["method"], ep["path"]) for ep in inv["endpoints"]}
+        # I2: 2-hop @BillingAdminApi inherits `/admin-api/billing` + `/items`; @BeanNamedController ignores beanName!
+        self.assertIn(("GET", "/admin-api/billing/items"), ep_paths, ep_paths)
+        self.assertIn(("GET", "/bean-api/ping"), ep_paths, ep_paths)
+        self.assertFalse(any("customSpringBeanName" in p for _, p in ep_paths), ep_paths)
+
+        # C3 + I3: Semicolon-free barrel + `/admin-api/${MOD_PREFIX}/items` + `ApiMap.LIST` all matched with 0 orphans!
+        sc = run_shape_check(inv, include_ui_heuristics=True)
+        self.assertEqual(sc["orphanCalls"], [], sc["orphanCalls"])
+        # C4 + I4 + C6: 0 mismatches (no inherited `legacyField`, no truncated `ItemForm`, no `themeMode`/`collapsed` FP!)
+        self.assertEqual(sc["mismatches"], [], sc["mismatches"])
+
+        # C1: Renaming class-level `@AdminRestController("/v1/orders")` -> `"/v2/orders"` triggers Rule 11 HIGH!
+        _w(be / "src/main/java/com/acme/controller/OrderAdminController.java", """
+package com.acme.controller;
+import com.acme.ann.AdminRestController;
+import com.acme.vo.ItemRespVO;
+import org.springframework.web.bind.annotation.*;
+
+@AdminRestController("/v2/orders")
+public class OrderAdminController {
+    @GetMapping("/detail")
+    public ItemRespVO detail() { return new ItemRespVO(); }
+}
+""")
+        # C5 (negative): Editing unrelated `<select>` in SharedSqlMapper.xml must NOT fire Rule 12!
+        _w(be / "src/main/resources/mapper/SharedSqlMapper.xml", """
+<mapper namespace="com.acme.mapper.SharedSqlMapper">
+  <sql id="baseCols">id, item_code, status</sql>
+  <select id="unrelatedPing">SELECT new_unused_col FROM oms_item</select>
+</mapper>
+""")
+        # I7: Removing `@JsonProperty("orig_code") private String origCode;` triggers MapStruct HIGH!
+        _w(be / "src/main/java/com/acme/entity/ItemDO.java", """
+package com.acme.entity;
+import com.fasterxml.jackson.annotation.JsonProperty;
+public class ItemDO {
+    private Long id;
+    @JsonProperty("new_code")
+    private String newCode;
+}
+""")
+        # I7 (negative): Removing `extraUnused` from target VO `ItemRespVO` must NOT trigger false MapStruct break!
+        _w(be / "src/main/java/com/acme/vo/ItemRespVO.java", """
+package com.acme.vo;
+public class ItemRespVO {
+    private Long id;
+    private String itemCode;
+    private String title;
+    private Integer status;
+}
+""")
+        cd1 = run_check_diff(be, prof, be / "docs/cotouch", build_code_graph_payload(scan(be, prof, sib, use_cache=False)))
+        self.assertTrue(
+            any(f["code"] == "BREAKING_API_ROUTE_CHANGE" and f["severity"] == "HIGH" and "/v1/orders/detail" in f["message"] for f in cd1["findings"]),
+            cd1["findings"],
+        )
+        self.assertFalse(
+            any(f["code"] in ("XML_INCLUDE_COLUMN_UNSYNCED", "XML_INCLUDE_FRAGMENT_CHANGED") for f in cd1["findings"]),
+            cd1["findings"],
+        )
+        ms_f = [f for f in cd1["findings"] if f["code"] == "MAPSTRUCT_MAPPING_BROKEN"]
+        self.assertEqual(len(ms_f), 1, ms_f)
+        self.assertIn("ItemDO.java", ms_f[0]["editedFile"])
+
+        # C5 (positive): Removing single-word column `status` inside `<sql id="baseCols">` DOES fire HIGH Rule 12!
+        _w(be / "src/main/resources/mapper/SharedSqlMapper.xml", """
+<mapper namespace="com.acme.mapper.SharedSqlMapper">
+  <sql id="baseCols">id, item_code</sql>
+  <select id="unrelatedPing">SELECT old_unused_col FROM oms_item</select>
+</mapper>
+""")
+        cd2 = run_check_diff(be, prof, be / "docs/cotouch", build_code_graph_payload(scan(be, prof, sib, use_cache=False)))
+        self.assertTrue(
+            any(
+                f["code"] == "XML_INCLUDE_COLUMN_UNSYNCED"
+                and f["severity"] == "HIGH"
+                and "status" in (f.get("brokenColumns") or [])
+                for f in cd2["findings"]
+            ),
+            cd2["findings"],
+        )
+
+    def test_vite_regex_env_3hop_gateway_and_spring_context_path(self) -> None:
+        """Round-2 B1+B2: Vite escaped-slash regex, `[env.VITE_PROXY]` dynamic key, 3-hop Vite->Nginx->SCG, and Spring context-path."""
+        from cotouch.audit import build_route_map
+        from cotouch.check_diff import run_check_diff
+        from cotouch.gateway import extract_gateway_rewrites, rewrite_url_candidates_rich
+        from cotouch.scan import build_code_graph_payload, normalize_url
+
+        ws = Path(self._tmp.name) / "r2_gw_3hop"
+        be = ws / "svc-order"
+        fe = ws / "fe-web"
+        gw = ws / "api-gateway"
+        be.mkdir(parents=True)
+        fe.mkdir(parents=True)
+        gw.mkdir(parents=True)
+
+        _w(fe / ".env.development", "VITE_PROXY=/dyn-api\n")
+        _w(fe / "vite.config.ts", r"""
+import { defineConfig, loadEnv } from 'vite'
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd())
+  return {
+    server: {
+      proxy: {
+        '/custom-vite-api': {
+          target: 'http://edge-nginx:8080',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/custom-vite-api/, '/edge-gw'),
+        },
+        [env.VITE_PROXY]: {
+          target: 'http://svc-order:8081',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(new RegExp('^' + env.VITE_PROXY), ''),
+        },
+      },
+    },
+  }
+})
+""")
+        _w(gw / "nginx.conf", """
+server {
+    location /edge-gw/ {
+        proxy_pass http://scg-cluster/scg-gw/;
+    }
+}
+""")
+        _w(gw / "application.yml", """
+spring:
+  cloud:
+    gateway:
+      routes:
+        - id: order-route
+          uri: lb://svc-order
+          predicates:
+            - Path=/scg-gw/order-svc/**
+          filters:
+            - StripPrefix=2
+""")
+        _w(be / "src/main/resources/application.yml", """
+server:
+  port: 8081
+  servlet:
+    context-path: /order-ctx
+""")
+        _w(be / "src/main/java/com/acme/order/controller/OrderItemController.java", """
+package com.acme.order.controller;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/items")
+public class OrderItemController {
+    @GetMapping("/list")
+    public Object listItems() { return null; }
+    @PostMapping("/sync")
+    public Object syncItems() { return null; }
+}
+""")
+        _w(fe / "src/api/item.ts", """
+import request from './request'
+export function fetchItems() {
+  return request.get('/custom-vite-api/order-svc/order-ctx/items/list')
+}
+export function syncItems() {
+  return request.post('/dyn-api/order-ctx/items/sync')
+}
+""")
+        for repo_d in (be, fe, gw):
+            git(repo_d, "init")
+            git(repo_d, "config", "user.email", "t@t")
+            git(repo_d, "config", "user.name", "t")
+            git(repo_d, "add", "-A")
+            git(repo_d, "commit", "-m", "init")
+
+        # 1. Verify B1 (escaped-slash regex) and B2 ([env.VITE_PROXY]) extraction directly
+        fe_rws = extract_gateway_rewrites([("fe-web", fe)])
+        gw_rws = extract_gateway_rewrites([("api-gateway", gw)])
+        fe_prefixes = {r.get("matchPrefix") for r in fe_rws}
+        self.assertIn("/custom-vite-api", fe_prefixes, fe_rws)
+        self.assertIn("/dyn-api", fe_prefixes, fe_rws)
+
+        # 2. Verify 3-hop chain Vite -> Nginx -> SCG reaches `/order-ctx/items/list` with `svc-order` targetHint!
+        rich = rewrite_url_candidates_rich(
+            "/custom-vite-api/order-svc/order-ctx/items/list",
+            fe_rws + gw_rws,
+            [],
+            normalize_url,
+        )
+        matched_3hop = [c for c in rich if c[0] == "/order-ctx/items/list"]
+        self.assertTrue(matched_3hop, rich)
+        self.assertTrue(any("svc-order" in h for h in matched_3hop[0][2]), matched_3hop)
+
+        # 3. Full scan + route-map matches BOTH frontend calls (3-hop regex + dynamic env proxy) to context-path Spring routes
+        prof = load_profile(be, be / "docs/cotouch", required=False)
+        prof["siblingRepos"] = {
+            "fe-web": {"path": "../fe-web", "srcBase": "src"},
+            "api-gateway": {"path": "../api-gateway", "srcBase": ""},
+        }
+        sib = siblings(be, prof)
+        inv = scan(be, prof, sib, use_cache=False)
+        rm = build_route_map(inv)
+        self.assertEqual(rm["summary"]["orphanFrontendCalls"], 0, rm["orphanFrontendCalls"])
+        matched_paths = {e["path"] for e in rm["routes"] if e["frontendClients"]}
+        self.assertIn("/order-ctx/items/list", matched_paths, rm["routes"])
+        self.assertIn("/order-ctx/items/sync", matched_paths, rm["routes"])
+
+        # 4. Rule 11 check-diff respects Spring `server.servlet.context-path` when a route is deleted
+        _w(be / "src/main/java/com/acme/order/controller/OrderItemController.java", """
+package com.acme.order.controller;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/items")
+public class OrderItemController {
+    @PostMapping("/sync")
+    public Object syncItems() { return null; }
+}
+""")
+        cd = run_check_diff(be, prof, be / "docs/cotouch", build_code_graph_payload(scan(be, prof, sib, use_cache=False)))
+        self.assertTrue(
+            any(f["code"] == "BREAKING_API_ROUTE_CHANGE" and f["severity"] == "HIGH" and "/order-ctx/items/list" in f["message"] for f in cd["findings"]),
+            cd["findings"],
+        )
+
+    def test_seven_repo_microservice_mesh_isolation_routers_and_registry_bridge(self) -> None:
+        """Round-2 D1+D2+D3+C1+Mesh-Bridge: 7-repo cluster HTTP/RocketMQ isolation, FastAPI/Go routers, static gRPC, mesh->check-diff, Pinia & Proto breaks."""
+        from cotouch.audit import discover_and_apply_mesh_registry, run_mesh_sync
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+
+        ws = Path(self._tmp.name) / "r2_7repo_cluster"
+        gw = ws / "api-gateway"
+        svc_order = ws / "svc-order-java"
+        svc_member = ws / "svc-member-java"
+        svc_pay = ws / "svc-pay-go"
+        svc_risk = ws / "svc-risk-python"
+        fe_admin = ws / "fe-admin-vue3"
+        fe_mall = ws / "fe-mall-h5"
+        for d in (gw, svc_order, svc_member, svc_pay, svc_risk, fe_admin, fe_mall):
+            d.mkdir(parents=True)
+
+        # 1. api-gateway (SCG routes with service targetHints)
+        _w(gw / "application.yml", """
+spring:
+  cloud:
+    gateway:
+      routes:
+        - id: order-svc
+          uri: lb://svc-order-java
+          predicates:
+            - Path=/gw/order/**
+          filters:
+            - StripPrefix=2
+        - id: pay-svc
+          uri: lb://svc-pay-go
+          predicates:
+            - Path=/gw/pay/**
+          filters:
+            - StripPrefix=2
+        - id: risk-svc
+          uri: lb://svc-risk-python
+          predicates:
+            - Path=/gw/risk/**
+          filters:
+            - StripPrefix=2
+""")
+
+        # 2. svc-order-java (GET /api/v1/list, POST /api/v1/create -> OrderCreateRespVO, RocketMQ :TAG_ORDER_CREATED, static gRPC client)
+        _w(svc_order / "pom.xml", "<project><artifactId>svc-order-java</artifactId></project>\n")
+        _w(svc_order / "src/main/java/com/acme/order/vo/OrderCreateRespVO.java", """
+package com.acme.order.vo;
+public class OrderCreateRespVO {
+    private Long orderId;
+    private String paySerialNo;
+}
+""")
+        _w(svc_order / "src/main/java/com/acme/order/controller/OrderController.java", """
+package com.acme.order.controller;
+import com.acme.order.vo.OrderCreateRespVO;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/api/v1")
+public class OrderController {
+    @GetMapping("/list")
+    public Object listOrders() { return null; }
+    @PostMapping("/create")
+    public OrderCreateRespVO createOrder() { return null; }
+}
+""")
+        _w(svc_order / "src/main/java/com/acme/order/service/OrderDispatchService.java", """
+package com.acme.order.service;
+import org.springframework.stereotype.Service;
+@Service
+public class OrderDispatchService {
+    private static final String BUS_TOPIC = "enterprise_bus_topic";
+    private Object rocketMQTemplate;
+    public void dispatch(Object channel) {
+        rocketMQTemplate.convertAndSend(BUS_TOPIC + ":TAG_ORDER_CREATED", "ok");
+        Object stub = PaymentServiceGrpc.newBlockingStub(channel);
+    }
+}
+""")
+
+        # 3. svc-member-java (RocketMQ same topic, 3 consumers: TAG_VIP_UPGRADE [unrelated], TAG_ORDER_CREATED||TAG_CANCEL [match], * [wildcard match])
+        _w(svc_member / "pom.xml", "<project><artifactId>svc-member-java</artifactId></project>\n")
+        _w(svc_member / "src/main/java/com/acme/member/mq/VipUpgradeConsumer.java", """
+package com.acme.member.mq;
+import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
+@RocketMQMessageListener(topic = "enterprise_bus_topic", consumerGroup = "vip-group", selectorExpression = "TAG_VIP_UPGRADE")
+public class VipUpgradeConsumer {
+    public void onMessage(String msg) {}
+}
+""")
+        _w(svc_member / "src/main/java/com/acme/member/mq/OrderPointsConsumer.java", """
+package com.acme.member.mq;
+import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
+@RocketMQMessageListener(topic = "enterprise_bus_topic", consumerGroup = "points-group", selectorExpression = "TAG_ORDER_CREATED || TAG_ORDER_CANCEL")
+public class OrderPointsConsumer {
+    public void onMessage(String msg) {}
+}
+""")
+        _w(svc_member / "src/main/java/com/acme/member/mq/BusAuditWildcardConsumer.java", """
+package com.acme.member.mq;
+import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
+@RocketMQMessageListener(topic = "enterprise_bus_topic", consumerGroup = "audit-group", selectorExpression = "*")
+public class BusAuditWildcardConsumer {
+    public void onMessage(String msg) {}
+}
+""")
+
+        # 4. svc-pay-go (Go Gin cross-file *gin.RouterGroup + /app-api/list collision trap + payment.proto + Go gRPC server)
+        _w(svc_pay / "go.mod", "module acme.com/pay\ngo 1.22\n")
+        _w(svc_pay / "proto/payment.proto", """
+syntax = "proto3";
+package acme.pay.v1;
+service PaymentService {
+  rpc Charge (ChargeRequest) returns (ChargeReply);
+}
+message ChargeRequest {
+  string order_no = 1;
+  string currency_code = 2;
+}
+message ChargeReply {
+  string tx_id = 1;
+}
+""")
+        _w(svc_pay / "internal/server.go", """
+package internal
+import "github.com/gin-gonic/gin"
+func SetupRouter(r *gin.Engine) {
+    r.GET("/app-api/list", ListPayments)
+    refundGroup := r.Group("/internal/pay/refund")
+    RegisterRefundRoutes(refundGroup)
+}
+func StartGrpc(s any, srv any) {
+    RegisterPaymentServiceServer(s, srv)
+}
+""")
+        _w(svc_pay / "internal/refund_routes.go", """
+package internal
+import "github.com/gin-gonic/gin"
+func RegisterRefundRoutes(rg *gin.RouterGroup) {
+    rg.POST("/submit", SubmitRefund)
+}
+""")
+
+        # 5. svc-risk-python (FastAPI cross-file `app.include_router(eval_router, prefix="/risk/v2")`)
+        _w(svc_risk / "pyproject.toml", "[project]\nname = 'svc-risk-python'\n")
+        _w(svc_risk / "app/routers/evaluate.py", """
+from fastapi import APIRouter
+eval_router = APIRouter()
+
+@eval_router.post("/evaluate")
+def evaluate_risk():
+    return {"ok": True}
+""")
+        _w(svc_risk / "app/main.py", """
+from fastapi import FastAPI
+from app.routers.evaluate import eval_router
+app = FastAPI()
+app.include_router(eval_router, prefix="/risk/v2")
+""")
+
+        # 6. fe-admin-vue3 (Pinia Setup Store + barrel `stores/index.ts` + OrderAdmin.vue consumer + UserProfile.vue unrelated consumer)
+        _w(fe_admin / "package.json", '{"name": "fe-admin-vue3", "dependencies": {"vue": "^3.4.0", "pinia": "^2.1.0"}}')
+        _w(fe_admin / "src/stores/order.ts", """
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+export const useOrderStore = defineStore('order', () => {
+  const pendingOrders = ref<string[]>([])
+  const activeFilter = ref('all')
+  function refreshOrders() { pendingOrders.value = [] }
+  return { pendingOrders, activeFilter, refreshOrders }
+})
+""")
+        _w(fe_admin / "src/stores/user.ts", """
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+export const useUserStore = defineStore('user', () => {
+  const displayName = ref('')
+  function clear() { displayName.value = '' }
+  return { displayName, clear }
+})
+""")
+        _w(fe_admin / "src/stores/index.ts", """
+export * from './order'
+export * from './user'
+""")
+        _w(fe_admin / "src/views/OrderAdmin.vue", """
+<script setup lang="ts">
+import { useOrderStore } from '../stores'
+const orderStore = useOrderStore()
+function reload() { orderStore.refreshOrders() }
+</script>
+<template>
+  <div>{{ orderStore.pendingOrders.length }}</div>
+</template>
+""")
+        _w(fe_admin / "src/views/UserProfile.vue", """
+<script setup lang="ts">
+import { useUserStore } from '../stores'
+const userStore = useUserStore()
+const pendingOrders = []
+</script>
+<template>
+  <div>{{ userStore.displayName }}</div>
+</template>
+""")
+
+        # 7. fe-mall-h5 (calls all 3 microservices via api-gateway + consumes OrderCreateRespVO.paySerialNo)
+        _w(fe_mall / "package.json", '{"name": "fe-mall-h5", "dependencies": {"vue": "^3.4.0"}}')
+        _w(fe_mall / "src/api/mall.ts", """
+import request from './http'
+export interface OrderCreateRes {
+  orderId: number
+  paySerialNo: string
+}
+export function listMallOrders() {
+  return request.get('/gw/order/api/v1/list')
+}
+export function createMallOrder(): Promise<OrderCreateRes> {
+  return request.post<OrderCreateRes>('/gw/order/api/v1/create')
+}
+export function submitRefund() {
+  return request.post('/gw/pay/internal/pay/refund/submit')
+}
+export function checkRisk() {
+  return request.post('/gw/risk/risk/v2/evaluate')
+}
+""")
+
+        for repo_d in (gw, svc_order, svc_member, svc_pay, svc_risk, fe_admin, fe_mall):
+            git(repo_d, "init")
+            git(repo_d, "config", "user.email", "t@t")
+            git(repo_d, "config", "user.name", "t")
+            git(repo_d, "add", "-A")
+            git(repo_d, "commit", "-m", "init cluster repo")
+
+        # --- Assertion A: 7-repo mesh sync (D1 HTTP isolation, D2 RocketMQ Tag isolation, D3 FastAPI/Go routers & static gRPC) ---
+        mesh = run_mesh_sync(gw, [], auto_discover=True)
+        self.assertEqual(mesh["summary"]["memberRepos"], 7, mesh["summary"])
+        self.assertTrue((gw / ".cotouch/contract-registry.json").is_file())
+
+        # D1: `/gw/order/api/v1/list` MUST link ONLY to `svc-order-java`, NEVER `svc-pay-go`'s `/app-api/list`!
+        list_links = [lk for lk in mesh["crossRepoHttpLinks"] if lk["fromRepo"] == "fe-mall-h5" and lk["rawUrl"] == "/gw/order/api/v1/list"]
+        self.assertEqual(len(list_links), 1, list_links)
+        self.assertEqual(list_links[0]["toRepo"], "svc-order-java", list_links)
+
+        # D3 routers: Go cross-file `/internal/pay/refund/submit` and FastAPI `/risk/v2/evaluate` both linked!
+        provider_pairs = {(lk["toRepo"], lk["toEndpoint"]) for lk in mesh["crossRepoHttpLinks"]}
+        self.assertIn(("svc-pay-go", "POST /internal/pay/refund/submit"), provider_pairs, provider_pairs)
+        self.assertIn(("svc-risk-python", "POST /risk/v2/evaluate"), provider_pairs, provider_pairs)
+
+        # D2: RocketMQ Tag isolation (`TAG_ORDER_CREATED` links to OrderPointsConsumer + wildcard BusAuditWildcardConsumer, NOT VipUpgradeConsumer)
+        mq_edges = [ev for ev in mesh["crossRepoEventLinks"] if "enterprise_bus_topic" in ev["channel"]]
+        self.assertTrue(mq_edges, mesh["crossRepoEventLinks"])
+        sub_files = {s["file"] for ev in mq_edges for s in ev["subscribers"]}
+        self.assertTrue(any("OrderPointsConsumer" in f for f in sub_files), sub_files)
+        self.assertTrue(any("BusAuditWildcardConsumer" in f for f in sub_files), sub_files)
+        self.assertFalse(any("VipUpgradeConsumer" in f for f in sub_files), sub_files)
+
+        # D3 Java static gRPC factory: `PaymentServiceGrpc.newBlockingStub(channel)` links `svc-order-java` <-> `svc-pay-go`
+        grpc_pay = [g for g in mesh["crossRepoGrpcLinks"] if g["service"] == "PaymentService"]
+        self.assertEqual(len(grpc_pay), 1, mesh["crossRepoGrpcLinks"])
+        self.assertEqual(grpc_pay[0]["clientRepo"], "svc-order-java", grpc_pay)
+        self.assertEqual(grpc_pay[0]["serverRepo"], "svc-pay-go", grpc_pay)
+
+        # --- Assertion B: mesh <-> check-diff auto-discovery (inherits gatewayRewrites WITHOUT `--peer ../api-gateway`) ---
+        _w(svc_order / "src/main/java/com/acme/order/vo/OrderCreateRespVO.java", """
+package com.acme.order.vo;
+public class OrderCreateRespVO {
+    private Long orderId;
+    private String paymentSerialToken;
+}
+""")
+        prof_ord = load_profile(svc_order, svc_order / "docs/cotouch", required=False)
+        prof_ord["siblingRepos"] = {"fe-mall-h5": {"path": "../fe-mall-h5", "srcBase": "src"}}
+        reg_used = discover_and_apply_mesh_registry(svc_order, prof_ord, has_explicit_peers=True)
+        self.assertIsNotNone(reg_used)
+        self.assertGreater(len(prof_ord.get("gatewayRewrites") or []), 0, prof_ord)
+        sib_ord = siblings(svc_order, prof_ord)
+        cd_ord = run_check_diff(svc_order, prof_ord, svc_order / "docs/cotouch", build_code_graph_payload(scan(svc_order, prof_ord, sib_ord, use_cache=False)))
+        self.assertTrue(
+            any(f["code"] == "FRONTEND_DTO_FIELD_UNSYNCED" and f["severity"] == "HIGH" and "fe-mall-h5" in f["missingFile"] for f in cd_ord["findings"]),
+            cd_ord["findings"],
+        )
+
+        # --- Assertion C: Pinia Setup Store deleted state/action -> HIGH STORE_MEMBER_REMOVED on OrderAdmin.vue (0 FP on UserProfile.vue) ---
+        _w(fe_admin / "src/stores/order.ts", """
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+export const useOrderStore = defineStore('order', () => {
+  const activeFilter = ref('all')
+  return { activeFilter }
+})
+""")
+        prof_fe = load_profile(fe_admin, fe_admin / "docs/cotouch", required=False)
+        cd_fe = run_check_diff(fe_admin, prof_fe, fe_admin / "docs/cotouch", build_code_graph_payload(scan(fe_admin, prof_fe, {}, use_cache=False)))
+        st_breaks = [f for f in cd_fe["findings"] if f["code"] == "STORE_MEMBER_REMOVED" and f["severity"] == "HIGH"]
+        self.assertEqual(len(st_breaks), 1, cd_fe["findings"])
+        self.assertIn("OrderAdmin.vue", st_breaks[0]["missingFile"])
+        self.assertFalse(any("UserProfile.vue" in f["missingFile"] for f in st_breaks), st_breaks)
+
+        # --- Assertion D: `.proto` deleted field -> HIGH PROTO_CONTRACT_BREAKING_CHANGE across Go server & Java gRPC client (auto-attached via mesh registry!) ---
+        _w(svc_pay / "proto/payment.proto", """
+syntax = "proto3";
+package acme.pay.v1;
+service PaymentService {
+  rpc Charge (ChargeRequest) returns (ChargeReply);
+}
+message ChargeRequest {
+  string order_no = 1;
+}
+message ChargeReply {
+  string tx_id = 1;
+}
+""")
+        prof_pay = load_profile(svc_pay, svc_pay / "docs/cotouch", required=False)
+        reg_pay = discover_and_apply_mesh_registry(svc_pay, prof_pay, has_explicit_peers=False)
+        self.assertIsNotNone(reg_pay)
+        self.assertIn("svc-order-java", prof_pay.get("siblingRepos") or {}, prof_pay)
+        sib_pay = siblings(svc_pay, prof_pay)
+        cd_pay = run_check_diff(svc_pay, prof_pay, svc_pay / "docs/cotouch", build_code_graph_payload(scan(svc_pay, prof_pay, sib_pay, use_cache=False)))
+        proto_breaks = [f for f in cd_pay["findings"] if f["code"] == "PROTO_CONTRACT_BREAKING_CHANGE" and f["severity"] == "HIGH"]
+        broken_targets = {f["missingFile"] for f in proto_breaks}
+        self.assertTrue(any("server.go" in t for t in broken_targets), proto_breaks)
+        self.assertTrue(any("OrderDispatchService.java" in t for t in broken_targets), proto_breaks)
+
+    def test_spring_aop_cross_class_pointcut_bean_subtype_and_method_precision(self) -> None:
+        """Round-2 A1+A2+A3: Cross-class @Pointcut, bean(*Service), IService+ subtype tree, and method-level brief precision."""
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+
+        repo = Path(self._tmp.name) / "r2_aop_precision"
+        repo.mkdir()
+        _w(repo / "src/main/java/com/acme/aop/CommonPointcuts.java", """
+package com.acme.aop;
+import org.aspectj.lang.annotation.Pointcut;
+public class CommonPointcuts {
+    @Pointcut("@annotation(com.acme.aop.AuditAction)")
+    public void sharedOps() {}
+}
+""")
+        _w(repo / "src/main/java/com/acme/aop/SharedOpsAspect.java", """
+package com.acme.aop;
+import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.annotation.Before;
+@Aspect
+public class SharedOpsAspect {
+    @Before("com.acme.aop.CommonPointcuts.sharedOps()")
+    public void logShared() {}
+}
+""")
+        _w(repo / "src/main/java/com/acme/aop/BeanAndSubtypeAspect.java", """
+package com.acme.aop;
+import org.aspectj.lang.annotation.Around;
+import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.annotation.Before;
+@Aspect
+public class BeanAndSubtypeAspect {
+    @Around("bean(*OrderService)")
+    public Object wrapBean() { return null; }
+    @Before("execution(* com.acme.aop.IBaseOrderService+.*(..))")
+    public void guardSubtype() {}
+}
+""")
+        _w(repo / "src/main/java/com/acme/aop/CombinedAspect.java", """
+package com.acme.aop;
+import org.aspectj.lang.annotation.Around;
+import org.aspectj.lang.annotation.Aspect;
+@Aspect
+public class CombinedAspect {
+    @Around("@annotation(AuditAction)")
+    public Object onMethodAudit() { return null; }
+    @Around("@within(ClassLevelGuard)")
+    public Object onClassGuard() { return null; }
+}
+""")
+        _w(repo / "src/main/java/com/acme/aop/IBaseOrderService.java", """
+package com.acme.aop;
+public interface IBaseOrderService {
+    void createOrder();
+    String readOnlyGet();
+}
+""")
+        _w(repo / "src/main/java/com/acme/aop/OrderService.java", """
+package com.acme.aop;
+import org.springframework.stereotype.Service;
+@Service
+public class OrderService implements IBaseOrderService {
+    @CustomFieldTag
+    private String internalNote;
+
+    @AuditAction("create")
+    @Transactional
+    public void createOrder() {
+        int x = 1;
+    }
+
+    public String readOnlyGet() {
+        return internalNote;
+    }
+}
+""")
+        _w(repo / "src/main/java/com/acme/aop/GuardedWorker.java", """
+package com.acme.aop;
+import org.springframework.stereotype.Service;
+@Service
+@ClassLevelGuard
+public class GuardedWorker {
+    @AuditAction("mutate")
+    public void mutate() { int y = 2; }
+
+    public int inspect() { return 42; }
+}
+""")
+        git(repo, "init")
+        git(repo, "config", "user.email", "t@t")
+        git(repo, "config", "user.name", "t")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "init aop r2")
+
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        cg = build_code_graph_payload(scan(repo, prof, {}, use_cache=False))
+        adv_edges = [e for e in cg["edges"] if e["relation"] == "ADVISES"]
+
+        # A1: Cross-class `CommonPointcuts.sharedOps()` wires SharedOpsAspect -> OrderService & GuardedWorker
+        shared_tgts = {e["target"] for e in adv_edges if e["source"] == "be:class:SharedOpsAspect"}
+        self.assertIn("be:class:OrderService", shared_tgts, adv_edges)
+        self.assertIn("be:class:GuardedWorker", shared_tgts, adv_edges)
+
+        # A2: `bean(*OrderService)` and `IBaseOrderService+.*(..)` both wire BeanAndSubtypeAspect -> OrderService
+        bs_edges = [e for e in adv_edges if e["source"] == "be:class:BeanAndSubtypeAspect" and e["target"] == "be:class:OrderService"]
+        self.assertEqual(len(bs_edges), 1, adv_edges)
+        bs_pts = {ap["pointcut"] for ap in (bs_edges[0].get("advisedPoints") or [])}
+        self.assertIn("bean:*OrderService", bs_pts, bs_edges)
+        self.assertTrue(any("IBaseOrderService+" in p for p in bs_pts), bs_edges)
+
+        # A3 (single method-level annotation): OrderService#createOrder sees @AuditAction; OrderService#readOnlyGet does NOT!
+        br_create = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["OrderService#createOrder"], cg=cg)
+        pts_create = {a["pointcut"] for a in br_create["invisibleChannels"]["aopAspects"]}
+        self.assertIn("@AuditAction", pts_create, pts_create)
+
+        br_ro = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["OrderService#readOnlyGet"], cg=cg)
+        pts_ro = {a["pointcut"] for a in br_ro["invisibleChannels"]["aopAspects"]}
+        self.assertNotIn("@AuditAction", pts_ro, pts_ro)
+
+        # A3 (mixed aspect with BOTH @AuditAction and @within(ClassLevelGuard)):
+        # GuardedWorker#inspect sees @ClassLevelGuard ONLY (never leaked @AuditAction); mutate sees BOTH!
+        br_ins = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["GuardedWorker#inspect"], cg=cg)
+        pts_ins = {a["pointcut"] for a in br_ins["invisibleChannels"]["aopAspects"]}
+        self.assertIn("@ClassLevelGuard", pts_ins, pts_ins)
+        self.assertNotIn("@AuditAction", pts_ins, pts_ins)
+
+        br_mut = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["GuardedWorker#mutate"], cg=cg)
+        pts_mut = {a["pointcut"] for a in br_mut["invisibleChannels"]["aopAspects"]}
+        self.assertIn("@ClassLevelGuard", pts_mut, pts_mut)
+        self.assertIn("@AuditAction", pts_mut, pts_mut)
+
+        # A1 + check-diff Rule 10b: Removing `@AuditAction` from OrderService triggers HIGH AOP_ANNOTATION_REMOVED naming SharedOpsAspect!
+        _w(repo / "src/main/java/com/acme/aop/OrderService.java", """
+package com.acme.aop;
+import org.springframework.stereotype.Service;
+@Service
+public class OrderService implements IBaseOrderService {
+    @CustomFieldTag
+    private String internalNote;
+
+    @Transactional
+    public void createOrder() {
+        int x = 1;
+    }
+
+    public String readOnlyGet() {
+        return internalNote;
+    }
+}
+""")
+        cd_aop = run_check_diff(repo, prof, repo / "docs/cotouch", build_code_graph_payload(scan(repo, prof, {}, use_cache=False)))
+        self.assertTrue(
+            any(f["code"] == "AOP_ANNOTATION_REMOVED" and f["severity"] == "HIGH" and "SharedOpsAspect" in f["message"] for f in cd_aop["findings"]),
+            cd_aop["findings"],
+        )
+
+    def test_round2_senior_review_edge_cases(self) -> None:
+        """Regression guard for Round-2 review findings: C1-C8 (untagged RocketMQ, negated AOP, Tier-3 mesh, .env backslash, curried Zustand, Go Register collision, zero-prefix FastAPI, cache parity)."""
+        from cotouch.audit import run_mesh_sync
+        from cotouch.check_diff import run_check_diff
+        from cotouch.gateway import extract_gateway_rewrites
+        from cotouch.scan import build_code_graph_payload
+
+        ws = Path(self._tmp.name) / "r2_review_edges"
+
+        # 1. C4 + I1: `.env` backslash (`\1`, `\P`) + `.env.development` overrides `.env.production` + `const path = '/tmp'` must not break `(path) => path.replace(...)`
+        fe_env = ws / "fe-env"
+        fe_env.mkdir(parents=True)
+        _w(fe_env / ".env.production", "VITE_BASE_API=https://prod.example.com\nWIN_DIR=C:\\Program\\1\\Files\n")
+        _w(fe_env / ".env.development", "VITE_BASE_API=/dev-proxy\n")
+        _w(fe_env / "vite.config.ts", r"""
+const path = '/unused'
+export default {
+  server: {
+    proxy: {
+      [env.VITE_BASE_API]: {
+        target: 'http://backend:8080',
+        rewrite: (path) => path.replace(new RegExp('^' + env.VITE_BASE_API, 'i'), ''),
+      },
+    },
+  },
+}
+""")
+        rws_env = extract_gateway_rewrites([("fe-env", fe_env)])
+        self.assertEqual([r["matchPrefix"] for r in rws_env], ["/dev-proxy"], rws_env)
+
+        # 2. C1 (untagged RocketMQ + const selectorExpression) & C2 (negated AOP `!CommonPointcuts.excluded()`)
+        mq_aop = ws / "svc-mq-aop"
+        mq_aop.mkdir(parents=True)
+        _w(mq_aop / "pom.xml", "<project><artifactId>svc-mq-aop</artifactId></project>\n")
+        _w(mq_aop / "src/main/java/com/acme/mq/MqTags.java", """
+package com.acme.mq;
+public class MqTags {
+    public static final String TAG_PAY = "TAG_PAY_OK";
+}
+""")
+        _w(mq_aop / "src/main/java/com/acme/mq/PlainProducer.java", """
+package com.acme.mq;
+public class PlainProducer {
+    private Object rocketMQTemplate;
+    public void sendAll() {
+        rocketMQTemplate.syncSend("PLAIN_BUS", "hello");
+        rocketMQTemplate.convertAndSend("PAY_BUS:TAG_PAY_OK", "paid");
+    }
+}
+""")
+        _w(mq_aop / "src/main/java/com/acme/mq/PlainConsumer.java", """
+package com.acme.mq;
+import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
+@RocketMQMessageListener(topic = "PLAIN_BUS", consumerGroup = "g1")
+public class PlainConsumer {
+    public void onMessage(String m) {}
+}
+""")
+        _w(mq_aop / "src/main/java/com/acme/mq/ConstTagConsumer.java", """
+package com.acme.mq;
+import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
+@RocketMQMessageListener(topic = "PAY_BUS", consumerGroup = "g2", selectorExpression = MqTags.TAG_PAY)
+public class ConstTagConsumer {
+    public void onMessage(String m) {}
+}
+""")
+        _w(mq_aop / "src/main/java/com/acme/aop/NegPointcuts.java", """
+package com.acme.aop;
+import org.aspectj.lang.annotation.Pointcut;
+public class NegPointcuts {
+    @Pointcut("@annotation(com.acme.aop.ExcludedOp)")
+    public void excludedOps() {}
+}
+""")
+        _w(mq_aop / "src/main/java/com/acme/aop/SafeAspect.java", """
+package com.acme.aop;
+import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.annotation.Before;
+@Aspect
+public class SafeAspect {
+    @Before("execution(* com.acme.aop.IncludedSvc.*(..)) && !com.acme.aop.NegPointcuts.excludedOps()")
+    public void guard() {}
+}
+""")
+        _w(mq_aop / "src/main/java/com/acme/aop/IncludedSvc.java", """
+package com.acme.aop;
+public class IncludedSvc { public void run() {} }
+""")
+        _w(mq_aop / "src/main/java/com/acme/aop/ExcludedSvc.java", """
+package com.acme.aop;
+public class ExcludedSvc { @ExcludedOp public void skipMe() {} }
+""")
+        prof_m = load_profile(mq_aop, mq_aop / "docs/cotouch", required=False)
+        inv_m = scan(mq_aop, prof_m, {}, use_cache=False)
+        edges_m = inv_m["edges"]
+        # C1: PlainConsumer handles `event:mq:PLAIN_BUS` published by PlainProducer; ConstTagConsumer handles `event:mq:PAY_BUS:TAG_PAY_OK`
+        self.assertTrue(
+            any(e["source"] == "be:class:PlainConsumer" and e["target"] == "event:mq:PLAIN_BUS" and e["relation"] == "HANDLES_EVENT" for e in edges_m),
+            [e for e in edges_m if e["relation"] == "HANDLES_EVENT"],
+        )
+        self.assertTrue(
+            any(e["source"] == "be:class:ConstTagConsumer" and e["target"] == "event:mq:PAY_BUS:TAG_PAY_OK" and e["relation"] == "HANDLES_EVENT" for e in edges_m),
+            [e for e in edges_m if e["relation"] == "HANDLES_EVENT"],
+        )
+        # C2: SafeAspect advises IncludedSvc, NEVER ExcludedSvc!
+        safe_tgts = {e["target"] for e in edges_m if e["source"] == "be:class:SafeAspect" and e["relation"] == "ADVISES"}
+        self.assertIn("be:class:IncludedSvc", safe_tgts, safe_tgts)
+        self.assertNotIn("be:class:ExcludedSvc", safe_tgts, safe_tgts)
+
+        # 3. C6 (Go duplicate `Register` receiver methods: zero N^2 Cartesian explosion) + C7 (2-hop zero-prefix FastAPI) + C3 (Tier-3 mesh stripped FE -> unprefixed BE)
+        cluster2 = ws / "cluster_c367"
+        go_svc = cluster2 / "svc-go-multi"
+        py_svc = cluster2 / "svc-py-chain"
+        fe_plain = cluster2 / "fe-plain"
+        for d in (go_svc, py_svc, fe_plain):
+            d.mkdir(parents=True)
+        _w(go_svc / "go.mod", "module acme.com/multi\ngo 1.22\n")
+        _w(go_svc / "server.go", """
+package main
+import "github.com/gin-gonic/gin"
+func Setup(r *gin.Engine) {
+    orderH := NewOrderHandler()
+    userH := NewUserHandler()
+    og := r.Group("/orders")
+    ug := r.Group("/users")
+    orderH.Register(og)
+    userH.Register(ug)
+    r.GET("/plain/health", Health)
+}
+""")
+        _w(go_svc / "order_h.go", """
+package main
+import "github.com/gin-gonic/gin"
+type OrderHandler struct{}
+func (h *OrderHandler) Register(rg *gin.RouterGroup) error {
+    rg.GET("/list-orders", h.List)
+    return nil
+}
+""")
+        _w(go_svc / "user_h.go", """
+package main
+import "github.com/gin-gonic/gin"
+type UserHandler struct{}
+func (h *UserHandler) Register(rg *gin.RouterGroup) error {
+    rg.GET("/list-users", h.List)
+    return nil
+}
+""")
+        _w(py_svc / "pyproject.toml", "[project]\nname='py-chain'\n")
+        _w(py_svc / "app/sub.py", """
+from fastapi import APIRouter
+sub_router = APIRouter()
+@sub_router.get("/ping")
+def ping(): return {"ok": True}
+""")
+        _w(py_svc / "app/api.py", """
+from fastapi import APIRouter
+from .sub import sub_router
+api_router = APIRouter()
+api_router.include_router(sub_router)
+""")
+        _w(py_svc / "app/main.py", """
+from fastapi import FastAPI
+from app.api import api_router
+app = FastAPI()
+app.include_router(api_router, prefix="/v2/risk")
+""")
+        _w(fe_plain / "package.json", '{"name": "fe-plain"}')
+        _w(fe_plain / "src/api.ts", """
+import request from './http'
+export const checkHealth = () => request.get('/dev-api/plain/health')
+export const checkPy = () => request.get('/v2/risk/ping')
+""")
+        mesh2 = run_mesh_sync(cluster2 / "svc-go-multi", [], auto_discover=True)
+        go_paths = {ep["path"] for ep in scan(go_svc, load_profile(go_svc, go_svc / "docs/cotouch", required=False), {}, use_cache=False)["endpoints"]}
+        self.assertIn("/orders/list-orders", go_paths, go_paths)
+        self.assertIn("/users/list-users", go_paths, go_paths)
+        self.assertNotIn("/users/list-orders", go_paths, go_paths)
+        self.assertNotIn("/orders/list-users", go_paths, go_paths)
+        py_paths = {ep["path"] for ep in scan(py_svc, load_profile(py_svc, py_svc / "docs/cotouch", required=False), {}, use_cache=False)["endpoints"]}
+        self.assertIn("/v2/risk/ping", py_paths, py_paths)
+        linked_urls = {(lk["rawUrl"], lk["toEndpoint"]) for lk in mesh2["crossRepoHttpLinks"]}
+        self.assertIn(("/dev-api/plain/health", "GET /plain/health"), linked_urls, linked_urls)
+        self.assertIn(("/v2/risk/ping", "GET /v2/risk/ping"), linked_urls, linked_urls)
+
+        # 4. C5: Curried TS Zustand `create<CartState>()((set) => ...)` + `(state: CartState) => state.clearCart` + standalone primary repo `DEPENDS_ON`
+        fe_zu = ws / "fe-zustand"
+        fe_zu.mkdir(parents=True)
+        _w(fe_zu / "package.json", '{"name": "fe-zustand", "dependencies": {"react": "^18.0.0", "zustand": "^4.5.0"}}')
+        _w(fe_zu / "src/stores/cart.ts", """
+import { create } from 'zustand'
+interface CartState { items: string[]; clearCart: () => void }
+export const useCartStore = create<CartState>()(
+  (set) => ({
+    items: [],
+    clearCart: () => set({ items: [] }),
+  })
+)
+""")
+        _w(fe_zu / "src/stores/index.ts", "export * from './cart'\n")
+        _w(fe_zu / "src/CartPanel.tsx", """
+import { useCartStore } from './stores'
+export function CartPanel() {
+  const clearCart = useCartStore((state: CartState) => state.clearCart)
+  return clearCart
+}
+""")
+        git(fe_zu, "init")
+        git(fe_zu, "config", "user.email", "t@t")
+        git(fe_zu, "config", "user.name", "t")
+        git(fe_zu, "add", "-A")
+        git(fe_zu, "commit", "-m", "init zustand")
+        _w(fe_zu / "src/stores/cart.ts", """
+import { create } from 'zustand'
+interface CartState { items: string[] }
+export const useCartStore = create<CartState>()(
+  (set) => ({
+    items: [],
+  })
+)
+""")
+        prof_zu = load_profile(fe_zu, fe_zu / "docs/cotouch", required=False)
+        cd_zu = run_check_diff(fe_zu, prof_zu, fe_zu / "docs/cotouch", build_code_graph_payload(scan(fe_zu, prof_zu, {}, use_cache=False)))
+        self.assertTrue(
+            any(f["code"] == "STORE_MEMBER_REMOVED" and f["severity"] == "HIGH" and "CartPanel.tsx" in f["missingFile"] for f in cd_zu["findings"]),
+            cd_zu["findings"],
+        )
+
+        # 5. Pre-release edge 1 (single-line compact TS interface), edge 2 (composable wrapper destructuring FP guard),
+        #    edge 3 (mutually exclusive API prefix families `/api/v1/*` vs `/app-api/*` never cross-fallback without rewrite)
+        from cotouch.contracts import analyze_ts_file
+        from cotouch.gateway import prefix_families_compatible
+
+        ts_compact = analyze_ts_file(
+            "export interface ManagerContactVO { managerName: string; emergencyMobile: string }\n"
+            "export const Schema = z.object({ aCode: z.string(), bFlag: z.boolean() })\n",
+            "types/contact.ts",
+            {"types/contact.ts"},
+        )
+        compact_names = {f["name"] for f in ts_compact["fields"]}
+        self.assertTrue({"managerName", "emergencyMobile", "aCode", "bFlag"} <= compact_names, compact_names)
+
+        ts_modal = analyze_ts_file(
+            "<script setup lang='ts'>\n"
+            "const { viewModel, refresh } = usePaymentVoucher()\n"
+            "const { payVoucherUrl: imgUrl } = await getPaymentVoucher()\n"
+            "</script>\n",
+            "views/PaymentModal.vue",
+            {"views/PaymentModal.vue"},
+        )
+        self.assertNotIn("viewModel", ts_modal["uiFields"], ts_modal["uiFields"])
+        self.assertIn("payVoucherUrl", ts_modal["uiFields"], ts_modal["uiFields"])
+
+        self.assertFalse(prefix_families_compatible("/api/v1/list", "/app-api/list", via_rewrite=None))
+        self.assertFalse(prefix_families_compatible("/admin-api/orders", "/app-api/orders", via_rewrite=None))
+        self.assertTrue(prefix_families_compatible("/dev-api/plain/health", "/plain/health", via_rewrite=None))
+        self.assertTrue(prefix_families_compatible("/api/v1/list", "/app-api/list", via_rewrite="gateway(pay)"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

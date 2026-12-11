@@ -710,6 +710,7 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
             peer=list(targs.get("peers") or []),
             openapi=list(targs.get("openapi") or []),
             actuator=list(targs.get("actuator") or []),
+            mesh_registry=str(targs.get("meshRegistry") or ""),
         )
         try:
             if name in ("cotouch_brief", "deep_graph_brief"):

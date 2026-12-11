@@ -444,8 +444,44 @@ def _collect_brief_aop_channels(
         if e.get("relation") != "ADVISES":
             continue
         src, dst = e["source"], e["target"]
+        advised_pts = e.get("advisedPoints")
+        if advised_pts and isinstance(advised_pts, list):
+            for ap in advised_pts:
+                pt_lbl = str(ap.get("pointcut") or "AOP")
+                raw_c = str(ap.get("confidence") or e.get("confidence", "INFERRED"))
+                norm_c = "EXACT" if raw_c == "EXTRACTED" else ("HEURISTIC" if raw_c == "HEURISTIC" else "INFERRED")
+                ev_str = str(ap.get("evidence") or e.get("evidence", ""))
+                if dst in seed_set:
+                    if active_symbol and not ap.get("classWide") and active_symbol not in (ap.get("methods") or ()):
+                        continue
+                    k = ("advised_by", src, pt_lbl)
+                    if k not in seen_k:
+                        seen_k.add(k)
+                        rows.append({
+                            "direction": "advised_by",
+                            "aspect": src,
+                            "aspectFile": (nodes.get(src) or {}).get("file", ""),
+                            "target": dst,
+                            "pointcut": pt_lbl,
+                            "confidence": norm_c,
+                            "evidence": ev_str,
+                        })
+                if src in seed_set and src != dst:
+                    k = ("advises", dst, pt_lbl)
+                    if k not in seen_k:
+                        seen_k.add(k)
+                        rows.append({
+                            "direction": "advises",
+                            "aspect": src,
+                            "target": dst,
+                            "targetFile": (nodes.get(dst) or {}).get("file", ""),
+                            "pointcut": pt_lbl,
+                            "confidence": norm_c,
+                            "evidence": ev_str,
+                        })
+            continue
         syms = [s for s in (e.get("symbols") or ()) if s != "*"]
-        pointcut_lbl = next((s for s in syms if s.startswith(("@", "execution:", "within:"))), syms[0] if syms else "AOP")
+        pointcut_lbl = next((s for s in syms if s.startswith(("@", "execution:", "within:", "bean:"))), syms[0] if syms else "AOP")
         raw_conf = e.get("confidence", "INFERRED")
         norm_conf = "EXACT" if raw_conf == "EXTRACTED" else ("HEURISTIC" if raw_conf == "HEURISTIC" else "INFERRED")
         if dst in seed_set:
@@ -463,7 +499,7 @@ def _collect_brief_aop_channels(
                     "confidence": norm_conf,
                     "evidence": e.get("evidence", ""),
                 })
-        elif src in seed_set:
+        if src in seed_set and src != dst:
             k = ("advises", dst, pointcut_lbl)
             if k not in seen_k:
                 seen_k.add(k)

@@ -13,7 +13,7 @@ from typing import Any
 from .common import _git, git_head, is_git_repo
 from .scan import is_production_source
 
-EVO_CACHE_FORMAT_VERSION = 2
+EVO_CACHE_FORMAT_VERSION = 4
 _HUNK_HDR_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(?:\s*(.*))?$")
 _FUNC_IN_HDR_RE = re.compile(
     r"(?:\bdef\s+|\bfunction\s+|\bfunc\s+)([A-Za-z_]\w*)"
@@ -24,6 +24,23 @@ _CODE_LIKE_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
     ".xml", ".sql", ".prisma",
 }
+_EVO_CONFIG_AND_SCRIPT_EXTS = {
+    ".json", ".yml", ".yaml", ".properties", ".toml", ".sh", ".bash", ".mjs", ".cjs",
+}
+_EVO_NOISE_BASENAMES = {
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "composer.lock",
+    "cargo.lock", "poetry.lock", "uv.lock", "package.json", "tsconfig.json",
+    "jsconfig.json", "pom.xml", "build.gradle", "build.gradle.kts",
+    "settings.gradle", "settings.gradle.kts", "go.mod", "go.sum",
+    "pyproject.toml", "cargo.toml", "docker-compose.yml", "docker-compose.yaml",
+    ".eslintrc.json", ".prettierrc.json", "prettierrc.json",
+}
+_EVO_EXCLUDED_DIRS = (
+    "tests/", "test/", "examples/", "example/", "fixtures/", "fixture/",
+    "samples/", "sample/", "benchmarks/", "benchmark/", "docs/",
+    "locales/", "i18n/", ".vscode/", ".idea/", ".claude/", ".cotouch/",
+    "node_modules/", "dist/", "build/", "target/", ".git/", ".github/",
+)
 
 
 def _evo_cache_path(root: Path) -> Path:
@@ -43,10 +60,29 @@ def _evo_method_cache_path(root: Path) -> Path:
 
 
 def _is_evo_candidate(rel: str) -> bool:
-    if "." not in rel:
+    norm = rel.replace("\\", "/")
+    low = norm.lower()
+    base = low.rsplit("/", 1)[-1]
+    if "." not in base:
         return False
-    ext = "." + rel.rsplit(".", 1)[-1].lower()
-    return ext in _CODE_LIKE_EXTS and is_production_source(rel)
+    if base in _EVO_NOISE_BASENAMES or base.startswith(("tsconfig.", "vite.config.", "eslint.config.", "jest.config.", "vitest.config.")):
+        return False
+    if low.startswith(_EVO_EXCLUDED_DIRS) or any(
+        seg in f"/{low}" for seg in ("/test/", "/tests/", "/__tests__/", "/__snapshots__/", "/node_modules/", "/dist/", "/target/", "/locales/", "/i18n/")
+    ):
+        return False
+    ext = "." + base.rsplit(".", 1)[-1]
+    if ext in _CODE_LIKE_EXTS:
+        # Allow both production sources and non-test companion automation/reconciliation scripts under `scripts/`
+        if is_production_source(norm):
+            return True
+        if low.startswith(("scripts/", "script/")) and not base.startswith("test_") and not base.endswith(("_test.py", ".test.ts", ".spec.ts", ".test.js", ".spec.js")):
+            return True
+        return False
+    if ext in _EVO_CONFIG_AND_SCRIPT_EXTS:
+        # Allow business config/dictionary files (e.g. `src/main/resources/dict/biz_status.json`) and shell/reconcile scripts
+        return True
+    return False
 
 
 def rrf_fuse(

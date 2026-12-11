@@ -21,11 +21,13 @@ _GATEWAY_CONFIG_NAMES = {
     "nginx.conf", "default.conf",
 }
 _PROXY_BLOCK_KEY_RE = re.compile(
-    r"""(?:['"`](\^?/[A-Za-z0-9_./:-]+)['"`])\s*:\s*\{""",
+    r"""(?:['"`](\^?/[A-Za-z0-9_./:-]+)['"`]|\[\s*(?:(?:env|import\.meta\.env|process\.env)\.)?([A-Za-z_$][\w$]*)\s*\])\s*:\s*\{""",
 )
 _VITE_REWRITE_RE = re.compile(
-    r"""rewrite\s*:\s*(?:\(?\s*[A-Za-z_$]\w*\s*\)?\s*=>|function\s*\([^)]*\)\s*\{)[\s\S]{0,220}?\.replace\s*\(\s*(?:/([^/]+)/[gim]*|new\s+RegExp\s*\(\s*['"`]([^'"`]+)['"`]\s*\)|['"`]([^'"`]+)['"`])\s*,\s*['"`]([^'"`]*)['"`]\s*\)"""
+    r"""rewrite\s*:\s*(?:\(?\s*[A-Za-z_$]\w*\s*\)?\s*=>|function\s*\([^)]*\)\s*\{)[\s\S]{0,260}?\.replace\s*\(\s*(?:/((?:\\.|[^/\\\n])+)/[gimsuy]*|new\s+RegExp\s*\(\s*['"`]([^'"`]+)['"`](?:\s*,\s*['"`][gimsuy]*['"`])?\s*\)|['"`]([^'"`]+)['"`])\s*,\s*['"`]([^'"`]*)['"`]\s*\)"""
 )
+_ENV_LINE_RE = re.compile(r"""^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$""")
+_JS_LOCAL_CONST_STR_RE = re.compile(r"""\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*['"`]([^'"`\n]{1,120})['"`]""")
 _PATH_REWRITE_BLOCK_RE = re.compile(r"""pathRewrite\s*:\s*\{([^}]{1,1200})\}""", re.S)
 _PATH_REWRITE_ENTRY_RE = re.compile(r"""['"`]([^'"`]+)['"`]\s*:\s*['"`]([^'"`]*)['"`]""")
 _NEXT_REWRITE_PAIR_RE = re.compile(
@@ -83,22 +85,82 @@ def _normalize_scg_regex(pat: str) -> str:
     return s
 
 
-def _parse_js_proxy_rewrites(txt: str, file_label: str) -> list[dict[str, Any]]:
+def _load_vite_env_vars(repo_root: Path) -> dict[str, str]:
+    """Read `.env` / `.env.development` / `.env.local` in a dir to resolve `[env.VITE_PROXY]` proxy keys (dev overrides prod)."""
+    env_map: dict[str, str] = {}
+    for fname in (".env.production", ".env", ".env.local", ".env.development", ".env.development.local"):
+        fp = repo_root / fname
+        if not fp.is_file():
+            continue
+        try:
+            if fp.stat().st_size > 65536:
+                continue
+        except OSError:
+            continue
+        for ln in read_text(fp).splitlines():
+            st = ln.strip()
+            if not st or st.startswith("#"):
+                continue
+            m = _ENV_LINE_RE.match(st)
+            if not m:
+                continue
+            k, v = m.group(1), m.group(2).strip()
+            if len(v) >= 2 and v[0] in ("'", '"') and v[-1] == v[0]:
+                v = v[1:-1]
+            elif " #" in v:
+                v = v.split(" #", 1)[0].strip()
+            if v:
+                env_map[k] = v
+    return env_map
+
+
+def _substitute_js_env_exprs(body: str, vars_map: dict[str, str]) -> str:
+    """Fold simple `'...' + env.VAR` or `` `^${env.VAR}` `` inside Vite rewrite expressions (backslash-safe)."""
+    if not vars_map:
+        return body
+    out = body
+    for k, v in vars_map.items():
+        # Replace `${env.K}`, `${process.env.K}`, `${import.meta.env.K}`, `${K}` inside template strings
+        out = re.sub(
+            rf"\$\{{\s*(?:(?:env|process\.env|import\.meta\.env)\.)?{re.escape(k)}\s*\}}",
+            lambda _m, _v=v: _v,
+            out,
+        )
+        # Replace `'prefix' + env.K` -> `'prefix<v>'`
+        out = re.sub(
+            rf"""(['"`])([^'"`]*)\1\s*\+\s*(?:(?:env|process\.env|import\.meta\.env)\.)?{re.escape(k)}\b""",
+            lambda m, _v=v: f"{m.group(1)}{m.group(2)}{_v}{m.group(1)}",
+            out,
+        )
+        # Replace bare `env.K` inside `.replace(env.K, ...)` without ever touching arrow params `(path) => ...`
+        out = re.sub(
+            rf"""(?<=[\(\s,])(?:(?:env|process\.env|import\.meta\.env)\.)?{re.escape(k)}(?=[\s,\)])(?!\s*\)\s*=>)""",
+            lambda _m, _v=v: f"'{_v}'",
+            out,
+        )
+    return out
+
+
+def _parse_js_proxy_rewrites(txt: str, file_label: str, env_vars: dict[str, str] | None = None) -> list[dict[str, Any]]:
     rules: list[dict[str, Any]] = []
+    vars_map: dict[str, str] = dict(env_vars or {})
+    for cm in _JS_LOCAL_CONST_STR_RE.finditer(txt):
+        vars_map[cm.group(1)] = cm.group(2)
     # 1. Vite / Vue CLI / Webpack proxy blocks
     if "proxy" in txt:
         for m in _PROXY_BLOCK_KEY_RE.finditer(txt):
-            key = m.group(1)
+            key = m.group(1) or vars_map.get(m.group(2) or "", "")
             prefix = key.lstrip("^")
             if not prefix.startswith("/") or len(prefix) < 2:
                 continue
             body = _balanced_brace_slice(txt, m.end() - 1, limit=1600)
             if "target" not in body and "rewrite" not in body and "pathRewrite" not in body:
                 continue
-            tm = re.search(r"""target\s*:\s*['"`]([^'"`]+)['"`]""", body)
+            body_eff = _substitute_js_env_exprs(body, vars_map)
+            tm = re.search(r"""target\s*:\s*['"`]([^'"`]+)['"`]""", body_eff)
             target_hint = tm.group(1) if tm else ""
             matched_any = False
-            rm = _VITE_REWRITE_RE.search(body)
+            rm = _VITE_REWRITE_RE.search(body_eff)
             if rm:
                 raw_pat = rm.group(1) or rm.group(2) or rm.group(3) or ""
                 repl = rm.group(4) or ""
@@ -117,7 +179,7 @@ def _parse_js_proxy_rewrites(txt: str, file_label: str) -> list[dict[str, Any]]:
                     "label": f"proxy({file_label}: {prefix} -> {repl or '/'})",
                 })
                 matched_any = True
-            pm = _PATH_REWRITE_BLOCK_RE.search(body)
+            pm = _PATH_REWRITE_BLOCK_RE.search(body_eff)
             if pm:
                 for em in _PATH_REWRITE_ENTRY_RE.finditer(pm.group(1)):
                     pat = _unescape_js_regex(em.group(1))
@@ -347,6 +409,7 @@ def extract_gateway_rewrites(
             })
 
     for alias, rpath in roots:
+        env_vars = _load_vite_env_vars(rpath)
         for cfg in _iter_gateway_config_files(rpath):
             rel = cfg.relative_to(rpath).as_posix()
             flabel = f"{alias}:{rel}" if alias else rel
@@ -355,7 +418,12 @@ def extract_gateway_rewrites(
                 continue
             low = cfg.name.lower()
             if low.endswith((".ts", ".js", ".mjs", ".cjs")):
-                for r in _parse_js_proxy_rewrites(txt, flabel):
+                cfg_env = env_vars
+                if cfg.parent != rpath:
+                    local_env = _load_vite_env_vars(cfg.parent)
+                    if local_env:
+                        cfg_env = {**env_vars, **local_env}
+                for r in _parse_js_proxy_rewrites(txt, flabel, env_vars=cfg_env):
                     _add_rule(r)
             elif low.endswith((".yml", ".yaml")):
                 for r in _parse_spring_gateway_yaml(txt, flabel):
@@ -399,48 +467,139 @@ def apply_gateway_rewrite(raw_url: str, rule: dict[str, Any]) -> str | None:
     return out if out != (u.rstrip("/") or "/") else None
 
 
+def rewrite_url_candidates_rich(
+    raw_url: str,
+    rewrites: list[dict[str, Any]],
+    strip_prefixes: list[str],
+    normalize_fn: Callable[[str, list[str]], str],
+) -> list[tuple[str, str | None, list[str], bool]]:
+    """Return ordered `(normalized_url, rule_label_or_None, target_hints, is_stripped_fallback)` candidates across up to 3 chained rewrites (e.g. Vite -> Nginx -> SCG)."""
+    out: list[tuple[str, str | None, list[str], bool]] = []
+    seen: dict[tuple[str, bool], int] = {}
+
+    def _push(cand: str, label: str | None, hints: list[str], is_stripped: bool, is_direct: bool = False) -> None:
+        if not cand:
+            return
+        k = (cand, is_stripped)
+        if k in seen:
+            idx = seen[k]
+            old_u, old_l, old_h, old_s = out[idx]
+            # Never overwrite the direct unrewritten URL with a cyclic rewrite's bogus label/targetHints!
+            if idx == 0 and old_l is None and not old_s and not is_direct:
+                return
+            merged_h = list(dict.fromkeys(old_h + [h for h in hints if h]))
+            out[idx] = (old_u, old_l or label, merged_h, old_s)
+            return
+        seen[k] = len(out)
+        out.append((cand, label, list(dict.fromkeys(h for h in hints if h)), is_stripped))
+
+    norm_raw = normalize_fn(raw_url, [])
+    norm_stripped = normalize_fn(raw_url, strip_prefixes)
+    # Exact unstripped URL first; stripped fallback tagged explicitly so multi-service meshes never confuse exact vs stripped!
+    _push(norm_raw, None, [], False, is_direct=True)
+    if norm_stripped != norm_raw:
+        _push(norm_stripped, None, [], True, is_direct=True)
+
+    # Hop 1: direct gateway/proxy rewrites (e.g. Vite proxy or Nginx or SCG)
+    hop1: list[tuple[str, list[str], list[str], bool]] = []
+    for r in rewrites:
+        lbl = str(r.get("label") or r.get("source") or "rewrite")
+        th = str(r.get("targetHint") or "")
+        hints = [th] if th else []
+        for base_u, base_is_s in ((norm_raw, False), (norm_stripped, True)):
+            if base_is_s and base_u == norm_raw:
+                continue
+            rw = apply_gateway_rewrite(base_u, r)
+            if rw:
+                nrw = normalize_fn(rw, [])
+                nrw_s = normalize_fn(rw, strip_prefixes)
+                _push(nrw, lbl, hints, base_is_s)
+                if nrw_s != nrw:
+                    _push(nrw_s, lbl, hints, True)
+                hop1.append((nrw, [lbl], hints, base_is_s))
+
+    # Hop 2: 2-stage chain (e.g. Vite -> SCG or Nginx -> SCG)
+    hop2: list[tuple[str, list[str], list[str], bool]] = []
+    for mid_u, lbls1, hints1, is_s1 in hop1[:12]:
+        for r in rewrites:
+            lbl2 = str(r.get("label") or r.get("source") or "rewrite")
+            if lbl2 in lbls1:
+                continue
+            rw2 = apply_gateway_rewrite(mid_u, r)
+            if rw2:
+                nrw2 = normalize_fn(rw2, [])
+                nrw2_s = normalize_fn(rw2, strip_prefixes)
+                th2 = str(r.get("targetHint") or "")
+                hints2 = hints1 + ([th2] if th2 else [])
+                chain_lbl = " -> ".join(lbls1 + [lbl2])
+                _push(nrw2, chain_lbl, hints2, is_s1)
+                if nrw2_s != nrw2:
+                    _push(nrw2_s, chain_lbl, hints2, True)
+                hop2.append((nrw2, lbls1 + [lbl2], hints2, is_s1))
+
+    # Hop 3: 3-stage chain (e.g. Vite -> Nginx -> SCG)
+    for mid2_u, lbls2, hints2, is_s2 in hop2[:12]:
+        for r in rewrites:
+            lbl3 = str(r.get("label") or r.get("source") or "rewrite")
+            if lbl3 in lbls2:
+                continue
+            rw3 = apply_gateway_rewrite(mid2_u, r)
+            if rw3:
+                nrw3 = normalize_fn(rw3, [])
+                nrw3_s = normalize_fn(rw3, strip_prefixes)
+                th3 = str(r.get("targetHint") or "")
+                hints3 = hints2 + ([th3] if th3 else [])
+                chain_lbl = " -> ".join(lbls2 + [lbl3])
+                _push(nrw3, chain_lbl, hints3, is_s2)
+                if nrw3_s != nrw3:
+                    _push(nrw3_s, chain_lbl, hints3, True)
+    return out
+
+
+_EXCLUSIVE_API_PREFIX_FAMILIES = (
+    "/admin-api", "/app-api", "/rpc-api", "/open-api", "/internal-api",
+    "/api/v1", "/api/v2", "/api/v3", "/v1", "/v2", "/v3",
+)
+
+
+def prefix_families_compatible(raw_fe_url: str, be_norm_path: str, via_rewrite: str | None = None) -> bool:
+    """Reject stripped-prefix fallback between distinct explicit API namespace families (e.g. `/api/v1/*` vs `/app-api/*`) unless bridged by a rewrite rule."""
+    if via_rewrite:
+        return True
+
+    def _family(p: str) -> str:
+        u = re.sub(r"^https?://[^/]+", "", (p or "").strip().strip("\"'`").split("?", 1)[0])
+        if not u.startswith("/"):
+            u = "/" + u
+        for env_p in ("/dev-api", "/prod-api", "/stage-api"):
+            if u == env_p or u.startswith(env_p + "/"):
+                u = u[len(env_p) :] or "/"
+                break
+        for fam in _EXCLUSIVE_API_PREFIX_FAMILIES:
+            if u == fam or u.startswith(fam + "/"):
+                return fam
+        return ""
+
+    fe_fam = _family(raw_fe_url)
+    be_fam = _family(be_norm_path)
+    return not (fe_fam and be_fam and fe_fam != be_fam)
+
+
 def rewrite_url_candidates(
     raw_url: str,
     rewrites: list[dict[str, Any]],
     strip_prefixes: list[str],
     normalize_fn: Callable[[str, list[str]], str],
 ) -> list[tuple[str, str | None]]:
-    """Return ordered `(normalized_url, rule_label_or_None)` candidates (direct + single/chained rewrites)."""
+    """Return ordered `(normalized_url, rule_label_or_None)` candidates (direct + up to 3-hop chained rewrites)."""
+    rich = rewrite_url_candidates_rich(raw_url, rewrites, strip_prefixes, normalize_fn)
     out: list[tuple[str, str | None]] = []
-    seen: set[str] = set()
-
-    def _push(cand: str, label: str | None) -> None:
-        if cand and cand not in seen:
-            seen.add(cand)
-            out.append((cand, label))
-
-    norm_stripped = normalize_fn(raw_url, strip_prefixes)
-    norm_raw = normalize_fn(raw_url, [])
-    _push(norm_stripped, None)
-    _push(norm_raw, None)
-
-    # First-pass gateway/proxy rewrites (applied to raw URL AND strip-normalized URL)
-    first_pass: list[tuple[str, str]] = []
-    for r in rewrites:
-        for base_u in (norm_raw, norm_stripped):
-            rw = apply_gateway_rewrite(base_u, r)
-            if rw:
-                nrw = normalize_fn(rw, [])
-                nrw_s = normalize_fn(rw, strip_prefixes)
-                lbl = str(r.get("label") or r.get("source") or "rewrite")
-                _push(nrw, lbl)
-                _push(nrw_s, lbl)
-                first_pass.append((nrw, lbl))
-
-    # Second-pass chained rewrite (e.g. Vite `/dev-api` -> `/gateway/order/list` -> Spring Gateway `StripPrefix=2` -> `/list`)
-    for mid_u, lbl1 in first_pass[:8]:
-        for r in rewrites:
-            rw2 = apply_gateway_rewrite(mid_u, r)
-            if rw2:
-                nrw2 = normalize_fn(rw2, [])
-                lbl2 = str(r.get("label") or r.get("source") or "rewrite")
-                if lbl2 != lbl1:
-                    _push(nrw2, f"{lbl1} -> {lbl2}")
+    seen_u: set[str] = set()
+    # Preserve exact-first priority while returning unique normalized URLs
+    for cand, lbl, _, _ in rich:
+        if cand not in seen_u:
+            seen_u.add(cand)
+            out.append((cand, lbl))
     return out
 
 
@@ -470,14 +629,39 @@ def _join_url_parts(*parts: str) -> str:
     return "/" + "/".join(segs) if segs else "/"
 
 
-def parse_go_routes_with_groups(txt: str, rel: str, stem: str) -> list[dict[str, Any]]:
-    """Resolve Gin/Echo/Fiber/Chi Go router groups (`g := app.Group('/admin'); g.Post('/x', h)`)."""
+_GO_PKG_RE = re.compile(r"^\s*package\s+([A-Za-z_]\w*)\b", re.M)
+_GO_ROUTER_FUNC_RE = re.compile(
+    r"\bfunc\s+(?:\(\s*(?:[A-Za-z_]\w*\s+)?\*?([A-Za-z_]\w*)\s*\)\s+)?([A-Za-z_]\w*)\s*\(([^)]{1,320})\)(?:\s*(?:error|\([^)]{1,120}\)|\*?[A-Za-z_][\w.]*))?\s*\{"
+)
+_GO_ROUTER_PARAM_RE = re.compile(
+    r"\b([A-Za-z_]\w*)\s+\*?(?:gin\.(?:RouterGroup|Engine|IRouter|IRoutes)|echo\.(?:Group|Echo)|fiber\.Router|chi\.Router)\b"
+)
+_GO_ANY_CALL_OPEN_RE = re.compile(r"(?:(?:\b([A-Za-z_]\w*)\s*\.\s*))?([A-Za-z_]\w*)\s*\(")
+_GO_INLINE_GROUP_ARG_RE = re.compile(r"""\b([A-Za-z_]\w*)\s*\.\s*Group\s*\(\s*['"`]([^'"`]*)['"`]\s*\)""")
+_GO_RECV_VAR_TYPE_RE = re.compile(
+    r"\b([a-zA-Z_]\w*)\s*(?::=\s*(?:&|\bNew|\bmake)?\s*(?:[a-zA-Z_]\w*\.)?([A-Z]\w*)\s*(?:\{|\()|\s+\*?(?:[a-zA-Z_]\w*\.)?([A-Z]\w*)\b)"
+)
+_GO_NON_MOUNT_CALLS = {"Group", "Use", "Any", "GET", "POST", "PUT", "DELETE", "PATCH", "Handle", "HandleFunc", "Route", "Static", "NoRoute"}
+
+
+def parse_go_routes_with_groups_and_meta(txt: str, rel: str, stem: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Resolve Gin/Echo/Fiber/Chi Go router groups (same-file AND cross-file `*gin.RouterGroup` parameter mounting)."""
     clean = _GO_COMMENT_RE.sub(lambda m: "\n" * m.group().count("\n"), txt)
+    pkg_m = _GO_PKG_RE.search(clean)
+    go_pkg = pkg_m.group(1) if pkg_m else ""
     # 1. Collect parent -> prefix bindings from `child := parent.Group("/pfx")`
     parent_of: dict[str, tuple[str, str]] = {}
     for m in _GO_GROUP_ASSIGN_RE.finditer(clean):
         child, parent, pfx = m.group(1), m.group(2).split(".")[-1], m.group(3)
         parent_of[child] = (parent, pfx)
+
+    # Local receiver var -> struct type hint (e.g. `orderH := NewOrderHandler()` / `orderH := &OrderHandler{}` -> `OrderHandler`)
+    var_type_map: dict[str, str] = {}
+    for tm in _GO_RECV_VAR_TYPE_RE.finditer(clean):
+        vn = tm.group(1)
+        vt = tm.group(2) or tm.group(3) or ""
+        if vn and vt and vn not in parent_of:
+            var_type_map.setdefault(vn, vt)
 
     def _resolve_var_prefix(var: str, extra_map: dict[str, str] | None = None) -> str:
         if extra_map and var in extra_map:
@@ -495,6 +679,75 @@ def parse_go_routes_with_groups(txt: str, rel: str, stem: str) -> list[dict[str,
         parts.reverse()
         return _join_url_parts(*parts) if parts else ""
 
+    def _root_var_of(var: str) -> str:
+        cur = var
+        seen_v: set[str] = set()
+        while cur in parent_of and cur not in seen_v:
+            seen_v.add(cur)
+            cur = parent_of[cur][0]
+        return cur
+
+    # 1b. Collect cross-file router-group call sites (any argument position; qualified by receiver type or pkg when present!)
+    group_calls: dict[str, list[str]] = {}
+
+    def _rec_call(qual: str, fn_nm: str, full_gp: str) -> None:
+        if not full_gp or full_gp == "/":
+            return
+        keys = [fn_nm]
+        if qual:
+            keys.append(f"{qual}.{fn_nm}")
+            mapped_t = var_type_map.get(qual)
+            if mapped_t:
+                keys.append(f"{mapped_t}.{fn_nm}")
+        elif go_pkg:
+            keys.append(f"{go_pkg}.{fn_nm}")
+        for k in keys:
+            lst = group_calls.setdefault(k, [])
+            if full_gp not in lst:
+                lst.append(full_gp)
+
+    for m in _GO_ANY_CALL_OPEN_RE.finditer(clean):
+        qual_c, fn_nm = m.group(1) or "", m.group(2)
+        if fn_nm in _GO_NON_MOUNT_CALLS:
+            continue
+        # Extract balanced call argument list `(arg1, arg2, ...)` up to 240 chars
+        p_open = m.end() - 1
+        depth = 0
+        args_s = ""
+        for idx_c in range(p_open, min(len(clean), p_open + 260)):
+            ch_c = clean[idx_c]
+            if ch_c == "(":
+                depth += 1
+            elif ch_c == ")":
+                depth -= 1
+                if depth == 0:
+                    args_s = clean[p_open + 1 : idx_c]
+                    break
+        if not args_s:
+            continue
+        # Check inline `r.Group("/pfx")` in any arg position
+        for ig in _GO_INLINE_GROUP_ARG_RE.finditer(args_s):
+            full_gp = _join_url_parts(_resolve_var_prefix(ig.group(1)), ig.group(2))
+            _rec_call(qual_c, fn_nm, full_gp)
+        # Check any group variable passed in any arg position
+        for tok_a in re.findall(r"\b([A-Za-z_]\w*)\b", args_s):
+            if tok_a in parent_of:
+                _rec_call(qual_c, fn_nm, _resolve_var_prefix(tok_a))
+
+    # 1c. Track Go function/method bodies accepting a `*gin.RouterGroup` / `fiber.Router` / `*echo.Group` / `chi.Router` param
+    router_func_spans: list[tuple[int, int, str, set[str]]] = []
+    router_func_defs: list[str] = []
+    for fm in _GO_ROUTER_FUNC_RE.finditer(clean):
+        recv_t, fn_nm, params_s = fm.group(1) or "", fm.group(2), fm.group(3)
+        rp_vars = {pm.group(1) for pm in _GO_ROUTER_PARAM_RE.finditer(params_s)}
+        if not rp_vars:
+            continue
+        qual_def = f"{recv_t}.{fn_nm}" if recv_t else (f"{go_pkg}.{fn_nm}" if go_pkg else fn_nm)
+        open_b = fm.end() - 1
+        body_f = _balanced_brace_slice(clean, open_b, limit=12000)
+        router_func_spans.append((open_b, open_b + len(body_f) + 1, qual_def, rp_vars))
+        router_func_defs.append(qual_def)
+
     # 2. Track Chi `r.Route("/orders", func(sub chi.Router) { ... })` scoped spans
     scoped_ranges: list[tuple[int, int, str, str]] = []
     for m in _GO_CHI_ROUTE_RE.finditer(clean):
@@ -505,14 +758,21 @@ def parse_go_routes_with_groups(txt: str, rel: str, stem: str) -> list[dict[str,
         scoped_ranges.append((open_brace, open_brace + len(body) + 1, inner_var, base_pfx))
 
     eps: list[dict[str, Any]] = []
-    seen_ep: set[tuple[str, str]] = set()
+    seen_ep: set[tuple[str, str, str]] = set()
 
-    def _emit(verb: str, full_path: str, handler: str, parser_tag: str) -> None:
+    def _enclosing_router_func(pos: int, recv_var: str) -> str:
+        root_v = _root_var_of(recv_var)
+        for s_f, e_f, fn_nm, rp_vars in router_func_spans:
+            if s_f <= pos <= e_f and (recv_var in rp_vars or root_v in rp_vars):
+                return fn_nm
+        return ""
+
+    def _emit(verb: str, full_path: str, handler: str, parser_tag: str, go_func: str = "") -> None:
         v = verb.upper()
         if v in ("HANDLEFUNC", "HANDLE", "ANY"):
             v = "ANY"
         p = _join_url_parts(full_path)
-        key = (v, p)
+        key = (v, p, go_func)
         if key in seen_ep:
             return
         seen_ep.add(key)
@@ -525,13 +785,15 @@ def parse_go_routes_with_groups(txt: str, rel: str, stem: str) -> list[dict[str,
         }
         if handler:
             ep["handler"] = handler.split(".")[-1]
+        if go_func:
+            ep["goMountFunc"] = go_func
         eps.append(ep)
 
     # 3. Direct chained `r.Group("/v1").Post("/orders", h)`
     for m in _GO_CHAINED_GROUP_ROUTE_RE.finditer(clean):
         base_v, grp_p, verb, sub_p, hdl = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5) or ""
         full_p = _join_url_parts(_resolve_var_prefix(base_v), grp_p, sub_p)
-        _emit(verb, full_p, hdl, "go-group")
+        _emit(verb, full_p, hdl, "go-group", _enclosing_router_func(m.start(), base_v))
 
     # 4. Standard & grouped route calls (including Go 1.22 ServeMux `"POST /path"` patterns)
     for m in _GO_ROUTE_CALL_RE.finditer(clean):
@@ -540,7 +802,8 @@ def parse_go_routes_with_groups(txt: str, rel: str, stem: str) -> list[dict[str,
         if m_go122:
             verb = m_go122.group(1)
             sub_p = m_go122.group(2)
-        if not sub_p.startswith("/") and recv not in parent_of:
+        go_fn = _enclosing_router_func(m.start(), recv)
+        if not sub_p.startswith("/") and recv not in parent_of and not go_fn:
             # Skip non-route calls like `map.Get("key")` or `req.Header.Get("Authorization")`
             if not any(s <= m.start() <= e and iv == recv for s, e, iv, _ in scoped_ranges):
                 continue
@@ -551,9 +814,15 @@ def parse_go_routes_with_groups(txt: str, rel: str, stem: str) -> list[dict[str,
                 extra_scope[iv] = _join_url_parts(extra_scope.get(iv, ""), spfx) if iv in extra_scope else spfx
         base_pfx = _resolve_var_prefix(recv, extra_scope)
         if base_pfx:
-            _emit(verb, _join_url_parts(base_pfx, sub_p), hdl, "go-group")
-        elif sub_p.startswith("/"):
-            _emit(verb, sub_p, hdl, "go-group" if recv in ("r", "e", "app", "router", "mux", "http", "api", "v1", "v2") else "heuristic")
+            _emit(verb, _join_url_parts(base_pfx, sub_p), hdl, "go-group", go_fn)
+        elif sub_p.startswith("/") or go_fn:
+            _emit(verb, sub_p, hdl, "go-group" if (go_fn or recv in ("r", "e", "app", "router", "mux", "http", "api", "v1", "v2")) else "heuristic", go_fn)
+    return eps, {"groupCalls": group_calls, "routerFuncDefs": sorted(set(router_func_defs))}
+
+
+def parse_go_routes_with_groups(txt: str, rel: str, stem: str) -> list[dict[str, Any]]:
+    """Resolve Gin/Echo/Fiber/Chi Go router groups (`g := app.Group('/admin'); g.Post('/x', h)`)."""
+    eps, _ = parse_go_routes_with_groups_and_meta(txt, rel, stem)
     return eps
 
 
@@ -566,13 +835,14 @@ _PROTO_RPC_RE = re.compile(
 )
 _PROTO_MSG_RE = re.compile(r"\bmessage\s+([A-Za-z_]\w*)\s*\{")
 _PROTO_FIELD_RE = re.compile(
-    r"^\s*(?:repeated\s+|optional\s+)?(?:map<[^>]+>|[A-Za-z0-9_.]+)\s+([a-zA-Z_]\w*)\s*=\s*\d+",
+    r"^\s*(?:repeated\s+|optional\s+|required\s+)?(?:map<[^>]+>|[A-Za-z0-9_.]+)\s+([a-zA-Z_]\w*)\s*=\s*\d+",
     re.M,
 )
 
 _GRPC_GO_CLIENT_RE = re.compile(r"\bNew([A-Z]\w+)Client\s*\(")
 _GRPC_GO_SERVER_RE = re.compile(r"\bRegister([A-Z]\w+)Server\s*\(")
-_GRPC_JAVA_CLIENT_RE = re.compile(r"\b([A-Z]\w+?)(?:BlockingStub|FutureStub|Stub)\b")
+_GRPC_JAVA_CLIENT_RE = re.compile(r"\b([A-Z]\w+?)(?:BlockingV2Stub|BlockingStub|FutureStub|Stub)\b")
+_GRPC_JAVA_STATIC_CLIENT_RE = re.compile(r"\b([A-Z]\w+?)Grpc\s*\.\s*new(?:BlockingV2|Blocking|Future)?Stub\b")
 _GRPC_JAVA_SERVER_RE = re.compile(r"\bextends\s+(?:[\w.]+\.)?([A-Z]\w+?)Grpc\.([A-Z]\w+?)ImplBase\b")
 _GRPC_PY_CLIENT_RE = re.compile(r"\b([A-Z]\w+?)Stub\s*\(")
 _GRPC_PY_SERVER_RE = re.compile(r"\badd_([A-Z]\w+?)Servicer_to_server\s*\(|\bclass\s+\w+\s*\(\s*(?:[\w.]+\.)?([A-Z]\w+?)Servicer\s*\)")
@@ -623,6 +893,8 @@ def extract_grpc_refs(txt: str, ext: str) -> dict[str, list[str]]:
         if "Grpc" in txt or "Stub" in txt:
             for c in _GRPC_JAVA_CLIENT_RE.findall(txt):
                 clients.add(re.sub(r"Grpc$", "", c))
+            for c in _GRPC_JAVA_STATIC_CLIENT_RE.findall(txt):
+                clients.add(c)
             for s1, s2 in _GRPC_JAVA_SERVER_RE.findall(txt):
                 servers.add(s1 or s2)
     elif ext == ".py":

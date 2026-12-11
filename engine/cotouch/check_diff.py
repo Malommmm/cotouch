@@ -229,7 +229,7 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
     if not is_git_repo(root):
         return {}
 
-    diff_cmd = ["git", "-C", str(root), "diff", "-U0", "--no-color", "--no-ext-diff"]
+    diff_cmd = ["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "-U0", "--no-color", "--no-ext-diff"]
     if staged_only:
         diff_cmd.append("--cached")
     elif base_ref:
@@ -248,7 +248,7 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
     # If unborn repo and not staged_only, also union staged diff
     if not staged_only and not base_ref and "HEAD" not in diff_cmd:
         p_cached = subprocess.run(
-            ["git", "-C", str(root), "diff", "-U0", "--no-color", "--cached"],
+            ["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "-U0", "--no-color", "--cached"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         if p_cached.returncode == 0 and p_cached.stdout:
@@ -288,7 +288,7 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
 
     if not staged_only and not base_ref:
         untracked = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"],
+            ["git", "-c", "core.quotepath=false", "-C", str(root), "ls-files", "--others", "--exclude-standard"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         if untracked.returncode == 0:
@@ -298,7 +298,7 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
                     continue
                 fp = root / rel
                 if fp.is_file() and fp.suffix.lower() in (
-                    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql", ".prisma"
+                    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql", ".prisma", ".proto"
                 ):
                     deltas[rel] = {
                         "file": rel,
@@ -311,6 +311,310 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
     for rel, entry in deltas.items():
         _annotate_effective_delta(rel, entry)
     return deltas
+
+
+def _load_old_new_file_texts(
+    root: Path,
+    sib_map: dict[str, dict[str, Any]],
+    rel: str,
+    delta: dict[str, Any],
+    base_ref: str = "",
+    staged_only: bool = False,
+) -> tuple[str, str]:
+    """Load `(old_text_at_base_ref, current_or_staged_text)` for a primary or sibling Git file."""
+    repo_dir = root
+    raw_rel = rel
+    if ":" in rel and not Path(rel).drive:
+        al, sub = rel.split(":", 1)
+        scfg = sib_map.get(al)
+        if not scfg or not scfg.get("available"):
+            return "", ""
+        repo_dir = scfg["abs"]
+        raw_sib = delta.get("rawSiblingRel") or ""
+        raw_rel = raw_sib.split(":", 1)[1] if ":" in raw_sib else sub
+    if not (repo_dir / ".git").exists():
+        return "", ""
+    ref_base = (base_ref.split("..", 1)[0] if ".." in base_ref else base_ref) or "HEAD"
+    try:
+        cp_old = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{ref_base}:{raw_rel}"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+        )
+    except (OSError, subprocess.SubprocessError):
+        cp_old = None
+    if not cp_old or cp_old.returncode != 0 or not cp_old.stdout:
+        return "", ""
+    old_txt = cp_old.stdout
+    if delta.get("isDeleted"):
+        return old_txt, ""
+    if staged_only:
+        try:
+            cp_new = subprocess.run(
+                ["git", "-C", str(repo_dir), "show", f":{raw_rel}"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+            )
+            new_txt = cp_new.stdout if (cp_new and cp_new.returncode == 0) else ""
+        except (OSError, subprocess.SubprocessError):
+            new_txt = ""
+    else:
+        cur_fp = repo_dir / raw_rel
+        new_txt = read_text(cur_fp) if cur_fp.is_file() else ""
+    return old_txt, new_txt
+
+
+def _balanced_slice(src: str, open_idx: int, open_ch: str, close_ch: str, limit: int = 24000) -> tuple[str, int] | None:
+    """Return `(inner_body, end_exclusive)` for a balanced bracket/brace/paren pair skipping JS strings."""
+    if open_idx < 0 or open_idx >= len(src) or src[open_idx] != open_ch:
+        return None
+    depth = 0
+    in_q = ""
+    esc = False
+    end_lim = min(len(src), open_idx + limit)
+    for i in range(open_idx, end_lim):
+        ch = src[i]
+        if in_q:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = ""
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return src[open_idx + 1 : i], i + 1
+    return None
+
+
+_STORE_SKIP_KEYS = {
+    "if", "for", "while", "return", "const", "let", "var", "function", "async", "await",
+    "true", "false", "null", "undefined", "this", "super", "new", "try", "catch",
+    "switch", "case", "default", "state", "getters", "actions", "persist", "type", "interface",
+}
+
+
+def _extract_js_obj_top_keys(body: str) -> set[str]:
+    """Extract top-level property/method/shorthand keys from a JS/TS object literal body."""
+    keys: set[str] = set()
+    parts: list[str] = []
+    cur: list[str] = []
+    d_brace = d_brack = d_paren = 0
+    in_q = ""
+    esc = False
+    for ch in body:
+        if in_q:
+            cur.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = ""
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            cur.append(ch)
+        elif ch == "{":
+            d_brace += 1
+            cur.append(ch)
+        elif ch == "}":
+            d_brace = max(0, d_brace - 1)
+            cur.append(ch)
+        elif ch == "[":
+            d_brack += 1
+            cur.append(ch)
+        elif ch == "]":
+            d_brack = max(0, d_brack - 1)
+            cur.append(ch)
+        elif ch == "(":
+            d_paren += 1
+            cur.append(ch)
+        elif ch == ")":
+            d_paren = max(0, d_paren - 1)
+            cur.append(ch)
+        elif ch == "," and d_brace == 0 and d_brack == 0 and d_paren == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        parts.append("".join(cur))
+    for seg in parts:
+        s = seg.strip()
+        if not s or s.startswith("..."):
+            continue
+        m = re.match(r"^(?:async\s+|get\s+|set\s+)?([a-zA-Z_$][\w$]*)\s*(?:\(|:|,|$)", s)
+        if m:
+            nm = m.group(1)
+            if len(nm) >= 2 and nm not in _STORE_SKIP_KEYS:
+                keys.add(nm)
+    return keys
+
+
+def _extract_store_exported_members(src: str) -> set[str]:
+    """Extract exported state/getter/action member names from Pinia (Setup or Options) or Zustand store source."""
+    if not src.strip():
+        return set()
+    clean = strip_comments_preserve_strings(src)
+    members: set[str] = set()
+    # 1. Pinia `defineStore(...)` (Setup Store `return { ... }` OR Options Store `state`/`getters`/`actions`)
+    def _second_arg_head(args_s: str) -> str:
+        d_b = d_k = d_p = 0
+        iq = ""
+        es = False
+        for i_a, ch_a in enumerate(args_s):
+            if iq:
+                if es:
+                    es = False
+                elif ch_a == "\\":
+                    es = True
+                elif ch_a == iq:
+                    iq = ""
+                continue
+            if ch_a in ("'", '"', "`"):
+                iq = ch_a
+            elif ch_a == "{":
+                d_b += 1
+            elif ch_a == "}":
+                d_b = max(0, d_b - 1)
+            elif ch_a == "[":
+                d_k += 1
+            elif ch_a == "]":
+                d_k = max(0, d_k - 1)
+            elif ch_a == "(":
+                d_p += 1
+            elif ch_a == ")":
+                d_p = max(0, d_p - 1)
+            elif ch_a == "," and d_b == 0 and d_k == 0 and d_p == 0:
+                return args_s[i_a + 1 :].lstrip()
+        return args_s.lstrip()
+
+    for dm in re.finditer(r"\bdefineStore\s*\(", clean):
+        bal = _balanced_slice(clean, dm.end() - 1, "(", ")")
+        if not bal:
+            continue
+        args_body = bal[0]
+        second_arg = _second_arg_head(args_body)
+        is_options = second_arg.startswith("{")
+        # Setup Store: callback body `() => { ... return { a, b } }` or `function() { ... return { a, b } }`
+        setup_m = re.search(r"(?:=>|function\s*(?:[A-Za-z_]\w*)?\s*\([^)]*\))\s*\{", second_arg) if not is_options else None
+        if setup_m and not is_options:
+            cb_bal = _balanced_slice(second_arg, setup_m.end() - 1, "{", "}")
+            if cb_bal:
+                cb_body = cb_bal[0]
+                # Scan at brace-depth 0 inside setup callback for `return { ... }` or `return ({ ... })`
+                depth = 0
+                in_q = ""
+                esc = False
+                i = 0
+                n_cb = len(cb_body)
+                while i < n_cb:
+                    ch = cb_body[i]
+                    if in_q:
+                        if esc:
+                            esc = False
+                        elif ch == "\\":
+                            esc = True
+                        elif ch == in_q:
+                            in_q = ""
+                        i += 1
+                        continue
+                    if ch in ("'", '"', "`"):
+                        in_q = ch
+                    elif ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth = max(0, depth - 1)
+                    elif depth == 0 and cb_body.startswith("return", i) and (i == 0 or not (cb_body[i - 1].isalnum() or cb_body[i - 1] == "_")):
+                        rm = re.match(r"return\s*(?:\(\s*)?\{", cb_body[i : i + 32])
+                        if rm:
+                            r_bal = _balanced_slice(cb_body, i + rm.end() - 1, "{", "}")
+                            if r_bal:
+                                members.update(_extract_js_obj_top_keys(r_bal[0]))
+                                i = r_bal[1]
+                                continue
+                    i += 1
+        # Options Store: `state`, `getters`, `actions`
+        if is_options or not members:
+            for st_m in re.finditer(r"\bstate\s*(?::\s*(?:\([^)]*\)|[a-zA-Z_]\w*)\s*=>\s*(?:\(\s*)?\{|\(\s*\)\s*\{[\s\S]{0,160}?\breturn\s*(?:\(\s*)?\{)", args_body):
+                s_bal = _balanced_slice(args_body, st_m.end() - 1, "{", "}")
+                if s_bal:
+                    members.update(_extract_js_obj_top_keys(s_bal[0]))
+            for sec_m in re.finditer(r"\b(?:getters|actions)\s*:\s*\{", args_body):
+                sec_bal = _balanced_slice(args_body, sec_m.end() - 1, "{", "}")
+                if sec_bal:
+                    members.update(_extract_js_obj_top_keys(sec_bal[0]))
+    # 2. Zustand `create<State>()((set, get) => ({ ... }))` and `create((set) => ({ ... }))` (multiline & curried TS safe)
+    for zm in re.finditer(r"\b(?:create|createStore)\s*(?:<[^>]{0,200}>)?\s*\(", clean):
+        z_bal = _balanced_slice(clean, zm.end() - 1, "(", ")")
+        if not z_bal:
+            continue
+        z_body, z_end = z_bal
+        # Support Zustand v4/v5 curried TypeScript `create<MyState>()((set) => ({ ... }))`
+        if not z_body.strip():
+            nxt_s = clean[z_end : z_end + 40].lstrip()
+            if nxt_s.startswith("("):
+                off_p = clean.find("(", z_end)
+                z_bal2 = _balanced_slice(clean, off_p, "(", ")") if off_p >= 0 else None
+                if z_bal2:
+                    z_body = z_bal2[0]
+        obj_m = re.search(r"=>\s*\(\s*\{|\breturn\s*(?:\(\s*)?\{", z_body)
+        if obj_m:
+            o_bal = _balanced_slice(z_body, obj_m.end() - 1, "{", "}")
+            if o_bal:
+                members.update(_extract_js_obj_top_keys(o_bal[0]))
+    return members
+
+
+def _consumer_used_store_members(
+    ctxt_raw: str,
+    hook_names: set[str],
+    candidate_members: list[str],
+    is_direct_importer: bool = False,
+) -> list[str]:
+    """Return subset of `candidate_members` actively referenced via store hook/variable/storeToRefs/mapActions in a consumer file."""
+    if not ctxt_raw or not candidate_members:
+        return []
+    # Strip HTML comments and JS comments while preserving Vue `<template>` expressions
+    ctxt = re.sub(r"<!--[\s\S]*?-->", " ", ctxt_raw)
+    ctxt = strip_comments_preserve_strings(ctxt)
+    active_hooks = [h for h in sorted(hook_names) if h and re.search(rf"\b{re.escape(h)}\b", ctxt)]
+    if not active_hooks and not is_direct_importer:
+        return []
+    store_vars: set[str] = set()
+    destructured: set[str] = set()
+    for h in active_hooks:
+        for vm in re.finditer(rf"\b(?:const|let|var)\s+([a-zA-Z_$][\w$]*)\s*=\s*{re.escape(h)}\s*\(", ctxt):
+            store_vars.add(vm.group(1))
+        for dm in re.finditer(rf"\{{([^}}]{{1,400}})\}}\s*=\s*(?:storeToRefs\s*\(\s*)?{re.escape(h)}\s*\([^)]*\)", ctxt):
+            destructured.update(_extract_js_obj_top_keys(dm.group(1)))
+        for mm in re.finditer(rf"\bmap(?:State|Actions|Stores|WritableState)\s*\(\s*{re.escape(h)}\s*,\s*\[([^\]]{{1,400}})\]", ctxt):
+            destructured.update(re.findall(r"""['"]([a-zA-Z_$][\w$]*)['"]""", mm.group(1)))
+    for sv in sorted(store_vars):
+        for dm in re.finditer(rf"\{{([^}}]{{1,400}})\}}\s*=\s*(?:storeToRefs\s*\(\s*{re.escape(sv)}\s*\)|{re.escape(sv)}\b)", ctxt):
+            destructured.update(_extract_js_obj_top_keys(dm.group(1)))
+    hit: list[str] = []
+    for sym in candidate_members:
+        if sym in destructured:
+            hit.append(sym)
+            continue
+        if any(re.search(rf"\b{re.escape(sv)}\s*\.\s*{re.escape(sym)}\b", ctxt) for sv in store_vars):
+            hit.append(sym)
+            continue
+        if any(
+            re.search(rf"\b{re.escape(h)}\s*\(\s*\)\s*\.\s*{re.escape(sym)}\b", ctxt)
+            or re.search(rf"\b{re.escape(h)}\s*\.\s*getState\s*\(\s*\)\s*\.\s*{re.escape(sym)}\b", ctxt)
+            or re.search(rf"\b{re.escape(h)}\s*\(\s*(?:\([^)]{{0,120}}\)|[a-zA-Z_$][\w$]*)\s*=>[^;{{}}]{{0,160}}\.\s*{re.escape(sym)}\b", ctxt)
+            for h in active_hooks
+        ):
+            hit.append(sym)
+            continue
+    return hit
 
 
 def _resolve_workspace_file(root: Path, sib_map: dict[str, dict[str, Any]], file_key: str) -> Path:
@@ -917,6 +1221,7 @@ def run_check_diff(
     # ------------------------------------------------------------------
     # Rule 6: STORE_OR_API_CONTRACT_UNSYNCED (Pinia/Zustand store bypass mutators & FE<-BE HTTP contract drift)
     # ------------------------------------------------------------------
+    ref_parents_by_stem: dict[str, set[str]] | None = None
     for rel, delta in deltas.items():
         if delta["isDeleted"] or _is_log_only_delta(rel, delta):
             continue
@@ -927,10 +1232,12 @@ def run_check_diff(
         for enid in file_to_ents.get(rel, ()):
             emeta = nodes.get(enid) or {}
             # 6A: Store definition changed while route-guard / interceptor bypass mutator untouched
+            #     + Deterministic HIGH `STORE_MEMBER_REMOVED` when exported state/action is deleted while `.vue`/`.ts` consumers still reference it!
             for oe in out_edges.get(enid, ()):
                 if oe["relation"] == "MAPS_STORE" and oe["target"].startswith("state:store:"):
                     st_id = oe["target"][12:]
-                    sq = run_writers_query(graph_dir, prof, f"state:store:{st_id}", cg)
+                    st_nid = oe["target"]
+                    sq = run_writers_query(graph_dir, prof, st_nid, cg)
                     for bw in (sq.get("bypassAndAsyncWriters") or [])[:3]:
                         bfile = bw.get("file", "")
                         if bfile and bfile not in changed_set:
@@ -942,9 +1249,67 @@ def run_check_diff(
                                 f"Store `{st_id}` (`{rel}`) changed, while guard/interceptor mutator `{_pretty_ent(bw['entity'])}` (`{bfile}`) was untouched.",
                                 {"store": st_id},
                             )
+                    # Check deleted/renamed Pinia or Zustand exported state/getters/actions against all untouched consumers (incl. barrel re-exports)
+                    old_st_txt, new_st_txt = _load_old_new_file_texts(root, sib_map, rel, delta, base_ref=base_ref, staged_only=staged_only)
+                    if old_st_txt:
+                        old_st_members = _extract_store_exported_members(old_st_txt)
+                        new_st_members = _extract_store_exported_members(new_st_txt)
+                        removed_st_members = sorted(old_st_members - new_st_members)
+                        if removed_st_members:
+                            hook_names: set[str] = set()
+                            st_hook = str((nodes.get(st_nid) or {}).get("hook") or "")
+                            if st_hook:
+                                hook_names.add(st_hook)
+                            for hm in re.finditer(r"\bexport\s+const\s+(use[A-Z]\w*)\s*=", old_st_txt):
+                                hook_names.add(hm.group(1))
+                            # Candidate consumer nodes: direct READS_STORE/WRITES_STORE + 1-hop & 2-hop FE_IMPORTS (through barrel `stores/index.ts`)
+                            cand_consumers: dict[str, bool] = {}  # nid -> is_direct_store_user
+                            for ie_s in in_edges.get(st_nid, ()):
+                                if ie_s["relation"] in ("READS_STORE", "WRITES_STORE") and ie_s["source"] != enid:
+                                    cand_consumers[ie_s["source"]] = True
+                            hop1_imps = [
+                                ie_i["source"] for ie_i in in_edges.get(enid, ())
+                                if ie_i["relation"] in ("FE_IMPORTS", "DEPENDS_ON") and ie_i["source"] != enid
+                            ]
+                            for h1 in hop1_imps:
+                                cand_consumers.setdefault(h1, True)
+                                for ie_i2 in in_edges.get(h1, ()):
+                                    if ie_i2["relation"] in ("FE_IMPORTS", "DEPENDS_ON") and ie_i2["source"] != enid:
+                                        cand_consumers.setdefault(ie_i2["source"], False)
+                            emitted_store_breaks = 0
+                            for cnid in sorted(cand_consumers):
+                                if emitted_store_breaks >= 8:
+                                    break
+                                cfile = (nodes.get(cnid) or {}).get("file", "")
+                                raw_cf = cfile.split(":", 1)[1] if (":" in cfile and not Path(cfile).drive) else cfile
+                                if not cfile or cfile in changed_set or raw_cf in changed_set:
+                                    continue
+                                cfp = _resolve_workspace_file(root, sib_map, cfile)
+                                if not cfp.is_file():
+                                    continue
+                                broken_syms = _consumer_used_store_members(
+                                    read_text(cfp),
+                                    hook_names,
+                                    removed_st_members,
+                                    is_direct_importer=cand_consumers[cnid],
+                                )
+                                if broken_syms:
+                                    emitted_store_breaks += 1
+                                    emit(
+                                        "STORE_MEMBER_REMOVED",
+                                        "HIGH",
+                                        rel,
+                                        cfile,
+                                        (
+                                            f"Store `{st_id}` (`{rel}`) removed exported state/action `{', '.join(broken_syms[:4])}`, "
+                                            f"while consumer `{cfile}` still references it and was untouched."
+                                        ),
+                                        {"store": st_id, "removedMembers": broken_syms[:8]},
+                                    )
             # 6B: Backend Controller route annotation removed/renamed while coupled FE API caller untouched
             if emeta.get("role") == "controller":
-                route_toks = ("Mapping", "@Get(", "@Post(", "@Put(", "@Delete(", "@Patch(", "@router.", "@app.")
+                custom_ann_toks = tuple(f"@{nm}" for nm in (cg.get("customControllerAnnotations") or ()))
+                route_toks = ("Mapping", "@Get(", "@Post(", "@Put(", "@Delete(", "@Patch(", "@router.", "@app.") + custom_ann_toks
                 rem_route_lines = [
                     ln for ln in delta.get("effectiveRemoved", delta["removed"])
                     if not _is_comment_or_blank(ln) and any(tok in ln for tok in route_toks)
@@ -987,12 +1352,14 @@ def run_check_diff(
                                 f"Controller `{_pretty_ent(enid)}` (`{rel}`) modified route mapping(s), while coupled frontend caller `{ffile}` was untouched.",
                             )
 
-            # 6C: Backend DTO/VO/Entity field removed/renamed (or new @NotNull request field added) while coupled Frontend TS/Vue/React consumer untouched
-            if emeta.get("role") in ("vo", "entity") and not enid.startswith("fe:"):
+            # 6C: Backend DTO/VO/Entity/POJO field removed/renamed (or new @NotNull request field added) while coupled Frontend TS/Vue/React consumer untouched
+            if emeta.get("role") in ("vo", "entity", "component") and not enid.startswith("fe:") and (emeta.get("fields") or emeta.get("role") in ("vo", "entity")):
                 eff_add_dto = delta.get("effectiveAdded", delta["added"])
                 eff_rem_dto = delta.get("effectiveRemoved", delta["removed"])
                 rem_dto_fields: set[str] = set()
                 add_dto_fields: set[str] = set()
+                rem_java_fields: set[str] = set()
+                add_java_fields: set[str] = set()
                 add_req_fields: set[str] = set()
                 if rel.endswith((".java", ".kt")):
                     req_pending = False
@@ -1006,8 +1373,10 @@ def run_check_diff(
                             json_pending = jm_a.group(1)
                         fm_a = _JAVA_FIELD_ADD_RE.match(clean_ln)
                         if fm_a:
-                            fn_a = json_pending or fm_a.group(2)
-                            if fn_a not in ("serialVersionUID", "log", "logger", "LOG"):
+                            raw_fn_a = fm_a.group(2)
+                            fn_a = json_pending or raw_fn_a
+                            if raw_fn_a not in ("serialVersionUID", "log", "logger", "LOG"):
+                                add_java_fields.add(raw_fn_a)
                                 add_dto_fields.add(fn_a)
                                 if req_pending:
                                     add_req_fields.add(fn_a)
@@ -1024,8 +1393,10 @@ def run_check_diff(
                             json_rem_pending = jm_r.group(1)
                         fm_r = _JAVA_FIELD_ADD_RE.match(clean_ln)
                         if fm_r:
-                            fn_r = json_rem_pending or fm_r.group(2)
-                            if fn_r not in ("serialVersionUID", "log", "logger", "LOG"):
+                            raw_fn_r = fm_r.group(2)
+                            fn_r = json_rem_pending or raw_fn_r
+                            if raw_fn_r not in ("serialVersionUID", "log", "logger", "LOG"):
+                                rem_java_fields.add(raw_fn_r)
                                 rem_dto_fields.add(fn_r)
                             json_rem_pending = None
                         elif clean_ln.strip() and not clean_ln.strip().startswith("@"):
@@ -1045,13 +1416,115 @@ def run_check_diff(
                             rem_dto_fields.add(pm_r.group(1))
 
                 removed_only = rem_dto_fields - add_dto_fields
+                removed_java_only = (rem_java_fields - add_java_fields) | removed_only
                 added_req_only = add_req_fields - rem_dto_fields
-                if removed_only or added_req_only:
-                    # Collect endpoints returning or accepting `enid` (or a subclass/wrapper DTO inheriting from `enid`, e.g. OmsOrderDetail extends OmsOrder)
-                    dto_family = {enid}
-                    for sub_e in in_edges.get(enid, ()):
-                        if sub_e["relation"] in ("IMPLEMENTS", "USES_CONTRACT", "USES_ENTITY") and (nodes.get(sub_e["source"]) or {}).get("role") == "vo":
-                            dto_family.add(sub_e["source"])
+                if removed_only or removed_java_only or added_req_only:
+                    # 6C-0: MapStruct `@Mapping(source="...", target="...")` source/target field removal check (deterministic compile-time break)
+                    if removed_java_only:
+                        enid_stem = enid.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+                        for ie_cv in in_edges.get(enid, ()):
+                            if ie_cv["relation"] != "CONVERTS_TYPE":
+                                continue
+                            cv_nid = ie_cv["source"]
+                            cv_meta = nodes.get(cv_nid) or {}
+                            cv_file = cv_meta.get("file", "")
+                            cv_raw = cv_file.split(":", 1)[1] if (":" in cv_file and not Path(cv_file).drive) else cv_file
+                            cv_specs = cv_meta.get("mappingSpecs") or [
+                                {"source": str(s), "target": str(t), "sourceTypes": [], "targetTypes": []}
+                                for s, t in (cv_meta.get("mappings") or ())
+                            ]
+                            if not cv_file or not cv_specs:
+                                continue
+                            broken_maps: list[tuple[str, str]] = []
+                            for sp in cv_specs:
+                                s_str, t_str = str(sp.get("source") or ""), str(sp.get("target") or "")
+                                src_ts = set(sp.get("sourceTypes") or ())
+                                tgt_ts = set(sp.get("targetTypes") or ())
+                                segs_s = set(s_str.split(".")) | {s_str}
+                                segs_t = set(t_str.split(".")) | {t_str}
+                                is_src_match = (enid_stem in src_ts) or (not src_ts and not tgt_ts)
+                                is_tgt_match = (enid_stem in tgt_ts)
+                                if is_src_match and (segs_s & removed_java_only):
+                                    broken_maps.append((s_str, t_str))
+                                elif is_tgt_match and (segs_t & removed_java_only):
+                                    broken_maps.append((s_str, t_str))
+                            if not broken_maps:
+                                continue
+                            # Trace downstream target VOs & frontend consumers through this converter
+                            ds_vos: list[str] = []
+                            ds_apis: set[str] = set()
+                            for oe_cv in out_edges.get(cv_nid, ()):
+                                if oe_cv["relation"] == "CONVERTS_TYPE" and oe_cv["target"] != enid:
+                                    t_vo = oe_cv["target"]
+                                    if (nodes.get(t_vo) or {}).get("role") == "vo":
+                                        ds_vos.append(_pretty_ent(t_vo))
+                                        for ie_vo in in_edges.get(t_vo, ()):
+                                            if ie_vo["source"].startswith("api:") and ie_vo["relation"] == "RETURNS_DTO":
+                                                ds_apis.add(ie_vo["source"])
+                            ds_fe_files = sorted({
+                                (nodes.get(ce["source"]) or {}).get("file", "")
+                                for a_n in ds_apis
+                                for ce in in_edges.get(a_n, ())
+                                if ce["relation"] == "CALLS_HTTP" and (nodes.get(ce["source"]) or {}).get("file")
+                            })
+                            if cv_file not in changed_set and cv_raw not in changed_set:
+                                m_desc = ", ".join(f"{s}->{t}" for s, t in broken_maps[:4])
+                                ds_hint = ""
+                                if ds_vos:
+                                    ds_hint += f" (maps into `{', '.join(sorted(set(ds_vos))[:3])}`"
+                                    if ds_fe_files:
+                                        ds_hint += f" -> frontend `{', '.join(ds_fe_files[:2])}`"
+                                    ds_hint += ")"
+                                emit(
+                                    "MAPSTRUCT_MAPPING_BROKEN",
+                                    "HIGH",
+                                    rel,
+                                    cv_file,
+                                    (
+                                        f"Model `{_pretty_ent(enid)}` (`{rel}`) removed/renamed field(s) used by MapStruct "
+                                        f"`@Mapping` `{m_desc}` in `{_pretty_ent(cv_nid)}` (`{cv_file}`){ds_hint}, while converter was untouched."
+                                    ),
+                                    {
+                                        "brokenMappings": [{"source": s, "target": t} for s, t in broken_maps],
+                                        "downstreamVos": sorted(set(ds_vos)),
+                                        "downstreamFrontendFiles": ds_fe_files,
+                                    },
+                                )
+
+                    # Collect endpoints returning or accepting `enid` or any ancestor/container VO up to 6 hops (inheritance + deep nesting)
+                    dto_family: set[str] = {enid}
+                    fam_frontier: list[tuple[str, int]] = [(enid, 0)]
+                    if ref_parents_by_stem is None:
+                        ref_parents_by_stem = collections.defaultdict(set)
+                        for cand_dn, cand_dm in nodes.items():
+                            if cand_dn.startswith("fe:") or cand_dm.get("role") not in ("vo", "entity", "component"):
+                                continue
+                            for f_c in (cand_dm.get("fields") or ()):
+                                if isinstance(f_c, dict):
+                                    for rt_c in (f_c.get("refTypes") or ()):
+                                        ref_parents_by_stem[str(rt_c)].add(cand_dn)
+                    while fam_frontier:
+                        cur_d, f_depth = fam_frontier.pop(0)
+                        if f_depth >= 6:
+                            continue
+                        next_parents: set[str] = set()
+                        for sub_e in in_edges.get(cur_d, ()):
+                            if sub_e["relation"] in ("IMPLEMENTS", "USES_CONTRACT", "USES_ENTITY") and (nodes.get(sub_e["source"]) or {}).get("role") in ("vo", "entity", "component"):
+                                next_parents.add(sub_e["source"])
+                        cur_stem = cur_d.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
+                        cur_file_d = str((nodes.get(cur_d) or {}).get("file") or "")
+                        cur_mod_d = cur_file_d.split("/src/", 1)[0] if "/src/" in cur_file_d else ""
+                        stem_cands = ref_parents_by_stem.get(cur_stem, set())
+                        if cur_mod_d and len(stem_cands) > 1:
+                            same_mod_p = {p for p in stem_cands if str((nodes.get(p) or {}).get("file") or "").startswith(cur_mod_d + "/")}
+                            next_parents.update(same_mod_p or stem_cands)
+                        else:
+                            next_parents.update(stem_cands)
+                        for np_d in next_parents:
+                            if np_d not in dto_family:
+                                dto_family.add(np_d)
+                                fam_frontier.append((np_d, f_depth + 1))
+
                     resp_apis = {
                         ie["source"]
                         for d_nid in dto_family
@@ -1060,40 +1533,122 @@ def run_check_diff(
                     }
                     req_apis = {
                         ie["source"]
-                        for ie in in_edges.get(enid, ())
+                        for d_nid in dto_family
+                        for ie in in_edges.get(d_nid, ())
                         if ie["source"].startswith("api:") and ie["relation"] == "ACCEPTS_DTO"
                     }
 
-                    def _trace_coupled_fe_consumers(api_set: set[str]) -> list[tuple[str, str]]:
-                        hits_fe: list[tuple[str, str]] = []
-                        seen_fe: set[str] = set()
+                    def _trace_coupled_fe_consumers(api_set: set[str]) -> list[tuple[str, str, list[str], list[str], bool]]:
+                        """Return `(fe_nid, via_api, edge_resp_dtos, edge_all_dtos, is_api_client)` walking 2 hops upstream (`api -> composable -> view`)."""
+                        hits_fe: list[tuple[str, str, list[str], list[str], bool]] = []
+                        seen_fe: set[tuple[str, str]] = set()
                         for api_n in sorted(api_set):
                             for ce in in_edges.get(api_n, ()):
                                 if ce["relation"] != "CALLS_HTTP":
                                     continue
                                 fc = ce["source"]
                                 call_fns = set(ce.get("symbols") or ())
-                                if fc not in seen_fe:
-                                    seen_fe.add(fc)
-                                    hits_fe.append((fc, api_n))
-                                for vie in in_edges.get(fc, ()):
-                                    if vie["relation"] not in ("FE_IMPORTS", "DEPENDS_ON"):
+                                edge_rdtos = [str(x) for x in (ce.get("responseDtoTypes") or ()) if x]
+                                edge_all_dtos = [str(x) for x in (ce.get("dtoTypes") or ()) if x]
+                                if (fc, api_n) not in seen_fe:
+                                    seen_fe.add((fc, api_n))
+                                    hits_fe.append((fc, api_n, edge_rdtos, edge_all_dtos, True))
+                                # Walk 2 hops upstream from API client (`api.ts <- composable.ts <- Page.vue`)
+                                up_q: list[tuple[str, int]] = [(fc, 0)]
+                                up_seen: set[str] = {fc}
+                                while up_q:
+                                    cur_u, ud = up_q.pop(0)
+                                    if ud >= 2:
                                         continue
-                                    imp_syms = set(vie.get("symbols") or ())
-                                    if call_fns and imp_syms and "*" not in imp_syms and not (call_fns & imp_syms):
-                                        continue
-                                    vn = vie["source"]
-                                    if vn not in seen_fe:
-                                        seen_fe.add(vn)
-                                        hits_fe.append((vn, api_n))
+                                    for vie in in_edges.get(cur_u, ()):
+                                        if vie["relation"] not in ("FE_IMPORTS", "DEPENDS_ON"):
+                                            continue
+                                        imp_syms = set(vie.get("symbols") or ())
+                                        if ud == 0 and call_fns and imp_syms and "*" not in imp_syms and not (call_fns & imp_syms):
+                                            continue
+                                        vn = vie["source"]
+                                        if vn in up_seen:
+                                            continue
+                                        up_seen.add(vn)
+                                        up_q.append((vn, ud + 1))
+                                        if (vn, api_n) not in seen_fe:
+                                            seen_fe.add((vn, api_n))
+                                            hits_fe.append((vn, api_n, [], [], False))
                         return hits_fe
 
+                    def _collect_scoped_ts_fields(client_nid: str, root_type_names: list[str]) -> dict[str, set[str]]:
+                        """Collect `ts_file -> field_names` reachable from `root_type_names` (first-seen owner wins per BFS distance; up to 7 import hops & 6 nested hops)."""
+                        if not root_type_names:
+                            return {}
+                        owners_to_objs: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+                        bfs_q: list[tuple[str, int]] = [(client_nid, 0)]
+                        bfs_seen: set[str] = {client_nid}
+                        while bfs_q:
+                            cn, cd = bfs_q.pop(0)
+                            cm = nodes.get(cn) or {}
+                            cf = str(cm.get("file") or "")
+                            per_file: dict[str, list[tuple[str, dict[str, Any]]]] = collections.defaultdict(list)
+                            for fo in (cm.get("fields") or ()):
+                                if isinstance(fo, dict) and fo.get("owner") and fo.get("name"):
+                                    per_file[str(fo["owner"])].append((cf, fo))
+                            for own_k, pairs in per_file.items():
+                                if own_k not in owners_to_objs:
+                                    owners_to_objs[own_k] = pairs
+                            if cd >= 7:
+                                continue
+                            for oe_t in out_edges.get(cn, ()):
+                                if oe_t["relation"] in ("FE_IMPORTS", "DEPENDS_ON"):
+                                    tn = oe_t["target"]
+                                    if tn not in bfs_seen:
+                                        bfs_seen.add(tn)
+                                        bfs_q.append((tn, cd + 1))
+                        by_file: dict[str, set[str]] = collections.defaultdict(set)
+                        t_q: list[tuple[str, int]] = [(rn, 0) for rn in root_type_names if rn in owners_to_objs]
+                        t_seen: set[str] = set()
+                        while t_q:
+                            tnm, td = t_q.pop(0)
+                            if tnm in t_seen or td > 6:
+                                continue
+                            t_seen.add(tnm)
+                            for cf, fo in owners_to_objs.get(tnm, ()):
+                                if cf and fo.get("name"):
+                                    by_file[cf].add(str(fo["name"]))
+                                for r_sub in (fo.get("refTypes") or ()):
+                                    if r_sub in owners_to_objs and r_sub not in t_seen:
+                                        t_q.append((r_sub, td + 1))
+                        return by_file
+
                     if removed_only and resp_apis:
-                        for fnid, via_api in _trace_coupled_fe_consumers(resp_apis):
+                        for fnid, via_api, edge_rdtos, _, is_api_cli in _trace_coupled_fe_consumers(resp_apis):
                             fmeta = nodes.get(fnid) or {}
                             ffile = fmeta.get("file", "")
                             raw_ff = ffile.split(":", 1)[1] if (":" in ffile and not Path(ffile).drive) else ffile
-                            if not ffile or ffile in changed_set or raw_ff in changed_set:
+                            if not ffile:
+                                continue
+                            scoped_by_file = _collect_scoped_ts_fields(fnid, edge_rdtos) if (is_api_cli and edge_rdtos) else {}
+                            if scoped_by_file:
+                                for tf_path, tf_fields in sorted(scoped_by_file.items()):
+                                    raw_tf = tf_path.split(":", 1)[1] if (":" in tf_path and not Path(tf_path).drive) else tf_path
+                                    if tf_path in changed_set or raw_tf in changed_set:
+                                        continue
+                                    broken_f_sc = sorted(
+                                        rf for rf in removed_only
+                                        if rf in tf_fields or snake_to_camel(rf) in tf_fields or camel_to_snake(rf) in tf_fields
+                                    )
+                                    if broken_f_sc:
+                                        emit(
+                                            "FRONTEND_DTO_FIELD_UNSYNCED",
+                                            "HIGH",
+                                            rel,
+                                            tf_path,
+                                            (
+                                                f"Backend DTO `{_pretty_ent(enid)}` (`{rel}`) removed/renamed field(s) `{', '.join(broken_f_sc[:4])}` "
+                                                f"(exposed via `{via_api[4:]}`), while coupled frontend type `{tf_path}` still references `{', '.join(broken_f_sc[:4])}` and was untouched."
+                                            ),
+                                            {"endpoint": via_api[4:], "brokenFields": broken_f_sc},
+                                        )
+                                continue
+                            if ffile in changed_set or raw_ff in changed_set:
                                 continue
                             fe_refs = set(fmeta.get("uiFields") or ()) | {f["name"] for f in (fmeta.get("fields") or ())}
                             broken_fields = sorted(
@@ -1114,13 +1669,39 @@ def run_check_diff(
                                 )
                     if added_req_only and req_apis:
                         write_req_apis = {a for a in req_apis if not a.startswith("api:GET ")}
-                        for fnid, via_api in _trace_coupled_fe_consumers(write_req_apis):
+                        for fnid, via_api, edge_rdtos, edge_all_dtos, is_api_cli in _trace_coupled_fe_consumers(write_req_apis):
                             fmeta = nodes.get(fnid) or {}
-                            if fmeta.get("role") not in ("fe_view", "fe_store") and not (fmeta.get("fields")):
-                                continue
                             ffile = fmeta.get("file", "")
                             raw_ff = ffile.split(":", 1)[1] if (":" in ffile and not Path(ffile).drive) else ffile
-                            if not ffile or ffile in changed_set or raw_ff in changed_set:
+                            if not ffile:
+                                continue
+                            req_dto_cands = [d for d in edge_all_dtos if d not in edge_rdtos] or edge_all_dtos
+                            scoped_req = _collect_scoped_ts_fields(fnid, req_dto_cands) if (is_api_cli and req_dto_cands) else {}
+                            if scoped_req:
+                                for tf_path, tf_fields in sorted(scoped_req.items()):
+                                    raw_tf = tf_path.split(":", 1)[1] if (":" in tf_path and not Path(tf_path).drive) else tf_path
+                                    if tf_path in changed_set or raw_tf in changed_set:
+                                        continue
+                                    missing_req_sc = sorted(
+                                        af for af in added_req_only
+                                        if af not in tf_fields and snake_to_camel(af) not in tf_fields
+                                    )
+                                    if missing_req_sc:
+                                        emit(
+                                            "FRONTEND_DTO_FIELD_UNSYNCED",
+                                            "HIGH",
+                                            rel,
+                                            tf_path,
+                                            (
+                                                f"Backend request DTO `{_pretty_ent(enid)}` (`{rel}`) added required field(s) `{', '.join(missing_req_sc[:4])}` "
+                                                f"on `{via_api[4:]}`, while coupled frontend request type `{tf_path}` does not send `{', '.join(missing_req_sc[:4])}` and was untouched."
+                                            ),
+                                            {"endpoint": via_api[4:], "missingRequiredFields": missing_req_sc},
+                                        )
+                                continue
+                            if fmeta.get("role") not in ("fe_view", "fe_store") and not (fmeta.get("fields")):
+                                continue
+                            if ffile in changed_set or raw_ff in changed_set:
                                 continue
                             fe_refs = set(fmeta.get("uiFields") or ()) | {f["name"] for f in (fmeta.get("fields") or ())}
                             missing_req = sorted(
@@ -1332,8 +1913,10 @@ def run_check_diff(
     # ------------------------------------------------------------------
     # Rule 11: BREAKING_API_ROUTE_CHANGE (Deleted/renamed backend route or changed HTTP method with untouched frontend callers)
     # ------------------------------------------------------------------
-    from .scan import normalize_url, parse_spring_controller, url_shapes_match
+    from .scan import _spring_context_path_for_file, normalize_url, parse_spring_controller, url_shapes_match
     strip_pfxs = prof.get("frontendUrlStripPrefixes", [])
+    spring_ctx_paths = cg.get("springContextPaths") or {}
+    router_mount_pfxs = cg.get("routerMountPrefixes") or {}
     # Active backend endpoints currently served anywhere in `cg` (prevents false positives when moving an endpoint to another controller)
     active_be_routes: set[tuple[str, str]] = set()
     for e in edges:
@@ -1369,11 +1952,12 @@ def run_check_diff(
 
     rule11_pairs: set[tuple[str, str]] = set()
     if fe_call_catalog:
+        _custom_ctrl_markers = tuple(f"@{nm}" for nm in (cg.get("customControllerAnnotations") or ()))
         _route_annot_markers = (
             "Mapping", "@Get(", "@Post(", "@Put(", "@Delete(", "@Patch(",
             ".get(", ".post(", ".put(", ".delete(", ".patch(",
             ".GET(", ".POST(", ".PUT(", ".DELETE(", ".PATCH(", ".Handle(", ".HandleFunc(", ".Group(",
-        )
+        ) + _custom_ctrl_markers
         for rel, delta in deltas.items():
             eff_rem = delta.get("effectiveRemoved", delta["removed"])
             if not delta.get("isDeleted") and not any(any(mk in ln for mk in _route_annot_markers) for ln in eff_rem):
@@ -1424,15 +2008,43 @@ def run_check_diff(
                     return set()
                 if raw_rel.endswith(".java"):
                     try:
-                        return {(ep["method"].upper(), normalize_url(ep["path"], strip_pfxs)) for ep in parse_spring_controller(src_txt, raw_rel)}
+                        custom_anns = cg.get("customControllerAnnotations") or {}
+                        ctx_pfx = _spring_context_path_for_file(rel, spring_ctx_paths)
+                        res_eps: set[tuple[str, str]] = set()
+                        for ep in parse_spring_controller(src_txt, raw_rel, custom_ctrl_anns=custom_anns):
+                            raw_ep_p = ep["path"]
+                            if ctx_pfx and not raw_ep_p.startswith(ctx_pfx + "/") and raw_ep_p != ctx_pfx:
+                                raw_ep_p = ctx_pfx.rstrip("/") + "/" + raw_ep_p.lstrip("/")
+                            res_eps.add((ep["method"].upper(), normalize_url(raw_ep_p, strip_pfxs)))
+                        return res_eps
                     except (ValueError, AttributeError):
                         return set()
                 if raw_rel.endswith(".py"):
                     from .contracts import analyze_python_file
-                    return {(ep["method"].upper(), normalize_url(ep["path"], strip_pfxs)) for ep in (analyze_python_file(src_txt, raw_rel).get("endpoints") or ())}
+                    py_mounts = list(router_mount_pfxs.get(rel) or ())
+                    res_py: set[tuple[str, str]] = set()
+                    for ep in (analyze_python_file(src_txt, raw_rel).get("endpoints") or ()):
+                        raw_p = ep["path"]
+                        if py_mounts:
+                            for mp_p in py_mounts:
+                                full_p = raw_p if (raw_p == mp_p or raw_p.startswith(mp_p + "/")) else (mp_p.rstrip("/") + "/" + raw_p.lstrip("/"))
+                                res_py.add((ep["method"].upper(), normalize_url(full_p, strip_pfxs)))
+                        else:
+                            res_py.add((ep["method"].upper(), normalize_url(raw_p, strip_pfxs)))
+                    return res_py
                 if raw_rel.endswith(".go"):
                     from .gateway import parse_go_routes_with_groups
-                    return {(ep["method"].upper(), normalize_url(ep["path"], strip_pfxs)) for ep in parse_go_routes_with_groups(src_txt, raw_rel, Path(raw_rel).stem)}
+                    go_mounts = list(router_mount_pfxs.get(rel) or ())
+                    res_go: set[tuple[str, str]] = set()
+                    for ep in parse_go_routes_with_groups(src_txt, raw_rel, Path(raw_rel).stem):
+                        raw_p = ep["path"]
+                        if go_mounts:
+                            for mp_g in go_mounts:
+                                full_p = raw_p if (raw_p == mp_g or raw_p.startswith(mp_g + "/")) else (mp_g.rstrip("/") + "/" + raw_p.lstrip("/"))
+                                res_go.add((ep["method"].upper(), normalize_url(full_p, strip_pfxs)))
+                        else:
+                            res_go.add((ep["method"].upper(), normalize_url(raw_p, strip_pfxs)))
+                    return res_go
                 if raw_rel.endswith(".ts") and "@Controller" in src_txt:
                     cm_ts = re.search(r"""@Controller\s*\(\s*(?:['"]([^'"]*)['"])?\s*\)""", src_txt)
                     base_ts = (cm_ts.group(1) or "") if cm_ts else ""
@@ -1481,6 +2093,266 @@ def run_check_diff(
                         f"Backend `{Path(rel).name}` {change_desc}, while frontend consumer `{fe_file}` still calls `{fe_verb} {matched_fe_path}` and was untouched.",
                         {"endpoint": f"{rm_verb} {rm_path}", "newMethods": changed_verbs},
                     )
+
+    # ------------------------------------------------------------------
+    # Rule 12: XML_INCLUDE_COLUMN_UNSYNCED (Shared MyBatis `<sql id="...">` fragment changed/removed columns included by other XMLs)
+    # ------------------------------------------------------------------
+    _xml_sql_frag_re = re.compile(r'<sql\b[^>]*\bid\s*=\s*["\']([^"\']+)["\'][^>]*>([\s\S]*?)</sql>', re.I)
+    _xml_ident_re = re.compile(r"\b([a-z][a-z0-9_]{1,})\b")
+    _xml_sql_kw_skip = {
+        "select", "from", "where", "and", "or", "as", "on", "in", "is", "not", "null", "true", "false",
+        "join", "left", "right", "inner", "outer", "group", "order", "by", "having", "limit", "offset",
+        "distinct", "case", "when", "then", "else", "end", "asc", "desc", "set", "values", "into",
+        "update", "insert", "delete", "if", "test", "trim", "prefix", "suffix", "include", "refid",
+        "choose", "otherwise", "foreach", "collection", "item", "separator", "open", "close",
+    }
+    for rel, delta in deltas.items():
+        if delta["isDeleted"] or not rel.endswith(".xml"):
+            continue
+        xml_nids = [n for n in file_to_ents.get(rel, ()) if n.startswith("be:xml:")]
+        if not xml_nids:
+            continue
+        # Resolve repo_dir & raw_rel for comparing `<sql id="...">` bodies before vs after (strictly scoped to included fragments!)
+        repo_dir_x = root
+        raw_rel_x = rel
+        if ":" in rel and not Path(rel).drive:
+            al_x, sub_x = rel.split(":", 1)
+            scfg_x = sib_map.get(al_x)
+            if not scfg_x or not scfg_x.get("available"):
+                continue
+            repo_dir_x = scfg_x["abs"]
+            raw_sib_x = delta.get("rawSiblingRel") or ""
+            raw_rel_x = raw_sib_x.split(":", 1)[1] if ":" in raw_sib_x else sub_x
+        if not (repo_dir_x / ".git").exists():
+            continue
+        ref_base_x = (base_ref.split("..", 1)[0] if ".." in base_ref else base_ref) or "HEAD"
+        try:
+            cp_old_x = subprocess.run(
+                ["git", "-C", str(repo_dir_x), "show", f"{ref_base_x}:{raw_rel_x}"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+            )
+        except (OSError, subprocess.SubprocessError):
+            cp_old_x = None
+        if not cp_old_x or cp_old_x.returncode != 0 or not cp_old_x.stdout:
+            continue
+        old_xml_txt = re.sub(r"<!--[\s\S]*?-->", " ", cp_old_x.stdout)
+        if staged_only:
+            try:
+                cp_new_x = subprocess.run(
+                    ["git", "-C", str(repo_dir_x), "show", f":{raw_rel_x}"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+                )
+                new_xml_raw = cp_new_x.stdout if (cp_new_x and cp_new_x.returncode == 0) else ""
+            except (OSError, subprocess.SubprocessError):
+                new_xml_raw = ""
+        else:
+            cur_xp = repo_dir_x / raw_rel_x
+            new_xml_raw = read_text(cur_xp) if cur_xp.is_file() else ""
+        new_xml_txt = re.sub(r"<!--[\s\S]*?-->", " ", new_xml_raw)
+        old_frags_x = {m.group(1).strip(): m.group(2) for m in _xml_sql_frag_re.finditer(old_xml_txt)}
+        new_frags_x = {m.group(1).strip(): m.group(2) for m in _xml_sql_frag_re.finditer(new_xml_txt)}
+
+        def _frag_col_tokens(body_s: str) -> set[str]:
+            plain = re.sub(r"<[^>]+>|[#$]\{[^}]+\}", " ", body_s).lower()
+            return {t for t in _xml_ident_re.findall(plain) if t not in _xml_sql_kw_skip}
+
+        for xnid in xml_nids:
+            consumer_xmls = [
+                (ie["source"], list(ie.get("symbols") or ()))
+                for ie in in_edges.get(xnid, ())
+                if ie["relation"] == "DEPENDS_ON" and ie["source"].startswith("be:xml:")
+            ]
+            if not consumer_xmls:
+                continue
+            for c_xnid, inc_syms in consumer_xmls:
+                changed_fids: list[str] = []
+                dropped_cols_set: set[str] = set()
+                added_cols_set: set[str] = set()
+                for fid in inc_syms:
+                    old_b = old_frags_x.get(fid)
+                    new_b = new_frags_x.get(fid)
+                    if old_b is None or re.sub(r"\s+", " ", old_b).strip() == re.sub(r"\s+", " ", new_b or "").strip():
+                        continue
+                    changed_fids.append(fid)
+                    o_toks = _frag_col_tokens(old_b)
+                    n_toks = _frag_col_tokens(new_b or "")
+                    dropped_cols_set.update(o_toks - n_toks)
+                    added_cols_set.update(n_toks - o_toks)
+                if not changed_fids:
+                    continue
+                dropped_cols = sorted(dropped_cols_set)
+                c_xmeta = nodes.get(c_xnid) or {}
+                c_xfile = c_xmeta.get("file", "")
+                raw_cxf = c_xfile.split(":", 1)[1] if (":" in c_xfile and not Path(c_xfile).drive) else c_xfile
+                if not c_xfile or c_xfile in changed_set or raw_cxf in changed_set:
+                    continue
+                c_mapped_cols = {str(cp[0]).lower() for cp in (c_xmeta.get("columnProps") or ()) if len(cp) >= 2}
+                broken_xcols = [c for c in dropped_cols if c in c_mapped_cols]
+                # Also check entities mapped to tables touched by this consumer XML
+                c_ent_cols: dict[str, set[str]] = {}
+                for oe_cx in out_edges.get(c_xnid, ()):
+                    if oe_cx["target"].startswith("db:table:"):
+                        t_cx = oe_cx["target"][9:]
+                        for e_cx in table_to_entities.get(t_cx, ()):
+                            em_cx = nodes.get(e_cx) or {}
+                            ef_cx = em_cx.get("file", "")
+                            raw_ef_cx = ef_cx.split(":", 1)[1] if (":" in ef_cx and not Path(ef_cx).drive) else ef_cx
+                            if ef_cx and ef_cx not in changed_set and raw_ef_cx not in changed_set:
+                                c_ent_cols[ef_cx] = {
+                                    (f.get("column") or camel_to_snake(f.get("name") or "")).lower()
+                                    for f in (em_cx.get("fields") or ())
+                                }
+                if broken_xcols:
+                    emit(
+                        "XML_INCLUDE_COLUMN_UNSYNCED",
+                        "HIGH",
+                        rel,
+                        c_xfile,
+                        (
+                            f"Shared MyBatis `<sql>` fragment in `{rel}` ({', '.join(changed_fids[:3])}) removed/renamed column(s) "
+                            f"`{', '.join(broken_xcols[:4])}`, while consumer `<include>` XML `{c_xfile}` still maps them in `<resultMap>`."
+                        ),
+                        {"fragments": changed_fids, "brokenColumns": broken_xcols},
+                    )
+                else:
+                    matched_ent = False
+                    for ef_cx, ecols in sorted(c_ent_cols.items()):
+                        ent_broken = [c for c in dropped_cols if c in ecols]
+                        if ent_broken:
+                            matched_ent = True
+                            emit(
+                                "XML_INCLUDE_COLUMN_UNSYNCED",
+                                "HIGH",
+                                rel,
+                                ef_cx,
+                                (
+                                    f"Shared MyBatis `<sql>` fragment in `{rel}` ({', '.join(changed_fids[:3])}) removed/renamed column(s) "
+                                    f"`{', '.join(ent_broken[:4])}` included by `{c_xfile}`, while entity `{ef_cx}` still declares them."
+                                ),
+                                {"fragments": changed_fids, "consumerXml": c_xfile, "brokenColumns": ent_broken},
+                            )
+                    if not matched_ent and (dropped_cols or added_cols_set):
+                        emit(
+                            "XML_INCLUDE_FRAGMENT_CHANGED",
+                            "MEDIUM",
+                            rel,
+                            c_xfile,
+                            (
+                                f"Shared MyBatis `<sql>` fragment in `{rel}` ({', '.join(changed_fids[:3])}) changed columns, "
+                                f"while consumer XML `{c_xfile}` (which `<include>`s it) was untouched."
+                            ),
+                            {"fragments": changed_fids},
+                        )
+
+    # ------------------------------------------------------------------
+    # Rule 13: PROTO_CONTRACT_BREAKING_CHANGE (Deleted/renamed `.proto` service, RPC, message, or field with untouched gRPC clients/servers)
+    # ------------------------------------------------------------------
+    from .gateway import parse_proto_file
+    for rel, delta in deltas.items():
+        if not rel.endswith(".proto"):
+            continue
+        old_p_txt, new_p_txt = _load_old_new_file_texts(root, sib_map, rel, delta, base_ref=base_ref, staged_only=staged_only)
+        if not old_p_txt:
+            continue
+        old_p = parse_proto_file(old_p_txt, rel)
+        new_p = parse_proto_file(new_p_txt, rel) if new_p_txt else {"services": [], "messages": {}}
+        old_svcs = {s["name"]: s for s in (old_p.get("services") or ())}
+        new_svcs = {s["name"]: s for s in (new_p.get("services") or ())}
+        breaking_items: list[str] = []
+        affected_svcs: set[str] = set()
+        for sname, osvc in sorted(old_svcs.items()):
+            if sname not in new_svcs:
+                breaking_items.append(f"removed service `{sname}`")
+                affected_svcs.add(sname)
+                continue
+            old_rpcs = {r["name"]: r for r in (osvc.get("rpcs") or ())}
+            new_rpcs = {r["name"]: r for r in (new_svcs[sname].get("rpcs") or ())}
+            for rname, orpc in sorted(old_rpcs.items()):
+                if rname not in new_rpcs:
+                    breaking_items.append(f"removed rpc `{sname}.{rname}`")
+                    affected_svcs.add(sname)
+                else:
+                    nrpc = new_rpcs[rname]
+                    if orpc["requestType"] != nrpc["requestType"] or orpc["responseType"] != nrpc["responseType"]:
+                        breaking_items.append(
+                            f"changed rpc `{sname}.{rname}` ({orpc['requestType']}->{orpc['responseType']} to {nrpc['requestType']}->{nrpc['responseType']})"
+                        )
+                        affected_svcs.add(sname)
+        old_msgs = old_p.get("messages") or {}
+        new_msgs = new_p.get("messages") or {}
+        msg_to_svcs: dict[str, set[str]] = collections.defaultdict(set)
+        for sname, osvc in old_svcs.items():
+            for r in (osvc.get("rpcs") or ()):
+                if r.get("requestType"):
+                    msg_to_svcs[r["requestType"]].add(sname)
+                if r.get("responseType"):
+                    msg_to_svcs[r["responseType"]].add(sname)
+        broken_msgs: dict[str, list[str]] = {}
+        for mname, oflds in sorted(old_msgs.items()):
+            if mname not in new_msgs:
+                breaking_items.append(f"removed message `{mname}`")
+                broken_msgs[mname] = list(oflds)
+                affected_svcs.update(msg_to_svcs.get(mname) or old_svcs.keys())
+            else:
+                dropped_f = sorted(set(oflds) - set(new_msgs[mname]))
+                if dropped_f:
+                    breaking_items.append(f"removed field(s) `{mname}.{', '.join(dropped_f[:3])}`")
+                    broken_msgs[mname] = dropped_f
+                    affected_svcs.update(msg_to_svcs.get(mname) or old_svcs.keys())
+        if not breaking_items:
+            continue
+
+        peer_files: list[tuple[str, str]] = []
+        seen_pf: set[str] = set()
+        for sname in sorted(affected_svcs):
+            for ie_g in in_edges.get(f"grpc:{sname}", ()):
+                if ie_g["relation"] in ("CALLS_GRPC", "IMPLEMENTS_GRPC"):
+                    pfile = (nodes.get(ie_g["source"]) or {}).get("file", "")
+                    raw_pf = pfile.split(":", 1)[1] if (":" in pfile and not Path(pfile).drive) else pfile
+                    if pfile and pfile not in changed_set and raw_pf not in changed_set and pfile not in seen_pf:
+                        seen_pf.add(pfile)
+                        plabel = "gRPC client" if ie_g["relation"] == "CALLS_GRPC" else "gRPC server"
+                        peer_files.append((pfile, plabel))
+        # Fallback for message-only `.proto` files (strip comments, skip generated stubs, require proto/gRPC context for short generic names)
+        if not peer_files and broken_msgs:
+            msg_field_variants: dict[str, set[str]] = {}
+            for mn, flds in broken_msgs.items():
+                vars_f: set[str] = set()
+                for fl in flds:
+                    cm = snake_to_camel(fl)
+                    pc = cm[0].upper() + cm[1:] if cm else fl
+                    vars_f.update({fl, cm, pc, f"get{pc}", f"set{pc}", f"Get{pc}"})
+                msg_field_variants[mn] = vars_f
+            _proto_gen_suffixes = (".pb.go", "_pb2.py", "_pb2_grpc.py", "Grpc.java", "OuterClass.java")
+            for nid_p, meta_p in sorted(nodes.items()):
+                pfile = str(meta_p.get("file") or "")
+                raw_pf = pfile.split(":", 1)[1] if (":" in pfile and not Path(pfile).drive) else pfile
+                if not pfile or pfile in changed_set or raw_pf in changed_set or pfile in seen_pf:
+                    continue
+                if not pfile.endswith((".java", ".kt", ".go", ".py", ".ts", ".js")) or pfile.endswith(_proto_gen_suffixes):
+                    continue
+                pfp = _resolve_workspace_file(root, sib_map, pfile)
+                if not pfp.is_file():
+                    continue
+                ptxt = strip_comments_preserve_strings(read_text(pfp))
+                has_grpc_ctx = bool(re.search(r"\b(?:grpc|proto|protobuf|pb\.|Stub|Servicer|BlockingStub)\b", ptxt, re.I))
+                for mn, vars_f in msg_field_variants.items():
+                    is_specific_mn = len(mn) >= 7 or mn.endswith(("Request", "Response", "Reply", "Payload", "Message", "Proto"))
+                    if not (has_grpc_ctx or is_specific_mn):
+                        continue
+                    if re.search(rf"\b{re.escape(mn)}\b", ptxt) and any(re.search(rf"\b{re.escape(vf)}\b", ptxt) for vf in vars_f):
+                        seen_pf.add(pfile)
+                        peer_files.append((pfile, "gRPC consumer"))
+                        break
+        for pfile, plabel in peer_files[:8]:
+            emit(
+                "PROTO_CONTRACT_BREAKING_CHANGE",
+                "HIGH",
+                rel,
+                pfile,
+                f"gRPC schema `{rel}` has breaking change(s) ({'; '.join(breaking_items[:4])}), while {plabel} `{pfile}` was untouched.",
+                {"breakingChanges": breaking_items[:8], "services": sorted(affected_svcs)},
+            )
 
     # Suppress generic Rule 6B (`FRONTEND_API_CONTRACT_UNSYNCED`) when Rule 11 emitted a precise per-endpoint break for the same pair
     if rule11_pairs:
