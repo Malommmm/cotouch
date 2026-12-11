@@ -304,3 +304,7 @@ docs/cotouch/
 欢迎提交语言扫描器增强、真实开源项目示例与 Bug 反馈！请参阅 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
 
 本项目基于 **MIT License** 开源发布，详见 [LICENSE](LICENSE)。
+
+## 友情链接
+
+- **[LINUX DO](https://linux.do)** — 新的理想型社区（欢迎在 LINUX DO 交流使用反馈）

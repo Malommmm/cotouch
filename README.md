@@ -318,3 +318,7 @@ Inspired by **[Graphify](https://github.com/Graphify-Labs/graphify)** *(determin
 Contributions, worked examples, and language-scanner improvements are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 Licensed under the **MIT License** — see [LICENSE](LICENSE).
+
+## Community & Links
+
+- **[LINUX DO](https://linux.do)** — Friendly developer community link (新的理想型社区)
