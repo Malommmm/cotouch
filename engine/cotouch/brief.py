@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from .common import git_changed, git_head, git_untracked
-from .evo import load_or_build_evo_index, rank_evo_partners
+from .evo import load_or_build_evo_index, mine_file_why_context, rank_evo_partners
 from .query import (
+    _GENERIC_MODULE_STEMS,
     _match_code_seeds,
     build_traversal_index,
+    classify_touchpoint_confidence,
     code_neighbors,
     is_generated_boilerplate,
     load_graph,
@@ -202,7 +204,7 @@ def compose_delivered_brief_tiers(
             | set(sw.get("storeDefinitions", []))
         )
         st_names = sw.get("stores", [])
-        if not st_names or not ((seed_family & sw_ents) or any(f"state:store:{s}" in st_names and f"state:store:{s}" in seed_family for s in st_names)):
+        if not st_names or not ((seed_family & sw_ents) or any(f"state:store:{s}" in seed_family for s in st_names)):
             continue
         seed_owned_store_writers.append(sw)
         s_lbl = st_names[0]
@@ -314,6 +316,11 @@ def compose_delivered_brief_tiers(
 
     must_list = list(pinned_must.values())[:must_limit]
     ext_list = list(coupled_ext.values())[:extended_limit]
+    for it in must_list + ext_list:
+        if not it.get("confidence"):
+            it["confidence"] = classify_touchpoint_confidence(
+                it.get("via", ""), int(it.get("hop", 2)), it.get("reasons") or []
+            )
 
     delivered_files: list[str] = []
     seen_df: set[str] = set(seed_files)
@@ -377,7 +384,8 @@ def _collect_brief_invisible_channels(
             touched_virt.add(v)
 
     if not touched_virt:
-        return {"events": [], "caches": [], "locks": [], "permissions": [], "configs": []}
+        aop_only = _collect_brief_aop_channels(cg, seed_set, active_symbol=active_symbol)
+        return {"events": [], "caches": [], "locks": [], "permissions": [], "configs": [], "aopAspects": aop_only}
 
     by_virt: dict[str, list[dict[str, Any]]] = {}
     for e in edges:
@@ -419,7 +427,241 @@ def _collect_brief_invisible_channels(
         "locks": lk_rows[:6],
         "permissions": pm_rows[:6],
         "configs": cf_rows[:6],
+        "aopAspects": _collect_brief_aop_channels(cg, seed_set, active_symbol=active_symbol),
     }
+
+
+def _collect_brief_aop_channels(
+    cg: dict[str, Any],
+    seed_set: set[str],
+    active_symbol: str | None = None,
+) -> list[dict[str, Any]]:
+    nodes = cg.get("nodes") or {}
+    edges = cg.get("edges") or []
+    rows: list[dict[str, Any]] = []
+    seen_k: set[tuple[str, str, str]] = set()
+    for e in edges:
+        if e.get("relation") != "ADVISES":
+            continue
+        src, dst = e["source"], e["target"]
+        syms = [s for s in (e.get("symbols") or ()) if s != "*"]
+        pointcut_lbl = next((s for s in syms if s.startswith(("@", "execution:", "within:"))), syms[0] if syms else "AOP")
+        raw_conf = e.get("confidence", "INFERRED")
+        norm_conf = "EXACT" if raw_conf == "EXTRACTED" else ("HEURISTIC" if raw_conf == "HEURISTIC" else "INFERRED")
+        if dst in seed_set:
+            if active_symbol and "*" not in (e.get("symbols") or ()) and active_symbol not in syms:
+                continue
+            k = ("advised_by", src, pointcut_lbl)
+            if k not in seen_k:
+                seen_k.add(k)
+                rows.append({
+                    "direction": "advised_by",
+                    "aspect": src,
+                    "aspectFile": (nodes.get(src) or {}).get("file", ""),
+                    "target": dst,
+                    "pointcut": pointcut_lbl,
+                    "confidence": norm_conf,
+                    "evidence": e.get("evidence", ""),
+                })
+        elif src in seed_set:
+            k = ("advises", dst, pointcut_lbl)
+            if k not in seen_k:
+                seen_k.add(k)
+                rows.append({
+                    "direction": "advises",
+                    "aspect": src,
+                    "target": dst,
+                    "targetFile": (nodes.get(dst) or {}).get("file", ""),
+                    "pointcut": pointcut_lbl,
+                    "confidence": norm_conf,
+                    "evidence": e.get("evidence", ""),
+                })
+    rows.sort(key=lambda r: (0 if r["direction"] == "advised_by" else 1, 0 if r["confidence"] == "EXACT" else 1, r["aspect"], r["target"]))
+    return rows[:10]
+
+
+def _test_run_hint(trec: dict[str, Any], sibling_scopes: dict[str, Any] | None = None) -> str:
+    f = trec.get("file", "")
+    lang = trec.get("lang", "")
+    sib_alias = ""
+    raw_f = f
+    if ":" in f and not Path(f).drive:
+        sib_alias, raw_f = f.split(":", 1)
+        src_base = str(((sibling_scopes or {}).get(sib_alias) or {}).get("srcBase") or "").strip("/")
+        if src_base and not raw_f.startswith(src_base + "/"):
+            raw_f = f"{src_base}/{raw_f}"
+    if lang == "java":
+        cmd = f"mvn test -Dtest={trec.get('testName') or Path(raw_f).stem}"
+    elif lang == "python":
+        cmd = f"pytest {raw_f}"
+    elif lang == "ts":
+        cmd = f"npx vitest run {raw_f}"
+    elif lang == "go":
+        parent = Path(raw_f).parent.as_posix()
+        cmd = f"go test ./{parent}/..." if parent and parent != "." else "go test ./..."
+    else:
+        cmd = raw_f
+    return f"[{sib_alias}] {cmd}" if sib_alias else cmd
+
+
+def find_affected_tests(
+    cg: dict[str, Any],
+    seed_entities: list[str],
+    seed_files: set[str],
+    hop1_entities: list[str] | set[str] = (),
+    touched_tables: list[str] | set[str] = (),
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    """Identify test files that exercise the edited target(s), their direct interfaces/callers, or touched DB tables."""
+    test_idx = cg.get("testIndex") or []
+    if not test_idx or (not seed_entities and not seed_files):
+        return []
+    nodes = cg.get("nodes") or {}
+    sib_scopes = cg.get("siblingScopes") or {}
+
+    def _stem_variants(ent: str, fpath: str) -> set[str]:
+        out: set[str] = set()
+        if fpath:
+            raw_f = fpath.split(":", 1)[1] if (":" in fpath and not Path(fpath).drive) else fpath
+            st = Path(raw_f).stem
+            if st and st.lower() not in _GENERIC_MODULE_STEMS:
+                out.add(st)
+                if st.endswith("Impl") and len(st) > 6:
+                    out.add(st[:-4])
+        if ent:
+            if ent.startswith("be:class:"):
+                short = ent[len("be:class:"):].rsplit(".", 1)[-1]
+            else:
+                short = ent.rsplit(":", 1)[-1].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+            if short and len(short) >= 3 and short.lower() not in _GENERIC_MODULE_STEMS:
+                out.add(short)
+                if short.endswith("Impl") and len(short) > 6:
+                    out.add(short[:-4])
+        return {x for x in out if len(x) >= 3 and x.lower() not in _GENERIC_MODULE_STEMS}
+
+    primary_stems: set[str] = set()
+    for s in seed_entities:
+        primary_stems.update(_stem_variants(s, (nodes.get(s) or {}).get("file", "")))
+    for sf in seed_files:
+        primary_stems.update(_stem_variants("", sf))
+    primary_low = {x.lower() for x in primary_stems}
+
+    hop1_stems: set[str] = set()
+    for h in hop1_entities:
+        if h in seed_entities:
+            continue
+        hop1_stems.update(_stem_variants(h, (nodes.get(h) or {}).get("file", "")))
+    hop1_stems -= primary_stems
+    hop1_low = {x.lower() for x in hop1_stems}
+    tbl_low = {t.lower() for t in touched_tables if t and len(t) >= 3}
+
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for trec in test_idx:
+        tf = trec.get("file", "")
+        if not tf or tf in seed_files:
+            continue
+        tstem = (trec.get("targetStem") or "").strip()
+        tstem_low = tstem.lower()
+        refs = trec.get("refs") or []
+        refs_low = {r.lower(): r for r in refs if r.lower() not in _GENERIC_MODULE_STEMS}
+        sql_low = set(trec.get("sqlTokens") or ())
+
+        score = 0
+        conf = "INFERRED"
+        reasons: list[str] = []
+
+        if tstem_low and tstem_low not in _GENERIC_MODULE_STEMS:
+            if tstem_low in primary_low:
+                score += 100
+                conf = "EXACT"
+                reasons.append(f"naming match for `{tstem}`")
+            elif len(tstem_low) >= 6 and any(
+                (p.startswith(tstem_low) or tstem_low.startswith(p))
+                for p in primary_low
+                if len(p) >= 6
+            ):
+                score += 45
+                reasons.append(f"prefix naming match for `{tstem}`")
+
+        direct_hits = sorted({refs_low[p] for p in primary_low if p in refs_low})
+        if direct_hits:
+            score += 70 + min(20, 5 * len(direct_hits))
+            conf = "EXACT"
+            reasons.append(f"references {', '.join(f'`{h}`' for h in direct_hits[:3])}")
+
+        hop1_hits = sorted({refs_low[h] for h in hop1_low if h in refs_low})
+        if hop1_hits:
+            score += 30 + min(15, 5 * len(hop1_hits))
+            reasons.append(f"exercises coupled {', '.join(f'`{h}`' for h in hop1_hits[:2])}")
+
+        tbl_hits = sorted(tbl_low & sql_low)
+        if tbl_hits:
+            score += 20
+            reasons.append(f"touches table `{tbl_hits[0]}`")
+
+        if score > 0:
+            scored.append((score, tf, {
+                "file": tf,
+                "lang": trec.get("lang", "other"),
+                "confidence": conf,
+                "reasons": reasons[:3],
+                "runHint": _test_run_hint(trec, sibling_scopes=sib_scopes),
+            }))
+
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [x[2] for x in scored[:limit]]
+
+
+def compute_brief_decision(data: dict[str, Any]) -> dict[str, Any]:
+    """Structured pre-edit Decision Gate (ALLOW / WARN / HOLD) summarizing highest-impact guardrails."""
+    hold_reasons: list[str] = []
+    warn_reasons: list[str] = []
+
+    tla = data.get("tlaSpecs") or []
+    if tla:
+        hold_reasons.append(f"touches TLA+ formal safety invariant(s): {', '.join(tla[:3])}")
+
+    sweep = data.get("sweepMode") or {}
+    if sweep.get("triggered"):
+        hold_reasons.append(f"high fan-in shared contract ({sweep.get('maxInDegree', 0)} direct dependents)")
+
+    must = data.get("mustCheckTouchpoints") or []
+    bypasses = [
+        _pretty_entity_name(x["entity"])
+        for x in must
+        if any(r.startswith(("bypass writer", "bypass mutator")) for r in (x.get("reasons") or ()))
+    ]
+    inv_ch = data.get("invisibleChannels") or {}
+    aop_list = inv_ch.get("aopAspects") or []
+    advising_targets = [a for a in aop_list if a.get("direction") == "advises"]
+    advised_by = [a for a in aop_list if a.get("direction") == "advised_by"]
+
+    if advising_targets:
+        hold_reasons.append(f"editing Spring @Aspect advising {len(advising_targets)} target(s)")
+    if len(bypasses) >= 2:
+        hold_reasons.append(f"multiple bypass/async writers on same data channel ({', '.join(bypasses[:3])})")
+    elif data.get("tier") == "T2" and (bypasses or advised_by):
+        hold_reasons.append(f"T2 high-risk file with hidden bypass/AOP channels ({', '.join((bypasses or [a['pointcut'] for a in advised_by])[:2])})")
+
+    if bypasses and not hold_reasons:
+        warn_reasons.append(f"same-table/store bypass writer(s): {', '.join(bypasses[:3])}")
+    if advised_by:
+        warn_reasons.append(f"intercepted by Spring AOP aspect(s): {', '.join(a['pointcut'] for a in advised_by[:3])}")
+    if inv_ch.get("events"):
+        warn_reasons.append(f"async Event/MQ channel(s): {', '.join(e['key'] for e in inv_ch['events'][:2])}")
+    if inv_ch.get("caches") or inv_ch.get("locks"):
+        keys = [c["key"] for c in inv_ch.get("caches", [])[:2]] + [lk["key"] for lk in inv_ch.get("locks", [])[:2]]
+        warn_reasons.append(f"shared cache/lock key(s): {', '.join(keys[:3])}")
+    if any(x.get("role") in ("mapper", "mapper_xml") for x in must):
+        warn_reasons.append("coupled MyBatis Mapper / XML contract")
+    if data.get("tier") == "T2" and not hold_reasons:
+        warn_reasons.append("T2 high-risk trigger file")
+
+    if hold_reasons:
+        return {"verdict": "HOLD", "reasons": hold_reasons[:4]}
+    if warn_reasons:
+        return {"verdict": "WARN", "reasons": warn_reasons[:4]}
+    return {"verdict": "ALLOW", "reasons": ["no hidden bypass writers, AOP aspects, or TLA+ invariants detected"]}
 
 
 def _collect_upstream_entrypoints(
@@ -539,8 +781,8 @@ def _collect_upstream_entrypoints(
                 entries.append({"kind": "scheduled_or_job", "trigger": "@Scheduled/Job", "handler": u, "file": ufile})
         # 3. Frontend declarative routes rendering view `u`
         for ie in in_edges.get(u, ()):
-            if ie["relation"] == "RENDERS_VIEW" and ie["source"].startswith("fe:route:"):
-                rpath = ie["source"][9:]
+            if ie["relation"] == "RENDERS_VIEW" and ie["source"].startswith(("route:", "fe:route:")):
+                rpath = ie["source"][9:] if ie["source"].startswith("fe:route:") else ie["source"][6:]
                 key = ("fe_route", rpath)
                 if key not in seen_keys:
                     seen_keys.add(key)
@@ -689,7 +931,12 @@ def build_brief(
                 elif edge["target"].startswith("state:store:"):
                     touched_stores.add(edge["target"][12:])
 
-    invisible_channels = _collect_brief_invisible_channels(cg, all_matched_seeds, active_symbol=active_sym)
+    # Expand interface/impl partners so briefing `OrderService` also surfaces AOP aspects & channels on `OrderServiceImpl`
+    channel_seeds = list(dict.fromkeys(
+        list(all_matched_seeds)
+        + [p_ent for sd in all_matched_seeds for p_ent, _ in (t_idx.get("partners") or {}).get(sd, ())]
+    ))
+    invisible_channels = _collect_brief_invisible_channels(cg, channel_seeds, active_symbol=active_sym)
     upstream_entrypoints = _collect_upstream_entrypoints(cg, all_matched_seeds, active_symbol=active_sym)
 
     table_writers = [run_writers_query(graph_dir, prof, f"db:table:{t}", cg) for t in sorted(touched_tables)[:6]]
@@ -722,6 +969,48 @@ def build_brief(
 
     must_list = delivered["mustCheck"]
     ext_list = delivered["extended"]
+    # Pin up to 2 direct Spring AOP aspects advising the target if not already in Must-Check
+    seen_must_files = {x.get("file", "") for x in must_list}
+    ext_by_file = {x.get("file", ""): idx for idx, x in enumerate(ext_list)}
+    aop_pinned = 0
+    for aop in invisible_channels.get("aopAspects", []):
+        if aop.get("direction") != "advised_by" or aop_pinned >= 2:
+            continue
+        af = aop.get("aspectFile", "")
+        if not af or af in seen_must_files or af in all_seed_files:
+            continue
+        if af in ext_by_file:
+            promoted = ext_list.pop(ext_by_file[af])
+            ext_by_file = {x.get("file", ""): idx for idx, x in enumerate(ext_list)}
+        else:
+            promoted = {
+                "entity": aop["aspect"],
+                "file": af,
+                "role": "aspect",
+                "hop": 1,
+                "via": "<-ADVISES",
+                "confidence": aop.get("confidence", "EXACT"),
+                "rrfScore": 0.98,
+                "reasons": [f"AOP aspect advising this file: {aop['pointcut']}"],
+            }
+        must_list.insert(min(len(must_list), 3), promoted)
+        seen_must_files.add(af)
+        aop_pinned += 1
+    if len(must_list) > 10:
+        ext_list = must_list[10:] + ext_list
+        must_list = must_list[:10]
+        ext_list = ext_list[:20]
+
+    hop1_ents = [x["entity"] for x in must_list if int(x.get("hop", 9)) <= 1]
+    affected_tests = find_affected_tests(
+        cg,
+        seed_entities=all_matched_seeds,
+        seed_files=all_seed_files,
+        hop1_entities=hop1_ents,
+        touched_tables=touched_tables,
+        limit=8,
+    )
+    why_context = mine_file_why_context(root, sorted(all_seed_files), max_items=8)
     data = {
         "schemaVersion": 1,
         "ok": True,
@@ -742,11 +1031,14 @@ def build_brief(
         "storeWriteChannels": delivered["storeWriteChannels"],
         "invisibleChannels": invisible_channels,
         "upstreamEntrypoints": upstream_entrypoints,
+        "affectedTests": affected_tests,
+        "whyContext": why_context,
         "docNodes": list(doc_hits.values())[:8],
         "rules": rules[:15],
         "tlaSpecs": sorted(tla_specs),
         "radarItems": [{"node": n, "line": ln} for n, ln in radars[:15]],
     }
+    data["decision"] = compute_brief_decision(data)
     data["markdown"] = render_brief_markdown(data)
     return data
 
@@ -777,6 +1069,10 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         f"# cotouch Guardrail Brief ({d['mode']} | Tier: {d['tier']})",
         f"- **Targets**: {', '.join(f'`{t}`' for t in d['targets']) or '_(working tree clean)_'}",
     ]
+    dec = d.get("decision") or {}
+    if dec.get("verdict"):
+        d_why = "; ".join(dec.get("reasons") or [])
+        lines.append(f"- **Decision Gate**: `{dec['verdict']}`" + (f" — {d_why}" if d_why else ""))
     if d.get("methodSlices"):
         s_chips = []
         for ms in d["methodSlices"][:4]:
@@ -814,15 +1110,17 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         for nb in must_tps:
             loc = f" (`{nb['file']}`)" if nb.get("file") else ""
             role = f" [{nb['role']}]" if nb.get("role") else ""
+            conf_tag = f"[{nb['confidence']}] " if nb.get("confidence") else ""
             why = "; ".join(nb.get("reasons") or [f"hop {nb['hop']} via `{nb['via']}`"])
-            lines.append(f"- [{why}] `{_pretty_entity_name(nb['entity'])}`{role}{loc}")
+            lines.append(f"- {conf_tag}[{why}] `{_pretty_entity_name(nb['entity'])}`{role}{loc}")
     if ext_tps:
         lines.append("\n## Extended Neighborhood (Worth Scanning)")
         for nb in ext_tps[:12]:
             loc = f" (`{nb['file']}`)" if nb.get("file") else ""
             role = f" [{nb['role']}]" if nb.get("role") else ""
+            conf_tag = f"[{nb['confidence']}] " if nb.get("confidence") else ""
             why = "; ".join(nb.get("reasons") or [f"hop {nb['hop']} via `{nb['via']}`"])
-            lines.append(f"- [{why}] `{_pretty_entity_name(nb['entity'])}`{role}{loc}")
+            lines.append(f"- {conf_tag}[{why}] `{_pretty_entity_name(nb['entity'])}`{role}{loc}")
 
     tws = d.get("tableWriteChannels", [])
     if tws:
@@ -844,8 +1142,13 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
             lines.append(f"- **Store `{st}`** — normal writers: {norm}; guard/interceptor/async writers: {byp}")
 
     inv_ch = d.get("invisibleChannels") or {}
-    if any(inv_ch.get(k) for k in ("events", "caches", "locks", "permissions", "configs")):
-        lines.append("\n## Async Event/MQ, Cache, Permission & Lock Channels")
+    if any(inv_ch.get(k) for k in ("events", "caches", "locks", "permissions", "configs", "aopAspects")):
+        lines.append("\n## Async Event/MQ, AOP, Cache, Permission & Lock Channels")
+        for aop in inv_ch.get("aopAspects", []):
+            if aop.get("direction") == "advised_by":
+                lines.append(f"- **Spring AOP `{aop['pointcut']}`** [{aop['confidence']}] — advised by `{_pretty_entity_name(aop['aspect'])}` (`{aop.get('aspectFile', '')}`)")
+            else:
+                lines.append(f"- **Spring AOP `{aop['pointcut']}`** [{aop['confidence']}] — advises `{_pretty_entity_name(aop['target'])}` (`{aop.get('targetFile', '')}`)")
         for ev in inv_ch.get("events", []):
             pubs = ", ".join(f"`{_pretty_entity_name(p)}`" for p in ev.get("publishers", [])[:5]) or "_none_"
             subs = ", ".join(f"`{_pretty_entity_name(s)}`" for s in ev.get("consumers", [])[:5]) or "_none_"
@@ -864,6 +1167,25 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         for cf in inv_ch.get("configs", []):
             rds_c = ", ".join(f"`{_pretty_entity_name(r)}`" for r in cf.get("readers", [])[:6]) or "_none_"
             lines.append(f"- **Config `{cf['key']}`** — coupled readers: {rds_c}")
+
+    aff_tests = d.get("affectedTests") or []
+    if aff_tests:
+        lines.append("\n## Affected Tests to Run")
+        for at in aff_tests[:6]:
+            why_t = "; ".join(at.get("reasons") or [])
+            lines.append(f"- [{at['confidence']}] `{at['file']}` ({why_t}) → `{at['runHint']}`")
+
+    why_ctx = d.get("whyContext") or []
+    if why_ctx:
+        lines.append("\n## Historical Rationale (WHY Context)")
+        for wc in why_ctx[:6]:
+            if wc.get("source") == "comment":
+                lines.append(f"- **[{wc['tag']}]** `{wc['file']}:{wc['line']}` — {wc['summary']}")
+            elif wc.get("source") == "adr":
+                lines.append(f"- **[ADR]** `{wc['file']}` ({wc.get('matchedSymbol', '')}) — {wc['summary']}")
+            else:
+                det = f" ({wc['detail']})" if wc.get("detail") else ""
+                lines.append(f"- **[Git `{wc.get('sha', '')}` · {wc.get('date', '')}]** {wc['summary']}{det}")
 
     if d.get("rules"):
         lines.append("\n## Enforced Domain Rules (Ought vs Is)")

@@ -72,7 +72,7 @@ _FORWARD_TRACE_RELS = {
     "MAPS_TABLE", "WRITES_STORE", "READS_STORE", "MAPS_STORE", "CALLS_GRPC",
     "IMPLEMENTS_GRPC", "PUBLISHES_EVENT", "HANDLES_EVENT", "SUBSCRIBES_EVENT",
     "CACHES_KEY", "EVICTS_KEY", "WRITES_CACHE", "READS_CACHE", "EVICTS_CACHE",
-    "LOCKS_KEY", "CHECKS_PERMISSION", "GUARDS_UI_PERMISSION", "GUARDS_PERM", "CHECKS_PERM",
+    "LOCKS_KEY", "CHECKS_PERMISSION", "GUARDS_UI_PERMISSION", "GUARDS_PERM", "CHECKS_PERM", "ADVISES",
 }
 
 
@@ -129,6 +129,107 @@ def _collect_dto_fields_for_node(
                 t_role = str((nodes.get(tgt) or {}).get("role") or "")
                 if t_role in ("vo", "dto", "entity", "model", "do", ""):
                     out.update(_collect_dto_fields_for_node(nodes, tgt, out_by, depth + 1))
+    return out
+
+
+def _build_dto_name_lookup(nodes: dict[str, Any]) -> dict[str, list[str]]:
+    """Map simple backend DTO/entity class names to candidate node IDs for module-aware recursive nested schema lookup."""
+    lookup: dict[str, list[str]] = collections.defaultdict(list)
+    for nid, meta in nodes.items():
+        if not nid.startswith(("be:class:", "be:py:", "be:go:", "be:ts:")):
+            continue
+        if not (meta.get("fields") or ()):
+            continue
+        if nid.startswith("be:class:"):
+            simple = nid[len("be:class:"):].rsplit(".", 1)[-1]
+            if nid not in lookup[simple]:
+                lookup[simple].append(nid)
+        else:
+            for cls_nm in (meta.get("classes") or ()):
+                if nid not in lookup[str(cls_nm)]:
+                    lookup[str(cls_nm)].append(nid)
+            for fobj in (meta.get("fields") or ()):
+                if isinstance(fobj, dict) and fobj.get("owner") and nid not in lookup[str(fobj["owner"])]:
+                    lookup[str(fobj["owner"])].append(nid)
+    return dict(lookup)
+
+
+def _pick_nested_dto_candidate(parent_file: str, candidates: list[str], nodes: dict[str, Any]) -> str:
+    if len(candidates) == 1:
+        return candidates[0]
+    p_parts = Path(parent_file).parts[:-1] if parent_file else ()
+    best_nid = candidates[0]
+    best_score = -1
+    for cnid in candidates:
+        cfile = str((nodes.get(cnid) or {}).get("file") or "")
+        c_parts = Path(cfile).parts[:-1] if cfile else ()
+        shared = 0
+        for a, b in zip(p_parts, c_parts):
+            if a == b:
+                shared += 1
+            else:
+                break
+        if shared > best_score:
+            best_score = shared
+            best_nid = cnid
+    return best_nid
+
+
+def _collect_nested_be_children(
+    nodes: dict[str, Any],
+    dto_nids: list[str],
+    dto_lookup: dict[str, list[str]],
+    max_depth: int = 2,
+) -> dict[str, tuple[str, set[str]]]:
+    """Build `nested_field_path -> (child_dto_name, child_field_names)` up to `max_depth` nested containers."""
+    out: dict[str, tuple[str, set[str]]] = {}
+
+    def _walk(cur_nid: str, prefix: str, depth: int, visited: set[str]) -> None:
+        if depth > max_depth or cur_nid in visited:
+            return
+        visited2 = visited | {cur_nid}
+        meta = nodes.get(cur_nid) or {}
+        parent_file = str(meta.get("file") or "")
+        for f in (meta.get("fields") or ()):
+            if not isinstance(f, dict):
+                continue
+            fname = str(f.get("jsonName") or f.get("name") or "").strip()
+            if not fname:
+                continue
+            refs = f.get("refTypes") or ()
+            for rtype in refs:
+                cands = dto_lookup.get(rtype) or []
+                if not cands:
+                    continue
+                child_nid = _pick_nested_dto_candidate(parent_file, cands, nodes)
+                if not child_nid or child_nid in visited2:
+                    continue
+                child_meta = nodes.get(child_nid) or {}
+                child_flds: set[str] = set()
+                for cf in (child_meta.get("fields") or ()):
+                    if isinstance(cf, dict):
+                        c_own = str(cf.get("owner") or "")
+                        if c_own and c_own != rtype:
+                            continue
+                        for k in ("name", "jsonName", "alias", "column"):
+                            v = str(cf.get(k) or "").strip()
+                            if v:
+                                child_flds.add(v)
+                                child_flds.add(snake_to_camel(v))
+                                child_flds.add(camel_to_snake(v))
+                if len(child_flds) >= 2:
+                    for fn_var in {fname, snake_to_camel(fname), camel_to_snake(fname)}:
+                        if not fn_var:
+                            continue
+                        path_key = f"{prefix}.{fn_var}" if prefix else fn_var
+                        for variant in (path_key, path_key.lower()):
+                            if variant not in out:
+                                out[variant] = (rtype, child_flds)
+                    canon_path = f"{prefix}.{fname}" if prefix else fname
+                    _walk(child_nid, canon_path, depth + 1, visited2)
+
+    for dnid in dto_nids:
+        _walk(dnid, "", 1, set())
     return out
 
 
@@ -650,12 +751,14 @@ def build_route_map(
             rw = str(e.get("viaRewrite") or "")
             if rw:
                 rewrites_used.add(rw)
+            raw_c_rm = e.get("confidence", "INFERRED")
+            norm_c_rm = "EXACT" if raw_c_rm == "EXTRACTED" else ("HEURISTIC" if raw_c_rm == "HEURISTIC" else "INFERRED")
             fe_clients.append({
                 "node": src,
                 "file": src_file,
                 "fnNames": fns,
                 "rawUrl": str(e.get("evidence") or ""),
-                "confidence": e.get("confidence", "INFERRED"),
+                "confidence": norm_c_rm,
                 "viaRewrite": rw,
             })
             cons = _collect_frontend_consumers(src, fns, nodes, in_by, out_by)
@@ -848,8 +951,10 @@ def run_shape_check(
     api_resp_fields: dict[str, set[str]] = {}
     api_req_fields: dict[str, set[str]] = {}
     api_resp_dto_names: dict[str, list[str]] = {}
+    api_resp_dto_nids: dict[str, list[str]] = {}
     api_to_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
     ui_union_backend_fields: dict[str, set[str]] = collections.defaultdict(set)
+    dto_lookup = _build_dto_name_lookup(nodes)
 
     for nid, meta in sorted(nodes.items()):
         if not nid.startswith("api:") or meta.get("role") == "external_api":
@@ -860,9 +965,12 @@ def run_shape_check(
         rfields: set[str] = set()
         req_fields_ep: set[str] = set()
         rnames: list[str] = []
+        rnids: list[str] = []
         for e in out_by.get(nid, ()):
             if e["relation"] == "RETURNS_DTO":
                 rfields.update(_collect_dto_fields_for_node(nodes, e["target"], out_by))
+                if e["target"] not in rnids:
+                    rnids.append(e["target"])
                 e_syms = [str(s) for s in (e.get("symbols") or ()) if str(s).strip()]
                 if e_syms:
                     for es in e_syms:
@@ -909,6 +1017,7 @@ def run_shape_check(
         api_resp_fields[nid] = rfields
         api_req_fields[nid] = req_fields_ep
         api_resp_dto_names[nid] = rnames
+        api_resp_dto_nids[nid] = rnids
         api_to_consumers[nid] = cons_list
 
     mismatches: list[dict[str, Any]] = []
@@ -932,30 +1041,49 @@ def run_shape_check(
         if not cons_list:
             continue
         verified_endpoints.add(api_nid)
+        be_nested = _collect_nested_be_children(nodes, api_resp_dto_nids.get(api_nid, []), dto_lookup, max_depth=2)
 
         for client_nid, fns, cons in cons_list:
             client_meta = nodes.get(client_nid) or {}
             client_file = _node_file(nodes, client_nid)
 
-            # Check A: Endpoint-bound TS response interface check (excludes request/query types & prevents multi-interface Cartesian false positives)
+            # Check A: Endpoint-bound TS response interface check (top-level + recursive 2–3 level nested DTO paths)
             ts_by_owner: dict[str, set[str]] = collections.defaultdict(set)
+            ts_prop_objs_by_owner: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
             for fobj in (client_meta.get("fields") or ()):
                 if isinstance(fobj, dict) and fobj.get("name"):
                     own = str(fobj.get("owner") or "TsResponse")
                     ts_by_owner[own].add(str(fobj["name"]))
+                    ts_prop_objs_by_owner[own].append(fobj)
+            # Group imported TS interface definitions cleanly per file (never mutating local definitions or merging colliding names)
+            ts_imported_owners: dict[str, list[dict[str, Any]]] = {k: list(v) for k, v in ts_prop_objs_by_owner.items()}
+            ts_imported_field_sets: dict[str, set[str]] = {k: set(v) for k, v in ts_by_owner.items()}
+            for oe_ts in out_by.get(client_nid, ()):
+                if oe_ts["relation"] in ("FE_IMPORTS", "DEPENDS_ON"):
+                    imp_syms = set(oe_ts.get("symbols") or ())
+                    tmeta_imp = nodes.get(oe_ts["target"]) or {}
+                    per_file_owners: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+                    for fobj_i in (tmeta_imp.get("fields") or ()):
+                        if isinstance(fobj_i, dict) and fobj_i.get("name") and fobj_i.get("owner"):
+                            per_file_owners[str(fobj_i["owner"])].append(fobj_i)
+                    # Add explicitly imported symbols first, then remaining child interfaces not already defined locally
+                    for own_i, objs_i in sorted(per_file_owners.items(), key=lambda kv: (0 if kv[0] in imp_syms else 1, kv[0])):
+                        if own_i not in ts_imported_owners:
+                            ts_imported_owners[own_i] = objs_i
+                            ts_imported_field_sets[own_i] = {str(x["name"]) for x in objs_i if x.get("name")}
             non_req_owners = {
                 own: flds for own, flds in ts_by_owner.items()
                 if not _TS_REQUEST_TYPE_RE.search(own)
             }
-            edge_resp_names = [d for d in (cons.get("edgeResponseDtoTypes") or ()) if d in ts_by_owner]
+            edge_resp_names = [d for d in (cons.get("edgeResponseDtoTypes") or ()) if d in ts_imported_field_sets]
             be_stems = {_norm_dto_stem(bn.rsplit(".", 1)[-1]) for bn in api_resp_dto_names.get(api_nid, ()) if _norm_dto_stem(bn.rsplit(".", 1)[-1])}
             req_ep_lower = {f.lower() for f in (api_req_fields.get(api_nid) or ())}
 
             selected_owners: dict[str, set[str]] = {}
             if edge_resp_names:
-                # Tier 1: Explicit response generic/return type from `request<RespVO>(...)` or `: Promise<RespVO>` (does NOT strip e.g. ApprovalFormVO)
+                # Tier 1: Explicit response generic/return type from `request<RespVO>(...)` or `: Promise<RespVO>` (local or imported)
                 for dnm in edge_resp_names:
-                    selected_owners[dnm] = ts_by_owner[dnm]
+                    selected_owners[dnm] = ts_imported_field_sets[dnm]
             elif non_req_owners:
                 # Tier 2: Name-stem match against backend response DTO symbol names (works for disambiguated Java, Python, Go, TS)
                 for own, flds in non_req_owners.items():
@@ -1007,6 +1135,71 @@ def run_shape_check(
                                 "closestBackendFields": close,
                                 "reason": f"TS type `{owner_nm}` in `{client_file}` declares `{mf}` (overlapping {len(overlap)} fields with {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}), but backend response DTO has no matching field.",
                             })
+
+                # Check A2: Recursive nested child DTO field-path verification (depth 2–3, e.g., `items[].unitPrice` or `buyer.phone`)
+                if be_nested:
+                    def _walk_ts_nested(cur_own: str, raw_prefix: str, disp_prefix: str, depth: int, seen_owns: set[str]) -> None:
+                        if depth > 2 or cur_own in seen_owns:
+                            return
+                        seen2 = seen_owns | {cur_own}
+                        for pobj in ts_imported_owners.get(cur_own, ()):
+                            pname = str(pobj.get("name") or "")
+                            if not pname:
+                                continue
+                            raw_p = f"{raw_prefix}.{pname}" if raw_prefix else pname
+                            seg_disp = f"{pname}[]" if pobj.get("isArray") else pname
+                            disp_p = f"{disp_prefix}.{seg_disp}" if disp_prefix else seg_disp
+                            be_child = (
+                                be_nested.get(raw_p)
+                                or be_nested.get(raw_p.lower())
+                                or be_nested.get(f"{raw_prefix}.{camel_to_snake(pname)}".lstrip(".").lower())
+                            )
+                            if not be_child:
+                                continue
+                            be_child_name, be_child_fields = be_child
+                            be_child_lower = {x.lower() for x in be_child_fields}
+                            for ts_child_type in (pobj.get("refTypes") or ()):
+                                if ts_child_type.endswith(("VM", "ViewModel", "RowModel")):
+                                    continue
+                                child_props = ts_imported_owners.get(ts_child_type)
+                                if not child_props:
+                                    continue
+                                child_non_ign = {
+                                    str(cp["name"]) for cp in child_props
+                                    if cp.get("name") and str(cp["name"]) not in _SHAPE_IGNORE_FIELDS
+                                }
+                                child_ov = {f for f in child_non_ign if f in be_child_fields or f.lower() in be_child_lower}
+                                min_child_ov = 1 if len(child_non_ign) <= 2 else 2
+                                if len(child_ov) >= min_child_ov:
+                                    child_missing = sorted(
+                                        f for f in child_non_ign
+                                        if f not in be_child_fields
+                                        and f.lower() not in be_child_lower
+                                        and f.lower() not in req_ep_lower
+                                    )
+                                    for cmf in child_missing:
+                                        full_path = f"{disp_p}.{cmf}"
+                                        k_n = ("TS_NESTED_FIELD_MISMATCH", api_nid, client_file, full_path)
+                                        if k_n not in seen_mm:
+                                            seen_mm.add(k_n)
+                                            close_c = difflib.get_close_matches(cmf, sorted(be_child_fields), n=2, cutoff=0.58)
+                                            mismatches.append({
+                                                "severity": "HIGH",
+                                                "code": "TS_NESTED_FIELD_MISMATCH",
+                                                "endpoint": api_label,
+                                                "backendDtos": [be_child_name],
+                                                "frontendFile": client_file,
+                                                "consumerSymbol": f"{owner_nm}->{ts_child_type}",
+                                                "missingField": full_path,
+                                                "closestBackendFields": close_c,
+                                                "reason": (
+                                                    f"Nested TS type `{ts_child_type}` at `{full_path}` in `{client_file}` declares `{cmf}` "
+                                                    f"(matching `{be_child_name}` on {len(child_ov)} sibling field(s)), but backend `{be_child_name}` has no matching field."
+                                                ),
+                                            })
+                                _walk_ts_nested(ts_child_type, raw_p, disp_p, depth + 1, seen2)
+
+                    _walk_ts_nested(owner_nm, "", "", 1, set())
 
             # Check B (opt-in): Receiver-grouped UI template field reads (susceptible to aggregated ViewModel & nested-loop noise)
             if include_ui_heuristics:
@@ -1429,12 +1622,14 @@ def run_trace(
             if nxt not in dst_seeds and not _is_channel_node(nxt) and deg[nxt] > 120:
                 continue
             step_cost = 1.0 if e["relation"] in _FORWARD_TRACE_RELS else 1.2
+            raw_c = e.get("confidence", "INFERRED")
+            norm_c = "EXACT" if raw_c == "EXTRACTED" else ("HEURISTIC" if raw_c == "HEURISTIC" else "INFERRED")
             edge_rec: dict[str, Any] = {
                 "from": cur,
                 "to": nxt,
                 "direction": "->",
                 "relation": e["relation"],
-                "confidence": e.get("confidence", "INFERRED"),
+                "confidence": norm_c,
                 "evidence": e.get("evidence", ""),
             }
             if e.get("viaRewrite"):
@@ -1451,13 +1646,15 @@ def run_trace(
                 continue
             if nxt not in dst_seeds and not _is_channel_node(nxt) and deg[nxt] > 120:
                 continue
-            step_cost = 1.15 if _is_channel_node(cur) or e["relation"] in ("IMPLEMENTS", "IMPL_OF", "HANDLED_BY", "CALLS_HTTP", "WRITES_TABLE", "IMPLEMENTS_GRPC") else 1.45
+            step_cost = 1.15 if _is_channel_node(cur) or e["relation"] in ("IMPLEMENTS", "IMPL_OF", "HANDLED_BY", "CALLS_HTTP", "WRITES_TABLE", "IMPLEMENTS_GRPC", "ADVISES") else 1.45
+            raw_c = e.get("confidence", "INFERRED")
+            norm_c = "EXACT" if raw_c == "EXTRACTED" else ("HEURISTIC" if raw_c == "HEURISTIC" else "INFERRED")
             edge_rec = {
                 "from": cur,
                 "to": nxt,
                 "direction": "<-",
                 "relation": e["relation"],
-                "confidence": e.get("confidence", "INFERRED"),
+                "confidence": norm_c,
                 "evidence": e.get("evidence", ""),
             }
             if e.get("viaRewrite"):
@@ -1478,8 +1675,9 @@ def run_trace(
                 t_lbl = _node_short(nodes, ed["to"])
                 sym_s = f"({', '.join(ed['symbols'])})" if ed.get("symbols") else ""
                 rw_s = f" [via `{ed['viaRewrite']}`]" if ed.get("viaRewrite") else ""
+                conf_s = f"[{ed.get('confidence', 'INFERRED')}] "
                 arrow = f"--{ed['relation']}{sym_s}-->" if ed["direction"] == "->" else f"<--{ed['relation']}{sym_s}--"
-                md.append(f"{step_i}. `{f_lbl}` {arrow} `{t_lbl}`{rw_s}")
+                md.append(f"{step_i}. {conf_s}`{f_lbl}` {arrow} `{t_lbl}`{rw_s}")
             md.append("")
 
     return {

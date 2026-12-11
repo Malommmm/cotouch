@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.3.0 — 2026-12-11
+
+全面补齐隐式链路、强执行门禁、嵌套契约与自动化分发短板：新增 **Spring AOP 切面解析（`ADVISES`）**、**受影响测试反推（`affectedTests`）**、**三档边置信度透出（`EXACT` / `INFERRED` / `HEURISTIC`）**、**改前决策门禁（`ALLOW` / `WARN` / `HOLD`）**、**`--strict` 强拦截钩子（`pre-search` / `pre-edit` / `stop`）**、**6 大 IDE 一键 `setup` + `post-commit` / `post-checkout` 自动保鲜**、**2–3 层嵌套 DTO 契约比对**、**破坏性路由变更守卫**、**零配置 `WHY` 历史决策挖掘** 与 **PyPI OIDC 自动发布流水线**：
+
+- **Spring AOP 暗链、受影响测试反推与三档边置信度（`channels.py` + `contracts.py` + `scan.py` + `query.py` + `brief.py` + `audit.py` + `check_diff.py`）**：
+  - 新增 Spring AOP 平衡括号点切解析器：识别 `@Aspect`、`@Pointcut` 引用展开、`@Around`/`@Before`/`@After`/`@AfterReturning`/`@AfterThrowing`、`@annotation`/`@within`（支持方法参数名类型绑定，如 `@Before("@annotation(scopeRule)")`）以及 `execution`/`within` 包类通配符，产出带方法切片精度的 `ADVISES` 边（注解精确匹配为 `EXACT`，通配符为 `INFERRED`）；在 `check-diff` 新增 Rule 10（`AOP_ANNOTATION_REMOVED` `HIGH` 与 `AOP_ASPECT_CHANGED` `MEDIUM`）。
+  - 扫描阶段内置多语言轻量测试索引 `testIndex`（JUnit / Pytest / Vitest / Go test，复用按文件增量缓存），`brief`、`check-diff` 与 MCP 同步输出 `affectedTests` 及可直接执行的精准测试命令（`runHint`）。
+  - `brief` 触点与 `trace` 每跳统一透出 `[EXACT]` / `[INFERRED]` / `[HEURISTIC]` 置信度徽章，并在 `brief` 顶部输出结构化决策门禁 `decision`（`ALLOW` / `WARN` / `HOLD`）。
+- **硬门禁 Hook 闭环与多 IDE 自动保鲜 `setup`（`agent_hooks.py` + `cli.py` + `mcp_server.py`）**：
+  - `cotouch hook` 扩展至 4 个阶段：`pre-search [--strict]`（未查图谱前拦截盲目 `Grep`/`Glob`，调用任一 `cotouch` 查询或 MCP 工具即自动解锁零死锁）、`pre-edit [--strict]`（`HOLD` 裁决未交底前拒绝编辑，并展示 AOP 与受影响测试）、`post-edit`、`stop [--strict]`（存在未修 `HIGH` 跨层契约损坏时阻断 AI 提前结单，遵循 `stop_hook_active` 防循环协议）。
+  - `cotouch setup` / `install-hooks` 写死当前 Python 解释器绝对路径，新增 `--strict` 与 `codex` / `gemini` / `windsurf` / `trae` 多端配置，并为 Git 自动安装 `pre-commit` + 非阻塞 `post-commit` / `post-checkout` 增量缓存刷新钩子（配合 `scan --quiet`）。
+- **2–3 层嵌套 DTO 路径契约比对、破坏性路由变更守卫与零配置 `WHY` 决策挖掘（`contracts.py` + `audit.py` + `check_diff.py` + `evo.py` + `brief.py`）**：
+  - `shape-check` 扩展 Check A2：解析 TS Interface 属性类型与数组标记，递归核对 2–3 层嵌套响应对象/数组路径（如 `items[].legacyDiscount`、`items[].tax.oldVatCode`），产出高精度 `TS_NESTED_FIELD_MISMATCH`（`HIGH`）。
+  - `check-diff` 新增 Rule 11（`BREAKING_API_ROUTE_CHANGE` `HIGH`）：基于 `CALLS_HTTP` 保留的前端实际 `callVerb` 与 `git show HEAD` 对比，精准拦截删除后端路由或更改 HTTP Method（如 `GET` → `POST`）而前端未同步的破坏性变更。
+  - `brief` 新增零配置 `whyContext` 历史决策挖掘：自动聚合目标文件内联 `WHY:`/`INVARIANT:`/`ADR-*` 注释、本地 `docs/adr/` 文档及 Git 提交历史里的故障/防呆说明。
+  - 缓存格式升级至 `CACHE_FORMAT_VERSION = 20` / `FILE_RECORDS_FORMAT_VERSION = 12`；新增 `.github/workflows/publish-pypi.yml`（PyPI OIDC Trusted Publisher + wheel 冒烟测试）。
+
 ## 3.2.0 — 2026-12-11
 
 混合两段式全栈审计升级（`${BASE}` 模板对象与位置参数请求解析修复、精确端点级 TS 响应 DTO 绑定、仓/目录作用域过滤、诚实盲区遥测与通道边名对齐）与 Knowledge Factory 知识卫生闭环（状态/知识分层 TTL、`flag`/`flags` 轻量插旗、`prune [--retire]` 减法体检与独立 `cotouch-curate` 整理技能）：

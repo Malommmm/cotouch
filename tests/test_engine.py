@@ -3654,6 +3654,491 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(len(list_flags(root, gdir, include_resolved=False)["flags"]), 0)
         self.assertEqual(len(list_flags(root, gdir, include_resolved=True)["flags"]), 3)
 
+    def test_v330_spring_aop_affected_tests_confidence_and_decision_gate(self):
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload, scan
+
+        repo = Path(self._tmp.name) / "aop-tests-repo"
+        repo.mkdir()
+        _w(repo / "src/main/java/com/acme/billing/annotation/DataScope.java", """
+package com.acme.billing.annotation;
+public @interface DataScope { String deptAlias() default ""; }
+""")
+        _w(repo / "src/main/java/com/acme/billing/aspect/DataScopeAspect.java", """
+package com.acme.billing.aspect;
+import org.aspectj.lang.JoinPoint;
+import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.annotation.Before;
+import org.aspectj.lang.annotation.Pointcut;
+import com.acme.billing.annotation.DataScope;
+
+@Aspect
+public class DataScopeAspect {
+    @Pointcut("@annotation(scopeRule)")
+    public void dataScopeCut(DataScope scopeRule) {}
+
+    @Before("@annotation(scopeRule)")
+    public void applyScope(JoinPoint jp, DataScope scopeRule) {
+        String alias = scopeRule.deptAlias();
+    }
+}
+""")
+        _w(repo / "src/main/java/com/acme/billing/aspect/AuditExecutionAspect.java", """
+package com.acme.billing.aspect;
+import org.aspectj.lang.ProceedingJoinPoint;
+import org.aspectj.lang.annotation.Around;
+import org.aspectj.lang.annotation.Aspect;
+
+@Aspect
+public class AuditExecutionAspect {
+    @Around("execution(* com.acme.billing.service..*Service*.*(..))")
+    public Object traceService(ProceedingJoinPoint pjp) throws Throwable {
+        return pjp.proceed();
+    }
+}
+""")
+        _w(repo / "src/main/java/com/acme/billing/service/InvoiceService.java", """
+package com.acme.billing.service;
+import com.acme.billing.annotation.DataScope;
+
+public class InvoiceService {
+    @DataScope(deptAlias = "d")
+    public void listScopedInvoices() {
+        String sql = "SELECT * FROM billing_invoice";
+    }
+
+    public void pingHealth() {
+        int x = 1;
+    }
+}
+""")
+        _w(repo / "src/test/java/com/acme/billing/service/InvoiceServiceTest.java", """
+package com.acme.billing.service;
+import org.junit.jupiter.api.Test;
+public class InvoiceServiceTest {
+    @Test
+    void testScopedList() {
+        InvoiceService svc = new InvoiceService();
+        svc.listScopedInvoices();
+    }
+}
+""")
+        _w(repo / "src/test/java/com/acme/billing/service/UnrelatedPaymentTest.java", """
+package com.acme.billing.service;
+public class UnrelatedPaymentTest {
+    void testOther() { String s = "payment"; }
+}
+""")
+        git(repo, "init")
+        git(repo, "config", "user.email", "t@t")
+        git(repo, "config", "user.name", "t")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "init aop repo")
+
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        inv = scan(repo, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. Verify ADVISES edges: EXACT for @annotation(param-bound), INFERRED for execution(...)
+        advises_edges = [e for e in cg["edges"] if e["relation"] == "ADVISES"]
+        by_src = {e["source"]: e for e in advises_edges}
+        self.assertIn("be:class:DataScopeAspect", by_src)
+        self.assertEqual(by_src["be:class:DataScopeAspect"]["target"], "be:class:InvoiceService")
+        self.assertEqual(by_src["be:class:DataScopeAspect"]["confidence"], "EXTRACTED")
+        self.assertIn("@DataScope", by_src["be:class:DataScopeAspect"]["symbols"])
+        self.assertIn("be:class:AuditExecutionAspect", by_src)
+        self.assertEqual(by_src["be:class:AuditExecutionAspect"]["confidence"], "INFERRED")
+
+        # 2. Method-level brief: listScopedInvoices sees @DataScope; pingHealth does NOT see @DataScope (only wildcard execution aspect)
+        br_scoped = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["InvoiceService#listScopedInvoices"], cg=cg)
+        aop_pts_scoped = {a["pointcut"] for a in br_scoped["invisibleChannels"]["aopAspects"]}
+        self.assertIn("@DataScope", aop_pts_scoped)
+        self.assertEqual(br_scoped["decision"]["verdict"], "WARN")
+        self.assertTrue(all(x.get("confidence") in ("EXACT", "INFERRED", "HEURISTIC") for x in br_scoped["mustCheckTouchpoints"]))
+        self.assertIn("[EXACT]", br_scoped["markdown"])
+
+        br_ping = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["InvoiceService#pingHealth"], cg=cg)
+        aop_pts_ping = {a["pointcut"] for a in br_ping["invisibleChannels"]["aopAspects"]}
+        self.assertNotIn("@DataScope", aop_pts_ping)
+
+        # 3. Editing an @Aspect itself triggers HOLD decision verdict
+        br_aspect = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["DataScopeAspect"], cg=cg)
+        self.assertEqual(br_aspect["decision"]["verdict"], "HOLD")
+        self.assertIn("Decision Gate", br_aspect["markdown"])
+
+        # 4. Affected tests discovery finds InvoiceServiceTest (EXACT + mvn runHint) and skips UnrelatedPaymentTest
+        aff_files = [t["file"] for t in br_scoped["affectedTests"]]
+        self.assertIn("src/test/java/com/acme/billing/service/InvoiceServiceTest.java", aff_files)
+        self.assertNotIn("src/test/java/com/acme/billing/service/UnrelatedPaymentTest.java", aff_files)
+        self.assertEqual(br_scoped["affectedTests"][0]["confidence"], "EXACT")
+        self.assertIn("mvn test -Dtest=InvoiceServiceTest", br_scoped["affectedTests"][0]["runHint"])
+
+        # 5. check-diff Rule 10 on FRESHLY SCANNED post-edit cg_after (when ADVISES edge is already gone!):
+        #    removing sole @DataScope still triggers HIGH AOP_ANNOTATION_REMOVED; editing @Aspect triggers MEDIUM AOP_ASPECT_CHANGED
+        _w(repo / "src/main/java/com/acme/billing/service/InvoiceService.java", """
+package com.acme.billing.service;
+public class InvoiceService {
+    public void listScopedInvoices() {
+        String sql = "SELECT * FROM billing_invoice";
+    }
+    public void pingHealth() { int x = 1; }
+}
+""")
+        cg_after_rem = build_code_graph_payload(scan(repo, prof, {}, use_cache=False))
+        cd_rem = run_check_diff(repo, prof, repo / "docs/cotouch", cg_after_rem)
+        codes_rem = {(f["code"], f["severity"]) for f in cd_rem["findings"]}
+        self.assertIn(("AOP_ANNOTATION_REMOVED", "HIGH"), codes_rem)
+        self.assertTrue(any(t["file"].endswith("InvoiceServiceTest.java") for t in cd_rem["affectedTests"]))
+
+        # 6. Verify production `src/main/.../BillingSpec.java` is NOT dropped as a test, and stacked @Order + !within AOP edge cases work
+        _w(repo / "src/main/java/com/acme/billing/spec/BillingSpec.java", """
+package com.acme.billing.spec;
+public class BillingSpec {
+    public boolean isValid() { return true; }
+}
+""")
+        _w(repo / "src/main/java/com/acme/billing/aspect/StackedOrderAspect.java", """
+package com.acme.billing.aspect;
+import org.aspectj.lang.JoinPoint;
+import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.annotation.Before;
+import org.springframework.core.annotation.Order;
+import com.acme.billing.annotation.DataScope;
+
+@Aspect
+public class StackedOrderAspect {
+    @Before("@annotation(ruleParam) && !within(com.acme.billing.spec..*)")
+    @Order(1)
+    public void enforceStacked(JoinPoint jp, DataScope ruleParam) {}
+}
+""")
+        git(repo, "checkout", "--", "src/main/java/com/acme/billing/service/InvoiceService.java")
+        inv_edge = scan(repo, prof, {}, use_cache=False)
+        self.assertIn("be:class:BillingSpec", inv_edge["entityNodes"])
+        self.assertFalse(any(t["file"].endswith("BillingSpec.java") for t in inv_edge["testIndex"]))
+        stacked_edges = [e for e in inv_edge["edges"] if e["source"] == "be:class:StackedOrderAspect" and e["relation"] == "ADVISES"]
+        self.assertEqual([e["target"] for e in stacked_edges], ["be:class:InvoiceService"])
+        self.assertFalse(any(e["target"] == "be:class:BillingSpec" for e in stacked_edges))
+
+        _w(repo / "src/main/java/com/acme/billing/aspect/DataScopeAspect.java", """
+package com.acme.billing.aspect;
+import org.aspectj.lang.JoinPoint;
+import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.annotation.Before;
+import com.acme.billing.annotation.DataScope;
+
+@Aspect
+public class DataScopeAspect {
+    @Before("@annotation(scopeRule)")
+    public void applyScope(JoinPoint jp, DataScope scopeRule) {
+        String alias = scopeRule.deptAlias() + "_v2";
+    }
+}
+""")
+        cg_after_asp = build_code_graph_payload(scan(repo, prof, {}, use_cache=False))
+        cd_asp = run_check_diff(repo, prof, repo / "docs/cotouch", cg_after_asp)
+        codes_asp = {(f["code"], f["severity"]) for f in cd_asp["findings"]}
+        self.assertIn(("AOP_ASPECT_CHANGED", "MEDIUM"), codes_asp)
+
+    def test_v330_strict_pre_search_hold_pre_edit_stop_gate_and_multi_ide_setup(self):
+        from cotouch.agent_hooks import (
+            install_hooks,
+            record_session_query,
+            run_pre_edit_hook,
+            run_pre_search_hook,
+            run_stop_hook,
+        )
+        from cotouch.scan import build_code_graph_payload, scan
+
+        repo = Path(self._tmp.name) / "strict-hooks-repo"
+        repo.mkdir()
+        _w(repo / "src/main/java/com/acme/shop/aspect/TenantAspect.java", """
+package com.acme.shop.aspect;
+import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.annotation.Before;
+@Aspect
+public class TenantAspect {
+    @Before("@annotation(TenantGuard)")
+    public void checkTenant() { int x = 1; }
+}
+""")
+        _w(repo / "src/main/java/com/acme/shop/service/OrderService.java", """
+package com.acme.shop.service;
+public class OrderService {
+    @TenantGuard
+    public void placeOrder() { int y = 2; }
+}
+""")
+        git(repo, "init")
+        git(repo, "config", "user.email", "t@t")
+        git(repo, "config", "user.name", "t")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "init strict hook repo")
+
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        cg = build_code_graph_payload(scan(repo, prof, {}, use_cache=False))
+        sid = "sess-strict-unit-1"
+
+        # 1. pre-search --strict denies raw Grep on src/, ignores docs/, and unlocks after record_session_query
+        ps_docs = run_pre_search_hook(
+            repo,
+            payload={"hook_event_name": "PreToolUse", "session_id": sid, "tool_input": {"path": "docs/README.md"}},
+            strict=True,
+        )
+        self.assertFalse(ps_docs["triggered"])
+
+        ps_deny = run_pre_search_hook(
+            repo,
+            payload={"hook_event_name": "PreToolUse", "session_id": sid, "tool_input": {"path": "src/main/java"}},
+            strict=True,
+        )
+        self.assertTrue(ps_deny["triggered"])
+        self.assertTrue(ps_deny["denied"])
+        ps_json = json.loads(ps_deny["output"])
+        self.assertEqual(ps_json["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        # 2. pre-edit --strict denies unbriefed HOLD edit to @Aspect, then unlocks once briefed
+        aspect_rel = "src/main/java/com/acme/shop/aspect/TenantAspect.java"
+        pe_deny = run_pre_edit_hook(
+            repo, prof, repo / "docs/cotouch", {}, cg,
+            payload={"hook_event_name": "PreToolUse", "session_id": sid, "tool_input": {"file_path": aspect_rel}},
+            strict=True,
+        )
+        self.assertTrue(pe_deny["denied"])
+        self.assertEqual(pe_deny["verdict"], "HOLD")
+        self.assertEqual(json.loads(pe_deny["output"])["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        # Record a brief query for the aspect -> unlocks BOTH pre-search and pre-edit!
+        record_session_query(repo, kind="brief", targets=[aspect_rel], session_id=sid)
+        ps_ok = run_pre_search_hook(
+            repo,
+            payload={"hook_event_name": "PreToolUse", "session_id": sid, "tool_input": {"path": "src/main/java"}},
+            strict=True,
+        )
+        self.assertFalse(ps_ok["triggered"])
+
+        pe_allow = run_pre_edit_hook(
+            repo, prof, repo / "docs/cotouch", {}, cg,
+            payload={"hook_event_name": "PreToolUse", "session_id": sid, "tool_input": {"file_path": aspect_rel}},
+            strict=True,
+        )
+        self.assertFalse(pe_allow["denied"])
+        self.assertTrue(pe_allow["triggered"])
+
+        # 3. Stop gate: silent when clean; blocks on HIGH AOP_ANNOTATION_REMOVED; respects stop_hook_active=True
+        st_clean = run_stop_hook(repo, prof, repo / "docs/cotouch", cg, payload={"hook_event_name": "Stop"}, strict=True)
+        self.assertFalse(st_clean["triggered"])
+
+        _w(repo / "src/main/java/com/acme/shop/service/OrderService.java", """
+package com.acme.shop.service;
+public class OrderService {
+    public void placeOrder() { int y = 2; }
+}
+""")
+        cg_stop_after = build_code_graph_payload(scan(repo, prof, {}, use_cache=False))
+        st_block = run_stop_hook(repo, prof, repo / "docs/cotouch", cg_stop_after, payload={"hook_event_name": "Stop"}, strict=True)
+        self.assertTrue(st_block["triggered"])
+        self.assertTrue(st_block["blocked"])
+        self.assertEqual(json.loads(st_block["output"])["decision"], "block")
+
+        st_loop_guard = run_stop_hook(
+            repo, prof, repo / "docs/cotouch", cg_stop_after,
+            payload={"hook_event_name": "Stop", "stop_hook_active": True},
+            strict=True,
+        )
+        self.assertFalse(st_loop_guard["triggered"])
+
+        # 4. install_hooks(target="all", strict=True) wires Claude (strict pre-search + pre-edit + post-edit + Stop),
+        #    Cursor, Codex, Gemini, Windsurf, Trae, .mcp.json, and async Git pre-commit/post-commit/post-checkout
+        inst = install_hooks(repo, target="all", strict=True)
+        self.assertTrue(inst["ok"])
+        claude_cfg = json.loads((repo / ".claude/settings.local.json").read_text(encoding="utf-8"))
+        self.assertTrue(any("pre-search --strict" in json.dumps(x) for x in claude_cfg["hooks"]["PreToolUse"]))
+        self.assertTrue(any("pre-edit --strict" in json.dumps(x) for x in claude_cfg["hooks"]["PreToolUse"]))
+        self.assertTrue(any("hook stop --strict" in json.dumps(x) for x in claude_cfg["hooks"]["Stop"]))
+        self.assertIn("[mcp_servers.cotouch]", (repo / ".codex/config.toml").read_text(encoding="utf-8"))
+        for mcp_f in (".cursor/mcp.json", ".gemini/settings.json", ".windsurf/mcp.json", ".trae/mcp.json", ".mcp.json"):
+            self.assertIn("cotouch", json.loads((repo / mcp_f).read_text(encoding="utf-8"))["mcpServers"])
+        for gh in ("pre-commit", "post-commit", "post-checkout"):
+            self.assertTrue((repo / ".git/hooks" / gh).is_file())
+        pc_txt = (repo / ".git/hooks/post-commit").read_text(encoding="utf-8")
+        pco_txt = (repo / ".git/hooks/post-checkout").read_text(encoding="utf-8")
+        self.assertIn("scan --root", pc_txt)
+        self.assertIn(") &", pc_txt)
+        self.assertIn('${3:-1}', pco_txt)
+
+        # Re-running setup with strict=False cleanly removes stranded pre-search --strict hook
+        install_hooks(repo, target="claude", strict=False)
+        claude_relaxed = json.loads((repo / ".claude/settings.local.json").read_text(encoding="utf-8"))
+        self.assertFalse(any("pre-search" in json.dumps(x) for x in claude_relaxed["hooks"]["PreToolUse"]))
+
+    def test_v330_nested_dto_paths_breaking_route_guard_and_why_mining(self):
+        from cotouch.audit import run_shape_check
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload, scan
+
+        repo = Path(self._tmp.name) / "wave2-nested-why"
+        repo.mkdir()
+        _w(repo / "src/main/java/com/acme/order/vo/TaxDetailVO.java", """
+package com.acme.order.vo;
+public class TaxDetailVO {
+    private Double taxRate;
+    private Double taxAmount;
+}
+""")
+        _w(repo / "src/main/java/com/acme/order/vo/OrderLineVO.java", """
+package com.acme.order.vo;
+public class OrderLineVO {
+    private Long skuId;
+    private String skuName;
+    private Double unitPrice;
+    private TaxDetailVO tax;
+}
+""")
+        _w(repo / "src/main/java/com/acme/order/vo/OrderDetailRespVO.java", """
+package com.acme.order.vo;
+import java.util.List;
+public class OrderDetailRespVO {
+    private Long orderId;
+    private String orderNo;
+    private List<OrderLineVO> items;
+}
+""")
+        _w(repo / "src/main/java/com/acme/order/controller/OrderController.java", """
+package com.acme.order.controller;
+import org.springframework.web.bind.annotation.*;
+import com.acme.order.vo.OrderDetailRespVO;
+
+@RestController
+@RequestMapping("/api/order")
+public class OrderController {
+    // WHY: Must lock order row before cancelling to prevent double refund race
+    @GetMapping("/detail")
+    public OrderDetailRespVO getDetail() {
+        return new OrderDetailRespVO();
+    }
+
+    @DeleteMapping("/cancel")
+    public Boolean cancelOrder() {
+        return true;
+    }
+}
+""")
+        _w(repo / "web/src/api/order.ts", """
+import request from '@/utils/request'
+
+export interface TaxDetail {
+  taxRate: number
+  oldVatCode: string
+}
+
+export interface OrderLineItem {
+  skuId: number
+  skuName: string
+  legacyDiscount: number
+  tax: TaxDetail
+}
+
+export interface OrderDetailResp {
+  orderId: number
+  orderNo: string
+  items: OrderLineItem[]
+}
+
+export function fetchOrderDetail() {
+  return request.get<OrderDetailResp>('/api/order/detail')
+}
+
+export function cancelOrderApi() {
+  return request.delete('/api/order/cancel')
+}
+""")
+        _w(repo / "docs/adr/001-order-cancel-lock.md", """
+# ADR-001: Idempotent Order Cancellation Lock
+
+All cancel paths routed through `OrderController` must acquire a pessimistic row lock.
+""")
+        git(repo, "init")
+        git(repo, "config", "user.email", "t@t")
+        git(repo, "config", "user.name", "t")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "fix: prevent double refund race in OrderController")
+
+        prof = load_profile(repo, repo / "docs/cotouch", required=False)
+        inv = scan(repo, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. Recursive 2-3 level nested DTO shape check catches items[].legacyDiscount AND items[].tax.oldVatCode
+        sc = run_shape_check(inv)
+        nested_mms = [m for m in sc["mismatches"] if m["code"] == "TS_NESTED_FIELD_MISMATCH"]
+        nested_paths = {m["missingField"] for m in nested_mms}
+        self.assertIn("items[].legacyDiscount", nested_paths)
+        self.assertIn("items[].tax.oldVatCode", nested_paths)
+        self.assertFalse(any(p.endswith((".skuId", ".skuName", ".taxRate")) for p in nested_paths))
+
+        # 2. Zero-doc WHY rationale mining in brief surfaces inline WHY comment, local ADR, and git commit rationale
+        br = build_brief(repo, prof, repo / "docs/cotouch", {}, targets=["OrderController"], cg=cg)
+        why_sources = {w["source"] for w in br["whyContext"]}
+        self.assertIn("comment", why_sources)
+        self.assertIn("adr", why_sources)
+        self.assertIn("git_commit", why_sources)
+        self.assertIn("Historical Rationale (WHY Context)", br["markdown"])
+
+        # 3. Breaking API route guard WITH frontendUrlStripPrefixes=["/api"] (stripped prefix parity!)
+        #    and Rule 6B deduplication when Rule 11 fires
+        prof_strip = {**prof, "frontendUrlStripPrefixes": ["/api"]}
+        _w(repo / "src/main/java/com/acme/order/controller/OrderController.java", """
+package com.acme.order.controller;
+import org.springframework.web.bind.annotation.*;
+import com.acme.order.vo.OrderDetailRespVO;
+
+@RestController
+@RequestMapping("/api/order")
+public class OrderController {
+    // WHY: Must lock order row before cancelling to prevent double refund race
+    @PostMapping("/detail")
+    public OrderDetailRespVO getDetail() {
+        return new OrderDetailRespVO();
+    }
+}
+""")
+        cg_after = build_code_graph_payload(scan(repo, prof_strip, {}, use_cache=False))
+        cd = run_check_diff(repo, prof_strip, repo / "docs/cotouch", cg_after)
+        route_breaks = [f for f in cd["findings"] if f["code"] == "BREAKING_API_ROUTE_CHANGE"]
+        self.assertEqual(len(route_breaks), 2)
+        self.assertTrue(all(f["severity"] == "HIGH" for f in route_breaks))
+        self.assertTrue(any("GET" in f["message"] and "POST" in f["message"] for f in route_breaks))
+        self.assertTrue(any("/order/cancel" in f["message"] for f in route_breaks))
+        self.assertFalse(any(f["code"] == "FRONTEND_API_CONTRACT_UNSYNCED" for f in cd["findings"]))
+
+        # 4. Moving DELETE /cancel to another controller must NOT false-positive BREAKING_API_ROUTE_CHANGE
+        _w(repo / "src/main/java/com/acme/order/controller/OrderCancelController.java", """
+package com.acme.order.controller;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/api/order")
+public class OrderCancelController {
+    @DeleteMapping("/cancel")
+    public Boolean cancelOrder() { return true; }
+}
+""")
+        cg_moved = build_code_graph_payload(scan(repo, prof_strip, {}, use_cache=False))
+        cd_moved = run_check_diff(repo, prof_strip, repo / "docs/cotouch", cg_moved)
+        moved_breaks = [f for f in cd_moved["findings"] if f["code"] == "BREAKING_API_ROUTE_CHANGE"]
+        self.assertEqual(len(moved_breaks), 1)
+        self.assertIn("/order/detail", moved_breaks[0]["endpoint"])
+
+        # 5. WHY comment miner must NOT false-positive on CSS `#warning-modal` or `rate * safety - margin`
+        from cotouch.evo import mine_file_why_context
+        _w(repo / "web/src/views/noise.vue", """
+<template><a href="#warning-modal-dialog">Open</a></template>
+<script>const x = rate * safety - margin; const y = "#important-notice-bar";</script>
+""")
+        why_noise = mine_file_why_context(repo, ["web/src/views/noise.vue"])
+        self.assertEqual([w for w in why_noise if w["source"] == "comment"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

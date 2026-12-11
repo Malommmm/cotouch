@@ -36,17 +36,18 @@
   <img src="assets/fullstack-5lane-lens.svg" width="960" alt="CoTouch 3.0 在 mall 与 mall-admin-web 双独立 Git 仓上的五层全栈爆炸半径视图"/>
 </p>
 
-| 传统拼凑方案（装 4 个工具拼着用，或只靠 `grep` / AST 图） | 装上 `cotouch 3.1`（`0.11s–0.76s` 本地零 Token 全栈闭环 · MIT 协议） |
+| 传统拼凑方案（装 4 个工具拼着用，或只靠 `grep` / AST 图） | 装上 `cotouch 3.3`（`0.11s–0.76s` 本地零 Token 全栈闭环 · MIT 协议） |
 | --- | --- |
-| 被迫把 AST 图谱 MCP + Git 历史脚本 + 烧大模型 Token 的业务图谱 + 纯提示词审查 Skill 拼起来用——**遇到 Vite/Nginx/Spring Cloud Gateway 路径重写直接断链**，抓不到**双仓 `DTO↔Vue` 存量字段漂移**与同表定时任务旁路。 | 一个零依赖 MIT Skill + 8 工具 MCP 独立闭环：**开箱即用的存量 `route-map` &amp; `shape-check` + `api-impact` + `trace` + 自动解析网关/代理重写 + 多仓契约网格（`mesh`）+ 双仓 `check-diff` + 五层泳道爆炸半径看板**（1.36 万文件跨仓 `3,155` 条 HTTP 边，热缓存 `0.76s`）。 |
+| 被迫把 AST 图谱 MCP + Git 历史脚本 + 烧大模型 Token 的业务图谱 + 纯提示词审查 Skill 拼起来用——**仍会漏掉 MyBatis `.xml` / `@Scheduled` 表旁路、Spring AOP 切面（`@DataScope`/`@RateLimiter`）、Vite/Nginx/Spring Cloud Gateway 路径重写与 2–3 层嵌套 `DTO↔TS` 字段漂移**。 | 一个零依赖 MIT Skill + 8 工具 MCP 收口为 **3 条核心命令 + 1 句 `setup`**：改前 **`ALLOW`/`WARN`/`HOLD` 决策门禁 + Spring AOP + 旁路写手 + 受影响测试 + 零配置 `WHY` 溯源（`brief`）**、改后 **跨双仓破坏性路由与漏改守卫（`check-diff`）**、存量 **嵌套 DTO 与 404 体检（`shape-check`）**、以及 **`--strict` 防盲搜/防草率结单钩子 + Git 自动保鲜（`setup`）**。 |
 
-`cotouch` 为 AI 编程工具一次性补齐**六项全栈确定性闭环能力**：
-1. **开箱即用的存量全栈契约体检（`route-map`、`shape-check`、`api-impact`、`trace`，无需 `git diff`）** — 装上第一秒即可对裸仓直接跑：生成《前端页面 → API Client/Hook → 网关重写 → 后端 Handler → DB 表 &amp; `@Scheduled`/MQ 旁路》全景总表、揪出 **404 前端孤儿请求**与存量 **DTO ↔ TS/Vue 响应字段错位**、一键输出改接口前风险评估单（1.36 万文件仅 `0.43s`），以及 `cotouch trace orderDetail.vue oms_order` 毫秒级跨栈最短路径追踪。
-2. **正面攻克网关路径重写、Go 路由组与 gRPC 跨仓死角** — 零配置自动解析 **`vite.config.*` / `vue.config.*` / `webpack` / `next.config.*` 代理 `rewrite`**、**Spring Cloud Gateway（`StripPrefix` / `RewritePath`）**、**Nginx `proxy_pass`/`rewrite`**、**Go Gin/Echo/Fiber/Chi 嵌套 `Group()` 路由组**及 **`.proto` gRPC 跨仓调用**，并支持 **`--openapi`** / **`--actuator`** JSON 快照注入兜底动态路由。
-3. **双向跨仓改前交底（`brief`）与多仓微服务契约网格（`mesh`）** — 双仓零参数自动认亲（`--peer` 可选）；遇到 `1 网关 + N 微服务 + M 前端/小程序` 多仓集群，一条 `cotouch mesh sync` 即可共享重写规则并生成 `.cotouch/contract-registry.json` 秒查跨集群爆炸半径。
-4. **跨双仓 `git diff` 安全分级验漏（`check-diff`：`HIGH` 硬断链阻断 vs `MEDIUM` 联动提醒）** — 同时扫描**后端仓 + 前端兄弟仓**两边的工作区 `git diff`（自动抵消行尾注释、空白与纯 `log.*`/`console.*` 编辑），严格区分确定性 `HIGH` 契约损坏（`FRONTEND_DTO_FIELD_UNSYNCED` / `FRONTEND_API_CONTRACT_UNSYNCED` / `PERMISSION_CODE_UNSYNCED` / `UNBOUND_MAPPER_XML_METHOD` / `DDL_COLUMN_UNSYNCED` / `ENTITY_FIELD_UNSYNCED`，80 笔真实提交 `0/80` 零误拦）与非阻断 `MEDIUM` 旁路提醒（支持 `// cotouch-ack` 行内消音）。
-5. **6 层全栈字段血缘、隐式数据通道与五层泳道离线 HTML 看板（`query` &amp; `export`）** — 一键追踪任意字段贯穿 **DB 表列 &harr; Entity &harr; MyBatis XML &harr; RespVO/ReqVO &harr; HTTP 接口 &harr; 前端 `.vue`/TS 绑定**，覆盖 RabbitMQ 死信/Kafka/Redis/TanStack/Pinia/锁与权限码，并导出零 CDN 五层泳道 HTML 看板。
-6. **按需开启的业务契约与 &lt;1s CI 门禁（`docs/cotouch/`）** — 面向支付、订单等高危核心模块，可用纯 Markdown 记录已确认的业务规则，配合 PR 零冲突的 **JUnit 5 / Pytest / Node/Vitest** 原生测试门禁拦截契约漂移。
+### 3 条核心命令 + 1 句 `setup`（其余高级命令按需使用）
+
+| 命令 | 触发时机 | 一键交付什么（0 模型 Token · 纯 Python 标准库） |
+| --- | --- | --- |
+| **`cotouch brief <target>`** | **改代码前** | **`ALLOW` / `WARN` / `HOLD` 决策门禁** · 附 `[EXACT]`/`[INFERRED]`/`[HEURISTIC]` 置信度触点 · **Spring AOP 切面（`@Aspect` / `@DataScope` / `execution(...)`）** · `@Scheduled`/MQ/Redis/Pinia 旁路写手 · **受影响测试反推（含 `mvn`/`pytest`/`vitest`/`go test` 运行命令）** · **零配置 `WHY` 历史决策挖掘**（源码 `WHY:` 注释、本地 ADR、Git 提交历史） |
+| **`cotouch check-diff [--strict]`** | **改完代码 / MR** | 同时扫后端仓与前端兄弟仓 Diff · **`HIGH` 确定性断链**（`BREAKING_API_ROUTE_CHANGE`、`AOP_ANNOTATION_REMOVED`、`FRONTEND_DTO_FIELD_UNSYNCED`、`PERMISSION_CODE_UNSYNCED`、`UNBOUND_MAPPER_XML_METHOD`、`DDL_COLUMN_UNSYNCED`、`ENTITY_FIELD_UNSYNCED`）· 非阻断 **`MEDIUM`** 提醒（`AOP_ASPECT_CHANGED`、旁路任务、缓存/MQ，支持 `// cotouch-ack: <Target>`）· **受影响测试** |
+| **`cotouch shape-check`** | **Day-1 存量体检** | 无需 `git diff`，穿透 **Vite / Nginx / Spring Cloud Gateway 路径重写** · 揪出**顶层与 2–3 层嵌套 DTO 字段错位**（如 `items[].legacyDiscount`、`items[].tax.oldVatCode`）、**404 孤儿请求**、权限缺口，并诚实自曝提取盲区（`LOW_FE_EXTRACTION`、`--only-repo`、`--exclude`） |
+| **`cotouch setup [--strict]`** | **单仓一次接入** | 自动接线 **Claude Code**（`PreToolUse`/`PostToolUse`/`Stop` + 可选 `--strict` 先查图后搜索与 `HOLD` 硬拦截）、**Cursor**、**Codex**、**Gemini CLI**、**Windsurf**、**Trae**，并自动安装 **Git `pre-commit` + 非阻塞 `post-commit`/`post-checkout` 缓存保鲜钩子** |
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="macrozheng/mall 仓库上运行 cotouch brief OmsPortalOrderServiceImpl 的真实零配置输出"/>
@@ -89,12 +90,12 @@ git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch     
 
 | 工具 / 环境 | Skills（`3` 个） | MCP（`8` 工具） | 零轮次自动钩子 / 门禁 | 一键接入命令 |
 | --- | :---: | :---: | :---: | --- |
-| **Claude Code** | ✅ | ✅ | ✅ `PreToolUse` + `PostToolUse` | `npx skills add Malommmm/cotouch` + `cotouch setup` |
-| **Cursor / Windsurf** | ✅ | ✅ `.cursor/mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target cursor` |
-| **Google Antigravity / Gemini CLI** | ✅ | ✅ | — | `gemini extensions install https://github.com/Malommmm/cotouch.git` |
+| **Claude Code** | ✅ | ✅ | ✅ `PreToolUse`（支持 `--strict` 防盲搜/防高危直改）+ `PostToolUse` + `Stop` | `npx skills add Malommmm/cotouch` + `cotouch setup [--strict]` |
+| **Cursor / Windsurf / Trae** | ✅ | ✅ `.cursor` / `.windsurf` / `.trae` | — | `cotouch setup --target cursor\|windsurf\|trae` |
+| **Google Antigravity / Gemini CLI** | ✅ | ✅ `.gemini/settings.json` | — | `gemini extensions install https://github.com/Malommmm/cotouch.git` |
 | **GitHub Copilot CLI** | ✅ | ✅ `mcp.json` | — | `copilot plugin install Malommmm/cotouch` |
-| **Codex / OpenCode / CodeBuddy（腾讯）/ Qoder（阿里）** | ✅ | ✅ `.mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target mcp` |
-| **本地 Git Pre-Commit &amp; 公司内网自建 GitLab CI** | — | — | ✅ `--strict` 仅拦 `HIGH` 硬断链（`0/80` 零误拦） | `cotouch setup --target git` 或 `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
+| **Codex / OpenCode / CodeBuddy（腾讯）/ Qoder（阿里）** | ✅ | ✅ `.codex/config.toml` / `.mcp.json` | — | `cotouch setup --target codex\|mcp` |
+| **本地 Git 钩子 &amp; 公司内网自建 GitLab CI** | — | — | ✅ `pre-commit`（仅拦 `HIGH`）+ `post-commit`/`post-checkout` 自动保鲜 | `cotouch setup --target git` 或 `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
 
 > **默认全程零文档、零维护**：日常改代码只需用默认零配置模式（不生成、不维护任何文档）；支付、订单等核心域如需持久化业务契约与 CI 门禁，可展开下方进阶选项。
 

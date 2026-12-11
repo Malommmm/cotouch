@@ -35,7 +35,7 @@ Whenever you are **about to modify** a service, mapper/repository, database tabl
    python <plugin-root>/scripts/cotouch_cli.py brief --root <repo> <Class#method | path/to/file:line | ClassOrFileOrTableOrStore>
    python <plugin-root>/scripts/cotouch_cli.py brief --root <repo> --diff
    ```
-   Review `Must-Check Coupled Files` (paired interfaces, MyBatis `.xml` mappers, DTOs, **pinned bypass writers** such as `@Scheduled` jobs, MQ/event listeners, back-office services, or route guards, plus **Async Event/MQ, Cache & Distributed Lock channels**).
+   Review the **Decision Gate** (`ALLOW` / `WARN` / `HOLD`), `Must-Check Coupled Files` (tagged `[EXACT]` / `[INFERRED]` / `[HEURISTIC]`: paired interfaces, MyBatis `.xml` mappers, DTOs, **Spring AOP aspects** advising `@DataScope`/`@RateLimiter`/`execution(...)`, **pinned bypass writers** such as `@Scheduled` jobs, MQ/event listeners, back-office services, or route guards, plus **Async Event/MQ, Cache & Distributed Lock channels**), **`Affected Tests to Run`** (exact `mvn`/`pytest`/`vitest`/`go test` hints), and **`Historical Rationale (WHY Context)`** mined from `WHY:` comments, local ADRs, and Git history.
 2. **Targeted table/store/event/cache/lock/permission writer or field-rename check (`query`)**:
    ```bash
    python <plugin-root>/scripts/cotouch_cli.py query --root <repo> --writers <table | store_or_composable | cache_or_queryKey | event_or_mq_topic | lock_key | perm_code>
@@ -45,7 +45,7 @@ Whenever you are **about to modify** a service, mapper/repository, database tabl
    ```bash
    python <plugin-root>/scripts/cotouch_cli.py check-diff --root <repo>
    ```
-   Separates **deterministic `HIGH` contract breaks** (`UNBOUND_MAPPER_XML_METHOD`, `DDL_COLUMN_UNSYNCED` on Entities, `ENTITY_FIELD_UNSYNCED` including plain MBG POJO `<resultMap>`, `FRONTEND_API_CONTRACT_UNSYNCED`, `FRONTEND_DTO_FIELD_UNSYNCED` catching backend VO/Entity field renames or new `@NotNull` request fields breaking coupled frontend `.vue`/`.tsx`/TS callers across single or separated Git repos, and `PERMISSION_CODE_UNSYNCED` — safe to block in `--strict`) from **non-blocking `MEDIUM` co-change reminders** (`BYPASS_WRITER_UNTOUCHED`, `STORE_BYPASS_MUTATOR_UNTOUCHED`, `ENUM_CONSUMER_UNTOUCHED`, `EVENT_CONSUMER_UNTOUCHED`, `CACHE_CHANNEL_UNTOUCHED`, suppressible inline via `// cotouch-ack: <Target>`). Inspects `git diff` across both primary and sibling Git repos, ignoring trailing comments and log-only edits.
+   Separates **deterministic `HIGH` contract breaks** (`BREAKING_API_ROUTE_CHANGE` for deleted routes or changed HTTP methods with untouched frontend callers, `AOP_ANNOTATION_REMOVED` when an advised Spring AOP annotation is dropped, `UNBOUND_MAPPER_XML_METHOD`, `DDL_COLUMN_UNSYNCED` on Entities, `ENTITY_FIELD_UNSYNCED` including plain MBG POJO `<resultMap>`, `FRONTEND_API_CONTRACT_UNSYNCED`, `FRONTEND_DTO_FIELD_UNSYNCED` catching backend VO/Entity field renames or new `@NotNull` request fields breaking coupled frontend `.vue`/`.tsx`/TS callers across single or separated Git repos, and `PERMISSION_CODE_UNSYNCED` — safe to block in `--strict`) from **non-blocking `MEDIUM` co-change reminders** (`AOP_ASPECT_CHANGED`, `BYPASS_WRITER_UNTOUCHED`, `STORE_BYPASS_MUTATOR_UNTOUCHED`, `ENUM_CONSUMER_UNTOUCHED`, `EVENT_CONSUMER_UNTOUCHED`, `CACHE_CHANNEL_UNTOUCHED`, suppressible inline via `// cotouch-ack: <Target>`), and lists targeted `Affected Tests to Run`. Inspects `git diff` across both primary and sibling Git repos, ignoring trailing comments and log-only edits.
 4. **Full-stack contract audit, shortest-path trace & multi-repo mesh (Hybrid Two-Stage Protocol)**:
    ```bash
    python <plugin-root>/scripts/cotouch_cli.py route-map   --root <repo> [--only-repo <alias>] [--exclude <prefix>] [--filter <q>] [--format json --limit 0]
@@ -58,9 +58,9 @@ Whenever you are **about to modify** a service, mapper/repository, database tabl
    - **Division of Labor (Engine vs. AI)**: Trust the deterministic engine directly for `brief`, `query --writers/--field`, `check-diff`, `triage`, `sync --status`, and `verify --strict-100`. For routine feature edits, run fast targeted `brief` / `api-impact` / `check-diff` instead of whole-repo `route-map` / `shape-check`; on large or scaffold-heavy workspaces, scope audits with `--only-repo` / `--exclude` (profile `monitoredPrefixes` are respected automatically).
    - **Blind-Spot Handoff (No False Sense of Security)**: Always inspect `coverage.warnings` (`LOW_FE_EXTRACTION`, `LOW_FE_PERMISSION_COVERAGE`) before drawing conclusions. When a repo uses custom HTTP factories (e.g. `create*Api(...)`), dynamic URL builders, or standalone permission config tables (`src/config/*.ts`, SQL menu seeds), **NEVER treat `orphanFrontendCalls: 0` or `permissionMismatches: 0` as clean**: sample 1–2 frontend API/config files to observe the repo's exact wrapper convention, export `cotouch`'s deterministic backend catalog (`route-map --format json --limit 0` for endpoints/DTOs; `shape-check --format json` for `backendPermissions`), and run a quick 30–60 line project-tailored verification script in `<scratch>/`.
    - **UI Field Checks**: `shape-check` defaults to high-signal TypeScript interface contracts only. If you opt into `--include-ui-heuristics`, semantically filter out aggregated frontend ViewModels and nested child-array objects before reporting mismatches.
-5. **Optional one-command editor/Git setup & 5-lane full-stack blast-radius HTML explorer**:
+5. **Optional one-command multi-IDE/Git setup (`--strict` graph-first & Stop gate + `post-commit`/`post-checkout` auto-fresh cache) & 5-lane HTML explorer**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py setup --root <repo> --target auto
+   python <plugin-root>/scripts/cotouch_cli.py setup --root <repo> --target auto [--strict]
    python <plugin-root>/scripts/cotouch_cli.py export --root <repo> --focus <Class#method|file> --out <scratch>/graph.html
    ```
 

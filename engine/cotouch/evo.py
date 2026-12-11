@@ -5,6 +5,7 @@ import collections
 import hashlib
 import json
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -450,3 +451,146 @@ def build_online_evo_rankings(
                             cx[y] += 1
 
     return evo_rank
+
+
+_WHY_COMMENT_SLASH_RE = re.compile(
+    r"(?:^|\s)(?://|/\*|<!--)\s*(WHY|INVARIANT|DECISION|SAFETY|WARNING|HACK|BUGFIX|IMPORTANT|ADR-\d+)(?::|\s+-\s+)\s*(.{8,220})",
+    re.I,
+)
+_WHY_COMMENT_LINE_RE = re.compile(
+    r"^\s*(?:\*|#)\s*(WHY|INVARIANT|DECISION|SAFETY|WARNING|HACK|BUGFIX|IMPORTANT|ADR-\d+)(?::|\s+-\s+)\s*(.{8,220})",
+    re.I,
+)
+_WHY_COMMIT_SIGNAL_RE = re.compile(
+    r"\b(?:why|because|prevent|avoid|race|deadlock|lock|bypass|invariant|breaking|security|workaround|compat|revert|fix(?:ed|es)?|bug|regression|must|never|adr-\d+|#\d+)\b",
+    re.I,
+)
+
+
+def mine_file_why_context(
+    root: Path,
+    files: list[str],
+    max_items: int = 8,
+    max_commits: int = 12,
+) -> list[dict[str, Any]]:
+    """Zero-doc historical rationale mining from inline `WHY:`/`INVARIANT:` comments, local ADR docs, and Git commit history."""
+    clean_files = [
+        f for f in dict.fromkeys(files)
+        if f and not (":" in f and not Path(f).drive) and (root / f).is_file()
+    ][:6]
+    if not clean_files:
+        return []
+
+    items: list[dict[str, Any]] = []
+    seen_sigs: set[str] = set()
+    comment_cap = max(3, max_items // 2)
+
+    # 1. Inline rationale comments (`// WHY:`, `# INVARIANT:`, `* SAFETY:`, `// ADR-001:`)
+    comment_cnt = 0
+    for rel in clean_files:
+        if comment_cnt >= comment_cap:
+            break
+        fp = root / rel
+        is_hash_lang = fp.suffix.lower() in (".py", ".yml", ".yaml", ".sh", ".toml", ".rb", ".r")
+        try:
+            lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for idx, ln in enumerate(lines[:1200], 1):
+            m = _WHY_COMMENT_SLASH_RE.search(ln)
+            if not m:
+                m2 = _WHY_COMMENT_LINE_RE.match(ln)
+                if m2 and (not ln.lstrip().startswith("#") or is_hash_lang):
+                    m = m2
+            if not m:
+                continue
+            tag = m.group(1).upper()
+            body = re.sub(r"\s*(?:\*/|-->)\s*$", "", m.group(2)).strip()
+            sig = f"c:{rel}:{body[:60].lower()}"
+            if body and sig not in seen_sigs:
+                seen_sigs.add(sig)
+                items.append({
+                    "source": "comment",
+                    "tag": tag,
+                    "file": rel,
+                    "line": idx,
+                    "summary": body[:180],
+                })
+                comment_cnt += 1
+                if comment_cnt >= comment_cap or len(items) >= max_items:
+                    break
+
+    # 2. Local ADR / decision markdown files mentioning target symbol stem(s) (word-boundary matched)
+    stems = sorted({Path(f).stem for f in clean_files if len(Path(f).stem) >= 4})
+    if stems and len(items) < max_items:
+        stem_res = [(st, re.compile(rf"\b{re.escape(st)}\b")) for st in stems]
+        for adr_dir_rel in ("docs/adr", "docs/decisions", "adr"):
+            adr_dir = root / adr_dir_rel
+            if not adr_dir.is_dir():
+                continue
+            for md_fp in sorted(adr_dir.glob("*.md"))[:25]:
+                try:
+                    raw_md = md_fp.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                hit_stem = next((st for st, rx in stem_res if rx.search(raw_md)), "")
+                if not hit_stem:
+                    continue
+                title = next((ln.lstrip("# ").strip() for ln in raw_md.splitlines() if ln.strip().startswith("#")), md_fp.stem)
+                adr_rel = md_fp.relative_to(root).as_posix()
+                sig = f"adr:{adr_rel}"
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    items.append({
+                        "source": "adr",
+                        "file": adr_rel,
+                        "matchedSymbol": hit_stem,
+                        "summary": title[:180],
+                    })
+                    if len(items) >= max_items:
+                        return items
+
+    # 3. Git commit rationale history touching these target files
+    if (root / ".git").exists():
+        try:
+            cp = subprocess.run(
+                [
+                    "git", "-C", str(root), "log", f"-n{max_commits}", "--no-merges",
+                    "--date=short", "--format=%h%x1f%ad%x1f%s%x1f%b%x1e", "--", *clean_files,
+                ],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+            )
+        except (OSError, subprocess.SubprocessError):
+            cp = None
+        if cp and cp.returncode == 0 and cp.stdout:
+            for rec in cp.stdout.split("\x1e"):
+                rec = rec.strip()
+                if not rec:
+                    continue
+                parts = rec.split("\x1f")
+                if len(parts) < 3:
+                    continue
+                sha, dt, subj = parts[0].strip(), parts[1].strip(), parts[2].strip()
+                body_lines = [
+                    ln.strip() for ln in (parts[3] if len(parts) > 3 else "").splitlines()
+                    if ln.strip() and not ln.strip().lower().startswith(("signed-off-by:", "co-authored-by:", "change-id:"))
+                ]
+                has_rationale = bool(body_lines) or bool(_WHY_COMMIT_SIGNAL_RE.search(subj))
+                if not has_rationale:
+                    continue
+                sig = f"git:{sha}"
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    entry: dict[str, Any] = {
+                        "source": "git_commit",
+                        "sha": sha,
+                        "date": dt,
+                        "summary": subj[:160],
+                    }
+                    if body_lines:
+                        entry["detail"] = body_lines[0][:180]
+                    items.append(entry)
+                    if len(items) >= max_items:
+                        break
+
+    return items[:max_items]

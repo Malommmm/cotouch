@@ -158,6 +158,90 @@ _JVM_CONFIG_CALL_RE = re.compile(
 _JVM_FRAMEWORK_CONFIG_PREFIXES = (
     "spring.", "server.", "management.", "logging.", "mybatis.", "mybatis-plus.", "knife4j.", "springdoc.", "swagger.",
 )
+
+# Spring AOP (@Aspect / @Pointcut / @Around / @Before / @After / @AfterReturning / @AfterThrowing)
+_JVM_ASPECT_ANNOT_RE = re.compile(r"@Aspect\b")
+_JVM_POINTCUT_OPEN_RE = re.compile(r"@Pointcut\s*\(")
+_JVM_ADVICE_OPEN_RE = re.compile(r"@(Around|Before|After|AfterReturning|AfterThrowing)\s*\(")
+_JVM_AOP_ANNOT_EXPR_RE = re.compile(r"(!\s*)?@(annotation|within)\s*\(\s*([A-Za-z_][\w.]*)\s*\)")
+_JVM_AOP_EXEC_EXPR_RE = re.compile(
+    r"(!\s*)?(?<!@)\b(execution|within)\s*\(\s*(?:(?:public|protected|private)\s+)?(?:[\w.*<>\[\],?+]+\s+)?([a-zA-Z_*][\w.*+]*)(?:\s*\([^)]*\))?\s*\)"
+)
+
+
+def _strip_leading_jvm_annotations(tail: str) -> str:
+    """Skip stacked `@Annotation(...)` lines preceding a Java method header."""
+    s = tail
+    n = len(s)
+    i = 0
+    while i < n:
+        while i < n and s[i].isspace():
+            i += 1
+        if i >= n or s[i] != "@":
+            break
+        m = re.match(r"@[A-Za-z_][\w.]*", s[i:])
+        if not m:
+            break
+        i += m.end()
+        while i < n and s[i].isspace():
+            i += 1
+        if i < n and s[i] == "(":
+            bal = _read_balanced_paren_body(s, i)
+            if bal:
+                i = bal[1]
+            else:
+                break
+    return s[i:]
+
+
+def _read_balanced_paren_body(text: str, open_idx: int, max_len: int = 1000) -> tuple[str, int] | None:
+    """Given index of '(' in text, return (inner_body, end_idx_after_close_paren) respecting quoted strings."""
+    n = min(len(text), open_idx + max_len)
+    if open_idx >= len(text) or text[open_idx] != "(":
+        return None
+    depth = 0
+    in_q = ""
+    i = open_idx
+    while i < n:
+        ch = text[i]
+        if in_q:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : i], i + 1
+        i += 1
+    return None
+_JVM_ANY_ANNOT_RE = re.compile(r"@(?:[a-z_][\w.]*\.)?([A-Z][A-Za-z0-9_]*)\b")
+_JVM_COMMON_NON_AOP_ANNOTS = {
+    "Override", "SuppressWarnings", "Deprecated", "FunctionalInterface", "SafeVarargs",
+    "Nullable", "NonNull", "NotNull", "NotBlank", "NotEmpty", "Size", "Min", "Max", "Pattern", "Email",
+    "Autowired", "Resource", "Inject", "Qualifier", "Value", "Lazy", "Primary", "Order", "Profile",
+    "Service", "Component", "Repository", "Controller", "RestController", "Configuration", "Bean",
+    "Import", "SpringBootApplication", "EnableAutoConfiguration", "ComponentScan", "ConfigurationProperties",
+    "RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping",
+    "RequestParam", "PathVariable", "RequestBody", "RequestHeader", "CookieValue", "ModelAttribute",
+    "ResponseBody", "ResponseStatus", "CrossOrigin", "ExceptionHandler", "RestControllerAdvice", "ControllerAdvice",
+    "Valid", "Validated", "Data", "Getter", "Setter", "Builder", "Slf4j", "Log4j2", "Accessors", "SuperBuilder",
+    "AllArgsConstructor", "NoArgsConstructor", "RequiredArgsConstructor", "EqualsAndHashCode", "ToString",
+    "TableName", "TableId", "TableField", "TableLogic", "Version", "EnumValue", "Mapper", "Param",
+    "Select", "Insert", "Update", "Delete", "Entity", "Table", "Column", "Id", "GeneratedValue",
+    "Schema", "Tag", "Operation", "Parameter", "Parameters", "ApiModel", "ApiModelProperty", "ApiOperation",
+    "JsonProperty", "JsonFormat", "JsonIgnore", "JsonInclude", "JsonAlias", "DateTimeFormat",
+    "Test", "BeforeEach", "AfterEach", "BeforeAll", "AfterAll", "DisplayName", "ParameterizedTest",
+    "Aspect", "Pointcut", "Around", "Before", "After", "AfterReturning", "AfterThrowing",
+    "Documented", "Retention", "Target", "Inherited",
+}
 _TS_PERM_DIRECTIVE_OR_CALL_RE = re.compile(
     r"""\bv-(?:hasPermi|hasAnyPermi|auth|permission|has|perms)\s*=\s*"([^"]{3,220})" """.strip()
     + r"""|\b(?:hasAuth|hasPerms|hasPermi|hasAnyPermi|checkPermi|hasPermission|canAccess)\s*\(([^)]{3,220})\)"""
@@ -586,11 +670,108 @@ def extract_jvm_channels(
         for tok in _extract_key_tokens_from_expr(m.group(1), stem, require_namespace_for_literal=True):
             configs_read.append({"token": tok, "method": meth})
 
+    # 6. Spring AOP Aspects & Custom Annotation Usage
+    is_aspect = bool(_JVM_ASPECT_ANNOT_RE.search(clean))
+    aop_advices: list[dict[str, str]] = []
+    if is_aspect or _JVM_ADVICE_OPEN_RE.search(clean):
+        pointcuts: dict[str, str] = {}
+        for pm in _JVM_POINTCUT_OPEN_RE.finditer(clean):
+            bal = _read_balanced_paren_body(clean, pm.end() - 1)
+            if not bal:
+                continue
+            pc_args, pc_end = bal
+            pc_lits = re.findall(r'"((?:\\.|[^"\\]){2,400})"', pc_args)
+            if not pc_lits:
+                continue
+            pc_tail = clean[pc_end : pc_end + 180]
+            pc_sig = re.search(r"\b([a-zA-Z_]\w*)\s*\(", pc_tail)
+            if pc_sig:
+                pointcuts[pc_sig.group(1)] = " ".join(pc_lits)
+        for am in _JVM_ADVICE_OPEN_RE.finditer(clean):
+            adv_kind = am.group(1)
+            bal = _read_balanced_paren_body(clean, am.end() - 1)
+            if not bal:
+                continue
+            raw_args, adv_end = bal
+            # Strip non-pointcut named attributes (returning/throwing/argNames) before extracting pointcut strings
+            cleaned_args = re.sub(r'\b(?:returning|throwing|argNames)\s*=\s*"(?:\\.|[^"\\])*"', "", raw_args)
+            lits = re.findall(r'"((?:\\.|[^"\\]){2,400})"', cleaned_args)
+            if not lits:
+                continue
+            expr = " ".join(lits)
+            # Expand references to local @Pointcut methods (including parameterized & chained pointcuts, 2 passes)
+            for _ in range(2):
+                changed_pc = False
+                for pc_name, pc_expr in pointcuts.items():
+                    pat_pc = rf"\b{re.escape(pc_name)}\s*\([^)]*\)"
+                    if re.search(pat_pc, expr):
+                        expr = re.sub(pat_pc, lambda _m, _e=pc_expr: f"({_e})", expr)
+                        changed_pc = True
+                if not changed_pc:
+                    break
+            # Skip stacked annotations (e.g. @Order(1)) after advice before reading method header & parameter types
+            tail = _strip_leading_jvm_annotations(clean[adv_end : adv_end + 600])
+            sig_m = re.search(r"\b([a-zA-Z_]\w*)\s*\(([^)]{0,320})\)", tail)
+            adv_meth = sig_m.group(1) if sig_m else _enclosing_method_at(lidx.line_of(adv_end), method_spans)
+            param_types: dict[str, str] = {}
+            if sig_m:
+                for pseg in sig_m.group(2).split(","):
+                    pm_t = re.search(r"\b([A-Z][A-Za-z0-9_]*)\s+([a-z_][A-Za-z0-9_]*)\s*$", pseg.strip())
+                    if pm_t:
+                        param_types[pm_t.group(2)] = pm_t.group(1)
+            for xm in _JVM_AOP_ANNOT_EXPR_RE.finditer(expr):
+                if xm.group(1):
+                    continue
+                akind = "annotation" if xm.group(2) == "annotation" else "within_annotation"
+                raw_target = xm.group(3).strip()
+                if "." in raw_target:
+                    ann_name = raw_target.rsplit(".", 1)[-1]
+                elif raw_target[0].islower():
+                    ann_name = param_types.get(raw_target, "")
+                else:
+                    ann_name = raw_target
+                if ann_name and ann_name[0].isupper() and ann_name not in _JVM_COMMON_NON_AOP_ANNOTS:
+                    aop_advices.append({
+                        "adviceKind": adv_kind,
+                        "method": adv_meth,
+                        "matchKind": akind,
+                        "target": ann_name,
+                        "rawExpr": expr[:120],
+                    })
+            for em in _JVM_AOP_EXEC_EXPR_RE.finditer(expr):
+                if em.group(1):
+                    continue
+                ekind = em.group(2)
+                pat = em.group(3).strip()
+                # Ignore ultra-broad catch-alls like `*..*.*` without a meaningful package or class stem
+                if pat and any(ch.isalpha() for ch in pat) and pat not in ("*", "*.*", "*..*", "*..*.*"):
+                    aop_advices.append({
+                        "adviceKind": adv_kind,
+                        "method": adv_meth,
+                        "matchKind": ekind,
+                        "target": pat,
+                        "rawExpr": expr[:120],
+                    })
+
+    aop_annots_used: list[dict[str, str]] = []
+    if not is_aspect:
+        seen_ann_use: set[tuple[str, str]] = set()
+        for am in _JVM_ANY_ANNOT_RE.finditer(clean):
+            aname = am.group(1)
+            if aname in _JVM_COMMON_NON_AOP_ANNOTS:
+                continue
+            ln = lidx.line_of(am.start())
+            meth = _enclosing_method_at(ln, method_spans)
+            k_ann = (aname, meth)
+            if k_ann not in seen_ann_use:
+                seen_ann_use.add(k_ann)
+                aop_annots_used.append({"name": aname, "method": meth})
+
     def _dedup(items: list[dict[str, str]]) -> list[dict[str, str]]:
-        seen_k: set[tuple[str, ...]] = set()
+        seen_k: set[tuple[tuple[str, str], ...]] = set()
         res: list[dict[str, str]] = []
         for it in items:
-            k = tuple(sorted(it.values()))
+            k = tuple(sorted(it.items()))
             if k not in seen_k:
                 seen_k.add(k)
                 res.append(it)
@@ -605,6 +786,9 @@ def extract_jvm_channels(
         "permsCheck": _dedup(perms_check),
         "configsRead": _dedup(configs_read),
         "dlxForwards": sorted(set(dlx_forwards)),
+        "isAspect": is_aspect,
+        "aopAdvices": _dedup(aop_advices),
+        "aopAnnotationsUsed": aop_annots_used,
     }
 
 
@@ -1087,3 +1271,96 @@ def wire_invisible_channels(
                 ev = f"{file_rel}#{meth}" if meth else file_rel
                 add_edge(nid, vid, "READS_CONFIG", "EXTRACTED", ev, [cfg_key])
                 _register_fn_sym(nid, meth, cfg_key)
+
+    # Wire Spring AOP `@Aspect` -> advised target `ADVISES` edges
+    ann_usages: dict[str, list[tuple[str, str, str]]] = collections.defaultdict(list)
+    jvm_targets: list[tuple[str, str, str, str]] = []
+    for it in jvm_items:
+        nid = it.get("nodeId")
+        if not nid or nid not in entity_nodes:
+            continue
+        fqcn = it.get("fqcn") or it.get("stem") or ""
+        jvm_targets.append((nid, it["file"], fqcn, it.get("stem", "")))
+        for au in (it.get("aopAnnotationsUsed") or ()):
+            ann_usages[au["name"]].append((nid, it["file"], au.get("method", "")))
+
+    def _aop_pattern_matches_fqcn(pat: str, fqcn: str, stem: str, match_kind: str = "execution") -> bool:
+        if not pat or not fqcn:
+            return False
+        pat_cls = pat.rstrip("+")
+        # Only strip trailing method glob `.methodName` for `execution(...)` (never for `within(...)`)
+        if match_kind == "execution":
+            segs = pat_cls.split(".")
+            if len(segs) >= 2 and segs[-1] and (segs[-1] == "*" or segs[-1][0].islower()):
+                pat_cls = ".".join(segs[:-1])
+        ends_dotdot = pat_cls.endswith("..")
+        pat_core = pat_cls[:-2] if ends_dotdot else pat_cls.strip(".")
+        if not pat_core:
+            return False
+        # Convert AspectJ `..` (any subpackages) and `*` (single segment wildcard) to regex
+        rx_parts: list[str] = []
+        i_p = 0
+        while i_p < len(pat_core):
+            if pat_core[i_p : i_p + 2] == "..":
+                rx_parts.append(r"(?:\.[^.]+)*\.")
+                i_p += 2
+            elif pat_core[i_p] == "*":
+                rx_parts.append(r"[^.]*")
+                i_p += 1
+            elif pat_core[i_p] == ".":
+                rx_parts.append(r"\.")
+                i_p += 1
+            else:
+                rx_parts.append(re.escape(pat_core[i_p]))
+                i_p += 1
+        rx_s = "^" + "".join(rx_parts)
+        if ends_dotdot:
+            rx_s += r"\..+$"
+        else:
+            rx_s += r"(?:\.[^.]+)?$"
+        try:
+            if re.match(rx_s, fqcn):
+                return True
+            if "." not in pat_core and not ends_dotdot and re.match("^" + re.escape(pat_core).replace(r"\*", ".*") + "$", stem):
+                return True
+        except re.error:
+            return False
+        return False
+
+    for it in jvm_items:
+        aspect_nid = it.get("nodeId")
+        if not aspect_nid or aspect_nid not in entity_nodes:
+            continue
+        advices = it.get("aopAdvices") or ()
+        if not advices:
+            continue
+        for adv in advices:
+            mk = adv.get("matchKind", "")
+            tgt = adv.get("target", "")
+            adv_meth = adv.get("method", "")
+            adv_kind = adv.get("adviceKind", "Around")
+            if mk in ("annotation", "within_annotation") and tgt:
+                hits = ann_usages.get(tgt, ())
+                ev_sym = f"@{tgt}"
+                for tnid, _tfile, tmeth in hits:
+                    if tnid == aspect_nid:
+                        continue
+                    ev = f"@{adv_kind}({ev_sym}) in {it['file']}#{adv_meth}" if adv_meth else f"@{adv_kind}({ev_sym}) in {it['file']}"
+                    syms = [ev_sym, tmeth] if tmeth else [ev_sym, "*"]
+                    add_edge(aspect_nid, tnid, "ADVISES", "EXTRACTED", ev, syms)
+                    _register_fn_sym(tnid, tmeth, ev_sym)
+                    _register_fn_sym(aspect_nid, adv_meth, ev_sym)
+            elif mk in ("execution", "within") and tgt:
+                matched_exec: list[tuple[str, str]] = []
+                for tnid, tfile, tfqcn, tstem in jvm_targets:
+                    if tnid == aspect_nid:
+                        continue
+                    if (entity_nodes.get(tnid) or {}).get("role") == "aspect":
+                        continue
+                    if _aop_pattern_matches_fqcn(tgt, tfqcn, tstem, match_kind=mk):
+                        matched_exec.append((tnid, tfile))
+                if 1 <= len(matched_exec) <= 80:
+                    for tnid, _tfile in matched_exec:
+                        ev = f"@{adv_kind}({mk}:{tgt}) in {it['file']}#{adv_meth}" if adv_meth else f"@{adv_kind}({mk}:{tgt}) in {it['file']}"
+                        add_edge(aspect_nid, tnid, "ADVISES", "INFERRED", ev, [f"{mk}:{tgt}", "*"])
+                        _register_fn_sym(aspect_nid, adv_meth, f"{mk}:{tgt}")

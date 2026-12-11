@@ -147,6 +147,8 @@ def cmd_scan(a: argparse.Namespace) -> int:
     inv = scan(root, prof, sib, use_cache=not a.no_cache)
     if a.write_code_graph:
         write_code_graph(gdir, inv)
+    if getattr(a, "quiet", False) and not a.out:
+        return 0
     s = summary(inv)
     if a.out:
         out = Path(a.out)
@@ -155,7 +157,8 @@ def cmd_scan(a: argparse.Namespace) -> int:
         out.write_text(json.dumps(full, ensure_ascii=False, indent=2, default=lambda o: sorted(o) if isinstance(o, set) else str(o)) + "\n",
                        encoding="utf-8", newline="\n")
         s["savedFullSeedTo"] = str(out)
-    _dump(s)
+    if not getattr(a, "quiet", False):
+        _dump(s)
     return 0
 
 
@@ -258,11 +261,13 @@ def cmd_sync(a: argparse.Namespace) -> int:
 
 
 def cmd_query(a: argparse.Namespace) -> int:
+    from .agent_hooks import record_session_query
     from .query import run_query
     root, gdir, prof, sib = _ctx(a, required=False)
     cg = None
     if not a.no_code_graph and (a.impact or a.god_nodes or a.writers or a.field):
         cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
+    record_session_query(root, kind="query", targets=[x for x in (a.impact, a.writers, a.field) if x])
     _dump(run_query(gdir, prof, impact=a.impact or None, path_pair=a.path, god_nodes=a.god_nodes, drifts=a.drifts,
                     tla_only=a.tla, writers=a.writers or None, field=a.field or None, rule=a.rule or None,
                     code_graph=None if a.no_code_graph else cg, depth=a.depth))
@@ -277,10 +282,12 @@ def cmd_triage(a: argparse.Namespace) -> int:
 
 
 def cmd_brief(a: argparse.Namespace) -> int:
+    from .agent_hooks import record_session_query
     from .brief import build_brief
     root, gdir, prof, sib = _ctx(a, required=False)
     cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
     res = build_brief(root, prof, gdir, sib, targets=list(a.targets or []), cg=cg, use_diff=a.diff, depth=a.depth)
+    record_session_query(root, kind="brief", targets=list(a.targets or []) + list(res.get("targets") or []))
     if a.format == "json":
         _dump({k: v for k, v in res.items() if k != "markdown"})
     else:
@@ -309,7 +316,13 @@ def cmd_check_diff(a: argparse.Namespace) -> int:
 
 
 def cmd_hook(a: argparse.Namespace) -> int:
-    from .agent_hooks import parse_hook_stdin_payload, run_post_edit_hook, run_pre_edit_hook
+    from .agent_hooks import (
+        parse_hook_stdin_payload,
+        run_post_edit_hook,
+        run_pre_edit_hook,
+        run_pre_search_hook,
+        run_stop_hook,
+    )
     raw_in = ""
     if not a.file and not sys.stdin.isatty():
         try:
@@ -319,12 +332,21 @@ def cmd_hook(a: argparse.Namespace) -> int:
     pl = parse_hook_stdin_payload(raw_in)
     if pl.get("cwd") and a.root == ".":
         a.root = str(pl["cwd"])
-    root, gdir, prof, sib = _ctx(a, required=False)
-    cg = _get_code_graph(root, gdir, prof, sib, refresh=False)
-    if a.phase == "pre-edit":
-        res = run_pre_edit_hook(root, prof, gdir, sib, cg, payload=pl, explicit_file=a.file, no_dedup=a.no_dedup)
+    root = Path(a.root).resolve()
+    if a.phase == "pre-search":
+        res = run_pre_search_hook(root, payload=pl, strict=a.strict, no_dedup=a.no_dedup)
     else:
-        res = run_post_edit_hook(root, prof, gdir, cg, payload=pl, include_medium=a.include_medium)
+        root, gdir, prof, sib = _ctx(a, required=False)
+        cg = _get_code_graph(root, gdir, prof, sib, refresh=False)
+        if a.phase == "pre-edit":
+            res = run_pre_edit_hook(
+                root, prof, gdir, sib, cg,
+                payload=pl, explicit_file=a.file, no_dedup=a.no_dedup, strict=a.strict,
+            )
+        elif a.phase == "stop":
+            res = run_stop_hook(root, prof, gdir, cg, payload=pl, strict=a.strict)
+        else:
+            res = run_post_edit_hook(root, prof, gdir, cg, payload=pl, include_medium=a.include_medium)
     if res.get("output"):
         sys.stdout.write(res["output"])
     return 0
@@ -333,7 +355,7 @@ def cmd_hook(a: argparse.Namespace) -> int:
 def cmd_install_hooks(a: argparse.Namespace) -> int:
     from .agent_hooks import install_hooks
     root = Path(a.root).resolve()
-    _dump(install_hooks(root, target=a.target, dry_run=a.dry_run))
+    _dump(install_hooks(root, target=a.target, dry_run=a.dry_run, strict=a.strict))
     return 0
 
 
@@ -431,6 +453,7 @@ def cmd_vendor(a: argparse.Namespace) -> int:
 
 
 def cmd_route_map(a: argparse.Namespace) -> int:
+    from .agent_hooks import record_session_query
     from .audit import build_route_map, scan_for_audit
     root, _, prof, sib = _ctx(a, required=False)
     inv = scan_for_audit(root, prof, sib, use_cache=not a.no_cache, only_repos=a.only_repo)
@@ -443,6 +466,7 @@ def cmd_route_map(a: argparse.Namespace) -> int:
         exclude_prefixes=a.exclude,
         respect_monitored_prefixes=not a.all_unmonitored,
     )
+    record_session_query(root, kind="route-map")
     if a.format == "json":
         _dump({k: v for k, v in res.items() if k != "markdown"})
     else:
@@ -451,6 +475,7 @@ def cmd_route_map(a: argparse.Namespace) -> int:
 
 
 def cmd_shape_check(a: argparse.Namespace) -> int:
+    from .agent_hooks import record_session_query
     from .audit import run_shape_check, scan_for_audit
     root, _, prof, sib = _ctx(a, required=False)
     inv = scan_for_audit(root, prof, sib, use_cache=not a.no_cache, only_repos=a.only_repo)
@@ -463,6 +488,7 @@ def cmd_shape_check(a: argparse.Namespace) -> int:
         include_ui_heuristics=a.include_ui_heuristics,
         respect_monitored_prefixes=not a.all_unmonitored,
     )
+    record_session_query(root, kind="shape-check")
     if a.format == "json":
         _dump({k: v for k, v in res.items() if k != "markdown"})
     else:
@@ -473,10 +499,12 @@ def cmd_shape_check(a: argparse.Namespace) -> int:
 
 
 def cmd_api_impact(a: argparse.Namespace) -> int:
+    from .agent_hooks import record_session_query
     from .audit import run_api_impact
     root, _, prof, sib = _ctx(a, required=False)
     inv = scan(root, prof, sib, use_cache=not a.no_cache)
     res = run_api_impact(inv, target=a.target)
+    record_session_query(root, kind="api-impact", targets=[a.target])
     if a.format == "json":
         _dump({k: v for k, v in res.items() if k != "markdown"})
     else:
@@ -485,10 +513,12 @@ def cmd_api_impact(a: argparse.Namespace) -> int:
 
 
 def cmd_trace(a: argparse.Namespace) -> int:
+    from .agent_hooks import record_session_query
     from .audit import run_trace
     root, _, prof, sib = _ctx(a, required=False)
     inv = scan(root, prof, sib, use_cache=not a.no_cache)
     res = run_trace(inv, source=a.source, target=a.target, root=root, max_depth=a.max_depth, max_paths=a.max_paths)
+    record_session_query(root, kind="trace", targets=[a.source, a.target])
     if a.format == "json":
         _dump({k: v for k, v in res.items() if k != "markdown"})
     else:
@@ -601,6 +631,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", default="")
     s.add_argument("--write-code-graph", action="store_true")
     s.add_argument("--no-cache", action="store_true", help="bypass incremental scan cache")
+    s.add_argument("--quiet", action="store_true", help="suppress stdout summary (used by post-commit/post-checkout cache refresh)")
     s.set_defaults(fn=cmd_scan)
 
     s = sub.add_parser("doctor", help="Mode 0 readiness check: assess codebase coupling and whether a graph is worth building")
@@ -687,17 +718,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--refresh-code-graph", action="store_true")
     s.set_defaults(fn=cmd_check_diff)
 
-    s = sub.add_parser("hook", help="zero-turn PreToolUse / PostToolUse agent hook adapter (0 output when clean)")
+    s = sub.add_parser("hook", help="zero-turn PreToolUse / PostToolUse / Stop agent hook adapter (0 output when clean)")
     common(s)
-    s.add_argument("phase", choices=["pre-edit", "post-edit"])
+    s.add_argument("phase", choices=["pre-search", "pre-edit", "post-edit", "stop"])
     s.add_argument("--file", default="", help="explicit file path (otherwise parsed from hook JSON on stdin)")
     s.add_argument("--no-dedup", action="store_true", help="bypass per-session file deduplication")
     s.add_argument("--include-medium", action="store_true", help="also surface medium checkpoints in post-edit")
+    s.add_argument("--strict", action="store_true", help="enforce hard PreToolUse deny (pre-search / HOLD pre-edit) or Stop block on HIGH breaks")
     s.set_defaults(fn=cmd_hook)
 
-    s = sub.add_parser("install-hooks", aliases=["setup"], help="one-command setup for Claude Code hooks, Cursor/MCP config, and safe Git pre-commit gate")
+    s = sub.add_parser("install-hooks", aliases=["setup"], help="one-command setup for Claude Code/Cursor/Codex/Gemini/Windsurf/Trae hooks, MCP, and auto-fresh Git hooks")
     s.add_argument("--root", default=".")
-    s.add_argument("--target", choices=["auto", "all", "claude", "cursor", "mcp", "git"], default="auto")
+    s.add_argument("--target", choices=["auto", "all", "claude", "cursor", "codex", "gemini", "windsurf", "trae", "mcp", "git"], default="auto")
+    s.add_argument("--strict", action="store_true", help="enable graph-first pre-search deny, HOLD pre-edit deny, and strict Stop gate in Claude hooks")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_install_hooks)
 

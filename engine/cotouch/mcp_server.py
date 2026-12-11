@@ -144,7 +144,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "extendedTouchpoints": {"type": "array", "items": {"type": "object"}, "description": "Secondary coupled neighborhood files."},
                 "tableWriteChannels": {"type": "array", "items": {"type": "object"}, "description": "Normal and async/bypass writers for database tables touched by the target."},
                 "storeWriteChannels": {"type": "array", "items": {"type": "object"}, "description": "Normal and guard/async mutators for frontend stores touched by the target."},
-                "invisibleChannels": {"type": "object", "description": "Coupled event/MQ, cache, distributed lock, permission, and config channels."},
+                "invisibleChannels": {"type": "object", "description": "Coupled event/MQ, Spring AOP aspect, cache, distributed lock, permission, and config channels."},
+                "decision": {"type": "object", "description": "Structured pre-edit Decision Gate verdict (`ALLOW`, `WARN`, or `HOLD`) with plain-language reasons."},
+                "affectedTests": {"type": "array", "items": {"type": "object"}, "description": "Targeted test files exercising the edited file(s), coupled collaborators, or touched tables, with run hints."},
+                "whyContext": {"type": "array", "items": {"type": "object"}, "description": "Zero-doc historical rationale mined from inline WHY/INVARIANT comments, local ADRs, and Git commit history."},
                 "rules": {"type": "array", "items": {"type": "object"}, "description": "Applicable domain rules when docs/cotouch/ is present."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown rendering of the brief."},
             },
@@ -529,6 +532,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "suppressedCount": {"type": "integer", "description": "Count of findings explicitly acknowledged via inline `cotouch-ack` comments."},
                 "findings": {"type": "array", "items": {"type": "object"}, "description": "Active omission findings with code, severity, editedFile, missingFile, and message."},
                 "acknowledgedFindings": {"type": "array", "items": {"type": "object"}, "description": "Findings suppressed by inline `cotouch-ack` tokens."},
+                "affectedTests": {"type": "array", "items": {"type": "object"}, "description": "Targeted test files exercising the edited files and touched tables, with run hints."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown omission report."},
             },
         },
@@ -589,6 +593,9 @@ def _brief_structured(res: dict[str, Any]) -> dict[str, Any]:
         "tableWriteChannels": list(res.get("tableWriteChannels") or []),
         "storeWriteChannels": list(res.get("storeWriteChannels") or []),
         "invisibleChannels": dict(res.get("invisibleChannels") or {}),
+        "decision": dict(res.get("decision") or {"verdict": "ALLOW", "reasons": []}),
+        "affectedTests": list(res.get("affectedTests") or []),
+        "whyContext": list(res.get("whyContext") or []),
         "rules": list(res.get("rules") or []),
         "markdown": str(res.get("markdown") or ""),
     }
@@ -654,6 +661,7 @@ def _check_diff_structured(dres: dict[str, Any]) -> dict[str, Any]:
         "suppressedCount": int(dres.get("suppressedCount", 0)),
         "findings": list(dres.get("findings") or []),
         "acknowledgedFindings": list(dres.get("acknowledgedFindings") or []),
+        "affectedTests": list(dres.get("affectedTests") or []),
         "markdown": str(dres.get("markdown") or ""),
     }
 
@@ -705,15 +713,18 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
         )
         try:
             if name in ("cotouch_brief", "deep_graph_brief"):
+                from .agent_hooks import record_session_query
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
                 cg = _get_code_graph(r_p, g_p, prof, sib)
                 res = build_brief(r_p, prof, g_p, sib, targets=list(targs.get("targets") or []), cg=cg, use_diff=bool(targs.get("diff", False)))
+                record_session_query(r_p, kind="brief", targets=list(targs.get("targets") or []) + list(res.get("targets") or []))
                 return ok({
                     "content": [{"type": "text", "text": res["markdown"]}],
                     "structuredContent": _brief_structured(res),
                     "isError": False,
                 })
             if name == "cotouch_route_map":
+                from .agent_hooks import record_session_query
                 r_p, _, prof, sib = _ctx(ns, required=False)
                 only_r = _as_str_list(targs.get("onlyRepos"))
                 excl_p = _as_str_list(targs.get("exclude"))
@@ -731,12 +742,14 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                     exclude_prefixes=excl_p,
                     respect_monitored_prefixes=not bool(targs.get("allUnmonitored", False)),
                 )
+                record_session_query(r_p, kind="route-map")
                 return ok({
                     "content": [{"type": "text", "text": res["markdown"]}],
                     "structuredContent": res,
                     "isError": False,
                 })
             if name == "cotouch_shape_check":
+                from .agent_hooks import record_session_query
                 r_p, _, prof, sib = _ctx(ns, required=False)
                 only_r = _as_str_list(targs.get("onlyRepos"))
                 excl_p = _as_str_list(targs.get("exclude"))
@@ -754,24 +767,28 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                     include_ui_heuristics=bool(targs.get("includeUiHeuristics", False)),
                     respect_monitored_prefixes=not bool(targs.get("allUnmonitored", False)),
                 )
+                record_session_query(r_p, kind="shape-check")
                 return ok({
                     "content": [{"type": "text", "text": res["markdown"]}],
                     "structuredContent": res,
                     "isError": False,
                 })
             if name == "cotouch_api_impact":
+                from .agent_hooks import record_session_query
                 tgt = str(targs.get("target") or "").strip()
                 if not tgt:
                     return ok({"content": [{"type": "text", "text": "Missing required argument: target"}], "isError": True})
                 r_p, _, prof, sib = _ctx(ns, required=False)
                 inv = scan(r_p, prof, sib)
                 res = run_api_impact(inv, target=tgt)
+                record_session_query(r_p, kind="api-impact", targets=[tgt])
                 return ok({
                     "content": [{"type": "text", "text": res["markdown"]}],
                     "structuredContent": _api_impact_structured(res, tgt),
                     "isError": False,
                 })
             if name == "cotouch_trace":
+                from .agent_hooks import record_session_query
                 src = str(targs.get("source") or "").strip()
                 tgt = str(targs.get("target") or "").strip()
                 if not src or not tgt:
@@ -784,18 +801,21 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                 r_p, _, prof, sib = _ctx(ns, required=False)
                 inv = scan(r_p, prof, sib)
                 res = run_trace(inv, source=src, target=tgt, root=r_p, max_depth=depth_clamped)
+                record_session_query(r_p, kind="trace", targets=[src, tgt])
                 return ok({
                     "content": [{"type": "text", "text": res["markdown"]}],
                     "structuredContent": res,
                     "isError": False,
                 })
             if name in ("cotouch_writers", "deep_graph_writers"):
+                from .agent_hooks import record_session_query
                 tgt = str(targs.get("target") or "").strip()
                 if not tgt:
                     return ok({"content": [{"type": "text", "text": "Missing required argument: target"}], "isError": True})
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
                 cg = _get_code_graph(r_p, g_p, prof, sib)
                 wres = run_writers_query(g_p, prof, tgt, cg)
+                record_session_query(r_p, kind="writers", targets=[tgt])
                 structured = _writers_structured(wres, tgt)
                 return ok({
                     "content": [{"type": "text", "text": json.dumps(structured, ensure_ascii=False, indent=2)}],

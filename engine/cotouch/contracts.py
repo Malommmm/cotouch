@@ -159,7 +159,7 @@ _TS_ZOD_OBJECT_RE = re.compile(
     r"\b(?:export\s+)?const\s+([A-Za-z_]\w*)\s*=\s*z\.object\s*\(\s*\{([^}]{1,4000})\}",
     re.S,
 )
-_TS_PROP_RE = re.compile(r"^\s*(?:readonly\s+|public\s+)?([a-zA-Z_]\w*)\s*(\?)?\s*:", re.M)
+_TS_PROP_RE = re.compile(r"^\s*(?:readonly\s+|public\s+)?([a-zA-Z_]\w*)\s*(\?)?\s*:\s*([^\n;,}]*)", re.M)
 _TS_CONST_URL_RE = re.compile(
     r"""^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*['"`](/[A-Za-z0-9_./:-]+)['"`]\s*(?:as\s+const\b)?\s*(?:;|$)""",
     re.M,
@@ -276,6 +276,8 @@ def classify_jvm_role(name: str, kind: str, clean_txt: str, rel: str, is_control
         return "convert", False
     if name.endswith(("Mapper", "Repository", "Dao", "Repo")) and (kind == "interface" or "/dal/" in low_rel or "/mapper/" in low_rel):
         return "mapper", False
+    if re.search(r"@Aspect\b", clean_txt) or (name.endswith("Aspect") and any(a in clean_txt for a in ("@Around", "@Before", "@After", "@Pointcut"))):
+        return "aspect", False
     if not name.endswith(("Service", "ServiceImpl", "Controller")) and (
         any(a in clean_txt for a in ("@Scheduled", "@XxlJob", "@RabbitListener", "@KafkaListener", "@RocketMQMessageListener", "@JmsListener", "@SqsListener"))
         or name.endswith(("Job", "JobHandler", "Listener", "Consumer", "Receiver", "Subscriber", "Scheduler", "Task"))
@@ -692,6 +694,9 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "permsCheck": ch_data["permsCheck"],
         "configsRead": ch_data["configsRead"],
         "dlxForwards": ch_data["dlxForwards"],
+        "isAspect": ch_data["isAspect"],
+        "aopAdvices": ch_data["aopAdvices"],
+        "aopAnnotationsUsed": ch_data["aopAnnotationsUsed"],
         "tokens": tokens,
     }
 
@@ -1861,13 +1866,29 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
     for bm in _TS_ANY_INTERFACE_RE.finditer(clean):
         owner_nm = bm.group(1)
         for pm in _TS_PROP_RE.finditer(bm.group(2)):
-            fn, opt_q = pm.group(1), pm.group(2)
+            fn, opt_q, raw_t = pm.group(1), pm.group(2), (pm.group(3) or "").strip()
             key_f = f"{owner_nm}.{fn}"
             if key_f not in seen:
                 seen.add(key_f)
-                f_entry_ts: dict[str, Any] = {"name": fn, "column": camel_to_snake(fn), "persisted": True, "type": "", "owner": owner_nm}
+                f_entry_ts: dict[str, Any] = {
+                    "name": fn,
+                    "column": camel_to_snake(fn),
+                    "persisted": True,
+                    "type": raw_t[:80],
+                    "owner": owner_nm,
+                }
                 if not opt_q:
                     f_entry_ts["required"] = True
+                if raw_t:
+                    ts_refs = [
+                        r for r in unwrap_dto_type_names(raw_t)
+                        if r not in ("Record", "Partial", "Pick", "Omit", "Readonly", "Required", "Date", "Blob", "File", "Array", "ReadonlyArray", "Promise", "Map", "Set", "Function")
+                        and r != owner_nm
+                    ]
+                    if ts_refs:
+                        f_entry_ts["refTypes"] = ts_refs
+                    if "[]" in raw_t or "Array<" in raw_t or "ReadonlyArray<" in raw_t:
+                        f_entry_ts["isArray"] = True
                 fields.append(f_entry_ts)
     for zm in _TS_ZOD_OBJECT_RE.finditer(clean):
         owner_nm = zm.group(1)
@@ -2122,6 +2143,12 @@ def wire_jvm_and_xml_edges(
             node_info["methodSpans"] = it["methods"]
         if it.get("functionCalls"):
             node_info["functionCalls"] = it["functionCalls"]
+        aop_anns = sorted({
+            a["target"] for a in (it.get("aopAdvices") or ())
+            if a.get("matchKind") in ("annotation", "within_annotation") and a.get("target")
+        })
+        if aop_anns:
+            node_info["aopAnnotations"] = aop_anns
         entity_Nodes[nid] = node_info
         for t in it.get("rawSqlWriteTables", ()):
             add_edge(nid, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"SQL sink in {it['file']}", [f"table:{t}"])

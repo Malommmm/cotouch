@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cotouch"
-version = "3.2.0"
-description = "Zero-token Code Knowledge Graph, Full-Stack Blast Radius & Cross-Repo Contract Guard (Spring/MyBatis, FastAPI, Vue/React/Pinia) for AI coding agents."
+version = "3.3.0"
+description = "Zero-token Code Knowledge Graph, Full-Stack Blast Radius & Cross-Repo Contract Guard (Spring/MyBatis/AOP, FastAPI, Vue/React/Pinia) for AI coding agents."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -35,6 +35,8 @@ ast = [
 [project.urls]
 Homepage = "https://github.com/Malommmm/cotouch"
 Repository = "https://github.com/Malommmm/cotouch"
+Documentation = "https://github.com/Malommmm/cotouch#readme"
+Changelog = "https://github.com/Malommmm/cotouch/blob/main/CHANGELOG.md"
 Issues = "https://github.com/Malommmm/cotouch/issues"
 
 [project.scripts]

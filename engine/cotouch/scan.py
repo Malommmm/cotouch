@@ -476,6 +476,142 @@ def is_production_source(rel: str) -> bool:
     )
 
 
+_TEST_EXCLUDED_TOP_DIRS = (
+    "examples/", "example/", "samples/", "sample/",
+    "fixtures/", "fixture/", "benchmarks/", "benchmark/",
+)
+_TEST_UPPER_REF_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]{2,})\b")
+_TEST_PY_IMPORT_RE = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import\s+([^\n#]+)|import\s+([\w.,\s]+))", re.M)
+_TEST_TS_IMPORT_RE = re.compile(r"""(?:from|import)\s+['"]([^'"]+)['"]|require\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+_TEST_SQL_IDENT_RE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b")
+_TEST_SKIP_UPPER = {
+    "Test", "BeforeEach", "AfterEach", "BeforeAll", "AfterAll", "DisplayName", "Assertions", "Assert",
+    "Mockito", "SpringBootTest", "WebMvcTest", "ExtendWith", "Autowired", "MockBean", "Mock", "InjectMocks",
+    "String", "Integer", "Long", "Double", "Boolean", "Object", "List", "Map", "Set", "Optional", "Exception",
+    "Override", "SuppressWarnings", "System", "Arrays", "Collections", "LocalDate", "LocalDateTime", "BigDecimal",
+    "HttpStatus", "ResponseEntity", "MockMvc", "ResultActions", "Matchers", "ArgumentMatchers", "RuntimeException",
+}
+
+
+_TEST_SKIP_PY_MODS = {
+    "app", "src", "tests", "test", "services", "service", "models", "model", "utils", "util",
+    "common", "core", "api", "schemas", "schema", "routers", "router", "views", "view", "config",
+    "typing", "pathlib", "unittest", "pytest", "json", "sys", "os", "re", "datetime", "collections",
+}
+
+
+def is_test_source(rel: str) -> bool:
+    norm = f"/{rel}"
+    if rel.startswith(_TEST_EXCLUDED_TOP_DIRS) or "/src/test/resources/" in norm:
+        return False
+    # Never misclassify production `src/main/...` classes (e.g. JPA `*Spec.java` or `AbTest.java`) as tests
+    if "/src/main/" in norm:
+        return False
+    p = Path(rel)
+    name = p.name
+    stem = p.stem
+    ext = p.suffix.lower()
+    if ext in (".java", ".kt"):
+        return "/src/test/" in norm or stem.endswith(("Test", "Tests", "IT", "Spec"))
+    if ext == ".py":
+        if name in ("__init__.py", "conftest.py"):
+            return False
+        return stem.startswith("test_") or stem.endswith("_test") or "/tests/" in norm or "/test/" in norm or rel.startswith("tests/")
+    if ext in (".ts", ".tsx", ".js", ".jsx"):
+        return name.endswith((".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx", ".test.js", ".spec.js", ".test.jsx", ".spec.jsx")) or "/__tests__/" in norm
+    if ext == ".go":
+        return stem.endswith("_test")
+    return False
+
+
+def _extract_test_record(rel: str, txt: str) -> dict[str, Any]:
+    p = Path(rel)
+    ext = p.suffix.lower()
+    stem = p.stem
+    target_stem = stem
+    lang = "other"
+    refs: list[str] = []
+    seen_r: set[str] = set()
+
+    def _add_ref(tok: str) -> None:
+        t = tok.strip()
+        if t and len(t) >= 3 and t not in seen_r and len(refs) < 80:
+            seen_r.add(t)
+            refs.append(t)
+
+    if ext in (".java", ".kt"):
+        lang = "java"
+        for sfx in ("Tests", "Test", "IT", "Spec"):
+            if target_stem.endswith(sfx) and len(target_stem) > len(sfx) + 1:
+                target_stem = target_stem[: -len(sfx)]
+                break
+        for m in _TEST_UPPER_REF_RE.finditer(txt):
+            tok = m.group(1)
+            if tok != stem and tok not in _TEST_SKIP_UPPER and not tok.endswith(("Test", "Tests", "IT")):
+                _add_ref(tok)
+    elif ext == ".py":
+        lang = "python"
+        if target_stem.startswith("test_") and len(target_stem) > 6:
+            target_stem = target_stem[5:]
+        elif target_stem.endswith("_test") and len(target_stem) > 6:
+            target_stem = target_stem[:-5]
+        for m in _TEST_PY_IMPORT_RE.finditer(txt):
+            if m.group(1):
+                for part in m.group(1).split("."):
+                    if part.lower() not in _TEST_SKIP_PY_MODS:
+                        _add_ref(part)
+                for sym in m.group(2).split(","):
+                    sn = sym.strip().split(" as ")[0].strip()
+                    if sn.lower() not in _TEST_SKIP_PY_MODS:
+                        _add_ref(sn)
+            elif m.group(3):
+                for mod in m.group(3).split(","):
+                    for part in mod.strip().split(" as ")[0].split("."):
+                        if part.lower() not in _TEST_SKIP_PY_MODS:
+                            _add_ref(part)
+    elif ext in (".ts", ".tsx", ".js", ".jsx"):
+        lang = "ts"
+        for sfx in (".test", ".spec"):
+            if target_stem.endswith(sfx):
+                target_stem = target_stem[: -len(sfx)]
+                break
+        for m in _TEST_TS_IMPORT_RE.finditer(txt):
+            imp = m.group(1) or m.group(2) or ""
+            if imp.startswith((".", "@/", "~/")):
+                base = Path(imp).stem
+                if base and base != "index":
+                    _add_ref(base)
+                parent_nm = Path(imp).parent.name
+                if base == "index" and parent_nm and parent_nm not in (".", "..", "@", "~"):
+                    _add_ref(parent_nm)
+        for m in _TEST_UPPER_REF_RE.finditer(txt):
+            tok = m.group(1)
+            if tok not in _TEST_SKIP_UPPER and not tok.endswith(("Test", "Spec")):
+                _add_ref(tok)
+    elif ext == ".go":
+        lang = "go"
+        if target_stem.endswith("_test") and len(target_stem) > 6:
+            target_stem = target_stem[:-5]
+        _add_ref(p.parent.name)
+        for m in _TEST_UPPER_REF_RE.finditer(txt):
+            tok = m.group(1)
+            if not tok.startswith("Test") and tok not in _TEST_SKIP_UPPER:
+                _add_ref(tok)
+
+    sql_tokens = sorted(
+        {m.group(1) for m in _TEST_SQL_IDENT_RE.finditer(txt) if len(m.group(1)) >= 5},
+        key=lambda t: (t.startswith("test_"), t),
+    )[:120]
+    return {
+        "file": rel,
+        "lang": lang,
+        "testName": stem,
+        "targetStem": target_stem,
+        "refs": refs,
+        "sqlTokens": sql_tokens,
+    }
+
+
 def normalize_url(raw: str, strip_prefixes: list[str]) -> str:
     u = raw.strip().strip("\"'`").split("?", 1)[0]
     for p in strip_prefixes:
@@ -711,7 +847,7 @@ def scan(
         r for fp, r in zip(files, rels)
         if fp.suffix.lower() in (".ts", ".tsx", ".js", ".jsx", ".vue")
         and is_production_source(r)
-        and not fp.name.endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".d.ts"))
+        and not fp.name.endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".spec.jsx", ".test.jsx", ".d.ts"))
     }
     ts_known_digest = hashlib.sha256("\n".join(sorted(ts_known)).encode("utf-8")).hexdigest()[:16] if ts_known else ""
 
@@ -738,6 +874,7 @@ def scan(
     primary_fe_routes: dict[str, dict[str, Any]] = {}
     proto_defs: list[dict[str, Any]] = []
     grpc_refs_by_node: list[tuple[str, dict[str, list[str]], str]] = []
+    test_index: list[dict[str, Any]] = []
 
     for fp, rel in zip(files, rels):
         name = fp.name
@@ -786,7 +923,15 @@ def scan(
             in_ep_scope = glob_match(rel, ep_inc) and not glob_match(rel, ep_exc)
             rec = {"kind": "skip", "hotspot": rec_hotspot, "warnings": rec_warnings, "endpoints": []}
 
-            if ext in (".java", ".kt"):
+            if is_test_source(rel):
+                rec = {
+                    "kind": "test",
+                    "hotspot": None,
+                    "warnings": [],
+                    "endpoints": [],
+                    "test": _extract_test_record(rel, txt),
+                }
+            elif ext in (".java", ".kt"):
                 if is_production_source(rel) and fp.stem != "package-info":
                     is_ctrl = False
                     eps: list[dict[str, Any]] = []
@@ -1025,6 +1170,8 @@ def scan(
             if px.get("columnProps"):
                 px["columnProps"] = [tuple(x) for x in px["columnProps"]]
             mapper_xmls[px["key"]] = px
+        elif rkind == "test" and rec.get("test"):
+            test_index.append(dict(rec["test"]))
 
     # ---- database
     db = prof.get("database", {})
@@ -1092,7 +1239,7 @@ def scan(
             r for r in frels
             if r.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".vue"))
             and is_production_source(r)
-            and not r.lower().endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".d.ts"))
+            and not r.lower().endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".spec.jsx", ".test.jsx", ".d.ts"))
         }
         keys: set[str] = set()
         paths: set[str] = set()
@@ -1141,7 +1288,12 @@ def scan(
             else:
                 reparsed_files_count += 1
                 s_rec = {"kind": "skip"}
-                if s_ext in (".java", ".kt") and is_production_source(frel) and "/src/test/" not in f"/{frel}":
+                if is_test_source(frel):
+                    ftxt = read_text(p)
+                    trec = _extract_test_record(frel, ftxt)
+                    trec["file"] = qual_rel
+                    s_rec = {"kind": "test", "test": trec}
+                elif s_ext in (".java", ".kt") and is_production_source(frel) and "/src/test/" not in f"/{frel}":
                     ftxt = read_text(p)
                     seps: list[dict[str, Any]] = []
                     if s_ext == ".java":
@@ -1289,6 +1441,8 @@ def scan(
                             "viewFile": f"{alias}:{dr['viewFile']}" if dr.get("viewFile") else "",
                             "viewNode": f"fe:{alias}:{dr['viewFile']}" if dr.get("viewFile") else "",
                         }
+            elif sk == "test" and s_rec.get("test"):
+                test_index.append(dict(s_rec["test"]))
         if sib_sql_files:
             sib_mig_t: dict[str, set[str]] = {}
             sib_views_t: dict[str, set[str]] = {}
@@ -1730,6 +1884,8 @@ def scan(
                     add(src, ep_nid, "CALLS_HTTP", "EXTRACTED" if len(chosen_exact) <= 2 else "INFERRED", ev_txt, c_syms)
                     e_rec = seen.get((src, ep_nid, "CALLS_HTTP"))
                     if e_rec is not None:
+                        if c_verb and c_verb != "ANY":
+                            e_rec["callVerb"] = c_verb
                         if matched_via:
                             e_rec["viaRewrite"] = matched_via
                         if c_dtos:
@@ -1755,6 +1911,8 @@ def scan(
                     add(src, ep_nid, "CALLS_HTTP", "INFERRED", ev_txt, c_syms)
                     e_rec = seen.get((src, ep_nid, "CALLS_HTTP"))
                     if e_rec is not None:
+                        if c_verb and c_verb != "ANY":
+                            e_rec["callVerb"] = c_verb
                         if matched_via:
                             e_rec["viaRewrite"] = matched_via
                         if c_dtos:
@@ -1842,6 +2000,7 @@ def scan(
         "godNodes": god,
         "multiQueryTables": multi,
         "stateHotspots": hotspots,
+        "testIndex": sorted(test_index, key=lambda x: x["file"]),
         "warnings": warnings,
     }
     if use_cache and persist_cache:
@@ -1905,6 +2064,8 @@ def build_code_graph_payload(inv: dict[str, Any]) -> dict[str, Any]:
         "unmatchedFeCalls": inv.get("unmatchedFeCalls", []),
         "grpcServices": inv.get("grpcServices", {}),
         "snapshots": inv.get("snapshots", []),
+        "siblingScopes": inv.get("siblingScopes", {}),
+        "testIndex": inv.get("testIndex", []),
     }
 
 

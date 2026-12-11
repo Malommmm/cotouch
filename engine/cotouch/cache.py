@@ -12,11 +12,11 @@ from typing import Any
 from . import __version__
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 18
-FILE_RECORDS_FORMAT_VERSION = 10
+CACHE_FORMAT_VERSION = 21
+FILE_RECORDS_FORMAT_VERSION = 13
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
-    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
+    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue",
     ".xml", ".sql", ".prisma", ".bpmn", ".docx", ".tla", ".md",
     ".proto", ".conf", ".yml", ".yaml",
 }
@@ -150,6 +150,7 @@ def compute_tree_manifest(
 def _serialize_inv(inv: dict[str, Any]) -> dict[str, Any]:
     return {
         "scannedAt": inv["scannedAt"],
+        "astBackend": inv.get("astBackend") or ast_backend_status(),
         "primaryRels": inv["primaryRels"],
         "entityNodes": inv["entityNodes"],
         "javaByName": inv["javaByName"],
@@ -187,6 +188,7 @@ def _serialize_inv(inv: dict[str, Any]) -> dict[str, Any]:
         "godNodes": inv["godNodes"],
         "multiQueryTables": inv["multiQueryTables"],
         "stateHotspots": inv["stateHotspots"],
+        "testIndex": inv.get("testIndex", []),
         "warnings": inv["warnings"],
     }
 
@@ -221,6 +223,8 @@ def _deserialize_inv(data: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
         "grpcServices": data.get("grpcServices", {}),
         "snapshots": data.get("snapshots", []),
         "siblingScopes": data.get("siblingScopes", {}),
+        "testIndex": data.get("testIndex", []),
+        "astBackend": data.get("astBackend") or ast_backend_status(),
         "cacheHit": True,
     }
 

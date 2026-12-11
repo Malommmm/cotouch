@@ -1,0 +1,72 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Actually publish to PyPI (leave false for build + smoke dry-run only)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test, build & smoke-verify sdist and wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Configure git identity for test fixtures
+        run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "CI"
+      - name: Verify release tag matches package version
+        if: github.event_name == 'release'
+        run: |
+          python -c "import sys; sys.path.insert(0, 'engine'); from cotouch import __version__; tag = '${{ github.event.release.tag_name }}'.lstrip('v'); assert tag == __version__, f'Tag {tag} != __version__ {__version__}'"
+      - name: Run full engine unit test suite
+        run: python tests/test_engine.py
+      - name: Install build & twine
+        run: python -m pip install --upgrade pip build twine
+      - name: Build distribution packages
+        run: python -m build
+      - name: Validate package metadata, wheel & sdist smoke tests
+        run: |
+          twine check dist/*
+          python -m venv .venv-wheel
+          .venv-wheel/bin/pip install dist/*.whl
+          .venv-wheel/bin/cotouch --version
+          .venv-wheel/bin/python -c "import json, subprocess; out = subprocess.check_output(['.venv-wheel/bin/cotouch', 'brief', '--root', 'examples/demo-shop', 'OrderService', '--format', 'json'], text=True); d = json.loads(out); assert d['ok'] is True and d['decision']['verdict'] in ('ALLOW','WARN','HOLD')"
+          .venv-wheel/bin/cotouch export --root examples/demo-shop --out /tmp/wheel-graph.html
+          test -s /tmp/wheel-graph.html
+          python -m venv .venv-sdist
+          .venv-sdist/bin/pip install dist/*.tar.gz
+          .venv-sdist/bin/cotouch --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  pypi-publish:
+    name: Publish distribution to PyPI (OIDC Trusted Publisher)
+    needs: [build]
+    if: github.event_name == 'release' || inputs.publish == true
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/cotouch
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

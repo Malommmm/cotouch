@@ -460,6 +460,7 @@ def run_check_diff(
             "highCount": 0,
             "mediumCount": 0,
             "findings": [],
+            "affectedTests": [],
         }
         res_empty["markdown"] = render_check_diff_markdown(res_empty)
         res_empty["compact"] = ""
@@ -479,13 +480,14 @@ def run_check_diff(
 
     findings: list[dict[str, Any]] = []
     acknowledged_findings: list[dict[str, Any]] = []
-    seen_finding_keys: set[tuple[str, str, str]] = set()
+    seen_finding_keys: set[tuple[str, str, str, str]] = set()
     global_ack_tokens: set[str] = {
         tok for d in deltas.values() for tok in (d.get("ackTokens") or ())
     }
 
     def emit(code: str, severity: str, source_file: str, missing_file: str, message: str, details: dict[str, Any] | None = None) -> None:
-        k = (code, source_file, missing_file)
+        sub_key = str((details or {}).get("endpoint", "")) if code == "BREAKING_API_ROUTE_CHANGE" else ""
+        k = (code, source_file, missing_file, sub_key)
         if k in seen_finding_keys:
             return
         seen_finding_keys.add(k)
@@ -1258,6 +1260,257 @@ def run_check_diff(
                     {"permissionCode": old_c},
                 )
 
+    # ------------------------------------------------------------------
+    # Rule 10: Spring AOP Aspect Change & Removed Advised Custom Annotation
+    # ------------------------------------------------------------------
+    # Build repo-wide map of advised custom annotations from ALL @Aspect nodes & ADVISES edges
+    # so removing the sole/last @DataScope / @TenantGuard still fires on freshly scanned post-edit `cg`.
+    annot_to_aspects: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
+    seen_aa: set[tuple[str, str]] = set()
+    for nid_a, meta_a in nodes.items():
+        afile_a = str(meta_a.get("file") or "")
+        for ann_nm in (meta_a.get("aopAnnotations") or ()):
+            if (ann_nm, nid_a) not in seen_aa:
+                seen_aa.add((ann_nm, nid_a))
+                annot_to_aspects[ann_nm].append((nid_a, afile_a))
+    for e_a in edges:
+        if e_a.get("relation") == "ADVISES":
+            asrc = e_a["source"]
+            afile_a = str((nodes.get(asrc) or {}).get("file") or "")
+            for sym_a in (e_a.get("symbols") or ()):
+                if sym_a.startswith("@"):
+                    ann_nm = sym_a[1:]
+                    if (ann_nm, asrc) not in seen_aa:
+                        seen_aa.add((ann_nm, asrc))
+                        annot_to_aspects[ann_nm].append((asrc, afile_a))
+
+    for rel, delta in deltas.items():
+        if delta["isDeleted"] or not rel.endswith((".java", ".kt")):
+            continue
+        eff_add = delta.get("effectiveAdded", delta["added"])
+        eff_rem = delta.get("effectiveRemoved", delta["removed"])
+        if not eff_add and not eff_rem:
+            continue
+        if _is_log_only_delta(rel, delta):
+            continue
+        ents = file_to_ents.get(rel, ())
+        for ent in ents:
+            # 10a. Editing an @Aspect file that advises other production targets
+            advised_out = [e for e in out_edges.get(ent, ()) if e["relation"] == "ADVISES"]
+            if advised_out:
+                untouched_tgts = sorted({
+                    (e["target"], (nodes.get(e["target"]) or {}).get("file", ""))
+                    for e in advised_out
+                    if (nodes.get(e["target"]) or {}).get("file", "") and (nodes.get(e["target"]) or {}).get("file", "") not in changed_set
+                }, key=lambda x: (x[1], x[0]))
+                if untouched_tgts:
+                    sample = ", ".join(f"`{_pretty_ent(t)}`" for t, _ in untouched_tgts[:3])
+                    emit(
+                        "AOP_ASPECT_CHANGED",
+                        "MEDIUM",
+                        rel,
+                        untouched_tgts[0][1],
+                        f"Spring AOP aspect `{Path(rel).name}` changed; verify `{len(untouched_tgts)}` advised target(s) including {sample}.",
+                        {"advisedCount": len(untouched_tgts)},
+                    )
+            # 10b. Target file removed an annotation advised by any active @Aspect (works even when post-edit cg dropped ADVISES)
+            if eff_rem and (nodes.get(ent) or {}).get("role") != "aspect":
+                rem_annots = set(re.findall(r"@(?:[a-z_][\w.]*\.)?([A-Z][A-Za-z0-9_]*)\b", "\n".join(eff_rem)))
+                add_annots = set(re.findall(r"@(?:[a-z_][\w.]*\.)?([A-Z][A-Za-z0-9_]*)\b", "\n".join(eff_add)))
+                dropped_annots = sorted(rem_annots - add_annots)
+                for ann_nm in dropped_annots:
+                    for aspect_nid, aspect_file in sorted(annot_to_aspects.get(ann_nm, ())):
+                        emit(
+                            "AOP_ANNOTATION_REMOVED",
+                            "HIGH",
+                            rel,
+                            aspect_file or aspect_nid,
+                            f"`{Path(rel).name}` removed `@{ann_nm}` which is intercepted by Spring AOP aspect `{_pretty_ent(aspect_nid)}` (`{aspect_file}`). Confirm removing this cross-cutting guard is intentional.",
+                            {"annotation": f"@{ann_nm}", "aspect": aspect_nid},
+                        )
+
+    # ------------------------------------------------------------------
+    # Rule 11: BREAKING_API_ROUTE_CHANGE (Deleted/renamed backend route or changed HTTP method with untouched frontend callers)
+    # ------------------------------------------------------------------
+    from .scan import normalize_url, parse_spring_controller, url_shapes_match
+    strip_pfxs = prof.get("frontendUrlStripPrefixes", [])
+    # Active backend endpoints currently served anywhere in `cg` (prevents false positives when moving an endpoint to another controller)
+    active_be_routes: set[tuple[str, str]] = set()
+    for e in edges:
+        if e.get("relation") == "HANDLED_BY" and e["source"].startswith("api:"):
+            ameta = nodes.get(e["source"]) or {}
+            am = str(ameta.get("method", "ANY")).upper()
+            ap = normalize_url(str(ameta.get("path", e["source"].split(" ", 1)[-1])), strip_pfxs)
+            active_be_routes.add((am, ap))
+
+    fe_call_catalog: list[tuple[str, list[str], str]] = []  # (verb, [candidate_norm_paths...], caller_file)
+    for e in edges:
+        if e.get("relation") == "CALLS_HTTP" and e["target"].startswith("api:"):
+            ameta = nodes.get(e["target"]) or {}
+            cfile = (nodes.get(e["source"]) or {}).get("file", "")
+            if cfile:
+                fe_v = str(e.get("callVerb") or ameta.get("method", "ANY")).upper()
+                raw_ap = str(ameta.get("path", e["target"].split(" ", 1)[-1]))
+                cands_p = list(dict.fromkeys([
+                    normalize_url(raw_ap, strip_pfxs),
+                    normalize_url(raw_ap, []),
+                ]))
+                fe_call_catalog.append((fe_v, cands_p, cfile))
+    for ufc in (cg.get("unmatchedFeCalls") or ()):
+        uf_file = ufc.get("file", "")
+        if uf_file:
+            uf_repo = ufc.get("repo", "")
+            qual_uf = f"{uf_repo}:{uf_file}" if (uf_repo and uf_repo != "primary" and ":" not in uf_file) else uf_file
+            raw_cand_list = [str(ufc.get("norm") or normalize_url(ufc.get("raw", ""), strip_pfxs))] + list(ufc.get("candidatesTried") or ())
+            cands_u = list(dict.fromkeys(
+                normalize_url(c, strip_pfxs) for c in raw_cand_list if c
+            ))
+            fe_call_catalog.append((str(ufc.get("verb", "ANY")).upper(), cands_u, qual_uf))
+
+    rule11_pairs: set[tuple[str, str]] = set()
+    if fe_call_catalog:
+        _route_annot_markers = (
+            "Mapping", "@Get(", "@Post(", "@Put(", "@Delete(", "@Patch(",
+            ".get(", ".post(", ".put(", ".delete(", ".patch(",
+            ".GET(", ".POST(", ".PUT(", ".DELETE(", ".PATCH(", ".Handle(", ".HandleFunc(", ".Group(",
+        )
+        for rel, delta in deltas.items():
+            eff_rem = delta.get("effectiveRemoved", delta["removed"])
+            if not delta.get("isDeleted") and not any(any(mk in ln for mk in _route_annot_markers) for ln in eff_rem):
+                continue
+            if not rel.endswith((".java", ".py", ".go", ".ts")):
+                continue
+            repo_dir = root
+            raw_rel = rel
+            if ":" in rel and not Path(rel).drive:
+                al, sub = rel.split(":", 1)
+                scfg = sib_map.get(al)
+                if not scfg or not scfg.get("available"):
+                    continue
+                repo_dir = scfg["abs"]
+                raw_sib = delta.get("rawSiblingRel") or ""
+                raw_rel = raw_sib.split(":", 1)[1] if ":" in raw_sib else sub
+            if not (repo_dir / ".git").exists():
+                continue
+            ref_base = (base_ref.split("..", 1)[0] if ".." in base_ref else base_ref) or "HEAD"
+            try:
+                cp_old = subprocess.run(
+                    ["git", "-C", str(repo_dir), "show", f"{ref_base}:{raw_rel}"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+                )
+            except (OSError, subprocess.SubprocessError):
+                cp_old = None
+            if not cp_old or cp_old.returncode != 0 or not cp_old.stdout:
+                continue
+            old_txt = cp_old.stdout
+            if staged_only:
+                if delta.get("isDeleted"):
+                    new_txt = ""
+                else:
+                    try:
+                        cp_new = subprocess.run(
+                            ["git", "-C", str(repo_dir), "show", f":{raw_rel}"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4,
+                        )
+                        new_txt = cp_new.stdout if (cp_new and cp_new.returncode == 0) else ""
+                    except (OSError, subprocess.SubprocessError):
+                        new_txt = ""
+            else:
+                cur_fp = repo_dir / raw_rel
+                new_txt = "" if delta.get("isDeleted") or not cur_fp.is_file() else cur_fp.read_text(encoding="utf-8", errors="replace")
+
+            def _extract_eps_for_file(src_txt: str) -> set[tuple[str, str]]:
+                if not src_txt.strip():
+                    return set()
+                if raw_rel.endswith(".java"):
+                    try:
+                        return {(ep["method"].upper(), normalize_url(ep["path"], strip_pfxs)) for ep in parse_spring_controller(src_txt, raw_rel)}
+                    except (ValueError, AttributeError):
+                        return set()
+                if raw_rel.endswith(".py"):
+                    from .contracts import analyze_python_file
+                    return {(ep["method"].upper(), normalize_url(ep["path"], strip_pfxs)) for ep in (analyze_python_file(src_txt, raw_rel).get("endpoints") or ())}
+                if raw_rel.endswith(".go"):
+                    from .gateway import parse_go_routes_with_groups
+                    return {(ep["method"].upper(), normalize_url(ep["path"], strip_pfxs)) for ep in parse_go_routes_with_groups(src_txt, raw_rel, Path(raw_rel).stem)}
+                if raw_rel.endswith(".ts") and "@Controller" in src_txt:
+                    cm_ts = re.search(r"""@Controller\s*\(\s*(?:['"]([^'"]*)['"])?\s*\)""", src_txt)
+                    base_ts = (cm_ts.group(1) or "") if cm_ts else ""
+                    eps_t: set[tuple[str, str]] = set()
+                    for m_ts in re.finditer(r"""@(Get|Post|Put|Delete|Patch)\s*\(\s*(?:['"]([^'"]*)['"])?\s*\)""", src_txt):
+                        p_ts = "/" + "/".join(p.strip("/") for p in (base_ts, m_ts.group(2) or "") if p.strip("/"))
+                        eps_t.add((m_ts.group(1).upper(), normalize_url(p_ts, strip_pfxs)))
+                    return eps_t
+                return set()
+
+            old_eps = _extract_eps_for_file(old_txt)
+            if not old_eps:
+                continue
+            new_eps = _extract_eps_for_file(new_txt)
+            removed_eps = sorted(old_eps - new_eps)
+            if not removed_eps:
+                continue
+            new_by_path: dict[str, set[str]] = collections.defaultdict(set)
+            for nm, np_u in new_eps:
+                new_by_path[np_u].add(nm)
+            for rm_verb, rm_path in removed_eps[:8]:
+                # Skip if endpoint was cleanly moved to another active controller in the workspace
+                if (rm_verb, rm_path) in active_be_routes or ("ANY", rm_path) in active_be_routes:
+                    continue
+                changed_verbs = sorted(new_by_path.get(rm_path, set()) - {rm_verb})
+                for fe_verb, fe_cands, fe_file in fe_call_catalog:
+                    raw_fe = fe_file.split(":", 1)[1] if (":" in fe_file and not Path(fe_file).drive) else fe_file
+                    if fe_file in changed_set or raw_fe in changed_set:
+                        continue
+                    matched_fe_path = next((fp_c for fp_c in fe_cands if url_shapes_match(rm_path, fp_c)), "")
+                    if not matched_fe_path:
+                        continue
+                    if fe_verb not in ("ANY", rm_verb):
+                        continue
+                    change_desc = (
+                        f"changed HTTP method of `{rm_path}` from `{rm_verb}` to `{'/'.join(changed_verbs)}`"
+                        if changed_verbs
+                        else f"deleted or renamed endpoint `{rm_verb} {rm_path}`"
+                    )
+                    rule11_pairs.add((rel, fe_file))
+                    emit(
+                        "BREAKING_API_ROUTE_CHANGE",
+                        "HIGH",
+                        rel,
+                        fe_file,
+                        f"Backend `{Path(rel).name}` {change_desc}, while frontend consumer `{fe_file}` still calls `{fe_verb} {matched_fe_path}` and was untouched.",
+                        {"endpoint": f"{rm_verb} {rm_path}", "newMethods": changed_verbs},
+                    )
+
+    # Suppress generic Rule 6B (`FRONTEND_API_CONTRACT_UNSYNCED`) when Rule 11 emitted a precise per-endpoint break for the same pair
+    if rule11_pairs:
+        findings = [
+            f for f in findings
+            if not (f["code"] == "FRONTEND_API_CONTRACT_UNSYNCED" and (f["editedFile"], f["missingFile"]) in rule11_pairs)
+        ]
+
+    from .brief import find_affected_tests
+    diff_seed_ents = [ent for rel in changed_files for ent in file_to_ents.get(rel, ())]
+    diff_hop1_ents: set[str] = set()
+    diff_tables: set[str] = set()
+    for ent in diff_seed_ents:
+        for e in out_edges.get(ent, ()):
+            if e["target"].startswith("db:table:"):
+                diff_tables.add(e["target"][9:])
+            elif e["relation"] in ("IMPLEMENTS", "DEPENDS_ON", "CALLS_REPO", "CALLS_REPO_WRITE"):
+                diff_hop1_ents.add(e["target"])
+        for e in in_edges.get(ent, ()):
+            if e["relation"] in ("IMPLEMENTS", "DEPENDS_ON", "CALLS_REPO", "CALLS_REPO_WRITE"):
+                diff_hop1_ents.add(e["source"])
+    affected_tests = find_affected_tests(
+        cg,
+        seed_entities=diff_seed_ents,
+        seed_files=changed_set,
+        hop1_entities=diff_hop1_ents,
+        touched_tables=diff_tables,
+        limit=8,
+    )
+
     findings.sort(key=lambda f: (0 if f["severity"] == "HIGH" else 1, f["code"], f["editedFile"], f["missingFile"]))
     high_cnt = sum(1 for f in findings if f["severity"] == "HIGH")
     med_cnt = sum(1 for f in findings if f["severity"] != "HIGH")
@@ -1272,6 +1525,7 @@ def run_check_diff(
         "suppressedCount": len(acknowledged_findings),
         "findings": findings,
         "acknowledgedFindings": acknowledged_findings,
+        "affectedTests": affected_tests,
     }
     result["markdown"] = render_check_diff_markdown(result)
     result["compact"] = render_check_diff_compact(result)
@@ -1283,10 +1537,15 @@ def render_check_diff_markdown(d: dict[str, Any]) -> str:
         return "# cotouch Post-Edit Diff Check\n- Working tree diff is clean (`0` changed files).\n"
     ack_note = f" (`{d['suppressedCount']}` acknowledged via `cotouch-ack`)" if d.get("suppressedCount") else ""
     if d.get("clean"):
-        return (
-            f"# cotouch Post-Edit Diff Check — PASS (`0` omissions across `{d['changedFileCount']}` edited file(s)){ack_note}\n"
-            f"- **Checked Files**: {', '.join(f'`{f}`' for f in d['changedFiles'][:10])}\n"
-        )
+        lines_ok = [
+            f"# cotouch Post-Edit Diff Check — PASS (`0` omissions across `{d['changedFileCount']}` edited file(s)){ack_note}",
+            f"- **Checked Files**: {', '.join(f'`{f}`' for f in d['changedFiles'][:10])}",
+        ]
+        if d.get("affectedTests"):
+            lines_ok.append("\n## Affected Tests to Run")
+            for at in d["affectedTests"][:6]:
+                lines_ok.append(f"- [{at['confidence']}] `{at['file']}` ({'; '.join(at.get('reasons') or [])}) → `{at['runHint']}`")
+        return "\n".join(lines_ok) + "\n"
     lines = [
         f"# cotouch Post-Edit Diff Check (`{d['highCount']}` High Errors · `{d['mediumCount']}` Co-Change Reminders across `{d['changedFileCount']}` edited file(s)){ack_note}",
     ]
@@ -1300,6 +1559,10 @@ def render_check_diff_markdown(d: dict[str, Any]) -> str:
         lines.append("\n## Cross-Channel Co-Change Reminders (Non-Blocking in `--strict` · Suppress with `cotouch-ack: <Target>`)")
         for f in meds[:10]:
             lines.append(f"- **[MEDIUM · `{f['code']}`]** {f['message']}")
+    if d.get("affectedTests"):
+        lines.append("\n## Affected Tests to Run")
+        for at in d["affectedTests"][:6]:
+            lines.append(f"- [{at['confidence']}] `{at['file']}` ({'; '.join(at.get('reasons') or [])}) → `{at['runHint']}`")
     return "\n".join(lines) + "\n"
 
 

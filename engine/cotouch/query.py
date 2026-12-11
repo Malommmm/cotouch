@@ -120,6 +120,7 @@ _EDGE_TIER = {
     "MAPS_STORE": 0, "<-MAPS_STORE": 0,
     "CALLS_REPO_WRITE": 0, "<-CALLS_REPO_WRITE": 0, "CALLS_REPO": 0, "<-CALLS_REPO": 0,
     "PUBLISHES_EVENT": 0, "<-PUBLISHES_EVENT": 0, "HANDLES_EVENT": 0, "<-HANDLES_EVENT": 0,
+    "ADVISES": 0, "<-ADVISES": 0,
     "CHECKS_PERMISSION": 0, "<-CHECKS_PERMISSION": 0, "GUARDS_UI_PERMISSION": 0, "<-GUARDS_UI_PERMISSION": 0,
     "CONVERTS_TYPE": 1, "<-CONVERTS_TYPE": 1, "USES_CONVERT": 1, "<-USES_CONVERT": 1,
     "USES_ENTITY": 1, "<-USES_ENTITY": 1, "USES_CONTRACT": 1, "<-USES_CONTRACT": 1,
@@ -138,6 +139,7 @@ _PPR_EDGE_WEIGHT = {
     "MANAGES_ENTITY": 0.9, "MAPS_TABLE": 0.85,
     "CALLS_REPO_WRITE": 0.9, "CALLS_REPO": 0.8,
     "PUBLISHES_EVENT": 0.9, "HANDLES_EVENT": 0.9,
+    "ADVISES": 0.85,
     "CHECKS_PERMISSION": 0.85, "GUARDS_UI_PERMISSION": 0.85,
     "EVICTS_KEY": 0.85, "CACHES_KEY": 0.75, "LOCKS_KEY": 0.85,
     "READS_CONFIG": 0.65,
@@ -206,6 +208,10 @@ def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
         return "async event / MQ subscriber"
     if via in ("HANDLES_EVENT", "<-PUBLISHES_EVENT"):
         return "async event / MQ publisher"
+    if via == "<-ADVISES":
+        return "Spring AOP aspect advising this file"
+    if via == "ADVISES":
+        return "advised target intercepted by this AOP aspect"
     if via in ("CACHES_KEY", "<-CACHES_KEY", "EVICTS_KEY", "<-EVICTS_KEY"):
         return "shares cache key (read / evict)"
     if via in ("LOCKS_KEY", "<-LOCKS_KEY"):
@@ -231,6 +237,34 @@ def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
     if via in ("IMPLEMENTS", "<-IMPLEMENTS"):
         return "interface / base-type collaborator"
     return "coupled contract / call neighbor"
+
+
+def classify_touchpoint_confidence(via: str, hop: int, reasons: list[str] | None = None, edge_conf: str = "") -> str:
+    """Normalize a touchpoint's linkage into EXACT / INFERRED / HEURISTIC for transparent agent & human triage."""
+    if edge_conf == "HEURISTIC" or via == "GIT_HISTORY":
+        return "HEURISTIC"
+    if edge_conf == "EXTRACTED":
+        return "EXACT"
+    if edge_conf == "INFERRED":
+        return "INFERRED"
+    if hop == 0:
+        return "EXACT"
+    raw_via = via[2:] if via.startswith("<-") else via
+    base_via = raw_via.split("(", 1)[0]
+    if base_via in ("BYPASS_WRITER", "BYPASS_STORE_WRITER", "PPR-3hop"):
+        return "INFERRED"
+    exact_rels = {
+        "IMPLEMENTS", "BINDS_XML", "MANAGES_ENTITY", "CALLS_REPO_WRITE", "CALLS_REPO",
+        "MAPS_TABLE", "MAPS_STORE", "WRITES_TABLE", "LOCKS_TABLE", "WRITES_STORE",
+        "RETURNS_DTO", "ACCEPTS_DTO", "HANDLED_BY", "CALLS_HTTP", "DEPENDS_ON",
+        "FE_IMPORTS", "RENDERS_VIEW", "USES_CONTRACT", "USES_ENTITY", "USES_CONVERT",
+        "CONVERTS_TYPE", "ADVISES", "IMPLEMENTS_GRPC", "CALLS_GRPC",
+    }
+    if hop == 1 and base_via in exact_rels:
+        return "EXACT"
+    if reasons and any(r.startswith(("AOP aspect advising", "writes same table:", "paired MyBatis XML", "interface / implementation pair")) for r in reasons):
+        return "EXACT"
+    return "INFERRED"
 
 
 def _domain_affinity_token(ent: str) -> str:
@@ -273,10 +307,17 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
     xml_pairs: dict[str, set[str]] = collections.defaultdict(set)
 
     edge_symbols: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    edge_conf: dict[tuple[str, str], str] = {}
+    _conf_rank = {"EXTRACTED": 3, "INFERRED": 2, "HEURISTIC": 1}
     for e in cg.get("edges", []):
         s, t, r = e["source"], e["target"], e["relation"]
         adj[s].add((t, r))
         adj[t].add((s, "<-" + r))
+        ec = e.get("confidence", "INFERRED")
+        for pair in ((s, t), (t, s)):
+            prev_c = edge_conf.get(pair)
+            if prev_c is None or _conf_rank.get(ec, 0) > _conf_rank.get(prev_c, 0):
+                edge_conf[pair] = ec
         if e.get("symbols"):
             edge_symbols[(s, t)].update(e["symbols"])
         if not s.startswith(("api:", "event:", "cache:", "lock:", "perm:", "config:")) and not t.startswith(("api:", "event:", "cache:", "lock:", "perm:", "config:")):
@@ -306,7 +347,7 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
                 partners[iface].add((im, "<-IMPLEMENTS"))
                 partners[im].add((iface, "IMPLEMENTS"))
     return {"adj": adj, "deg": deg, "inDeg": in_deg, "outDeg": out_deg, "partners": partners,
-            "nodes": cg.get("nodes", {}), "edgeSymbols": edge_symbols, "rawEdges": cg.get("edges", [])}
+            "nodes": cg.get("nodes", {}), "edgeSymbols": edge_symbols, "edgeConf": edge_conf, "rawEdges": cg.get("edges", [])}
 
 
 def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
@@ -379,8 +420,10 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                         "CACHES_KEY", "<-CACHES_KEY", "EVICTS_KEY", "<-EVICTS_KEY", "LOCKS_KEY", "<-LOCKS_KEY",
                         "PUBLISHES_EVENT", "<-PUBLISHES_EVENT", "HANDLES_EVENT", "<-HANDLES_EVENT",
                         "CHECKS_PERMISSION", "<-CHECKS_PERMISSION", "GUARDS_UI_PERMISSION", "<-GUARDS_UI_PERMISSION",
-                        "READS_CONFIG", "<-READS_CONFIG",
+                        "READS_CONFIG", "<-READS_CONFIG", "ADVISES", "<-ADVISES",
                     )):
+                        if cur_via in ("ADVISES", "<-ADVISES") and rel in ("ADVISES", "<-ADVISES"):
+                            continue
                         if rel in ("DEPENDS_ON", "FE_IMPORTS"):
                             if not (cur_role in ("fe_api", "fe_store") and out_deg[cur] <= 10 and _common_prefix_len(seed_ref, nb) >= 4):
                                 continue
@@ -609,6 +652,7 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
     ent_locks: dict[str, set[str]] = collections.defaultdict(set)
     ent_perms: dict[str, set[str]] = collections.defaultdict(set)
     ent_configs: dict[str, set[str]] = collections.defaultdict(set)
+    ent_aop_pairs: dict[tuple[str, str], tuple[str, list[str]]] = {}
     xml_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
     mapper_write_tbls: dict[str, set[str]] = collections.defaultdict(set)
     raw_edges = t_idx.get("rawEdges", ())
@@ -644,6 +688,9 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
             ent_perms[s_e].add(t_e[5:])
         elif t_e.startswith("config:") and r_e == "READS_CONFIG":
             ent_configs[s_e].add(t_e[7:])
+        elif r_e == "ADVISES":
+            syms_a = [x for x in (e.get("symbols") or ()) if x != "*"]
+            ent_aop_pairs[(s_e, t_e)] = (e.get("confidence", "INFERRED"), syms_a)
     for e in raw_edges:
         if e["relation"] == "BINDS_XML" and e["target"] in xml_write_tbls:
             mapper_write_tbls[e["source"]].update(xml_write_tbls[e["target"]])
@@ -667,6 +714,7 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
         "entLocks": ent_locks,
         "entPerms": ent_perms,
         "entConfigs": ent_configs,
+        "entAopPairs": ent_aop_pairs,
         "fileToPrimaryEnt": file_to_primary_ent,
     }
     t_idx["_tableStoreMaps"] = cached
@@ -906,12 +954,41 @@ def rank_coupled_files(
         if is_gen:
             reasons.append("generated boilerplate (low priority)")
 
+        aop_pairs = ts_maps.get("entAopPairs") or {}
+        edge_conf_map = t_idx.get("edgeConf") or {}
+        seed_with_partners = list(seeds) + [
+            p_ent for sd in seeds for p_ent, _ in (t_idx.get("partners") or {}).get(sd, ())
+        ]
+        resolved_edge_conf = ""
+        for sd in seed_with_partners:
+            if (ent_id, sd) in aop_pairs:
+                ac, asyms = aop_pairs[(ent_id, sd)]
+                resolved_edge_conf = ac
+                lbl_a = ", ".join([s for s in asyms if s.startswith(("@", "execution:", "within:"))][:2]) or ", ".join(asyms[:2])
+                tag_a = f"AOP aspect advising this file: {lbl_a}" if lbl_a else "Spring AOP aspect advising this file"
+                reasons = [tag_a] + [r for r in reasons if r != "Spring AOP aspect advising this file"]
+                break
+            if (sd, ent_id) in aop_pairs:
+                ac, asyms = aop_pairs[(sd, ent_id)]
+                resolved_edge_conf = ac
+                lbl_a = ", ".join([s for s in asyms if s.startswith(("@", "execution:", "within:"))][:2]) or ", ".join(asyms[:2])
+                tag_a = f"advised by this AOP aspect via {lbl_a}" if lbl_a else "advised target intercepted by this AOP aspect"
+                reasons = [tag_a] + [r for r in reasons if r != "advised target intercepted by this AOP aspect"]
+                break
+        if not resolved_edge_conf and hop <= 1:
+            for sd in seed_with_partners:
+                ec_hit = edge_conf_map.get((sd, ent_id))
+                if ec_hit:
+                    resolved_edge_conf = ec_hit
+                    break
+
         item: dict[str, Any] = {
             "entity": ent_id,
             "file": f,
             "role": role,
             "hop": hop,
             "via": via,
+            "confidence": classify_touchpoint_confidence(via, hop, reasons, edge_conf=resolved_edge_conf),
             "rrfScore": round(rrf_sc, 5),
             "reasons": reasons,
         }
