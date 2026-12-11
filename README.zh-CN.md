@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
+  <a href="https://pypi.org/project/cotouch/"><img src="https://img.shields.io/pypi/v/cotouch?color=3776AB&logo=pypi&logoColor=white" alt="PyPI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"/></a>
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
@@ -64,10 +65,13 @@
 任选你正在使用的工具：
 
 ```bash
-# 通用一行安装（通过 skills.sh 支持 Claude Code / Codex / Cursor / Antigravity / Gemini CLI）
+# 方式 A：PyPI 官方一行安装 CLI + 自动接线全端 IDE/Git 钩子（零第三方依赖）
+uv tool install cotouch && cotouch setup          # 或 pip install cotouch   |   uvx cotouch mcp
+
+# 方式 B：通用 Skill 一行安装（通过 skills.sh 支持 Claude Code / Codex / Cursor / Antigravity / Gemini CLI）
 npx skills add Malommmm/cotouch
 
-# 或通过各客户端原生插件 / Git 克隆安装（无需 Node.js）：
+# 方式 C：通过各客户端原生插件 / Git 克隆安装（无需 Node.js）：
 copilot plugin install Malommmm/cotouch                                              # GitHub Copilot CLI
 gemini extensions install https://github.com/Malommmm/cotouch.git                    # Gemini CLI
 git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch   # Google Antigravity
@@ -107,7 +111,7 @@ git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch     
 - **Level-0 零文档防漏改护栏（默认推荐 · 零维护）** — 在任意裸仓库直接用 `brief`、`query --writers`、`check-diff` 或 `cotouch mcp`，不写任何 Markdown；默认纯 Python 标准库零依赖，若环境可选安装 `pip install "cotouch[ast]"` 则自动无缝升级 Java / TypeScript / Vue / Go 至 `tree-sitter` 语法树精度。
 - **Level-1/2 活契约与 CI 门禁治理（可选进阶）** — 仅对支付/订单/状态机等高危模块按需维护 `docs/cotouch/*.md`（Lite 模式 6–15 个核心节点，Full 模式全覆盖）+ PR 零冲突 `"structural"` JUnit/Pytest/Vitest 测试门禁。
 
-如果你希望在终端或 CI 流水线中直接运行，可通过 `uv tool install git+https://github.com/Malommmm/cotouch.git` 安装全局命令，或直接对仓库自带的 [`examples/demo-shop/`](examples/demo-shop/) 示例试跑：
+如果你希望在终端或 CI 流水线中直接运行，可通过 PyPI 安装全局命令（`uv tool install cotouch` 或 `pip install cotouch`，加 `[ast]` 可选启用 `tree-sitter`），或直接对仓库自带的 [`examples/demo-shop/`](examples/demo-shop/) 示例试跑：
 
 ```bash
 # 一键生成 Markdown 防漏改交底单（支持 文件 / 类名 / Class#method / file:line 方法级精准切片）

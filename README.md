@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
+  <a href="https://pypi.org/project/cotouch/"><img src="https://img.shields.io/pypi/v/cotouch?color=3776AB&logo=pypi&logoColor=white" alt="PyPI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"/></a>
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
@@ -64,10 +65,13 @@ No `pip install`, no database, no API keys, and **no CLI flags to memorize**—o
 Pick the tool you use:
 
 ```bash
-# Universal 1-liner via skills.sh (Claude Code, Codex, Cursor, Windsurf, Antigravity, Gemini CLI)
+# Option A: Official PyPI CLI + 1-command multi-IDE/Git auto-wiring (zero third-party deps)
+uv tool install cotouch && cotouch setup          # or: pip install cotouch   |   uvx cotouch mcp
+
+# Option B: Universal Agent Skill via skills.sh (Claude Code, Codex, Cursor, Windsurf, Antigravity, Gemini CLI)
 npx skills add Malommmm/cotouch
 
-# Or native plugin / Git install (no Node.js required):
+# Option C: Native plugin / Git install (no Node.js required):
 copilot plugin install Malommmm/cotouch                                              # GitHub Copilot CLI
 gemini extensions install https://github.com/Malommmm/cotouch.git                    # Gemini CLI
 git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch   # Google Antigravity
@@ -109,7 +113,7 @@ Once installed, your agent automatically runs the underlying engine whenever you
 - **Level 0 — Zero-Doc Guardrail *(Default, 0 Maintenance)***: Run `brief`, `query --writers`, `check-diff`, and `cotouch mcp` directly on any bare repository (pure Python stdlib by default; optionally `pip install "cotouch[ast]"` to auto-upgrade Java, TypeScript/TSX/Vue, and Go to full `tree-sitter` concrete syntax trees).
 - **Level 1/2 — Optional Contract Docs &amp; CI Gates**: Curate `docs/cotouch/*.md` (`6–15` core nodes in Lite Mode, full coverage in Full Mode) + PR-safe `"structural"` JUnit/Pytest/Vitest gates + optional `.tla` formal state-machine specs for modules where silent rule drift is unacceptable.
 
-You can also install `cotouch` as a global CLI (`uv tool install git+https://github.com/Malommmm/cotouch.git`) or run it directly from a clone against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase:
+You can also install `cotouch` globally from PyPI (`uv tool install cotouch` or `pip install cotouch`; add `[ast]` for optional `tree-sitter` syntax trees) or run it directly from a clone against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase:
 
 ```bash
 # One-shot Markdown guardrail brief (supports file, Class, Class#method, or file:line method slicing)
