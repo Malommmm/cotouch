@@ -54,6 +54,8 @@ DEFAULT_PROFILE: dict[str, Any] = {
     "ruleIdPattern": "RULE-[A-Z0-9][A-Z0-9_-]{2,}",
     "requireStructuredRules": False,
     "rejectWeakAcks": False,
+    "enforceReviewDates": False,
+    "maxNodeLinesWarn": 250,
     "anchorDensityWarn": 1.0,
     "pathExcludePrefixes": ["ledgers/"],
     "exportHtmlOnAdvance": True,

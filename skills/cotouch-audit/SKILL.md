@@ -26,15 +26,15 @@ Run against any single repo, monorepo, or separated dual/multi-repo workspace (g
 
 1. **Full-stack API route map & 404 orphan frontend call detector (`route-map`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py route-map --root <repo> [--peer <sibling-repo>] [--filter <path-or-module>] [--openapi openapi.json] [--actuator actuator-mappings.json]
+   python <plugin-root>/scripts/cotouch_cli.py route-map --root <repo> [--peer <sibling-repo>] [--only-repo <alias>] [--exclude <prefix>] [--filter <path-or-module>] [--format json --limit 0] [--openapi openapi.json] [--actuator actuator-mappings.json]
    ```
-   Outputs `Frontend UI Component -> API Client/Hook -> Gateway Rewrite -> Backend Controller#method -> Services -> DB Tables & @Scheduled/MQ Bypass Writers`, plus `Orphan Frontend HTTP Calls (404 Candidates)`.
+   Outputs `Frontend UI Component -> API Client/Hook -> Gateway Rewrite -> Backend Controller#method -> Services -> DB Tables & @Scheduled/MQ Bypass Writers`, `Orphan Frontend HTTP Calls (404 Candidates)`, and honest `coverage` telemetry (`frontendApiExtractionRate`, `unresolvedHttpCalls`, `customApiFactoryCalls`, and `LOW_FE_EXTRACTION` warnings).
 
 2. **Day-1 whole-repo DTO/Schema <-> Frontend response-shape check (`shape-check`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py shape-check --root <repo> [--peer <sibling-repo>] [--strict]
+   python <plugin-root>/scripts/cotouch_cli.py shape-check --root <repo> [--peer <sibling-repo>] [--only-repo <alias>] [--exclude <prefix>] [--include-ui-heuristics] [--limit 100] [--strict]
    ```
-   Detects existing `TS_INTERFACE_FIELD_MISMATCH`, receiver-scoped `UI_TEMPLATE_FIELD_MISMATCH`, `ORPHAN_FRONTEND_CALL`, and `PERMISSION_CODE_MISMATCH` without needing uncommitted `git diff` changes.
+   Defaults to high-signal TypeScript interface checks (`TS_INTERFACE_FIELD_MISMATCH`), `ORPHAN_FRONTEND_CALL`, and inline `PERMISSION_CODE_MISMATCH` without needing uncommitted `git diff` changes. Pass `--include-ui-heuristics` only when intentionally auditing Vue/React template receivers (`UI_TEMPLATE_FIELD_MISMATCH`). Respects `project-profile.json` sibling `monitoredPrefixes` automatically (override via `--all-unmonitored`).
 
 3. **Pre-change API endpoint risk dossier (`api-impact`)**:
    ```bash
@@ -54,5 +54,16 @@ Run against any single repo, monorepo, or separated dual/multi-repo workspace (g
    python <plugin-root>/scripts/cotouch_cli.py mesh impact --target "<route-or-table-or-service>"
    python <plugin-root>/scripts/cotouch_cli.py mesh status
    ```
+
+## Hybrid Two-Stage Audit Protocol (Engine Catalog + Project-Tailored Verification)
+
+Static regex/AST extractors cannot predict every custom wrapper factory, merged frontend ViewModel, or standalone permission table. Follow this discipline to avoid both false security and false-positive noise:
+
+1. **Scope Before Scanning**: On large multi-repo or scaffold-heavy workspaces, pass `--only-repo <alias>` (always keeps `primary`, skips unselected sibling repos on cold scans) and `--exclude <prefix>` (e.g. `--exclude admin:api/mall/,crm/`) so unused scaffold modules do not bloat latency or truncation caps. For routine edits to a single feature, use fast targeted `brief` / `api-impact` / `check-diff` instead of whole-repo scans.
+2. **Check Coverage Warnings First**: Always inspect `coverage.warnings` (`LOW_FE_EXTRACTION`, `LOW_FE_PERMISSION_COVERAGE`) before reporting results. **Never treat `orphanFrontendCalls: 0` or `permissionMismatches: 0` as clean** when `LOW_FE_EXTRACTION` or `LOW_FE_PERMISSION_COVERAGE` is active.
+3. **Reuse Engine JSON for Project-Tailored Scripts**: When custom request factories (`create*Api(...)`), dynamic URL builders, or decoupled permission files (`src/config/*.ts`, SQL menu seeds) are present:
+   - Export the deterministic backend catalog once: `route-map --format json --limit 0` (complete backend endpoints, methods, handlers, DTOs) and `shape-check --format json` (`backendPermissions`).
+   - Sample 1–2 frontend API/config files to observe the repo's exact convention, then run a short 30–60 line project-tailored Python script in `<scratch>/` joining your tailored frontend extractor against `cotouch`'s backend JSON catalog.
+4. **Semantically Filter UI Heuristics**: If you opt into `--include-ui-heuristics`, inspect candidate `.vue`/`.tsx` files before flagging bugs—filter out frontend-merged ViewModels (`computed` aggregates) and nested child-array objects.
 
 Full documentation: [cotouch README](https://github.com/Malommmm/cotouch/blob/main/README.md) · [CHANGELOG](https://github.com/Malommmm/cotouch/blob/main/CHANGELOG.md)

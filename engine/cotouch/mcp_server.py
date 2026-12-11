@@ -12,7 +12,7 @@ import sys
 from typing import Any, BinaryIO
 
 from . import __version__
-from .audit import build_route_map, run_api_impact, run_shape_check, run_trace
+from .audit import build_route_map, run_api_impact, run_shape_check, run_trace, scan_for_audit
 from .brief import build_brief
 from .check_diff import run_check_diff
 from .query import run_writers_query
@@ -37,10 +37,21 @@ Tool Selection Guide:
 - After editing code (before committing or opening a PR): call `cotouch_check_diff` (detects cross-layer omissions in uncommitted, staged, or branch Git diffs).
 - To enforce strict coverage, dead-anchor, and watermark checks on an existing `docs/cotouch/` directory: call `cotouch_verify`.
 
-Multi-Repo & Snapshots:
+Multi-Repo, Scoping & Coverage Honesty:
 - `root` defaults to the server's `--root` directory (or `.` if unset).
-- Complementary sibling frontend/backend repositories adjacent to `root` are auto-discovered when `peers` is omitted; pass `peers` explicitly to override.
-- Optional `openapi` and `actuator` JSON snapshot paths enrich static route and DTO resolution for dynamic or gateway-defined endpoints."""
+- Complementary sibling frontend/backend repositories adjacent to `root` are auto-discovered when `peers` is omitted; pass `peers` explicitly to override, or use `onlyRepos`/`exclude` on `cotouch_route_map` and `cotouch_shape_check` to drop unused scaffold directories.
+- Optional `openapi` and `actuator` JSON snapshot paths enrich static route and DTO resolution for dynamic or gateway-defined endpoints.
+- Always check `coverage.warnings` (`LOW_FE_EXTRACTION`, `LOW_FE_PERMISSION_COVERAGE`) returned by `cotouch_route_map` and `cotouch_shape_check`: when custom request factories or standalone permission tables cause low static frontend extraction, do not assume `orphanFrontendCalls: 0` or `permissionMismatches: 0` is clean; reuse the deterministic `routes` and `backendPermissions` arrays for targeted verification."""
+
+
+def _as_str_list(val: Any) -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, str):
+        return [val] if val.strip() else []
+    if isinstance(val, (list, tuple, set)):
+        return [str(x) for x in val if str(x).strip()]
+    return [str(val)] if str(val).strip() else []
 
 
 def _ro_annotations(title: str) -> dict[str, Any]:
@@ -166,6 +177,27 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "default": False,
                     "description": "When true, returns only backend routes with at least one matched frontend caller (still reports orphanFrontendCalls). Defaults to false (includes unreferenced backend routes).",
                 },
+                "onlyRepos": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional sibling repository aliases to include (always keeps primary; e.g. ['web'] skips unrelated admin/scaffold sibling repos).",
+                },
+                "exclude": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional repo or path prefixes/globs to exclude from route matching and orphan detection (e.g. ['admin:api/mall/', 'crm/']).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 200,
+                    "minimum": 0,
+                    "description": "Maximum route rows returned. Pass 0 for the complete backend endpoint catalog.",
+                },
+                "allUnmonitored": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, includes sibling files outside project-profile monitoredPrefixes. Defaults to false (respects monitoredPrefixes).",
+                },
                 "openapi": _PROP_OPENAPI,
                 "actuator": _PROP_ACTUATOR,
             },
@@ -185,8 +217,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
                         "unreferencedEndpoints": {"type": "integer"},
                         "orphanFrontendCalls": {"type": "integer"},
                         "gatewayRewritesActive": {"type": "integer"},
+                        "truncatedRoutes": {"type": "integer"},
+                        "excludedFrontendFiles": {"type": "integer"},
+                        "frontendApiExtractionRate": {"type": ["number", "null"]},
+                        "coverageWarnings": {"type": "integer"},
                     },
                 },
+                "coverage": {"type": "object", "description": "Frontend API module extraction coverage metrics and LOW_FE_EXTRACTION blind-spot warnings."},
+                "backendPermissions": {"type": "array", "items": {"type": "string"}, "description": "Sorted backend RBAC permission codes discovered from route/controller guards."},
                 "gatewayRewrites": {"type": "array", "items": {"type": "object"}, "description": "Auto-discovered Vite/Webpack/Next/Nginx/Spring Cloud Gateway rewrite rules."},
                 "routes": {"type": "array", "items": {"type": "object"}, "description": "Matched and unreferenced backend HTTP endpoints with consumers, tables, and bypass writers."},
                 "orphanFrontendCalls": {"type": "array", "items": {"type": "object"}, "description": "Frontend HTTP requests with no matching backend route (404 candidates) and closest path suggestions."},
@@ -199,11 +237,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "title": "Day-1 Static Contract Shape Audit",
         "description": (
             "Run a read-only, local whole-repo static audit comparing backend DTO/OpenAPI response schemas against frontend "
-            "TypeScript interfaces and Vue/React template field reads, with zero Git diff required. Use on Day 1 or during "
-            "codebase reviews to detect existing field mismatches (`HIGH` TypeScript interface / `MEDIUM` template), 404 orphan "
+            "TypeScript interfaces (and opt-in Vue/React template heuristics), with zero Git diff required. Use on Day 1 or during "
+            "codebase reviews to detect existing field mismatches (`HIGH` TypeScript interface, optional `MEDIUM` template), 404 orphan "
             "frontend calls, and RBAC permission gaps; works zero-setup on any bare repository. Prefer `cotouch_check_diff` to "
-            "check only uncommitted or branch Git edits, or `cotouch_route_map` for an endpoint catalog. Returns `ok: true` with "
-            "empty finding arrays when no drift is found."
+            "check only uncommitted or branch Git edits, or `cotouch_route_map` for an endpoint catalog. Always inspect `coverage.warnings` "
+            "before concluding there are zero issues. Returns `ok: true` with empty finding arrays when no drift is found."
         ),
         "annotations": _ro_annotations("Day-1 Static Contract Shape Audit"),
         "inputSchema": {
@@ -215,6 +253,32 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "default": "",
                     "description": "Optional case-insensitive substring narrowing audited endpoints, field mismatches, and orphan calls (e.g. '/order' or 'OrderDetail'). Omit to audit the entire repository.",
+                },
+                "onlyRepos": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional sibling repository aliases to include (always keeps primary; e.g. ['web'] skips unrelated admin/scaffold sibling repos).",
+                },
+                "exclude": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional repo or path prefixes/globs to exclude from shape and permission auditing (e.g. ['admin:api/mall/', 'crm/']).",
+                },
+                "includeUiHeuristics": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, opts in to heuristic Vue/React template receiver field checks (`MEDIUM`, higher ViewModel false-positive rate). Defaults to false (TypeScript interface contracts only).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 100,
+                    "minimum": 0,
+                    "description": "Maximum field mismatches returned. Pass 0 for unlimited results.",
+                },
+                "allUnmonitored": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, includes sibling files outside project-profile monitoredPrefixes. Defaults to false.",
                 },
                 "openapi": _PROP_OPENAPI,
                 "actuator": _PROP_ACTUATOR,
@@ -231,12 +295,21 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "properties": {
                         "verifiedEndpoints": {"type": "integer"},
                         "fieldMismatches": {"type": "integer"},
+                        "totalMismatchesBeforeLimit": {"type": "integer"},
+                        "truncated": {"type": "boolean"},
+                        "uiHeuristicsIncluded": {"type": "boolean"},
                         "orphanFrontendCalls": {"type": "integer"},
                         "permissionMismatches": {"type": "integer"},
+                        "excludedFrontendFiles": {"type": "integer"},
+                        "frontendApiExtractionRate": {"type": ["number", "null"]},
+                        "coverageWarnings": {"type": "integer"},
                         "highCount": {"type": "integer"},
                         "mediumCount": {"type": "integer"},
                     },
                 },
+                "coverage": {"type": "object", "description": "Frontend extraction coverage metrics and blind-spot warnings."},
+                "permissionAudit": {"type": "object", "description": "Inline frontend vs backend permission audit coverage summary."},
+                "backendPermissions": {"type": "array", "items": {"type": "string"}, "description": "Sorted backend RBAC permission codes for project-tailored cross-checks."},
                 "mismatches": {"type": "array", "items": {"type": "object"}, "description": "Backend DTO vs frontend TypeScript interface or template field mismatches."},
                 "orphanCalls": {"type": "array", "items": {"type": "object"}, "description": "Frontend HTTP calls missing a backend route (404 candidates)."},
                 "permissionMismatches": {"type": "array", "items": {"type": "object"}, "description": "Frontend RBAC permission codes with no matching backend guard."},
@@ -642,8 +715,22 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                 })
             if name == "cotouch_route_map":
                 r_p, _, prof, sib = _ctx(ns, required=False)
-                inv = scan(r_p, prof, sib)
-                res = build_route_map(inv, filter_query=str(targs.get("filter") or ""), include_unused=not bool(targs.get("matchedOnly", False)))
+                only_r = _as_str_list(targs.get("onlyRepos"))
+                excl_p = _as_str_list(targs.get("exclude"))
+                try:
+                    rm_lim = max(0, int(targs.get("limit") if targs.get("limit") is not None else 200))
+                except (TypeError, ValueError):
+                    rm_lim = 200
+                inv = scan_for_audit(r_p, prof, sib, only_repos=only_r)
+                res = build_route_map(
+                    inv,
+                    filter_query=str(targs.get("filter") or ""),
+                    include_unused=not bool(targs.get("matchedOnly", False)),
+                    max_rows=rm_lim,
+                    only_repos=only_r,
+                    exclude_prefixes=excl_p,
+                    respect_monitored_prefixes=not bool(targs.get("allUnmonitored", False)),
+                )
                 return ok({
                     "content": [{"type": "text", "text": res["markdown"]}],
                     "structuredContent": res,
@@ -651,8 +738,22 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                 })
             if name == "cotouch_shape_check":
                 r_p, _, prof, sib = _ctx(ns, required=False)
-                inv = scan(r_p, prof, sib)
-                res = run_shape_check(inv, filter_query=str(targs.get("filter") or ""))
+                only_r = _as_str_list(targs.get("onlyRepos"))
+                excl_p = _as_str_list(targs.get("exclude"))
+                try:
+                    sc_lim = max(0, int(targs.get("limit") if targs.get("limit") is not None else 100))
+                except (TypeError, ValueError):
+                    sc_lim = 100
+                inv = scan_for_audit(r_p, prof, sib, only_repos=only_r)
+                res = run_shape_check(
+                    inv,
+                    filter_query=str(targs.get("filter") or ""),
+                    max_mismatches=sc_lim,
+                    only_repos=only_r,
+                    exclude_prefixes=excl_p,
+                    include_ui_heuristics=bool(targs.get("includeUiHeuristics", False)),
+                    respect_monitored_prefixes=not bool(targs.get("allUnmonitored", False)),
+                )
                 return ok({
                     "content": [{"type": "text", "text": res["markdown"]}],
                     "structuredContent": res,

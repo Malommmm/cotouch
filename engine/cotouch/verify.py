@@ -15,6 +15,85 @@ from .scan import normalize_url, scan
 
 STAGES = ("scaffold", "authoring", "strict")
 REQUIRED_FM = ("id", "kind", "title", "status", "owners", "truth_sources")
+_TRANSIENT_NODE_STATUSES = {"PENDING_DEPLOY", "PROVISIONAL_RULE", "DEFERRED", "BLOCKED_EXTERNAL"}
+_TTL_RULE_STATUSES = {"PROVISIONAL_RULE", "DEFERRED", "PENDING_DEPLOY", "BLOCKED_EXTERNAL"}
+_ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_REVIEW_DATE_LABEL_RE = re.compile(
+    r"(?:\b(?:review_by|reviewBy|review_date|review\s+by|review\s*[:：=]|expires\s*[:：=]?)\s*(\d{4}-\d{2}-\d{2})"
+    r"|(?:复核日|复核日期|到期日)\s*[:：=]?\s*(\d{4}-\d{2}-\d{2}))",
+    re.I,
+)
+
+
+def valid_iso_date(s: str) -> str | None:
+    m = _ISO_DATE_RE.search(str(s or ""))
+    if not m:
+        return None
+    cand = m.group(1)
+    try:
+        datetime.date.fromisoformat(cand)
+        return cand
+    except ValueError:
+        return None
+
+
+def _all_valid_iso_dates(text: str) -> list[str]:
+    out: list[str] = []
+    for m in _ISO_DATE_RE.finditer(text or ""):
+        cand = m.group(1)
+        try:
+            datetime.date.fromisoformat(cand)
+            out.append(cand)
+        except ValueError:
+            continue
+    return out
+
+
+def _labeled_review_date(text: str) -> str | None:
+    for m in _REVIEW_DATE_LABEL_RE.finditer(text or ""):
+        cand = m.group(1) or m.group(2)
+        if cand:
+            v = valid_iso_date(cand)
+            if v:
+                return v
+    return None
+
+
+def extract_review_date(
+    fm: dict[str, str],
+    text: str,
+    ledger_txt: str = "",
+    match_tokens: tuple[str, ...] = (),
+    allow_bare_tail_date: bool = False,
+) -> str | None:
+    """Extract a validated ISO review/expiry date (`YYYY-MM-DD`) from frontmatter, explicit label, rule tail, or ledger Due column."""
+    for key in ("review_by", "reviewBy", "expires", "review_date"):
+        val = str(fm.get(key) or "").strip()
+        v = valid_iso_date(val)
+        if v:
+            return v
+    lbl = _labeled_review_date(text)
+    if lbl:
+        return lbl
+    if allow_bare_tail_date:
+        tail_dates = _all_valid_iso_dates(text)
+        if tail_dates:
+            return tail_dates[-1]
+    if ledger_txt and match_tokens:
+        tok_res = [
+            re.compile(rf"(?<![\w/-]){re.escape(tok)}(?![\w-])")
+            for tok in match_tokens
+            if tok
+        ]
+        for ln in ledger_txt.splitlines():
+            if any(rx.search(ln) for rx in tok_res):
+                lbl_l = _labeled_review_date(ln)
+                if lbl_l:
+                    return lbl_l
+                ln_dates = _all_valid_iso_dates(ln)
+                if ln_dates:
+                    return ln_dates[-1]  # Prefer last date (`Due`) over earlier `Opened` column
+    return None
 
 
 def stage_from_batch(batch: int | None) -> str:
@@ -97,14 +176,18 @@ def parse_rule_rows(body: str, rule_id_re: re.Pattern[str], a_re: re.Pattern[str
         stmt = cells[1]
         ought = cells[2]
         is_cell = cells[3]
-        status_raw = cells[4].strip("`* ").split()[0] if len(cells) >= 5 and cells[4].strip() else "ACTIVE"
+        status_cell = cells[4] if len(cells) >= 5 else ""
+        status_tok = status_cell.strip("`* ").split()[0] if status_cell.strip() else "ACTIVE"
         anchors = [f"@{m.group(1)}:{m.group(2).strip()}" for m in a_re.finditer(is_cell)]
         rows.append({
             "ruleId": rid,
             "statement": stmt,
             "oughtSource": ought,
             "isAnchors": anchors,
-            "status": status_raw,
+            "status": status_tok,
+            "statusRaw": status_cell,
+            "extraCells": cells[5:] if len(cells) >= 6 else [],
+            "rawRow": st,
         })
     return rows
 
@@ -153,6 +236,9 @@ def verify(
     amb_id_re = re.compile(prof.get("ambiguousIdPattern", "AMB-[0-9]{3,}"))
     rule_id_re = re.compile(prof.get("ruleIdPattern", "RULE-[A-Z0-9][A-Z0-9_-]{2,}"))
     require_rules = bool(prof.get("requireStructuredRules", False))
+    enforce_review_dates = bool(prof.get("enforceReviewDates", False))
+    max_lines_warn = int(prof.get("maxNodeLinesWarn", 250) or 0)
+    today_iso = datetime.date.today().isoformat()
     radar = prof.get("radar", [])
     radar_prefixes = tuple(prof.get("radarNodePrefixes", ["lineage/"]))
     density_warn = float(prof.get("anchorDensityWarn", 0) or 0)
@@ -204,6 +290,19 @@ def verify(
             st = fm.get("status", "")
             if st and st not in VALID_STATUSES:
                 errors.append(err("INVALID_STATUS", rel, st))
+            elif st in _TRANSIENT_NODE_STATUSES and not rel.startswith("ledgers/"):
+                warnings.append(err(
+                    "TRANSIENT_STATUS_IN_LONG_TERM_NODE",
+                    rel,
+                    f"status={st} mixes ephemeral delivery state into a long-term knowledge node; track transient progress in {ledger_rel} or promote to ACTIVE",
+                ))
+                rel_no_ext = rel[:-3] if rel.endswith(".md") else rel
+                rdate = extract_review_date(fm, raw, ledger_txt, match_tokens=(rel, rel_no_ext, fm.get("id", "")))
+                ttl_sink = errors if enforce_review_dates else warnings
+                if not rdate:
+                    ttl_sink.append(err("REVIEW_DATE_MISSING", rel, f"status={st} requires `review_by: YYYY-MM-DD` in frontmatter or {ledger_rel}"))
+                elif rdate < today_iso:
+                    ttl_sink.append(err("REVIEW_OVERDUE", rel, f"status={st} review_by {rdate} is overdue (today {today_iso}); promote to ACTIVE or delete"))
             for m in re.finditer(r"-\s+([^\s#]+)", fm.get("truth_sources", "")):
                 doc = m.group(1).strip("\"'")
                 if doc and not (root / doc).exists():
@@ -241,6 +340,17 @@ def verify(
                     errors.append(err("RULE_INVALID_STATUS", rel, f"{rid} has invalid status '{rrow['status']}'"))
                 elif not rrow["isAnchors"] and rrow["status"] not in ("DEFERRED", "CANCELLED_SKIP", "BLOCKED_EXTERNAL"):
                     errors.append(err("RULE_MISSING_IS_ANCHOR", rel, f"{rid} requires >=1 @anchor in column 4 (code reality)"))
+                if rrow["status"] in _TTL_RULE_STATUSES:
+                    tail_blob = " ".join([rrow.get("statusRaw", "")] + list(rrow.get("extraCells") or ()))
+                    r_rdate = (
+                        extract_review_date({}, rrow.get("rawRow", ""))
+                        or extract_review_date({}, tail_blob, ledger_txt, match_tokens=(rid,), allow_bare_tail_date=True)
+                    )
+                    ttl_sink = errors if enforce_review_dates else warnings
+                    if not r_rdate:
+                        ttl_sink.append(err("REVIEW_DATE_MISSING", f"{rel}#{rid}", f"rule status={rrow['status']} requires a YYYY-MM-DD review date in row or {ledger_rel}"))
+                    elif r_rdate < today_iso:
+                        ttl_sink.append(err("REVIEW_OVERDUE", f"{rel}#{rid}", f"rule status={rrow['status']} review date {r_rdate} is overdue (today {today_iso})"))
 
         for m in WIKILINK_RE.finditer(raw):
             t = m.group(1).strip()
@@ -450,7 +560,9 @@ def verify(
                     errors.append(err(f"DEAD_{label}_FILE", rel, f"@{kind}:{spec}" + _did_you_mean(fpart, si.get("files", ()))))
                 elif sym and not sym.startswith("[") and not re.search(rf"\b{re.escape(sym)}\b", src_text(fp)):
                     errors.append(err(f"DEAD_{label}_SYMBOL", rel, f"@{kind}:{spec}" + _did_you_mean(sym, _IDENT_TOKEN_RE.findall(src_text(fp)))))
-        lines = max(1, raw.count("\n"))
+        lines = max(1, len(raw.splitlines()))
+        if max_lines_warn > 0 and rel != "README.md" and not rel.startswith("ledgers/") and lines > max_lines_warn:
+            warnings.append(err("NODE_SIZE_BLOAT", rel, f"{lines} lines (>{max_lines_warn}): risk of context dilution; run `cotouch prune` to split or trim"))
         if density_warn and n_anchor / lines > density_warn:
             density.append((n_anchor / lines, rel, n_anchor, lines))
 
@@ -599,10 +711,14 @@ def _apply_suppressions(errors: list[str], sups: list[dict[str, Any]]) -> tuple[
         tgt = f"{s.get('code', '?')}:{s.get('target', '?')}"
         if not all(s.get(k) for k in ("code", "target", "reason", "owner", "expires")):
             extra.append(err("INVALID_SUPPRESSION", tgt, "code/target/reason/owner/expires are all required"))
-        elif str(s["expires"]) < today:
-            extra.append(err("SUPPRESSION_EXPIRED", tgt, f"expired {s['expires']} ({s['reason']})"))
         else:
-            active.append({**s, "_used": 0})
+            exp_v = valid_iso_date(str(s["expires"]))
+            if not exp_v:
+                extra.append(err("INVALID_SUPPRESSION", tgt, f"invalid expires date '{s['expires']}' (expected valid YYYY-MM-DD)"))
+            elif exp_v < today:
+                extra.append(err("SUPPRESSION_EXPIRED", tgt, f"expired {exp_v} ({s['reason']})"))
+            else:
+                active.append({**s, "_used": 0})
     kept: list[str] = []
     for e in errors:
         m = ERR_RE.match(e)

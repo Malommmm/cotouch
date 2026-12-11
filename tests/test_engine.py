@@ -1272,7 +1272,7 @@ class EngineTest(unittest.TestCase):
         fn_q = run_query(repo_root / "docs/cotouch", self_prof, impact="parse_rule_rows", code_graph=self_cg)
         self.assertEqual(fn_q["codeGraph"]["matchedSymbol"], "parse_rule_rows")
         hop1_ents = [n["entity"] for n in fn_q["codeGraph"]["neighbors"] if n["hop"] == 1]
-        self.assertEqual(hop1_ents, ["be:py:engine/cotouch/query.py"])
+        self.assertEqual(hop1_ents, ["be:py:engine/cotouch/hygiene.py", "be:py:engine/cotouch/query.py"])
 
         # 4. Opt-in thin 3-tool MCP stdio server & brief JSON schemaVersion=1
         reqs = [
@@ -3005,12 +3005,19 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(any("OrderDetail.vue" in u for u in detail_row["frontendUiConsumers"]))
         self.assertTrue(any("/obsolete-cancel" in o["rawUrl"] for o in rmap["orphanFrontendCalls"]))
 
-        # Verify C: Day-1 shape-check catches BOTH TS interface mismatch (`legacyPayCode`) & receiver-scoped UI mismatch (`ghostTaxRate`) without false-alarming on `listQuery.pageNum`
+        # Verify C: Day-1 shape-check defaults to high-signal TS interface mismatches (`legacyPayCode`) without heuristic Vue noise,
+        # and opts into receiver-scoped UI mismatches (`ghostTaxRate`) via `include_ui_heuristics=True` without false-alarming on `listQuery.pageNum`
         sc = run_shape_check(inv)
+        self.assertIs(sc["summary"]["uiHeuristicsIncluded"], False)
         mm_fields = {(m["code"], m["missingField"]) for m in sc["mismatches"]}
         self.assertIn(("TS_INTERFACE_FIELD_MISMATCH", "legacyPayCode"), mm_fields)
-        self.assertIn(("UI_TEMPLATE_FIELD_MISMATCH", "ghostTaxRate"), mm_fields)
-        self.assertFalse(any(m["missingField"] == "pageNum" for m in sc["mismatches"]))
+        self.assertNotIn(("UI_TEMPLATE_FIELD_MISMATCH", "ghostTaxRate"), mm_fields)
+        sc_ui = run_shape_check(inv, include_ui_heuristics=True)
+        self.assertIs(sc_ui["summary"]["uiHeuristicsIncluded"], True)
+        mm_ui_fields = {(m["code"], m["missingField"]) for m in sc_ui["mismatches"]}
+        self.assertIn(("TS_INTERFACE_FIELD_MISMATCH", "legacyPayCode"), mm_ui_fields)
+        self.assertIn(("UI_TEMPLATE_FIELD_MISMATCH", "ghostTaxRate"), mm_ui_fields)
+        self.assertFalse(any(m["missingField"] == "pageNum" for m in sc_ui["mismatches"]))
 
         # Verify D: api-impact produces HIGH risk dossier with frontend UI + bypass job + shape mismatch
         imp = run_api_impact(inv, "POST /v2/orders/close")
@@ -3197,6 +3204,455 @@ class EngineTest(unittest.TestCase):
                 "params": {"name": req_name, "arguments": bad_args},
             })["result"]
             self.assertIs(bad_res["isError"], True)
+
+    def test_v312_hybrid_audit_template_url_scoping_coverage_and_clean_shape_check(self):
+        """Regression test for template-literal `{ url: `${BASE}/...` }` extraction, 2-level const folding,
+        honest LOW_FE_EXTRACTION / LOW_FE_PERMISSION_COVERAGE warnings, repo/prefix scoping, and clean shape-check defaults."""
+        import argparse
+        from cotouch.audit import build_route_map, run_shape_check, scan_for_audit
+        from cotouch.cli import _ctx
+        from cotouch.mcp_server import handle_mcp_request
+
+        ws = Path(self._tmp.name) / "hybrid_audit_ws"
+        be = ws / "billing-be"
+        web = ws / "billing-web"
+        admin = ws / "billing-admin"
+
+        _w(be / "pom.xml", "<project><artifactId>billing-be</artifactId></project>\n")
+        _w(
+            be / "src/main/java/com/acme/billing/InvoiceRespVO.java",
+            "package com.acme.billing;\n"
+            "public class InvoiceRespVO {\n"
+            "  private Long id;\n"
+            "  private String invoiceNo;\n"
+            "  private String buyerTitle;\n"
+            "  private Integer totalCents;\n"
+            "}\n",
+        )
+        _w(
+            be / "src/main/java/com/acme/billing/InvoiceController.java",
+            "package com.acme.billing;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "import org.springframework.security.access.prepost.PreAuthorize;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/billing/invoice\")\n"
+            "public class InvoiceController {\n"
+            "  @PreAuthorize(\"hasAuthority('biz:invoice:query')\")\n"
+            "  @GetMapping(\"/page\")\n"
+            "  public InvoiceRespVO page() { return null; }\n"
+            "  @PreAuthorize(\"hasAuthority('biz:invoice:detail')\")\n"
+            "  @GetMapping(\"/{id}/detail\")\n"
+            "  public InvoiceRespVO detail(@PathVariable Long id) { return null; }\n"
+            "  @PreAuthorize(\"hasAuthority('biz:invoice:create')\")\n"
+            "  @PostMapping(\"/create\")\n"
+            "  public InvoiceRespVO create() { return null; }\n"
+            "  @PreAuthorize(\"hasAuthority('biz:invoice:approve')\")\n"
+            "  @PostMapping(\"/approve\")\n"
+            "  public void approve() {}\n"
+            "  @PreAuthorize(\"hasAuthority('biz:invoice:void')\")\n"
+            "  @PostMapping(\"/void\")\n"
+            "  public void voidInvoice() {}\n"
+            "}\n",
+        )
+
+        # Active web repo: uses 2-level const chaining + `{ url: `${BASE}/...` }` + nested `data: { url, method }`
+        # plus 3 custom factory modules to exercise honest LOW_FE_EXTRACTION telemetry, plus a ViewModel/v-for Vue file.
+        _w(web / "package.json", '{"name": "billing-web", "dependencies": {"vue": "^3.4.0"}}\n')
+        _w(
+            web / "src/api/invoice.ts",
+            "import { request } from '@/utils/request'\n"
+            "const API_ROOT = '/billing'\n"
+            "const BASE = `${API_ROOT}/invoice`\n"
+            "export interface InvoicePageQuery {\n"
+            "  invoiceNo?: string\n"
+            "  buyerTitle?: string\n"
+            "  totalCentsMin?: number\n"
+            "  totalCentsMax?: number\n"
+            "}\n"
+            "export interface InvoiceAuditLogVO {\n"
+            "  invoiceNo: string\n"
+            "  buyerTitle: string\n"
+            "  auditActorName: string\n"
+            "  auditRemarkText: string\n"
+            "}\n"
+            "export interface InvoiceDraft {\n"
+            "  invoiceNo: string\n"
+            "  buyerTitle: string\n"
+            "  draftNoteOnly: string\n"
+            "}\n"
+            "export interface InvoiceItemVO {\n"
+            "  invoiceNo: string\n"
+            "  buyerTitle: string\n"
+            "  totalCents: number\n"
+            "  obsoleteTaxTag: string\n"
+            "}\n"
+            "export const getInvoicePage = (params: InvoicePageQuery) =>\n"
+            "  request<InvoiceItemVO>({\n"
+            "    url: `${BASE}/page`,\n"
+            "    method: 'get',\n"
+            "    data: { url: '/nested/ignored', method: 'delete' },\n"
+            "    params,\n"
+            "  })\n"
+            "export const getInvoiceDetail = (id: number) =>\n"
+            "  request<InvoiceItemVO>({ url: `${BASE}/${id}/detail`, method: 'get' })\n"
+            "export const createInvoicePositional = (cmd: InvoiceDraft) =>\n"
+            "  request.post<InvoiceItemVO>(`${BASE}/create`, cmd)\n"
+            "export const voidInvoiceTernary = (flag: boolean, cfg: any, fallback: any) =>\n"
+            "  request({ params: flag ? cfg.url : fallback, url: `${BASE}/void`, data: { method: 'delete' } })\n"
+            "export const callDeletedExport = () =>\n"
+            "  request({ url: `${BASE}/deleted-export`, method: 'post' })\n",
+        )
+        # Pure data-mapper helper under src/api/ must NOT inflate frontendApiFilesScanned
+        _w(
+            web / "src/api/invoiceMapper.ts",
+            "export const mapInvoiceRow = (row: any) => ({ ...row, displayTitle: row.buyerTitle })\n",
+        )
+        # Standalone concatenated const file (no single-literal const) + HTTP client wrapper file (must not inflate API module count)
+        _w(
+            web / "src/api/concat.ts",
+            "import axios from 'axios'\n"
+            "const CONCAT_BASE = '/billing' + '/invoice'\n"
+            "export const pageViaConcat = (params: any) => axios.get(`${CONCAT_BASE}/page`, { params })\n",
+        )
+        _w(
+            web / "src/utils/request.ts",
+            "export function request<T>(config: any): Promise<T> { return fetch(config.url) as any }\n",
+        )
+        _w(
+            web / "src/views/InvoiceDetail.vue",
+            "<template>\n"
+            "  <div>{{ invoice.invoiceNo }} {{ invoice.buyerTitle }} {{ invoice.totalCents }} {{ invoice.ghostSummaryLabel }}</div>\n"
+            "  <div v-for=\"d in invoice.items\" :key=\"d.id\">{{ d.invoiceNo }} {{ d.buyerTitle }} {{ d.nestedMemo }} {{ d.nestedStamp }}</div>\n"
+            "</template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { getInvoiceDetail } from '@/api/invoice'\n"
+            "const invoice = await getInvoiceDetail(1)\n"
+            "userStore.fetch(invoice.id)\n"
+            "</script>\n",
+        )
+        for mod_nm in ("alpha", "beta", "gamma"):
+            _w(
+                web / f"src/api/{mod_nm}.ts",
+                f"import {{ createWorkflowRouteApi }} from '@/utils/factory'\n"
+                f"export const {mod_nm}Api = createWorkflowRouteApi('/billing/{mod_nm}')\n",
+            )
+        # Pure type/barrel files should NOT deflate the API module coverage denominator
+        _w(web / "src/api/types.ts", "export interface SharedMeta { traceId: string }\n")
+        _w(web / "src/api/index.ts", "export * from './invoice'\n")
+
+        # Noisy admin repo with unmonitored scaffold directory (`api/scaffold/crm.ts`) and prefix-boundary trap (`api/core-legacy/old.ts`)
+        _w(admin / "package.json", '{"name": "billing-admin", "dependencies": {"vue": "^3.4.0"}}\n')
+        _w(
+            admin / "src/api/scaffold/crm.ts",
+            "import { request } from '@/utils/request'\n"
+            "export const listCrm = () => request({ url: '/crm/legacy/list', method: 'get' })\n",
+        )
+        _w(
+            admin / "src/api/core-legacy/old.ts",
+            "import { request } from '@/utils/request'\n"
+            "export const legacyCall = () => request({ url: '/legacy/core/old', method: 'get' })\n",
+        )
+        _w(
+            admin / "src/api/core/audit.ts",
+            "import { request } from '@/utils/request'\n"
+            "export const approveInv = () => request({ url: '/billing/invoice/approve', method: 'post' })\n",
+        )
+
+        ns = argparse.Namespace(
+            root=str(be),
+            graph_dir="docs/cotouch",
+            repo=[f"web={web}", f"admin={admin}"],
+            peer=[],
+            openapi=[],
+            actuator=[],
+        )
+        r_p, _, prof, sib = _ctx(ns, required=False)
+        # Configure narrow monitoredPrefixes WITHOUT trailing slash to verify path-segment boundary (`src/api/core` != `src/api/core-legacy`)
+        prof["siblingRepos"]["admin"]["monitoredPrefixes"] = ["src/api/core"]
+        sib["admin"]["monitoredPrefixes"] = ["src/api/core"]
+
+        inv = scan(r_p, prof, sib, use_cache=True)
+
+        # 1. Verify `{ url: `${BASE}/...` }`, positional `${BASE}/create` with 2nd arg, ternary `.url :` safety,
+        # nested `data: { method: 'delete' }` isolation, and concatenated const `'/billing' + '/invoice'`
+        rmap = build_route_map(inv, max_rows=0)
+        by_ep = {(r["method"], r["path"]): r for r in rmap["routes"]}
+        self.assertIn(("GET", "/billing/invoice/page"), by_ep)
+        self.assertEqual(by_ep[("GET", "/billing/invoice/page")]["status"], "MATCHED")
+        page_client_files = {c["file"] for c in by_ep[("GET", "/billing/invoice/page")]["frontendClients"]}
+        self.assertIn("web:api/invoice.ts", page_client_files)
+        self.assertIn("web:api/concat.ts", page_client_files)
+        self.assertIn(("GET", "/billing/invoice/{id}/detail"), by_ep)
+        self.assertEqual(by_ep[("GET", "/billing/invoice/{id}/detail")]["status"], "MATCHED")
+        # Positional template literal with 2nd arg (`request.post(`${BASE}/create`, payload)`) must match POST /billing/invoice/create!
+        self.assertEqual(by_ep[("POST", "/billing/invoice/create")]["status"], "MATCHED")
+        # Preceding ternary `flag ? cfg.url : fallback` & nested `data: { method: 'delete' }` must NOT corrupt URL or verb!
+        self.assertEqual(by_ep[("POST", "/billing/invoice/void")]["status"], "MATCHED")
+        from cotouch.contracts import extract_ts_http_calls_with_stats
+        inv_calls, _ = extract_ts_http_calls_with_stats((web / "src/api/invoice.ts").read_text(encoding="utf-8"), [])
+        void_call = next(c for c in inv_calls if c["raw"] == "/billing/invoice/void")
+        self.assertEqual(void_call["verb"], "ANY", "nested data.method='delete' must not leak as HTTP verb")
+        create_call = next(c for c in inv_calls if c["raw"] == "/billing/invoice/create")
+        self.assertEqual(create_call["verb"], "POST")
+        # Deleted endpoint is caught as orphan; both `api/scaffold/crm.ts` AND `api/core-legacy/old.ts` are excluded by monitoredPrefixes!
+        orphan_urls = {o["rawUrl"] for o in rmap["orphanFrontendCalls"]}
+        self.assertIn("/billing/invoice/deleted-export", orphan_urls)
+        self.assertNotIn("/crm/legacy/list", orphan_urls)
+        self.assertNotIn("/legacy/core/old", orphan_urls)
+        self.assertEqual(rmap["summary"]["truncatedRoutes"], 0)
+        self.assertGreaterEqual(rmap["coverage"]["excludedByScope"], 2)
+        # Utility wrapper `utils/request.ts`, pure data-mapper `api/invoiceMapper.ts`, & `.vue` `userStore.fetch()` must NOT appear in unparsed API modules!
+        self.assertFalse(any(
+            "utils/request.ts" in f or "InvoiceDetail.vue" in f or "invoiceMapper.ts" in f
+            for f in rmap["coverage"]["unparsedApiFileSamples"]
+        ))
+        # Honest LOW_FE_EXTRACTION warning fired due to the 3 custom factory modules (3/6 extracted, 3 factory calls)
+        self.assertEqual(rmap["coverage"]["customApiFactoryCalls"], 3)
+        self.assertTrue(any("LOW_FE_EXTRACTION" in w for w in rmap["coverage"]["warnings"]), rmap["coverage"])
+        self.assertIn("LOW_FE_EXTRACTION", rmap["markdown"])
+
+        # 2. Verify `--all-unmonitored` reveals excluded scaffold calls, while explicit `--exclude` filters them and scopes `backendPermissions`
+        rmap_all = build_route_map(inv, max_rows=0, respect_monitored_prefixes=False)
+        self.assertIn("/crm/legacy/list", {o["rawUrl"] for o in rmap_all["orphanFrontendCalls"]})
+        self.assertIn("/legacy/core/old", {o["rawUrl"] for o in rmap_all["orphanFrontendCalls"]})
+        rmap_ex = build_route_map(inv, max_rows=0, respect_monitored_prefixes=False, exclude_prefixes=["admin:api/scaffold/", "InvoiceController.java"])
+        self.assertNotIn("/crm/legacy/list", {o["rawUrl"] for o in rmap_ex["orphanFrontendCalls"]})
+        self.assertEqual(rmap_ex["backendPermissions"], [])
+
+        # 3. Verify `scan_for_audit(..., only_repos=["web"])` skips admin WITHOUT clobbering the warm full-workspace cache,
+        # and mistyped `--only-repo` alias emits `UNKNOWN_ONLY_REPO` warning!
+        inv_web_only = scan_for_audit(r_p, prof, sib, use_cache=True, only_repos=["web"])
+        rmap_web = build_route_map(inv_web_only, max_rows=0, only_repos=["web"])
+        self.assertEqual(by_ep[("POST", "/billing/invoice/approve")]["status"], "MATCHED")
+        by_ep_web = {(r["method"], r["path"]): r for r in rmap_web["routes"]}
+        self.assertEqual(by_ep_web[("POST", "/billing/invoice/approve")]["status"], "UNREFERENCED")
+        self.assertEqual(by_ep_web[("GET", "/billing/invoice/page")]["status"], "MATCHED")
+        # Subsequent full scan MUST still hit warm full-workspace cache intact (including `admin`)
+        inv_after = scan(r_p, prof, sib, use_cache=True)
+        self.assertTrue(inv_after.get("cacheHit"), "scoped scan_for_audit must not clobber full-workspace cache")
+        self.assertIn("admin", inv_after["siblings"])
+        # Mistyped `--only-repo` alias triggers explicit UNKNOWN_ONLY_REPO warning instead of silent empty result
+        rmap_typo = build_route_map(inv_web_only, max_rows=0, only_repos=["frontend"])
+        self.assertTrue(any("UNKNOWN_ONLY_REPO" in w for w in rmap_typo["coverage"]["warnings"]), rmap_typo["coverage"])
+
+        # 4. Verify shape-check defaults (TS interface only, no UI heuristic noise), LOW_FE_PERMISSION_COVERAGE & backendPermissions,
+        # and opt-in UI heuristics skipping 1-character `v-for="d in ..."` nested loop receiver even when `d` shares >= 2 DTO fields!
+        sc_default = run_shape_check(inv, max_mismatches=0)
+        self.assertIs(sc_default["summary"]["uiHeuristicsIncluded"], False)
+        mm_def = {(m["code"], m["missingField"]) for m in sc_default["mismatches"]}
+        self.assertIn(("TS_INTERFACE_FIELD_MISMATCH", "obsoleteTaxTag"), mm_def)
+        # Request query type (`InvoicePageQuery`), non-suffix param (`InvoiceDraft`), and unbound sibling VO (`InvoiceAuditLogVO`) must NOT produce false-positive HIGH mismatches!
+        self.assertNotIn(("TS_INTERFACE_FIELD_MISMATCH", "totalCentsMin"), mm_def)
+        self.assertNotIn(("TS_INTERFACE_FIELD_MISMATCH", "totalCentsMax"), mm_def)
+        self.assertNotIn(("TS_INTERFACE_FIELD_MISMATCH", "draftNoteOnly"), mm_def)
+        self.assertNotIn(("TS_INTERFACE_FIELD_MISMATCH", "auditActorName"), mm_def)
+        self.assertNotIn(("UI_TEMPLATE_FIELD_MISMATCH", "ghostSummaryLabel"), mm_def)
+        self.assertEqual(len(sc_default["backendPermissions"]), 5)
+        self.assertTrue(any("LOW_FE_PERMISSION_COVERAGE" in w for w in sc_default["permissionAudit"]["warnings"]))
+        self.assertTrue(any("LOW_FE_EXTRACTION" in w for w in sc_default["coverage"]["warnings"]))
+
+        sc_ui = run_shape_check(inv, include_ui_heuristics=True, max_mismatches=0)
+        mm_ui = {(m["code"], m["missingField"]) for m in sc_ui["mismatches"]}
+        self.assertIn(("UI_TEMPLATE_FIELD_MISMATCH", "ghostSummaryLabel"), mm_ui)
+        self.assertNotIn(("UI_TEMPLATE_FIELD_MISMATCH", "nestedMemo"), mm_ui)
+        self.assertNotIn(("UI_TEMPLATE_FIELD_MISMATCH", "nestedStamp"), mm_ui)
+
+        # 5. Verify MCP tools accept array AND scalar string scoping params safely without char-splitting
+        mcp_rm = handle_mcp_request({
+            "jsonrpc": "2.0", "id": 95, "method": "tools/call",
+            "params": {"name": "cotouch_route_map", "arguments": {"root": str(be), "peers": [str(web), str(admin)], "onlyRepos": "web", "limit": 0}},
+        })["result"]
+        self.assertIs(mcp_rm["isError"], False)
+        self.assertEqual(mcp_rm["structuredContent"]["summary"]["totalEndpoints"], 5)
+        self.assertFalse(any("UNKNOWN_ONLY_REPO" in w for w in mcp_rm["structuredContent"]["coverage"]["warnings"]))
+        self.assertEqual(len(mcp_rm["structuredContent"]["backendPermissions"]), 5)
+
+        mcp_sc = handle_mcp_request({
+            "jsonrpc": "2.0", "id": 96, "method": "tools/call",
+            "params": {"name": "cotouch_shape_check", "arguments": {"root": str(be), "peers": [str(web), str(admin)], "exclude": "admin:api/scaffold/", "includeUiHeuristics": False, "limit": 50}},
+        })["result"]
+        self.assertIs(mcp_sc["isError"], False)
+        self.assertIs(mcp_sc["structuredContent"]["summary"]["uiHeuristicsIncluded"], False)
+        self.assertIn("permissionAudit", mcp_sc["structuredContent"])
+
+    def test_v312_knowledge_factory_ttl_verify_flag_and_prune_retirement(self):
+        """Verify Knowledge Factory hygiene: transient-status & review_by TTL checks in verify,
+        lightweight working-agent flag/flags lifecycle, and read-only prune + safe retirement planner."""
+        from cotouch.hygiene import add_flag, list_flags, resolve_flag, run_prune_audit
+        from cotouch.profile import load_profile, siblings
+        from cotouch.verify import verify
+
+        root = Path(self._tmp.name) / "kf_hygiene_repo"
+        gdir = root / "docs/cotouch"
+        _w(root / "src/main/java/demo/OrderService.java", "package demo;\npublic class OrderService { void create() {} void legacy() {} }\n")
+        _w(root / "docs/contracts/orders.md", "# Orders Spec\n")
+        _w(
+            gdir / "_meta/project-profile.json",
+            json.dumps({
+                "schemaVersion": 2,
+                "projectName": "kf-demo",
+                "graphDir": "docs/cotouch",
+                "monitoredDirs": ["src"],
+                "requireSiblings": False,
+                "maxNodeLinesWarn": 40,
+                "suppressions": [
+                    {"code": "DEAD_JAVA_ANCHOR", "target": "old.md", "reason": "temp", "owner": "alice", "expires": "2020-01-01"},
+                    {"code": "DEAD_JAVA_ANCHOR", "target": "bad.md", "reason": "bad date", "owner": "bob", "expires": "2026-13-01"},
+                ],
+                "radar": [],
+                "coverage": [],
+            }),
+        )
+        _w(
+            gdir / "README.md",
+            "# Graph\n- [[flows/active-order]]\n- [[flows/pending-launch]]\n- [[flows/overdue-provisional]]\n"
+            "- [[flows/ledger-tracked]]\n- [[flows/bridge]]\n- [[capabilities/shared]]\n- [[flows/shared]]\n"
+            "- [[ledgers/pending-and-drift-ledger]]\n",
+        )
+        _w(
+            gdir / "ledgers/pending-and-drift-ledger.md",
+            "---\nid: ledger.main\nkind: ledger_index\ntitle: Ledger\nstatus: ACTIVE\nowners: [core]\ntruth_sources:\n  - docs/contracts/orders.md\n---\n"
+            "# Ledger\n"
+            "| ID | Node | Question / drift | Owner | Opened | Due |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| RULE-ORD-10 | flows/ledger-tracked.md | Future deadline test | alice | 2020-01-01 | 2099-12-31 |\n",
+        )
+        # Active durable node (bloated > 40 lines to exercise NODE_SIZE_BLOAT)
+        _w(
+            gdir / "flows/active-order.md",
+            "---\nid: flow.active\nkind: flow_stage\ntitle: Active Order\nstatus: ACTIVE\nowners: [core]\ntruth_sources:\n  - docs/contracts/orders.md\n---\n"
+            "Uses `@be-java:OrderService#create` and links [[flows/overdue-provisional]].\n"
+            + ("filler line\n" * 45),
+        )
+        # Transient node WITHOUT valid review_by date (invalid calendar date 2026-13-01 + historical prose "Architecture review 2020-01-01" must both be ignored)
+        _w(
+            gdir / "flows/pending-launch.md",
+            "---\nid: flow.pending\nkind: flow_stage\ntitle: Pending Launch\nstatus: PENDING_DEPLOY\nreview_by: 2026-13-01\nowners: [core]\ntruth_sources:\n  - docs/contracts/orders.md\n---\n"
+            "Architecture review 2020-01-01 approved design. Uses `@be-java:OrderService#create`.\n",
+        )
+        # Transient node backed by default `| Opened | Due |` ledger row -> MUST pick Due (2099-12-31), NOT Opened (2020-01-01)!
+        _w(
+            gdir / "flows/ledger-tracked.md",
+            "---\nid: flow.ledger_tracked\nkind: flow_stage\ntitle: Ledger Tracked\nstatus: PENDING_DEPLOY\nowners: [core]\ntruth_sources:\n  - docs/contracts/orders.md\n---\n"
+            "| Rule | Desc | Ought | Is | Status | Review By |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| RULE-ORD-02 | Tail date | SPEC-2 | `@be-java:OrderService#create` | PROVISIONAL_RULE (review_by: 2099-06-01) | |\n"
+            "| RULE-ORD-03 | Extra col date | SPEC-3 | `@be-java:OrderService#create` | BLOCKED_EXTERNAL | 2099-06-01 |\n"
+            "| RULE-ORD-1 | Boundary test (must NOT match RULE-ORD-10) | SPEC-4 | `@be-java:OrderService#create` | BLOCKED_EXTERNAL | |\n",
+        )
+        # Bridge -> Leaf chain to test ORPHAN_NODE cascade on `--retire flows/bridge.md`
+        _w(
+            gdir / "flows/bridge.md",
+            "---\nid: flow.bridge\nkind: flow_stage\ntitle: Bridge\nstatus: ACTIVE\nowners: [core]\ntruth_sources:\n  - docs/contracts/orders.md\n---\n"
+            "Uses `@be-java:OrderService#create` and links [[flows/leaf]].\n",
+        )
+        _w(
+            gdir / "flows/leaf.md",
+            "---\nid: flow.leaf\nkind: flow_stage\ntitle: Leaf\nstatus: ACTIVE\nowners: [core]\ntruth_sources:\n  - docs/contracts/orders.md\n---\n"
+            "Uses `@be-java:OrderService#create`.\n",
+        )
+        for sub_dir in ("capabilities", "flows"):
+            _w(
+                gdir / f"{sub_dir}/shared.md",
+                f"---\nid: {sub_dir}.shared\nkind: flow_stage\ntitle: Shared {sub_dir}\nstatus: ACTIVE\nowners: [core]\ntruth_sources:\n  - docs/contracts/orders.md\n---\n"
+                "Uses `@be-java:OrderService#create`.\n",
+            )
+        # Overdue provisional node with unique anchor (`OrderService#legacy`) and a structured rule
+        _w(
+            gdir / "flows/overdue-provisional.md",
+            "---\nid: flow.overdue\nkind: flow_stage\ntitle: Overdue Provisional\nstatus: PROVISIONAL_RULE\nreview_by: 2020-05-01\nowners: [core]\ntruth_sources:\n  - docs/contracts/orders.md\n---\n"
+            "| Rule | Desc | Ought | Is | Status |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| RULE-ORD-01 | Legacy rule | SPEC-1 | `@be-java:OrderService#legacy` | PROVISIONAL_RULE |\n",
+        )
+
+        prof = load_profile(root, gdir, required=True)
+        sib = siblings(root, prof)
+
+        # 1. Default verify: checks TTL / invalid calendar date / ledger Opened-vs-Due / inline rule dates / BLOCKED_EXTERNAL / bloat
+        v_warn = verify(root, prof, gdir, sib, stage="strict")
+        w_blob = "\n".join(v_warn["warnings"])
+        e_warn_blob = "\n".join(v_warn["errors"])
+        self.assertIn("INVALID_SUPPRESSION [DEAD_JAVA_ANCHOR:bad.md]", e_warn_blob)
+        self.assertIn("TRANSIENT_STATUS_IN_LONG_TERM_NODE [flows/pending-launch.md]", w_blob)
+        self.assertIn("REVIEW_DATE_MISSING [flows/pending-launch.md]", w_blob)
+        self.assertNotIn("REVIEW_OVERDUE [flows/pending-launch.md]", w_blob)
+        # Ledger-backed `flows/ledger-tracked.md` picks Due=2099-12-31 (NOT Opened=2020-01-01), and RULE-ORD-02/03 inline dates clear warnings!
+        self.assertNotIn("REVIEW_OVERDUE [flows/ledger-tracked.md]", w_blob)
+        self.assertNotIn("REVIEW_DATE_MISSING [flows/ledger-tracked.md]", w_blob)
+        self.assertNotIn("RULE-ORD-02", w_blob)
+        self.assertNotIn("RULE-ORD-03", w_blob)
+        # Boundary test: RULE-ORD-1 must NOT borrow RULE-ORD-10's ledger date and BLOCKED_EXTERNAL requires review date
+        self.assertIn("REVIEW_DATE_MISSING [flows/ledger-tracked.md#RULE-ORD-1]", w_blob)
+        self.assertIn("REVIEW_OVERDUE [flows/overdue-provisional.md]", w_blob)
+        self.assertIn("REVIEW_DATE_MISSING [flows/overdue-provisional.md#RULE-ORD-01]", w_blob)
+        self.assertIn("NODE_SIZE_BLOAT [flows/active-order.md]", w_blob)
+
+        # 2. With enforceReviewDates=True, missing/overdue review dates elevate into hard errors
+        prof_strict = {**prof, "enforceReviewDates": True}
+        v_strict = verify(root, prof_strict, gdir, sib, stage="strict")
+        e_blob = "\n".join(v_strict["errors"])
+        self.assertIn("REVIEW_DATE_MISSING [flows/pending-launch.md]", e_blob)
+        self.assertIn("REVIEW_OVERDUE [flows/overdue-provisional.md]", e_blob)
+        self.assertIn("REVIEW_DATE_MISSING [flows/ledger-tracked.md#RULE-ORD-1]", e_blob)
+        self.assertNotIn("RULE-ORD-02", e_blob)
+        self.assertNotIn("RULE-ORD-03", e_blob)
+
+        # 3. Lightweight working-agent flag -> true append preserves malformed lines + open-first duplicate ID resolution
+        flags_fp = gdir / "ledgers/flags.jsonl"
+        _w(
+            flags_fp,
+            "not-valid-json-conflict-marker\n"
+            + json.dumps({"id": "FLG-DUP-001", "at": "2026-12-01T00:00:00Z", "kind": "gap", "target": "a.ts", "note": "branch A", "status": "open"}) + "\n"
+            + json.dumps({"id": "FLG-DUP-001", "at": "2026-12-01T00:01:00Z", "kind": "gap", "target": "b.ts", "note": "branch B", "status": "open"}) + "\n",
+        )
+        f1 = add_flag(root, gdir, kind="custom-factory", target="src/api/factory.ts", note="Custom createCrudApi wrapper not statically expanded", author="agent-1")
+        self.assertTrue(f1["ok"])
+        self.assertRegex(f1["flag"]["id"], r"^FLG-\d{8}-[0-9a-f]{4}$")
+        self.assertEqual(f1["openCount"], 3)
+        self.assertEqual(f1.get("malformedLineCount"), 1)
+        # Malformed line must be preserved verbatim (no silent loss on append!)
+        self.assertIn("not-valid-json-conflict-marker", flags_fp.read_text(encoding="utf-8"))
+        # Resolving duplicate merged ID twice resolves both open entries sequentially; third call returns FLAG_ALREADY_RESOLVED
+        self.assertTrue(resolve_flag(root, gdir, "FLG-DUP-001", "fixed branch A")["ok"])
+        self.assertTrue(resolve_flag(root, gdir, "FLG-DUP-001", "fixed branch B")["ok"])
+        dup_third = resolve_flag(root, gdir, "FLG-DUP-001", "already done")
+        self.assertFalse(dup_third["ok"])
+        self.assertIn("FLAG_ALREADY_RESOLVED", dup_third["error"])
+
+        # 4. Read-only prune audit + safe retirement plans (orphan cascade, protected README, graphDir prefix, ambiguous target, 0-disable config)
+        pr = run_prune_audit(root, prof, gdir, retire_target="docs/cotouch/flows/bridge.md")
+        self.assertTrue(pr["ok"])
+        self.assertEqual(pr["summary"]["bloatedNodes"], 1)
+        self.assertEqual(pr["summary"]["overdueItems"], 1)
+        self.assertEqual(pr["summary"]["expiredSuppressions"], 2)
+        self.assertEqual(pr["summary"]["openFlags"], 1)
+        rp_bridge = pr["retirementPlan"]
+        self.assertEqual(rp_bridge["targetNode"], "flows/bridge.md")
+        self.assertEqual(rp_bridge["inboundWikilinks"], ["README.md"])
+        self.assertEqual(rp_bridge["wouldOrphanNodes"], ["flows/leaf.md"])
+        self.assertIs(rp_bridge["safeToDeleteDirectly"], False)
+
+        # Retiring README.md must report isProtected=True & safeToDeleteDirectly=False
+        pr_readme = run_prune_audit(root, prof, gdir, retire_target="README.md")
+        self.assertIs(pr_readme["retirementPlan"]["isProtected"], True)
+        self.assertIs(pr_readme["retirementPlan"]["safeToDeleteDirectly"], False)
+
+        # Ambiguous basename `shared` must return explicit AMBIGUOUS_NODE_TARGET error
+        pr_amb = run_prune_audit(root, prof, gdir, retire_target="shared")
+        self.assertFalse(pr_amb["ok"])
+        self.assertIn("AMBIGUOUS_NODE_TARGET", pr_amb["error"])
+
+        # Disabling bloat & density checks with explicit 0 in profile must be respected by prune
+        pr_disabled = run_prune_audit(root, {**prof, "maxNodeLinesWarn": 0, "anchorDensityWarn": 0}, gdir)
+        self.assertEqual(pr_disabled["summary"]["bloatedNodes"], 0)
+
+        # 5. Curator resolves the remaining open flag cleanly
+        rf = resolve_flag(root, gdir, flag_id=f1["flag"]["id"], resolution="Documented factory in Stage-2 audit notes")
+        self.assertTrue(rf["ok"])
+        self.assertEqual(rf["openCount"], 0)
+        self.assertEqual(len(list_flags(root, gdir, include_resolved=False)["flags"]), 0)
+        self.assertEqual(len(list_flags(root, gdir, include_resolved=True)["flags"]), 3)
 
 
 if __name__ == "__main__":

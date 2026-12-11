@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cotouch"
-version = "3.1.1"
+version = "3.2.0"
 description = "Zero-token Code Knowledge Graph, Full-Stack Blast Radius & Cross-Repo Contract Guard (Spring/MyBatis, FastAPI, Vue/React/Pinia) for AI coding agents."
 readme = "README.md"
 license = { text = "MIT" }

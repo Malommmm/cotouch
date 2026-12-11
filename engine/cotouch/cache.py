@@ -12,8 +12,8 @@ from typing import Any
 from . import __version__
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 16
-FILE_RECORDS_FORMAT_VERSION = 8
+CACHE_FORMAT_VERSION = 18
+FILE_RECORDS_FORMAT_VERSION = 10
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue",
@@ -173,6 +173,7 @@ def _serialize_inv(inv: dict[str, Any]) -> dict[str, Any]:
         "unmatchedFeCalls": inv.get("unmatchedFeCalls", []),
         "grpcServices": inv.get("grpcServices", {}),
         "snapshots": inv.get("snapshots", []),
+        "siblingScopes": inv.get("siblingScopes", {}),
         "siblings": {
             a: {
                 "available": s["available"],
@@ -219,6 +220,7 @@ def _deserialize_inv(data: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
         "unmatchedFeCalls": data.get("unmatchedFeCalls", []),
         "grpcServices": data.get("grpcServices", {}),
         "snapshots": data.get("snapshots", []),
+        "siblingScopes": data.get("siblingScopes", {}),
         "cacheHit": True,
     }
 

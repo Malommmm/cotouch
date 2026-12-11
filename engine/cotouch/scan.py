@@ -666,7 +666,14 @@ def _hydrate_jvm_record(rec: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_cache: bool = True) -> dict[str, Any]:
+def scan(
+    root: Path,
+    prof: dict[str, Any],
+    sib: dict[str, dict[str, Any]],
+    use_cache: bool = True,
+    persist_cache: bool = True,
+    file_records_prof: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if use_cache:
         fast_cached = try_load_git_fast_scan(root, prof, sib)
         if fast_cached is not None:
@@ -708,7 +715,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
     }
     ts_known_digest = hashlib.sha256("\n".join(sorted(ts_known)).encode("utf-8")).hexdigest()[:16] if ts_known else ""
 
-    prev_saved_ns, prev_records = load_file_records_cache(root, prof) if use_cache else (0, {})
+    prev_saved_ns, prev_records = load_file_records_cache(root, file_records_prof or prof) if use_cache else (0, {})
     racy_cutoff_ns = (prev_saved_ns - RACY_WINDOW_NS) if prev_saved_ns else (time.time_ns() - RACY_WINDOW_NS)
     next_records: dict[str, dict[str, Any]] = {}
     reused_files_count = 0
@@ -910,6 +917,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                                 "srcNode": tnid, "repo": "primary", "file": rel,
                                 "verb": hc["verb"], "raw": hc["raw"], "norm": normalize_url(hc["raw"], strip),
                                 "fnName": hc.get("fnName", ""), "dtoTypes": hc.get("dtoTypes") or [],
+                                "responseDtoTypes": hc.get("responseDtoTypes") or [],
                             })
                     else:
                         for m in _FE_API_CALL_RE.finditer(txt):
@@ -919,6 +927,10 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                                 if verb in ("DOWNLOAD", "UPLOAD"):
                                     verb = "POST" if verb == "UPLOAD" else "GET"
                                 rec_fe_calls.append({"srcNode": tnid, "repo": "primary", "file": rel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
+                    if rec_fe_calls:
+                        tel = dict(tinfo.get("apiTelemetry") or {"isApiModule": True, "unresolvedCalls": 0, "customFactoryCalls": 0})
+                        tel["extractedCalls"] = len(rec_fe_calls)
+                        tinfo["apiTelemetry"] = tel
                 rec_routes: list[dict[str, Any]] = []
                 m_app_page = _NEXT_APP_PAGE_RE.search(rel)
                 if m_app_page:
@@ -1184,6 +1196,7 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                                 "srcNode": fnode, "repo": alias, "file": frel,
                                 "verb": hc["verb"], "raw": hc["raw"], "norm": normalize_url(hc["raw"], strip),
                                 "fnName": hc.get("fnName", ""), "dtoTypes": hc.get("dtoTypes") or [],
+                                "responseDtoTypes": hc.get("responseDtoTypes") or [],
                             })
                     else:
                         for m in _FE_API_CALL_RE.finditer(ftxt):
@@ -1193,6 +1206,10 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                                 if verb in ("DOWNLOAD", "UPLOAD"):
                                     verb = "POST" if verb == "UPLOAD" else "GET"
                                 rec_sib_calls.append({"srcNode": fnode, "repo": alias, "file": frel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
+                    if rec_sib_calls:
+                        tel_s = dict(ts_info.get("apiTelemetry") or {"isApiModule": True, "unresolvedCalls": 0, "customFactoryCalls": 0})
+                        tel_s["extractedCalls"] = len(rec_sib_calls)
+                        ts_info["apiTelemetry"] = tel_s
                     rec_sib_routes = parse_declarative_fe_routes(ftxt, frel, ts_sib_known) if glob_match(frel, decl_route_globs) else []
                     s_rec = {"kind": "fe_ts", "ts": ts_info, "feCalls": rec_sib_calls, "feRoutes": rec_sib_routes, "grpcRefs": extract_grpc_refs(ftxt, s_ext)}
 
@@ -1260,6 +1277,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                     fmeta["methodSpans"] = ts_info["methodSpans"]
                 if ts_info.get("functionCalls"):
                     fmeta["functionCalls"] = ts_info["functionCalls"]
+                if ts_info.get("apiTelemetry"):
+                    fmeta["apiTelemetry"] = ts_info["apiTelemetry"]
                 fe_node_meta[fnode] = fmeta
                 for dr in (s_rec.get("feRoutes") or ()):
                     r_path = dr["path"]
@@ -1437,6 +1456,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 tmeta["methodSpans"] = tinfo["methodSpans"]
             if tinfo.get("functionCalls"):
                 tmeta["functionCalls"] = tinfo["functionCalls"]
+            if tinfo.get("apiTelemetry"):
+                tmeta["apiTelemetry"] = tinfo["apiTelemetry"]
             if tinfo["tables"]:
                 tmeta["table"] = tinfo["tables"][0]
                 ts_entity_tables[tnid] = tinfo["tables"]
@@ -1685,6 +1706,8 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         src = call["srcNode"]
         c_verb = call.get("verb") or "ANY"
         c_syms = [call["fnName"]] if call.get("fnName") else None
+        c_dtos = [d for d in (call.get("dtoTypes") or ()) if d]
+        c_resp_dtos = [d for d in (call.get("responseDtoTypes") or ()) if d]
         raw_u = call["raw"]
         cands = rewrite_url_candidates(raw_u, gateway_rewrites, strip, normalize_url)
         matched_via: str | None = None
@@ -1705,8 +1728,14 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 if ep_nid not in seen_ep_ids:
                     seen_ep_ids.add(ep_nid)
                     add(src, ep_nid, "CALLS_HTTP", "EXTRACTED" if len(chosen_exact) <= 2 else "INFERRED", ev_txt, c_syms)
-                    if matched_via and (src, ep_nid, "CALLS_HTTP") in seen:
-                        seen[(src, ep_nid, "CALLS_HTTP")]["viaRewrite"] = matched_via
+                    e_rec = seen.get((src, ep_nid, "CALLS_HTTP"))
+                    if e_rec is not None:
+                        if matched_via:
+                            e_rec["viaRewrite"] = matched_via
+                        if c_dtos:
+                            e_rec["dtoTypes"] = sorted(set(e_rec.get("dtoTypes") or ()) | set(c_dtos))
+                        if c_resp_dtos:
+                            e_rec["responseDtoTypes"] = sorted(set(e_rec.get("responseDtoTypes") or ()) | set(c_resp_dtos))
         else:
             shaped: list[dict[str, Any]] = []
             for cand_norm, rw_label in cands:
@@ -1724,8 +1753,14 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
                 for ep in (verb_shaped or shaped)[:5]:
                     ep_nid = f"api:{ep['method']} {ep['path']}"
                     add(src, ep_nid, "CALLS_HTTP", "INFERRED", ev_txt, c_syms)
-                    if matched_via and (src, ep_nid, "CALLS_HTTP") in seen:
-                        seen[(src, ep_nid, "CALLS_HTTP")]["viaRewrite"] = matched_via
+                    e_rec = seen.get((src, ep_nid, "CALLS_HTTP"))
+                    if e_rec is not None:
+                        if matched_via:
+                            e_rec["viaRewrite"] = matched_via
+                        if c_dtos:
+                            e_rec["dtoTypes"] = sorted(set(e_rec.get("dtoTypes") or ()) | set(c_dtos))
+                        if c_resp_dtos:
+                            e_rec["responseDtoTypes"] = sorted(set(e_rec.get("responseDtoTypes") or ()) | set(c_resp_dtos))
             elif not endpoints:
                 ext_api = f"api:{c_verb} {call['norm']}"
                 entity_nodes.setdefault(ext_api, {"file": call["file"], "role": "external_api"})
@@ -1799,13 +1834,17 @@ def scan(root: Path, prof: dict[str, Any], sib: dict[str, dict[str, Any]], use_c
         "grpcServices": grpc_services,
         "snapshots": snap_sources,
         "siblings": sib_inv,
+        "siblingScopes": {
+            a: {"srcBase": s.get("srcBase", ""), "monitoredPrefixes": list(s.get("monitoredPrefixes") or [])}
+            for a, s in sib.items()
+        },
         "edges": edges,
         "godNodes": god,
         "multiQueryTables": multi,
         "stateHotspots": hotspots,
         "warnings": warnings,
     }
-    if use_cache:
+    if use_cache and persist_cache:
         save_cached_scan(root, prof, sib, files, sib_walked, result)
         save_file_records_cache(root, prof, next_records)
     return result

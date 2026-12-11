@@ -431,10 +431,18 @@ def cmd_vendor(a: argparse.Namespace) -> int:
 
 
 def cmd_route_map(a: argparse.Namespace) -> int:
-    from .audit import build_route_map
+    from .audit import build_route_map, scan_for_audit
     root, _, prof, sib = _ctx(a, required=False)
-    inv = scan(root, prof, sib, use_cache=not a.no_cache)
-    res = build_route_map(inv, filter_query=a.filter or "", include_unused=not a.matched_only, max_rows=a.limit)
+    inv = scan_for_audit(root, prof, sib, use_cache=not a.no_cache, only_repos=a.only_repo)
+    res = build_route_map(
+        inv,
+        filter_query=a.filter or "",
+        include_unused=not a.matched_only,
+        max_rows=a.limit,
+        only_repos=a.only_repo,
+        exclude_prefixes=a.exclude,
+        respect_monitored_prefixes=not a.all_unmonitored,
+    )
     if a.format == "json":
         _dump({k: v for k, v in res.items() if k != "markdown"})
     else:
@@ -443,10 +451,18 @@ def cmd_route_map(a: argparse.Namespace) -> int:
 
 
 def cmd_shape_check(a: argparse.Namespace) -> int:
-    from .audit import run_shape_check
+    from .audit import run_shape_check, scan_for_audit
     root, _, prof, sib = _ctx(a, required=False)
-    inv = scan(root, prof, sib, use_cache=not a.no_cache)
-    res = run_shape_check(inv, filter_query=a.filter or "")
+    inv = scan_for_audit(root, prof, sib, use_cache=not a.no_cache, only_repos=a.only_repo)
+    res = run_shape_check(
+        inv,
+        filter_query=a.filter or "",
+        max_mismatches=a.limit,
+        only_repos=a.only_repo,
+        exclude_prefixes=a.exclude,
+        include_ui_heuristics=a.include_ui_heuristics,
+        respect_monitored_prefixes=not a.all_unmonitored,
+    )
     if a.format == "json":
         _dump({k: v for k, v in res.items() if k != "markdown"})
     else:
@@ -527,6 +543,39 @@ def cmd_mesh(a: argparse.Namespace) -> int:
             sys.stdout.write(res.get("markdown", json.dumps(res, ensure_ascii=False)) + "\n")
         return 0 if res.get("ok") else 1
     return 1
+
+
+def cmd_flag(a: argparse.Namespace) -> int:
+    from .hygiene import add_flag
+    root, gdir, _, _ = _ctx(a, required=False)
+    res = add_flag(root, gdir, kind=a.kind, target=a.target, note=a.note, author=a.author or "")
+    _dump(res)
+    return 0 if res.get("ok") else 1
+
+
+def cmd_flags(a: argparse.Namespace) -> int:
+    from .hygiene import list_flags, resolve_flag
+    root, gdir, _, _ = _ctx(a, required=False)
+    if a.resolve:
+        res = resolve_flag(root, gdir, flag_id=a.resolve, resolution=a.resolution or "")
+    else:
+        res = list_flags(root, gdir, include_resolved=a.all)
+    _dump(res)
+    return 0 if res.get("ok") else 1
+
+
+def cmd_prune(a: argparse.Namespace) -> int:
+    from .hygiene import run_prune_audit
+    root, gdir, prof, _ = _ctx(a, required=False)
+    res = run_prune_audit(root, prof, gdir, retire_target=a.retire or "")
+    if not res.get("ok"):
+        _dump(res)
+        return 1
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        sys.stdout.write(res["markdown"] + "\n")
+    return 0
 
 
 def cmd_mcp(a: argparse.Namespace) -> int:
@@ -685,15 +734,23 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("route-map", help="full-stack Frontend UI -> Gateway Rewrite -> Backend Handler -> DB Table & Bypass map + 404 orphan detector")
     common(s)
     s.add_argument("--filter", default="", help="optional substring filter (path, controller, table, or UI file)")
+    s.add_argument("--only-repo", action="append", default=[], help="restrict sibling repos included in audit (comma-separated or repeatable; always keeps primary; e.g. --only-repo web)")
+    s.add_argument("--exclude", action="append", default=[], help="exclude repo or path prefix/glob (comma-separated or repeatable; e.g. --exclude admin:api/mall/,crm/)")
+    s.add_argument("--all-unmonitored", action="store_true", help="include sibling files outside project-profile monitoredPrefixes")
     s.add_argument("--matched-only", action="store_true", help="only show routes with matched frontend callers")
-    s.add_argument("--limit", type=int, default=200)
+    s.add_argument("--limit", type=int, default=200, help="max routes returned (0 = unlimited; useful with --format json)")
     s.add_argument("--format", choices=["markdown", "json"], default="markdown")
     s.add_argument("--no-cache", action="store_true")
     s.set_defaults(fn=cmd_route_map)
 
-    s = sub.add_parser("shape-check", help="Day-1 whole-repo static DTO/Schema <-> Frontend TS/Vue response-field drift & orphan contract audit (0 git diff needed)")
+    s = sub.add_parser("shape-check", help="Day-1 whole-repo static DTO/Schema <-> Frontend TS interface field drift & orphan contract audit (0 git diff needed)")
     common(s)
     s.add_argument("--filter", default="", help="optional substring filter")
+    s.add_argument("--only-repo", action="append", default=[], help="restrict sibling repos included in audit (comma-separated or repeatable; always keeps primary; e.g. --only-repo web)")
+    s.add_argument("--exclude", action="append", default=[], help="exclude repo or path prefix/glob (comma-separated or repeatable; e.g. --exclude admin:api/mall/,crm/)")
+    s.add_argument("--all-unmonitored", action="store_true", help="include sibling files outside project-profile monitoredPrefixes")
+    s.add_argument("--include-ui-heuristics", action="store_true", help="opt in to heuristic Vue/React template receiver checks (higher ViewModel false-positive rate)")
+    s.add_argument("--limit", type=int, default=100, help="max field mismatches returned (0 = unlimited)")
     s.add_argument("--format", choices=["markdown", "json"], default="markdown")
     s.add_argument("--strict", action="store_true", help="exit 1 if HIGH field mismatches or orphan FE HTTP calls are found")
     s.add_argument("--no-cache", action="store_true")
@@ -725,6 +782,27 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--target", default="", help="target symbol, route, service, table, or repo for mesh impact/routes")
     s.add_argument("--format", choices=["markdown", "json"], default="markdown")
     s.set_defaults(fn=cmd_mesh)
+
+    s = sub.add_parser("flag", help="record a lightweight working-agent gap/stale-rule/false-positive flag for later Curator review (0 blocking)")
+    common(s)
+    s.add_argument("--kind", choices=["gap", "stale-rule", "false-positive", "custom-factory", "bypass", "bloat", "other"], default="gap")
+    s.add_argument("--target", required=True, help="file path, doc node, endpoint, or RULE-ID")
+    s.add_argument("--note", required=True, help="concise factual observation for the Curator pass")
+    s.add_argument("--author", default="", help="optional agent or engineer identifier")
+    s.set_defaults(fn=cmd_flag)
+
+    s = sub.add_parser("flags", help="list open working-agent flags or resolve one during a Curator pass")
+    common(s)
+    s.add_argument("--all", action="store_true", help="include resolved flags")
+    s.add_argument("--resolve", default="", help="flag ID (e.g. FLG-20261211-001) to mark resolved")
+    s.add_argument("--resolution", default="", help="short explanation of how the Curator resolved the flag")
+    s.set_defaults(fn=cmd_flags)
+
+    s = sub.add_parser("prune", help="read-only Knowledge Factory hygiene, TTL, anti-hoarding, and safe node-retirement advisor")
+    common(s)
+    s.add_argument("--retire", default="", help="optional doc node path (e.g. flows/legacy.md) to compute safe deletion/migration plan")
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.set_defaults(fn=cmd_prune)
 
     s = sub.add_parser("mcp", help="run opt-in 8-tool MCP server over stdio (brief, route_map, shape_check, api_impact, trace, writers, check_diff, verify)")
     common(s)

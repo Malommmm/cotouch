@@ -36,7 +36,7 @@
 | `INVALID_SUPPRESSION` / `SUPPRESSION_EXPIRED` | 豁免缺字段 / 已过期 | 补全；过期的要么修掉根因，要么经用户同意续期 |
 | `WATERMARK_OUT_OF_SYNC` | `--check-watermark` 时水位失配 | 见 sync |
 
-警告：`ANCHOR_DENSITY`（清单式刷覆盖）、`UNUSED_SUPPRESSION`（删掉）、`ROUTE_PARSE_SKIPPED`（非字面量路由，扫描器不猜）、`DUPLICATE_SIMPLE_CLASS_NAMES`（同名类，按简单类名的锚点有歧义）。
+警告：`ANCHOR_DENSITY`（清单式刷覆盖）、`NODE_SIZE_BLOAT`（单节点超过 `maxNodeLinesWarn`，有上下文稀释风险，跑 `cotouch prune` 拆分或瘦身）、`TRANSIENT_STATUS_IN_LONG_TERM_NODE`（长期节点混入 `PENDING_DEPLOY`/`DEFERRED`/`PROVISIONAL_RULE`/`BLOCKED_EXTERNAL` 等瞬时交付状态）、`REVIEW_DATE_MISSING` / `REVIEW_OVERDUE`（临时状态缺 `review_by: YYYY-MM-DD` 或已过期；在 profile 中设 `enforceReviewDates: true` 可升级为强阻断错误）、`UNUSED_SUPPRESSION`（删掉）、`ROUTE_PARSE_SKIPPED`（非字面量路由，扫描器不猜）、`DUPLICATE_SIMPLE_CLASS_NAMES`（同名类，按简单类名的锚点有歧义）。
 
 ## sync --advance-watermark
 

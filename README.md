@@ -89,7 +89,7 @@ Once installed, your agent automatically runs the underlying engine whenever you
 
 ### Supported AI Coding Tools &amp; CI Environments
 
-| Environment | Skills (`2`) | MCP (`8` Tools) | Auto-Hooks / Gate | One-Command Setup |
+| Environment | Skills (`3`) | MCP (`8` Tools) | Auto-Hooks / Gate | One-Command Setup |
 | --- | :---: | :---: | :---: | --- |
 | **Claude Code** | ✅ | ✅ | ✅ `PreToolUse` + `PostToolUse` | `npx skills add Malommmm/cotouch` + `cotouch setup` |
 | **Cursor / Windsurf** | ✅ | ✅ `.cursor/mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target cursor` |
@@ -131,12 +131,16 @@ python scripts/cotouch_cli.py query      --root examples/demo-shop --field order
 python scripts/cotouch_cli.py verify     --root examples/demo-shop --strict-100
 python scripts/cotouch_cli.py vendor     --dest <your-repo>/scripts/cotouch_engine
 
-# Day-1 full-stack contract audit, shortest-path trace & multi-repo mesh (0 git diff needed)
-python scripts/cotouch_cli.py route-map   --root <repo> [--openapi openapi.json] [--actuator mappings.json]
-python scripts/cotouch_cli.py shape-check --root <repo> [--strict]
+# Day-1 full-stack contract audit (scoped), shortest-path trace & multi-repo mesh (0 git diff needed)
+python scripts/cotouch_cli.py route-map   --root <repo> [--only-repo web] [--exclude admin:api/mall/] [--format json --limit 0]
+python scripts/cotouch_cli.py shape-check --root <repo> [--only-repo web] [--include-ui-heuristics] [--strict]
 python scripts/cotouch_cli.py api-impact  --root <repo> "POST /order/update/close"
 python scripts/cotouch_cli.py trace       --root <repo> orderDetail.vue oms_order
 python scripts/cotouch_cli.py mesh sync   --repos gw=../gateway,svc=../order-svc,web=../admin-web
+
+# Knowledge hygiene & safe subtraction (decoupled working-agent flags + periodic Curator prune)
+python scripts/cotouch_cli.py flag        --root <repo> --kind custom-factory --target src/api/factory.ts --note "Uses custom wrapper"
+python scripts/cotouch_cli.py prune       --root <repo> [--retire flows/legacy.md]
 
 # Optional: run as an 8-tool stdio MCP server (brief, route_map, shape_check, api_impact, trace, writers, check_diff, verify)
 python scripts/cotouch_cli.py mcp        --root /path/to/your-project
@@ -261,7 +265,7 @@ Until now, preventing omissions in a frontend–backend separated project forced
 - `examples/demo-shop/` — Runnable synthetic showcase (Spring + MyBatis + Flyway SQL + TLA+ + 100% verified domain graph).
 - `gates/` — Zero-dependency native watermark gates (`junit/CotouchGateTest.java`, `pytest/test_cotouch_gate.py`, `vitest/cotouchGate.mjs`), verified against shared `fingerprint_vectors.json`.
 - `hooks/pre-commit` — Optional 0-token Git pre-commit check (`triage` + `sync --status --require-aligned`).
-- `skills/cotouch/SKILL.md`, `skills/cotouch-audit/SKILL.md` & `references/` — Canonical Agent Skills (pre/post-edit guardrail + Day-1 full-stack contract audit), [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
+- `skills/cotouch/SKILL.md`, `skills/cotouch-audit/SKILL.md`, `skills/cotouch-curate/SKILL.md` & `references/` — Canonical Agent Skills (pre/post-edit guardrail + hybrid full-stack contract audit + periodic Knowledge Factory curator), [profile reference](references/profile-reference.md), [error-code manual](references/error-codes.md), [node templates](references/node-templates-and-anchors.md), and [subagent delegation protocol](references/delegation-protocol.md).
 - `plugin.json`, `mcp.json`, `.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json` — Root Agent Plugins v1.0.0 &amp; multi-client manifests across AI coding assistants.
 - `schemas/` — JSON Schemas for `project-profile.json` and `graph-state.json`.
 - `tests/` — Stdlib `unittest` regression & 4-stack E2E suite (`python tests/test_engine.py -v`).

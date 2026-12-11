@@ -15,7 +15,7 @@ docs/cotouch/
 ├── flows/          # 端到端流程 + 差异矩阵
 ├── lineage/        # 跨模块字段/公式/状态规则 + 必填雷达
 ├── infra/          # 横切协议（锁、权限、导出、任务、兼容）
-└── ledgers/        # pending-and-drift-ledger（AMB/漂移/临时规则，带复核日期）、门禁索引、契约索引
+└── ledgers/        # pending-and-drift-ledger（AMB/漂移/临时规则，带 review_by）、flags.jsonl（施工 Agent 插旗队列）、门禁索引、契约索引
 ```
 
 ## 2. Frontmatter 与状态
@@ -33,8 +33,9 @@ truth_sources:                  # 必须是仓库内存在的文件
 ---
 ```
 
-状态：`ACTIVE` · `PENDING_DEPLOY` · `CONTRACT_DRIFT`（`PENDING_FE_SYNC`/`FE_DEFECT_OPEN`/`DOC_GAP`）· `PROVISIONAL_RULE`（账本里写复核日）·
-`BLOCKED_EXTERNAL`（勿盲目重试）· `DEFERRED`（写复核日）· `LEGACY_COMPAT`（清理时不得删除）· `CANCELLED_SKIP`。
+状态：`ACTIVE` · `PENDING_DEPLOY` · `CONTRACT_DRIFT`（`PENDING_FE_SYNC`/`FE_DEFECT_OPEN`/`DOC_GAP`）· `PROVISIONAL_RULE`（必须写 `review_by: YYYY-MM-DD`）·
+`BLOCKED_EXTERNAL`（勿盲目重试，写 `review_by`）· `DEFERRED`（写 `review_by`）· `LEGACY_COMPAT`（清理时不得删除）· `CANCELLED_SKIP`。
+**状态与知识分层**：长期节点（`capabilities/`、`flows/`、`lineage/`、`infra/`）尽量只保存持久领域真理（`ACTIVE`、`LEGACY_COMPAT`、`CONTRACT_DRIFT`）；瞬时发版/待对齐进度优先落在 `ledgers/` 并写明 `review_by: YYYY-MM-DD`（否则 `verify` 报 `TRANSIENT_STATUS_IN_LONG_TERM_NODE` / `REVIEW_DATE_MISSING` / `REVIEW_OVERDUE`，`cotouch prune` 会汇总待清扫项）。
 **漂移尽量标在规则级**（在具体规则行写 `[CONTRACT_DRIFT: PENDING_FE_SYNC ...]`），节点 `status` 只反映最差状态。
 
 ## 3. 置信度与 AMBIGUOUS

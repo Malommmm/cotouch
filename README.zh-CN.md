@@ -87,7 +87,7 @@ git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch     
 
 ### 支持的 AI 编程工具与内网 CI 矩阵
 
-| 工具 / 环境 | Skills（`2` 个） | MCP（`8` 工具） | 零轮次自动钩子 / 门禁 | 一键接入命令 |
+| 工具 / 环境 | Skills（`3` 个） | MCP（`8` 工具） | 零轮次自动钩子 / 门禁 | 一键接入命令 |
 | --- | :---: | :---: | :---: | --- |
 | **Claude Code** | ✅ | ✅ | ✅ `PreToolUse` + `PostToolUse` | `npx skills add Malommmm/cotouch` + `cotouch setup` |
 | **Cursor / Windsurf** | ✅ | ✅ `.cursor/mcp.json` | — | `npx skills add Malommmm/cotouch` + `cotouch setup --target cursor` |
@@ -127,12 +127,16 @@ python scripts/cotouch_cli.py query      --root examples/demo-shop --field order
 python scripts/cotouch_cli.py verify     --root examples/demo-shop --strict-100
 python scripts/cotouch_cli.py vendor     --dest <your-repo>/scripts/cotouch_engine
 
-# 开箱即用的存量全栈体检、跨栈最短路径追踪与多仓微服务网格（无需 git diff）
-python scripts/cotouch_cli.py route-map   --root <repo> [--openapi openapi.json] [--actuator mappings.json]
-python scripts/cotouch_cli.py shape-check --root <repo> [--strict]
+# 开箱即用的存量全栈体检（支持按仓/路径过滤与无截断 JSON 底座导出）、最短路径追踪与多仓网格（无需 git diff）
+python scripts/cotouch_cli.py route-map   --root <repo> [--only-repo web] [--exclude admin:api/mall/] [--format json --limit 0]
+python scripts/cotouch_cli.py shape-check --root <repo> [--only-repo web] [--include-ui-heuristics] [--strict]
 python scripts/cotouch_cli.py api-impact  --root <repo> "POST /order/update/close"
 python scripts/cotouch_cli.py trace       --root <repo> orderDetail.vue oms_order
 python scripts/cotouch_cli.py mesh sync   --repos gw=../gateway,svc=../order-svc,web=../admin-web
+
+# Knowledge Factory 知识卫生闭环（施工期零阻断插旗 + 整理期只读体检与安全退役规划）
+python scripts/cotouch_cli.py flag        --root <repo> --kind custom-factory --target src/api/factory.ts --note "自定义请求工厂"
+python scripts/cotouch_cli.py prune       --root <repo> [--retire flows/legacy.md]
 
 # 可选：以 8 工具 stdio MCP 服务运行（brief / route_map / shape_check / api_impact / trace / writers / check_diff / verify）
 python scripts/cotouch_cli.py mcp        --root /path/to/your-project

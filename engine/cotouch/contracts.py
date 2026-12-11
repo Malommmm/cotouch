@@ -160,12 +160,19 @@ _TS_ZOD_OBJECT_RE = re.compile(
     re.S,
 )
 _TS_PROP_RE = re.compile(r"^\s*(?:readonly\s+|public\s+)?([a-zA-Z_]\w*)\s*(\?)?\s*:", re.M)
-_TS_CONST_URL_RE = re.compile(r"""^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*['"`](/[A-Za-z0-9_./:-]+)['"`]""", re.M)
+_TS_CONST_URL_RE = re.compile(
+    r"""^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*['"`](/[A-Za-z0-9_./:-]+)['"`]\s*(?:as\s+const\b)?\s*(?:;|$)""",
+    re.M,
+)
+_TS_CONST_EXPR_RE = re.compile(r"""^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([^\n;]+)""", re.M)
 _TS_ENUM_OR_OBJ_BLOCK_RE = re.compile(r"""\b(?:export\s+)?(?:const\s+enum|enum|const)\s+([A-Za-z_$][\w$]*)\s*(?:=\s*)?\{([^}]{1,3500})\}""", re.S)
 _TS_ENUM_ENTRY_RE = re.compile(r"""\b([A-Za-z_$][\w$]*)\s*[:=]\s*['"`](/[A-Za-z0-9_${}./:-]+)['"`]""")
 _TS_HTTP_CALL_HEAD_RE = re.compile(
-    r"""(?:\b(request|service|http|defHttp|otherHttp|axios|api|client|alova|useFetch|fetch)|(\$http|\$fetch))"""
+    r"""(?:\b(request|service|http|httpClient|apiClient|requestClient|defHttp|otherHttp|axios|api|client|alova|ajax|useFetch|fetch)|(\$http|\$fetch))"""
     r"""(?:\s*\.\s*(get|post|put|delete|patch|download|upload|request|postOriginal|getOriginal))?\s*(?=<|\()"""
+)
+_TS_CUSTOM_API_FACTORY_RE = re.compile(
+    r"""\b(?:create|define|make|build)[A-Z][A-Za-z0-9_]*(?:Api|API|Client|Endpoints|Routes|Crud|Service)\s*(?:<[^>]*>)?\s*\("""
 )
 _TS_EXPORT_FN_DECL_RE = re.compile(
     r"""^\s*export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)\s*(?::\s*([^{\n]+))?"""
@@ -1206,7 +1213,7 @@ def _skip_balanced_angles(s: str, pos: int) -> tuple[str, int]:
     return "", pos
 
 
-def _read_balanced_parens(s: str, pos: int, max_len: int = 1200) -> tuple[str, int]:
+def _read_balanced_parens(s: str, pos: int, max_len: int = 2000) -> tuple[str, int]:
     """If s[pos] == '(', read balanced (...) call args and return (inner, next_pos)."""
     n = min(len(s), pos + max_len)
     if pos >= n or s[pos] != "(":
@@ -1232,9 +1239,127 @@ def _read_balanced_parens(s: str, pos: int, max_len: int = 1200) -> tuple[str, i
     return "", pos
 
 
+def _extract_ts_obj_prop_expr(obj_str: str, prop_name: str) -> str:
+    """Extract a top-level property expression from a TS/JS object literal, preserving `${...}` template literals and nested braces."""
+    if not obj_str.startswith("{"):
+        return ""
+    n = len(obj_str)
+    plen = len(prop_name)
+    stack: list[str] = []
+    at_key = True
+    i = 1
+    while i < n:
+        ch = obj_str[i]
+        top = stack[-1] if stack else ""
+        if top in ("'", '"'):
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == top:
+                stack.pop()
+            i += 1
+            continue
+        if top == "`":
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and obj_str[i + 1] == "{":
+                stack.append("${")
+                i += 2
+                continue
+            if ch == "`":
+                stack.pop()
+            i += 1
+            continue
+
+        if ch in ("'", '"', "`"):
+            stack.append(ch)
+            i += 1
+            continue
+        if ch in "([{":
+            stack.append(ch)
+            i += 1
+            continue
+        if ch in ")]}":
+            if not stack:
+                break
+            if (ch == "}" and top in ("{", "${")) or (ch == ")" and top == "(") or (ch == "]" and top == "["):
+                stack.pop()
+            i += 1
+            continue
+
+        if not stack:
+            if ch == ":":
+                at_key = False
+                i += 1
+                continue
+            if ch in (",", ";"):
+                at_key = True
+                i += 1
+                continue
+            if at_key and obj_str.startswith(prop_name, i):
+                prev_ch = obj_str[i - 1]
+                if not (prev_ch.isalnum() or prev_ch in ("_", "$", ".")):
+                    j = i + plen
+                    while j < n and obj_str[j].isspace():
+                        j += 1
+                    if j < n and obj_str[j] == ":" and (j + 1 >= n or obj_str[j + 1] != ":"):
+                        j += 1
+                        while j < n and obj_str[j].isspace():
+                            j += 1
+                        vstart = j
+                        vstack: list[str] = []
+                        while j < n:
+                            vc = obj_str[j]
+                            vtop = vstack[-1] if vstack else ""
+                            if vtop in ("'", '"'):
+                                if vc == "\\" and j + 1 < n:
+                                    j += 2
+                                    continue
+                                if vc == vtop:
+                                    vstack.pop()
+                                j += 1
+                                continue
+                            if vtop == "`":
+                                if vc == "\\" and j + 1 < n:
+                                    j += 2
+                                    continue
+                                if vc == "$" and j + 1 < n and obj_str[j + 1] == "{":
+                                    vstack.append("${")
+                                    j += 2
+                                    continue
+                                if vc == "`":
+                                    vstack.pop()
+                                j += 1
+                                continue
+                            if vc in ("'", '"', "`"):
+                                vstack.append(vc)
+                                j += 1
+                                continue
+                            if vc in "([{":
+                                vstack.append(vc)
+                                j += 1
+                                continue
+                            if vc in ")]}":
+                                if not vstack:
+                                    break
+                                if (vc == "}" and vtop in ("{", "${")) or (vc == ")" and vtop == "(") or (vc == "]" and vtop == "["):
+                                    vstack.pop()
+                                j += 1
+                                continue
+                            if not vstack and vc in (",", ";"):
+                                break
+                            j += 1
+                        return obj_str[vstart:j].strip()
+                    if prop_name == "url" and (j >= n or obj_str[j] in (",", "}", ";")):
+                        return "url"
+        i += 1
+    return ""
+
+
 def _resolve_fe_url_expr(expr: str, url_consts: dict[str, str]) -> str:
     """Fold TS/JS URL expressions: string literals, template `${BASE}/x`, `'a/' + id`, and `Api.Page` enum constants."""
-    raw = expr.strip()
+    raw = re.sub(r"\s+as\s+const\b.*$", "", expr.strip()).strip()
     if not raw:
         return ""
     if raw in url_consts:
@@ -1244,10 +1369,26 @@ def _resolve_fe_url_expr(expr: str, url_consts: dict[str, str]) -> str:
     buf: list[str] = []
     depth = 0
     in_q = ""
+    tpl_brace = 0
     i = 0
     while i < len(raw):
         ch = raw[i]
-        if in_q:
+        if in_q == "`":
+            buf.append(ch)
+            if ch == "\\" and i + 1 < len(raw):
+                i += 1
+                buf.append(raw[i])
+            elif ch == "$" and i + 1 < len(raw) and raw[i + 1] == "{":
+                tpl_brace += 1
+                i += 1
+                buf.append(raw[i])
+            elif ch == "{" and tpl_brace > 0:
+                tpl_brace += 1
+            elif ch == "}" and tpl_brace > 0:
+                tpl_brace -= 1
+            elif ch == "`" and tpl_brace == 0:
+                in_q = ""
+        elif in_q:
             buf.append(ch)
             if ch == "\\" and i + 1 < len(raw):
                 i += 1
@@ -1309,13 +1450,15 @@ def _resolve_fe_url_expr(expr: str, url_consts: dict[str, str]) -> str:
     joined = re.sub(r"//+", "/", joined)
     if not joined.startswith("/") or len(joined) <= 2:
         return ""
+    if any(ch in joined for ch in (" ", "\t", "\n", "\r", ";", "(", ")", "<", ">", "=")):
+        return ""
     if joined.lower().endswith((".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".css", ".scss", ".ico", ".woff", ".woff2")):
         return ""
     return joined
 
 
-def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Extract frontend HTTP requests with generic DTO unwrapping, enum/const URL folding, and enclosing function attribution."""
+def extract_ts_http_calls_with_stats(clean_txt: str, method_spans: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Extract frontend HTTP requests with generic DTO unwrapping, 2-level const URL folding, and unresolved/factory telemetry."""
     url_consts: dict[str, str] = {}
     for cm in _TS_CONST_URL_RE.finditer(clean_txt):
         url_consts[cm.group(1)] = cm.group(2)
@@ -1325,13 +1468,33 @@ def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) ->
             k, v = em.group(1), em.group(2)
             url_consts[f"{owner}.{k}"] = v
             url_consts.setdefault(k, v)
+    # Two-pass same-file const URL chaining (e.g. `const SUB = `${BASE}/detail`` or `const BASE = '/api' + '/billing'`)
+    if url_consts or "+" in clean_txt or "`" in clean_txt:
+        for _ in range(2):
+            added_any = False
+            for cm in _TS_CONST_EXPR_RE.finditer(clean_txt):
+                cname, cexpr = cm.group(1), cm.group(2).strip()
+                if cname in url_consts or not cexpr or cexpr.startswith("{"):
+                    continue
+                if "/" not in cexpr and not any(k in cexpr for k in url_consts):
+                    continue
+                folded_c = _resolve_fe_url_expr(cexpr, url_consts)
+                if folded_c:
+                    url_consts[cname] = folded_c
+                    added_any = True
+            if not added_any:
+                break
 
     fn_sigs: dict[str, list[str]] = {}
+    fn_ret_sigs: dict[str, list[str]] = {}
     for fm in _TS_EXPORT_FN_DECL_RE.finditer(clean_txt):
         fn_nm = fm.group(1) or fm.group(4) or ""
         sig_blob = " ".join(x for x in (fm.group(2), fm.group(3), fm.group(5), fm.group(6), fm.group(7)) if x)
+        ret_blob = " ".join(x for x in (fm.group(3), fm.group(7)) if x)
         if fn_nm:
             fn_sigs[fn_nm] = unwrap_dto_type_names(sig_blob)
+            if ret_blob:
+                fn_ret_sigs[fn_nm] = unwrap_dto_type_names(ret_blob)
 
     line_starts = [0]
     for idx, ch in enumerate(clean_txt):
@@ -1349,7 +1512,13 @@ def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) ->
         return hi + 1
 
     calls: list[dict[str, Any]] = []
+    unresolved_calls = 0
     for hm in _TS_HTTP_CALL_HEAD_RE.finditer(clean_txt):
+        prefix_win = clean_txt[max(0, hm.start() - 32) : hm.start()]
+        if re.search(r"\b(?:function|class|new|interface|type)\s+$", prefix_win):
+            continue
+        if prefix_win.rstrip().endswith(".") and not re.search(r"\b(?:this|window|globalThis)\s*\.\s*$", prefix_win):
+            continue
         method_tok = (hm.group(3) or "").lower()
         pos = hm.end()
         while pos < len(clean_txt) and clean_txt[pos].isspace():
@@ -1365,26 +1534,49 @@ def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) ->
         if not args_str.strip():
             continue
 
+        arg_trim = args_str.lstrip()
+        if not arg_trim.startswith("{") and re.match(r"^[A-Za-z_$][\w$]*\s*\??\s*:", arg_trim):
+            continue
         verb = method_tok.upper() if method_tok in ("get", "post", "put", "delete", "patch") else (
             "POST" if method_tok in ("upload", "postoriginal") else ("GET" if method_tok in ("download", "getoriginal") else "")
         )
         if not verb:
-            vm = re.search(r"""\bmethod\s*:\s*['"]([A-Za-z]+)['"]""", args_str)
+            if arg_trim.startswith("{"):
+                m_expr = _extract_ts_obj_prop_expr(arg_trim, "method")
+                vm = re.search(r"""['"]([A-Za-z]+)['"]""", m_expr) if m_expr else None
+            else:
+                vm = re.search(r"""\bmethod\s*:\s*['"]([A-Za-z]+)['"]""", args_str)
             verb = vm.group(1).upper() if vm else "ANY"
 
-        arg_trim = args_str.lstrip()
         url_expr = ""
         if arg_trim.startswith("{"):
-            um = re.search(r"""\burl\s*:\s*([^,\n}]+)""", arg_trim)
-            if um:
-                url_expr = um.group(1).strip()
+            url_expr = _extract_ts_obj_prop_expr(arg_trim, "url")
         else:
             depth = 0
             in_q = ""
+            tpl_b = 0
             end_i = len(arg_trim)
-            for idx_c, ch in enumerate(arg_trim):
-                if in_q:
-                    if ch == "\\" and idx_c + 1 < len(arg_trim):
+            idx_c = 0
+            n_arg = len(arg_trim)
+            while idx_c < n_arg:
+                ch = arg_trim[idx_c]
+                if in_q == "`":
+                    if ch == "\\" and idx_c + 1 < n_arg:
+                        idx_c += 2
+                        continue
+                    if ch == "$" and idx_c + 1 < n_arg and arg_trim[idx_c + 1] == "{":
+                        tpl_b += 1
+                        idx_c += 2
+                        continue
+                    if ch == "{" and tpl_b > 0:
+                        tpl_b += 1
+                    elif ch == "}" and tpl_b > 0:
+                        tpl_b -= 1
+                    elif ch == "`" and tpl_b == 0:
+                        in_q = ""
+                elif in_q:
+                    if ch == "\\" and idx_c + 1 < n_arg:
+                        idx_c += 2
                         continue
                     if ch == in_q:
                         in_q = ""
@@ -1398,10 +1590,13 @@ def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) ->
                     elif ch == "," and depth == 0:
                         end_i = idx_c
                         break
+                idx_c += 1
             url_expr = arg_trim[:end_i].strip()
 
         resolved_url = _resolve_fe_url_expr(url_expr, url_consts)
         if not resolved_url:
+            if url_expr and not url_expr.startswith(("{", "http://", "https://", "'http", '"http', "`http")):
+                unresolved_calls += 1
             continue
 
         ln_no = _line_at(hm.start())
@@ -1410,7 +1605,13 @@ def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) ->
             if sp["startLine"] <= ln_no <= sp["endLine"]:
                 enclosing_fn = sp["name"]
                 break
-        dtos = unwrap_dto_type_names(gen_str)
+        gen_dtos = unwrap_dto_type_names(gen_str)
+        resp_dtos = list(gen_dtos)
+        if enclosing_fn and enclosing_fn in fn_ret_sigs:
+            for rdt in fn_ret_sigs[enclosing_fn]:
+                if rdt not in resp_dtos:
+                    resp_dtos.append(rdt)
+        dtos = list(gen_dtos)
         if enclosing_fn and enclosing_fn in fn_sigs:
             for dt in fn_sigs[enclosing_fn]:
                 if dt not in dtos:
@@ -1420,8 +1621,73 @@ def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) ->
             call_rec["fnName"] = enclosing_fn
         if dtos:
             call_rec["dtoTypes"] = dtos[:6]
+        if resp_dtos:
+            call_rec["responseDtoTypes"] = resp_dtos[:6]
         calls.append(call_rec)
+
+    custom_factory_calls = 0
+    for cfm in _TS_CUSTOM_API_FACTORY_RE.finditer(clean_txt):
+        cf_pre = clean_txt[max(0, cfm.start() - 24) : cfm.start()]
+        if re.search(r"\b(?:function|class|interface|type)\s+$", cf_pre):
+            continue
+        custom_factory_calls += 1
+    return calls, {
+        "unresolvedHttpCalls": unresolved_calls,
+        "customFactoryCalls": custom_factory_calls,
+    }
+
+
+def extract_ts_http_calls(clean_txt: str, method_spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract frontend HTTP requests with generic DTO unwrapping, enum/const URL folding, and enclosing function attribution."""
+    calls, _ = extract_ts_http_calls_with_stats(clean_txt, method_spans)
     return calls
+
+
+_API_SKIP_STEMS = {
+    "types", "type", "typing", "typings", "model", "models", "schema", "schemas",
+    "dto", "vo", "constants", "const", "enums", "enum", "mock", "mocks",
+    "request", "http", "client", "axios", "fetch", "mapper", "mappers",
+    "adapter", "adapters", "converter", "converters", "transformer", "formatter",
+    "helper", "helpers", "util", "utils", "factory", "context",
+}
+_API_SKIP_SUFFIXES = (
+    ".types", ".type", ".model", ".dto", ".vo", ".entity", ".module",
+    "mapper", "mappers", "adapter", "adapters", "converter", "converters",
+    "transformer", "formatter", "helper", "helpers", "util", "utils",
+    "factory", "context",
+)
+
+
+def _looks_like_ts_api_module(
+    clean_txt: str,
+    rel: str,
+    has_routes: bool,
+    extracted_cnt: int,
+    unresolved_cnt: int,
+    factory_cnt: int,
+) -> bool:
+    """Detect whether a TS/JS file is a frontend API client module for honest extraction-coverage reporting."""
+    if has_routes:
+        return False
+    if extracted_cnt > 0:
+        return True
+    low = rel.replace("\\", "/").lower()
+    if not low.endswith((".ts", ".js")) or low.endswith(".d.ts"):
+        return False
+    if factory_cnt > 0:
+        return True
+    stem = low.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    if stem in _API_SKIP_STEMS or stem.endswith(_API_SKIP_SUFFIXES):
+        return False
+    in_api_dir = "/api/" in f"/{low}" or "/apis/" in f"/{low}" or stem.endswith("api") or ".api." in low
+    if not in_api_dir:
+        return False
+    if unresolved_cnt > 0:
+        return True
+    # Exclude pure barrel files (`export * from './x'`) and type-only modules
+    stripped = re.sub(r"^\s*(?:import|export\s+(?:type|\*|\{[^}]*\}\s*from))\b[^\n]*$", "", clean_txt, flags=re.M)
+    stripped = re.sub(r"\b(?:export\s+)?(?:interface|type)\s+[A-Za-z_]\w*[^{;]*(\{[^}]*\}|;)", "", stripped, flags=re.S)
+    return bool("(" in stripped or "=>" in stripped)
 
 
 def extract_ui_field_refs(raw_txt: str, clean_txt: str, rel: str) -> list[str]:
@@ -1738,9 +2004,24 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
                 is_aw = True
         used_composable_hooks[atom_nm] = used_composable_hooks.get(atom_nm, False) or is_aw
 
-    http_calls = [] if has_routes else extract_ts_http_calls(clean, ts_ch["methodSpans"])
+    if has_routes:
+        http_calls, http_stats = [], {"unresolvedHttpCalls": 0, "customFactoryCalls": 0}
+    else:
+        http_calls, http_stats = extract_ts_http_calls_with_stats(clean, ts_ch["methodSpans"])
     if not has_routes and http_calls and role == "ts_module":
         role = "fe_api"
+    is_api_mod = _looks_like_ts_api_module(
+        clean, rel, has_routes, len(http_calls),
+        http_stats["unresolvedHttpCalls"], http_stats["customFactoryCalls"],
+    )
+    api_telemetry: dict[str, Any] | None = None
+    if is_api_mod or http_calls or http_stats["unresolvedHttpCalls"] or http_stats["customFactoryCalls"]:
+        api_telemetry = {
+            "isApiModule": is_api_mod,
+            "extractedCalls": len(http_calls),
+            "unresolvedCalls": http_stats["unresolvedHttpCalls"],
+            "customFactoryCalls": http_stats["customFactoryCalls"],
+        }
     ui_fields = extract_ui_field_refs(txt, clean, rel) if not has_routes else []
     ui_field_groups = extract_ui_field_groups(txt, clean, rel) if not has_routes else {}
 
@@ -1750,6 +2031,7 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         "imports": sorted(set(imports)),
         "importedSymbols": {k: sorted(v) for k, v in imported_symbols.items()},
         "httpCalls": http_calls,
+        "apiTelemetry": api_telemetry,
         "uiFields": ui_fields,
         "uiFieldGroups": ui_field_groups,
         "tables": tables,

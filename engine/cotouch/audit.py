@@ -14,7 +14,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .common import read_text
+from .cache import try_load_git_fast_scan
+from .common import glob_match, read_text
 from .contracts import camel_to_snake, snake_to_camel
 from .gateway import extract_gateway_rewrites, load_external_snapshots, rewrite_url_candidates
 from .query import resolve_code_target
@@ -40,14 +41,38 @@ _UNREFERENCED_IGNORE_PREFIXES = (
     "/actuator", "/health", "/metrics", "/swagger", "/v2/api-docs", "/v3/api-docs",
     "/error", "/favicon", "/webhook", "/callback", "/notify",
 )
+_TS_REQUEST_TYPE_RE = re.compile(
+    r"(?:Query|Params|Param|Req|ReqVO|Request|Form|Filter|Search|Criteria|Input|Payload|Create|Update|Save|Add|Edit|Import|Export)(?:DTO|VO|Dto|Vo)?$"
+)
+_DTO_SUFFIX_RE = re.compile(
+    r"(?:RespVO|ResponseVO|RespDTO|ResponseDTO|Resp|Response|VO|DTO|Item|Row|Entity|Model)$",
+    re.I,
+)
+
+
+def _norm_dto_stem(name: str) -> str:
+    s = (name or "").strip()
+    for _ in range(2):
+        nxt = _DTO_SUFFIX_RE.sub("", s)
+        if nxt == s or len(nxt) < 3:
+            break
+        s = nxt
+    return s.lower()
 _BYPASS_ROLES = {"job", "listener", "event_consumer", "guard", "interceptor"}
+_BE_PERM_RELS = ("CHECKS_PERMISSION", "GUARDS_PERM")
+_FE_PERM_RELS = ("GUARDS_UI_PERMISSION", "CHECKS_PERM")
+_ALL_PERM_RELS = _BE_PERM_RELS + _FE_PERM_RELS
+_CACHE_RELS = ("CACHES_KEY", "EVICTS_KEY", "READS_CACHE", "WRITES_CACHE", "EVICTS_CACHE")
+_EVENT_SUB_RELS = ("HANDLES_EVENT", "SUBSCRIBES_EVENT")
+_ALL_EVENT_RELS = ("PUBLISHES_EVENT",) + _EVENT_SUB_RELS
 _FORWARD_TRACE_RELS = {
     "RENDERS_VIEW", "FE_IMPORTS", "CALLS_HTTP", "HANDLED_BY", "RETURNS_DTO", "ACCEPTS_DTO",
     "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO_WRITE", "CALLS_REPO_READ", "BINDS_XML",
     "IMPL_OF", "IMPLEMENTS", "DEPENDS_ON", "WRITES_TABLE", "READS_TABLE", "LOCKS_TABLE",
     "MAPS_TABLE", "WRITES_STORE", "READS_STORE", "MAPS_STORE", "CALLS_GRPC",
-    "IMPLEMENTS_GRPC", "PUBLISHES_EVENT", "SUBSCRIBES_EVENT", "WRITES_CACHE",
-    "READS_CACHE", "EVICTS_CACHE", "LOCKS_KEY", "GUARDS_PERM", "CHECKS_PERM",
+    "IMPLEMENTS_GRPC", "PUBLISHES_EVENT", "HANDLES_EVENT", "SUBSCRIBES_EVENT",
+    "CACHES_KEY", "EVICTS_KEY", "WRITES_CACHE", "READS_CACHE", "EVICTS_CACHE",
+    "LOCKS_KEY", "CHECKS_PERMISSION", "GUARDS_UI_PERMISSION", "GUARDS_PERM", "CHECKS_PERM",
 }
 
 
@@ -158,11 +183,11 @@ def _collect_frontend_consumers(
         for e in out_by.get(nid, ()):
             rel = e["relation"]
             tgt = e["target"]
-            if rel in ("READS_CACHE", "WRITES_CACHE", "EVICTS_CACHE") and tgt.startswith("cache:"):
+            if rel in _CACHE_RELS and tgt.startswith("cache:"):
                 query_keys.add(tgt[len("cache:"):])
             elif rel in ("READS_STORE", "WRITES_STORE", "MAPS_STORE") and tgt.startswith("state:store:"):
                 stores.add(tgt[len("state:store:"):])
-            elif rel in ("CHECKS_PERM", "GUARDS_PERM") and tgt.startswith("perm:"):
+            elif rel in _ALL_PERM_RELS and tgt.startswith("perm:"):
                 perms.add(tgt[len("perm:"):])
 
     return {
@@ -258,11 +283,11 @@ def _collect_backend_downstream(
             elif rel == "READS_TABLE":
                 if tgt.startswith("db:table:"):
                     read_tables.add(tgt[len("db:table:"):])
-            elif rel in ("GUARDS_PERM", "CHECKS_PERM") and tgt.startswith("perm:"):
+            elif rel in _ALL_PERM_RELS and tgt.startswith("perm:"):
                 be_perms.add(tgt[len("perm:"):])
-            elif rel in ("PUBLISHES_EVENT", "SUBSCRIBES_EVENT") and tgt.startswith("event:"):
+            elif rel in _ALL_EVENT_RELS and tgt.startswith("event:"):
                 events.add(tgt[len("event:"):])
-            elif rel in ("READS_CACHE", "WRITES_CACHE", "EVICTS_CACHE") and tgt.startswith("cache:"):
+            elif rel in _CACHE_RELS and tgt.startswith("cache:"):
                 caches.add(tgt[len("cache:"):])
             elif d < 4 and rel in (
                 "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO_WRITE", "CALLS_REPO_READ",
@@ -300,7 +325,224 @@ def _collect_backend_downstream(
     }
 
 
-def _compute_orphan_fe_calls(inv: dict[str, Any], filter_query: str = "") -> list[dict[str, Any]]:
+def _flatten_csv_args(items: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for raw in items or ():
+        for part in str(raw).split(","):
+            s = part.strip()
+            if s:
+                out.append(s)
+    return out
+
+
+def scan_for_audit(
+    root: Path,
+    prof: dict[str, Any],
+    sib: dict[str, dict[str, Any]],
+    use_cache: bool = True,
+    only_repos: list[str] | None = None,
+) -> dict[str, Any]:
+    """Reuse warm full-workspace cache when available; on cold/dirty scans, skip omitted sibling repos without clobbering full-workspace caches."""
+    only_list = _flatten_csv_args(only_repos)
+    if use_cache:
+        fast = try_load_git_fast_scan(root, prof, sib)
+        if fast is not None:
+            return fast
+    if only_list and sib:
+        keep_aliases = set(only_list)
+        scoped_sib = {a: s for a, s in sib.items() if a in keep_aliases}
+        if len(scoped_sib) < len(sib):
+            scoped_prof = {
+                **prof,
+                "siblingRepos": {
+                    a: c for a, c in (prof.get("siblingRepos") or {}).items()
+                    if a in scoped_sib
+                },
+            }
+            res = scan(
+                root,
+                scoped_prof,
+                scoped_sib,
+                use_cache=use_cache,
+                persist_cache=False,
+                file_records_prof=prof,
+            )
+            res["knownSiblingAliases"] = sorted(sib.keys())
+            return res
+    res = scan(root, prof, sib, use_cache=use_cache)
+    res.setdefault("knownSiblingAliases", sorted(sib.keys()))
+    return res
+
+
+def _split_repo_path(fpath: str, known_aliases: set[str]) -> tuple[str, str]:
+    norm = (fpath or "").replace("\\", "/").strip()
+    if ":" in norm:
+        head, rest = norm.split(":", 1)
+        if head == "primary":
+            return "primary", rest.lstrip("/")
+        if head in known_aliases:
+            return head, rest.lstrip("/")
+    return "primary", norm.lstrip("/")
+
+
+def _path_matches_rule(rel: str, full_rel: str, rule: str) -> bool:
+    r = rule.replace("\\", "/").strip()
+    if not r:
+        return False
+    if "*" in r or "?" in r:
+        return glob_match(rel, [r]) or glob_match(full_rel, [r])
+    r_no_trail = r.strip("/")
+    if not r_no_trail:
+        return False
+    for cand in (rel, full_rel):
+        if cand == r_no_trail or cand.startswith(r_no_trail + "/"):
+            return True
+        if f"/{r_no_trail}/" in f"/{cand}/":
+            return True
+    return False
+
+
+def _make_scope_matcher(
+    inv: dict[str, Any],
+    only_repos: list[str] | None = None,
+    exclude_prefixes: list[str] | None = None,
+    respect_monitored_prefixes: bool = True,
+):
+    known_aliases = (
+        set((inv.get("siblings") or {}).keys())
+        | set((inv.get("siblingScopes") or {}).keys())
+        | set(inv.get("knownSiblingAliases") or ())
+    )
+    sib_scopes = inv.get("siblingScopes") or {}
+    only_list = _flatten_csv_args(only_repos)
+    allowed_repos = ({"primary"} | set(only_list)) if only_list else None
+    excl_rules = _flatten_csv_args(exclude_prefixes)
+
+    def _in_scope(fpath: str) -> bool:
+        if not fpath:
+            return True
+        repo, rel = _split_repo_path(fpath, known_aliases)
+        if allowed_repos is not None and repo not in allowed_repos:
+            return False
+        scope_cfg = sib_scopes.get(repo) or {}
+        sb = str(scope_cfg.get("srcBase") or "").strip("/")
+        full_rel = f"{sb}/{rel}" if (sb and not rel.startswith(sb + "/")) else rel
+        if respect_monitored_prefixes and repo != "primary":
+            mp = [str(p).replace("\\", "/").strip("/") for p in (scope_cfg.get("monitoredPrefixes") or ()) if str(p).strip("/")]
+            if mp:
+                if not any(
+                    cand == p_clean or cand.startswith(p_clean + "/")
+                    for p_clean in mp
+                    for cand in (rel, full_rel)
+                ):
+                    return False
+        for ex in excl_rules:
+            ex_n = ex.replace("\\", "/").strip()
+            if not ex_n:
+                continue
+            if ex_n.endswith(":"):
+                if repo == ex_n[:-1]:
+                    return False
+            elif ":" in ex_n:
+                ex_repo, ex_sub = ex_n.split(":", 1)
+                if repo == ex_repo and _path_matches_rule(rel, full_rel, ex_sub):
+                    return False
+            else:
+                if _path_matches_rule(rel, full_rel, ex_n):
+                    return False
+        return True
+
+    return _in_scope
+
+
+def _compute_fe_coverage(inv: dict[str, Any], in_scope_fn, only_repos: list[str] | None = None) -> dict[str, Any]:
+    nodes = inv.get("entityNodes") or {}
+    api_files_scanned = 0
+    api_files_with_calls = 0
+    extracted_calls_total = 0
+    unresolved_calls_total = 0
+    custom_factory_calls_total = 0
+    excluded_by_scope = 0
+    unparsed_api_files: list[str] = []
+
+    for nid, meta in sorted(nodes.items()):
+        if not nid.startswith(("fe:", "be:ts:")):
+            continue
+        fpath = str(meta.get("file") or "")
+        role = str(meta.get("role") or "")
+        if role == "controller":
+            continue
+        if not in_scope_fn(fpath):
+            excluded_by_scope += 1
+            continue
+        tel = meta.get("apiTelemetry")
+        if not isinstance(tel, dict):
+            continue
+        ext_c = int(tel.get("extractedCalls") or 0)
+        unres_c = int(tel.get("unresolvedCalls") or 0)
+        fac_c = int(tel.get("customFactoryCalls") or 0)
+        extracted_calls_total += ext_c
+        unresolved_calls_total += unres_c
+        custom_factory_calls_total += fac_c
+        if tel.get("isApiModule"):
+            api_files_scanned += 1
+            if ext_c > 0:
+                api_files_with_calls += 1
+            else:
+                unparsed_api_files.append(fpath)
+
+    rate = round(api_files_with_calls / api_files_scanned, 3) if api_files_scanned else None
+    unresolved_share = unresolved_calls_total / max(1, extracted_calls_total + unresolved_calls_total)
+    warnings: list[str] = []
+
+    only_list = _flatten_csv_args(only_repos)
+    if only_list:
+        all_known = (
+            {"primary"}
+            | set((inv.get("siblings") or {}).keys())
+            | set((inv.get("siblingScopes") or {}).keys())
+            | set(inv.get("knownSiblingAliases") or ())
+        )
+        unknown_req = [r for r in only_list if r not in all_known]
+        if unknown_req:
+            warnings.append(
+                f"UNKNOWN_ONLY_REPO: Requested --only-repo alias(es) {', '.join(unknown_req)} not found "
+                f"(available: {', '.join(sorted(all_known))}). Results may exclude intended sibling repositories."
+            )
+
+    if api_files_scanned >= 3 and (
+        (rate is not None and rate < 0.5)
+        or (unresolved_calls_total >= 5 and unresolved_share >= 0.15)
+        or custom_factory_calls_total >= 3
+    ):
+        pct = f"{int(round((rate or 0.0) * 100))}%"
+        warnings.append(
+            f"LOW_FE_EXTRACTION: Only {api_files_with_calls}/{api_files_scanned} frontend API modules ({pct}) "
+            f"yielded statically extracted HTTP calls ({unresolved_calls_total} unresolved request calls, "
+            f"{custom_factory_calls_total} custom API factory calls). Do NOT treat `orphanFrontendCalls: 0` "
+            "as proof of zero 404s; reuse `--format json --limit 0` backend endpoints with a project-tailored script."
+        )
+    elif api_files_scanned > 0 and api_files_with_calls == 0 and (unresolved_calls_total > 0 or custom_factory_calls_total > 0):
+        warnings.append(
+            f"LOW_FE_EXTRACTION: 0/{api_files_scanned} frontend API modules yielded statically extracted HTTP calls "
+            f"({unresolved_calls_total} unresolved request calls, {custom_factory_calls_total} custom API factory calls). "
+            "Do NOT treat `orphanFrontendCalls: 0` as proof of zero 404s; reuse `--format json --limit 0` backend endpoints with a project-tailored script."
+        )
+
+    return {
+        "frontendApiFilesScanned": api_files_scanned,
+        "frontendApiFilesWithCalls": api_files_with_calls,
+        "frontendApiExtractionRate": rate,
+        "extractedFrontendCalls": extracted_calls_total,
+        "unresolvedHttpCalls": unresolved_calls_total,
+        "customApiFactoryCalls": custom_factory_calls_total,
+        "excludedByScope": excluded_by_scope,
+        "unparsedApiFileSamples": unparsed_api_files[:15],
+        "warnings": warnings,
+    }
+
+
+def _compute_orphan_fe_calls(inv: dict[str, Any], filter_query: str = "", in_scope_fn=None) -> list[dict[str, Any]]:
     fq = (filter_query or "").strip().lower()
     nodes = inv.get("entityNodes") or {}
     norm_be_paths = sorted({
@@ -311,6 +553,8 @@ def _compute_orphan_fe_calls(inv: dict[str, Any], filter_query: str = "") -> lis
     orphans: list[dict[str, Any]] = []
     seen_orph: set[tuple[str, str, str]] = set()
     for uc in inv.get("unmatchedFeCalls") or ():
+        if in_scope_fn is not None and not in_scope_fn(uc["file"]):
+            continue
         key = (uc["file"], uc["verb"], uc["raw"])
         if key in seen_orph:
             continue
@@ -336,12 +580,22 @@ def build_route_map(
     filter_query: str = "",
     include_unused: bool = True,
     max_rows: int = 200,
+    only_repos: list[str] | None = None,
+    exclude_prefixes: list[str] | None = None,
+    respect_monitored_prefixes: bool = True,
 ) -> dict[str, Any]:
     """Generate full-stack Frontend UI -> API Client -> Gateway Rewrite -> Backend Handler -> DB Table & Bypass matrix."""
     nodes = inv.get("entityNodes") or {}
     out_by, in_by = _edge_indexes(inv)
     writers_cache: dict[str, list[str]] = {}
     fq = (filter_query or "").strip().lower()
+    in_scope = _make_scope_matcher(
+        inv,
+        only_repos=only_repos,
+        exclude_prefixes=exclude_prefixes,
+        respect_monitored_prefixes=respect_monitored_prefixes,
+    )
+    coverage = _compute_fe_coverage(inv, in_scope, only_repos=only_repos)
 
     routes: list[dict[str, Any]] = []
 
@@ -362,6 +616,9 @@ def build_route_map(
                 if not handler_fn and e.get("symbols"):
                     handler_fn = e["symbols"][0]
                 break
+        handler_file_chk = str((nodes.get(handler_nid) or {}).get("file") or meta.get("file") or "")
+        if handler_file_chk and not in_scope(handler_file_chk):
+            continue
 
         resp_dtos = [
             {"node": e["target"], "name": _node_short(nodes, e["target"]), "file": _node_file(nodes, e["target"])}
@@ -386,21 +643,24 @@ def build_route_map(
             if e["relation"] != "CALLS_HTTP":
                 continue
             src = e["source"]
+            src_file = _node_file(nodes, src)
+            if not in_scope(src_file):
+                continue
             fns = list(e.get("symbols") or ())
             rw = str(e.get("viaRewrite") or "")
             if rw:
                 rewrites_used.add(rw)
             fe_clients.append({
                 "node": src,
-                "file": _node_file(nodes, src),
+                "file": src_file,
                 "fnNames": fns,
                 "rawUrl": str(e.get("evidence") or ""),
                 "confidence": e.get("confidence", "INFERRED"),
                 "viaRewrite": rw,
             })
             cons = _collect_frontend_consumers(src, fns, nodes, in_by, out_by)
-            ui_files_all.update(cons["uiFiles"])
-            hook_files_all.update(cons["hookFiles"])
+            ui_files_all.update(u for u in cons["uiFiles"] if in_scope(u))
+            hook_files_all.update(h for h in cons["hookFiles"] if in_scope(h))
             query_keys_all.update(cons["queryKeys"])
             stores_all.update(cons["stores"])
             fe_perms_all.update(cons["fePerms"])
@@ -414,7 +674,7 @@ def build_route_map(
 
         ctrl_short = _node_short(nodes, handler_nid) if handler_nid else ""
         handler_disp = f"{ctrl_short}#{handler_fn}" if (ctrl_short and handler_fn) else (ctrl_short or str(meta.get("file") or ""))
-        handler_file = _node_file(nodes, handler_nid) if handler_nid else str(meta.get("file") or "")
+        handler_file = handler_file_chk
         # Fast pre-filter before backend downstream walk when user supplied a path/controller/UI filter
         pre_hay = " ".join([
             nid, path, handler_disp, handler_file,
@@ -462,7 +722,14 @@ def build_route_map(
     order_rank = {"MATCHED_REWRITTEN": 0, "MATCHED": 1, "UNREFERENCED": 2}
     routes.sort(key=lambda r: (order_rank.get(r["status"], 9), r["path"], r["method"]))
 
-    orphans = _compute_orphan_fe_calls(inv, filter_query=filter_query)
+    orphans = _compute_orphan_fe_calls(inv, filter_query=filter_query, in_scope_fn=in_scope)
+    backend_perms = sorted({
+        e["target"][len("perm:"):]
+        for e in (inv.get("edges") or ())
+        if e["relation"] in _BE_PERM_RELS
+        and e["target"].startswith("perm:")
+        and in_scope(str((nodes.get(e["source"]) or {}).get("file") or ""))
+    })
 
     unreferenced_non_infra = [
         r for r in routes
@@ -470,20 +737,38 @@ def build_route_map(
     ]
     matched_cnt = sum(1 for r in routes if r["status"] in ("MATCHED", "MATCHED_REWRITTEN"))
     rewritten_cnt = sum(1 for r in routes if r["status"] == "MATCHED_REWRITTEN")
+    out_routes = routes if max_rows <= 0 else routes[:max_rows]
+    truncated_routes = max(0, len(routes) - len(out_routes))
 
     # Markdown rendering
     md: list[str] = [
         f"## Full-Stack Route Map (`{len(routes)}` endpoints · `{matched_cnt}` matched · `{rewritten_cnt}` via gateway rewrite · `{len(orphans)}` orphan FE calls)",
         "",
     ]
+    for cw in coverage["warnings"]:
+        md.append(f"> **WARNING**: {cw}")
+    if coverage["frontendApiFilesScanned"] > 0:
+        pct_s = f"{int(round((coverage['frontendApiExtractionRate'] or 0.0) * 100))}%"
+        md.append(
+            f"- **Frontend Extraction Coverage**: `{coverage['frontendApiFilesWithCalls']}/{coverage['frontendApiFilesScanned']}` API modules ({pct_s}) · "
+            f"`{coverage['extractedFrontendCalls']}` calls extracted"
+            + (f" · `{coverage['unresolvedHttpCalls']}` unresolved" if coverage["unresolvedHttpCalls"] else "")
+            + (f" · `{coverage['customApiFactoryCalls']}` custom factory calls" if coverage["customApiFactoryCalls"] else "")
+            + (f" · `{coverage['excludedByScope']}` out-of-scope files skipped" if coverage["excludedByScope"] else "")
+        )
+    elif coverage["excludedByScope"] > 0:
+        md.append(f"- **Scope Filter**: `{coverage['excludedByScope']}` out-of-scope frontend/TS files excluded.")
     if inv.get("gatewayRewrites"):
         md.append(f"- **Active Gateway/Proxy Rewrites ({len(inv['gatewayRewrites'])})**: " + ", ".join(f"`{r.get('label', r.get('matchPrefix'))}`" for r in inv["gatewayRewrites"][:6]))
     if inv.get("snapshots"):
         md.append(f"- **Loaded External Snapshots**: " + ", ".join(f"`{s}`" for s in inv["snapshots"]))
+    if truncated_routes > 0:
+        md.append(f"- **Truncated**: Showing `{len(out_routes)}` of `{len(routes)}` endpoints (pass `--limit 0` for the full catalog).")
     md.append("")
     md.append("| Endpoint | Handler & DTOs | Frontend API & UI Consumers | DB Tables & Bypass Writers | Status |")
     md.append("| --- | --- | --- | --- | --- |")
-    for r in routes[:max_rows]:
+    md_route_cap = 200 if max_rows <= 0 else max_rows
+    for r in out_routes[:md_route_cap]:
         dtos = ", ".join(r["responseDtos"][:2] or r["requestDtos"][:2])
         hdl_cell = f"`{r['handler']}`" + (f" (`{dtos}`)" if dtos else "")
         fe_parts = [f"`{c['file']}`" + (f"#{c['fnNames'][0]}" if c.get("fnNames") else "") for c in r["frontendClients"][:2]]
@@ -500,6 +785,9 @@ def build_route_map(
         db_cell = " · ".join(db_parts) if db_parts else "—"
         st_cell = r["status"] + (f" (`{r['viaRewrites'][0]}`)" if r["viaRewrites"] else "")
         md.append(f"| `{r['method']} {r['path']}` | {hdl_cell} | {fe_cell} | {db_cell} | {st_cell} |")
+    if len(out_routes) > md_route_cap:
+        md.append("")
+        md.append(f"_Markdown preview capped at {md_route_cap} of {len(out_routes)} routes; use `--format json --limit 0` for the complete list._")
 
     if orphans:
         md.append("")
@@ -519,9 +807,15 @@ def build_route_map(
             "unreferencedEndpoints": len(unreferenced_non_infra),
             "orphanFrontendCalls": len(orphans),
             "gatewayRewritesActive": len(inv.get("gatewayRewrites") or ()),
+            "truncatedRoutes": truncated_routes,
+            "excludedFrontendFiles": coverage["excludedByScope"],
+            "frontendApiExtractionRate": coverage["frontendApiExtractionRate"],
+            "coverageWarnings": len(coverage["warnings"]),
         },
+        "coverage": coverage,
+        "backendPermissions": backend_perms,
         "gatewayRewrites": inv.get("gatewayRewrites") or [],
-        "routes": routes[:max_rows],
+        "routes": out_routes,
         "orphanFrontendCalls": orphans,
         "markdown": "\n".join(md),
     }
@@ -533,14 +827,26 @@ def run_shape_check(
     inv: dict[str, Any],
     filter_query: str = "",
     max_mismatches: int = 100,
+    only_repos: list[str] | None = None,
+    exclude_prefixes: list[str] | None = None,
+    include_ui_heuristics: bool = False,
+    respect_monitored_prefixes: bool = True,
 ) -> dict[str, Any]:
     """Day-1 whole-repo static DTO/Schema <-> Frontend TS/Vue/React consumer field drift & orphan audit (0 git diff needed)."""
     nodes = inv.get("entityNodes") or {}
     out_by, in_by = _edge_indexes(inv)
     fq = (filter_query or "").strip().lower()
+    in_scope = _make_scope_matcher(
+        inv,
+        only_repos=only_repos,
+        exclude_prefixes=exclude_prefixes,
+        respect_monitored_prefixes=respect_monitored_prefixes,
+    )
+    coverage = _compute_fe_coverage(inv, in_scope, only_repos=only_repos)
 
     # Pre-index all backend response fields per api:* node and per UI consumer node
     api_resp_fields: dict[str, set[str]] = {}
+    api_req_fields: dict[str, set[str]] = {}
     api_resp_dto_names: dict[str, list[str]] = {}
     api_to_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
     ui_union_backend_fields: dict[str, set[str]] = collections.defaultdict(set)
@@ -548,13 +854,24 @@ def run_shape_check(
     for nid, meta in sorted(nodes.items()):
         if not nid.startswith("api:") or meta.get("role") == "external_api":
             continue
+        ep_file = str(meta.get("file") or "")
+        if ep_file and not in_scope(ep_file):
+            continue
         rfields: set[str] = set()
         req_fields_ep: set[str] = set()
         rnames: list[str] = []
         for e in out_by.get(nid, ()):
             if e["relation"] == "RETURNS_DTO":
                 rfields.update(_collect_dto_fields_for_node(nodes, e["target"], out_by))
-                rnames.append(_node_short(nodes, e["target"]))
+                e_syms = [str(s) for s in (e.get("symbols") or ()) if str(s).strip()]
+                if e_syms:
+                    for es in e_syms:
+                        if es not in rnames:
+                            rnames.append(es)
+                else:
+                    fallback_nm = _node_short(nodes, e["target"]).rsplit(".", 1)[-1]
+                    if fallback_nm and fallback_nm not in rnames:
+                        rnames.append(fallback_nm)
             elif e["relation"] == "ACCEPTS_DTO":
                 req_fields_ep.update(_collect_dto_fields_for_node(nodes, e["target"], out_by))
         for sf in (meta.get("schemaResponseFields") or ()):
@@ -569,15 +886,28 @@ def run_shape_check(
         for e in in_by.get(nid, ()):
             if e["relation"] != "CALLS_HTTP":
                 continue
+            src_f = _node_file(nodes, e["source"])
+            if not in_scope(src_f):
+                continue
             fns = list(e.get("symbols") or ())
             cons = _collect_frontend_consumers(e["source"], fns, nodes, in_by, out_by)
-            cons_list.append((e["source"], fns, cons))
-            for ui_n in cons["uiNodes"]:
+            scoped_ui_nodes = [u for u in cons["uiNodes"] if in_scope(_node_file(nodes, u))]
+            scoped_ui_files = [u for u in cons["uiFiles"] if in_scope(u)]
+            cons_scoped = {
+                **cons,
+                "uiNodes": scoped_ui_nodes,
+                "uiFiles": scoped_ui_files,
+                "edgeDtoTypes": list(e.get("dtoTypes") or ()),
+                "edgeResponseDtoTypes": list(e.get("responseDtoTypes") or ()),
+            }
+            cons_list.append((e["source"], fns, cons_scoped))
+            for ui_n in scoped_ui_nodes:
                 ui_union_backend_fields[ui_n].update(rfields)
                 ui_union_backend_fields[ui_n].update(req_fields_ep)
         if len(rfields) < 2:
             continue
         api_resp_fields[nid] = rfields
+        api_req_fields[nid] = req_fields_ep
         api_resp_dto_names[nid] = rnames
         api_to_consumers[nid] = cons_list
 
@@ -607,17 +937,60 @@ def run_shape_check(
             client_meta = nodes.get(client_nid) or {}
             client_file = _node_file(nodes, client_nid)
 
-            # Check A: Explicit TS interface/type in API client file that overlaps >= 2 fields with backend DTO
+            # Check A: Endpoint-bound TS response interface check (excludes request/query types & prevents multi-interface Cartesian false positives)
             ts_by_owner: dict[str, set[str]] = collections.defaultdict(set)
             for fobj in (client_meta.get("fields") or ()):
                 if isinstance(fobj, dict) and fobj.get("name"):
                     own = str(fobj.get("owner") or "TsResponse")
                     ts_by_owner[own].add(str(fobj["name"]))
-            for owner_nm, ts_flds in ts_by_owner.items():
+            non_req_owners = {
+                own: flds for own, flds in ts_by_owner.items()
+                if not _TS_REQUEST_TYPE_RE.search(own)
+            }
+            edge_resp_names = [d for d in (cons.get("edgeResponseDtoTypes") or ()) if d in ts_by_owner]
+            be_stems = {_norm_dto_stem(bn.rsplit(".", 1)[-1]) for bn in api_resp_dto_names.get(api_nid, ()) if _norm_dto_stem(bn.rsplit(".", 1)[-1])}
+            req_ep_lower = {f.lower() for f in (api_req_fields.get(api_nid) or ())}
+
+            selected_owners: dict[str, set[str]] = {}
+            if edge_resp_names:
+                # Tier 1: Explicit response generic/return type from `request<RespVO>(...)` or `: Promise<RespVO>` (does NOT strip e.g. ApprovalFormVO)
+                for dnm in edge_resp_names:
+                    selected_owners[dnm] = ts_by_owner[dnm]
+            elif non_req_owners:
+                # Tier 2: Name-stem match against backend response DTO symbol names (works for disambiguated Java, Python, Go, TS)
+                for own, flds in non_req_owners.items():
+                    ostem = _norm_dto_stem(own)
+                    if ostem and any(
+                        ostem == bst or difflib.SequenceMatcher(None, ostem, bst).ratio() >= 0.78
+                        for bst in be_stems
+                    ):
+                        selected_owners[own] = flds
+                # Tier 3: Small-file fallback (<= 2 response interfaces in file) requiring strong majority field overlap
+                if not selected_owners and len(non_req_owners) <= 2:
+                    best_own = ""
+                    best_score = (0, 0.0)
+                    for own, flds in non_req_owners.items():
+                        non_ign_c = {f for f in flds if f not in _SHAPE_IGNORE_FIELDS}
+                        if not non_ign_c:
+                            continue
+                        ov_c = {f for f in non_ign_c if f in be_fields or f.lower() in be_fields_lower}
+                        ratio_c = len(ov_c) / len(non_ign_c)
+                        if len(ov_c) >= 2 and ratio_c >= 0.5 and (len(ov_c), ratio_c) > best_score:
+                            best_score = (len(ov_c), ratio_c)
+                            best_own = own
+                    if best_own:
+                        selected_owners[best_own] = non_req_owners[best_own]
+
+            for owner_nm, ts_flds in selected_owners.items():
                 non_ign = {f for f in ts_flds if f not in _SHAPE_IGNORE_FIELDS}
                 overlap = {f for f in non_ign if f in be_fields or f.lower() in be_fields_lower}
                 if len(overlap) >= 2:
-                    missing = sorted(f for f in non_ign if f not in be_fields and f.lower() not in be_fields_lower)
+                    missing = sorted(
+                        f for f in non_ign
+                        if f not in be_fields
+                        and f.lower() not in be_fields_lower
+                        and f.lower() not in req_ep_lower
+                    )
                     for mf in missing:
                         k = ("TS_INTERFACE_FIELD_MISMATCH", api_nid, client_file, mf)
                         if k not in seen_mm:
@@ -635,55 +1008,67 @@ def run_shape_check(
                                 "reason": f"TS type `{owner_nm}` in `{client_file}` declares `{mf}` (overlapping {len(overlap)} fields with {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}), but backend response DTO has no matching field.",
                             })
 
-            # Check B: Receiver-grouped UI template field reads (`order.payTypeOld` where `order.*` overlaps >= 2 backend DTO fields)
-            for ui_nid in cons["uiNodes"]:
-                ui_meta = nodes.get(ui_nid) or {}
-                ui_file = _node_file(nodes, ui_nid)
-                groups = ui_meta.get("uiFieldGroups") or {}
-                allowed_union = ui_union_backend_fields.get(ui_nid) or be_fields
-                allowed_lower = {f.lower() for f in allowed_union}
-                for recv, flds in groups.items():
-                    non_ign = [f for f in flds if f not in _SHAPE_IGNORE_FIELDS and len(f) >= 3]
-                    overlap = [f for f in non_ign if f in be_fields or f.lower() in be_fields_lower]
-                    # Require strong receiver-to-DTO binding (>=2 shared non-generic DTO fields)
-                    min_overlap = 2 if recv != "__table_props__" else 3
-                    if len(overlap) < min_overlap:
-                        continue
-                    for mf in non_ign:
-                        if mf not in allowed_union and mf.lower() not in allowed_lower:
-                            k = ("UI_TEMPLATE_FIELD_MISMATCH", api_nid, ui_file, mf)
-                            if k not in seen_mm:
-                                seen_mm.add(k)
-                                close = difflib.get_close_matches(mf, sorted(be_fields), n=2, cutoff=0.58)
-                                mismatches.append({
-                                    "severity": "MEDIUM",
-                                    "code": "UI_TEMPLATE_FIELD_MISMATCH",
-                                    "endpoint": api_label,
-                                    "backendDtos": api_resp_dto_names.get(api_nid, []),
-                                    "frontendFile": ui_file,
-                                    "consumerSymbol": recv,
-                                    "missingField": mf,
-                                    "closestBackendFields": close,
-                                    "reason": f"UI receiver `{recv}` in `{ui_file}` binds {len(overlap)} fields from {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}, but `{recv}.{mf}` is absent from the backend response DTO.",
-                                })
+            # Check B (opt-in): Receiver-grouped UI template field reads (susceptible to aggregated ViewModel & nested-loop noise)
+            if include_ui_heuristics:
+                for ui_nid in cons["uiNodes"]:
+                    ui_meta = nodes.get(ui_nid) or {}
+                    ui_file = _node_file(nodes, ui_nid)
+                    groups = ui_meta.get("uiFieldGroups") or {}
+                    allowed_union = ui_union_backend_fields.get(ui_nid) or be_fields
+                    allowed_lower = {f.lower() for f in allowed_union}
+                    for recv, flds in groups.items():
+                        # Skip single-character nested loop variables (e.g. `v-for="d in row.children"` -> `d.content`, `d.sub.content`)
+                        if recv != "__table_props__" and any(len(seg) <= 1 for seg in recv.split(".")):
+                            continue
+                        non_ign = [f for f in flds if f not in _SHAPE_IGNORE_FIELDS and len(f) >= 3]
+                        overlap = [f for f in non_ign if f in be_fields or f.lower() in be_fields_lower]
+                        # Require strong receiver-to-DTO binding (>=2 shared non-generic DTO fields)
+                        min_overlap = 2 if recv != "__table_props__" else 3
+                        if len(overlap) < min_overlap:
+                            continue
+                        for mf in non_ign:
+                            if mf not in allowed_union and mf.lower() not in allowed_lower:
+                                k = ("UI_TEMPLATE_FIELD_MISMATCH", api_nid, ui_file, mf)
+                                if k not in seen_mm:
+                                    seen_mm.add(k)
+                                    close = difflib.get_close_matches(mf, sorted(be_fields), n=2, cutoff=0.58)
+                                    mismatches.append({
+                                        "severity": "MEDIUM",
+                                        "code": "UI_TEMPLATE_FIELD_MISMATCH",
+                                        "endpoint": api_label,
+                                        "backendDtos": api_resp_dto_names.get(api_nid, []),
+                                        "frontendFile": ui_file,
+                                        "consumerSymbol": recv,
+                                        "missingField": mf,
+                                        "closestBackendFields": close,
+                                        "reason": f"UI receiver `{recv}` in `{ui_file}` binds {len(overlap)} fields from {', '.join(api_resp_dto_names.get(api_nid, [])[:2])}, but `{recv}.{mf}` is absent from the backend response DTO.",
+                                    })
 
     # Check C: Orphan frontend HTTP calls (404 candidates)
-    orphan_calls = _compute_orphan_fe_calls(inv, filter_query=filter_query)
+    orphan_calls = _compute_orphan_fe_calls(inv, filter_query=filter_query, in_scope_fn=in_scope)
 
-    # Check D: Frontend permission codes absent on backend (only if backend uses >= 3 perm:* channels)
+    # Check D: Frontend inline permission codes absent on backend (with honest coverage caveat for standalone config tables)
     be_perm_codes = {
         e["target"][len("perm:"):]
         for e in (inv.get("edges") or ())
-        if e["relation"] == "GUARDS_PERM" and e["target"].startswith("perm:")
+        if e["relation"] in _BE_PERM_RELS
+        and e["target"].startswith("perm:")
+        and in_scope(str((nodes.get(e["source"]) or {}).get("file") or ""))
     }
     perm_mismatches: list[dict[str, Any]] = []
-    if len(be_perm_codes) >= 3:
-        seen_pm: set[tuple[str, str]] = set()
-        for e in (inv.get("edges") or ()):
-            if e["relation"] == "CHECKS_PERM" and e["target"].startswith("perm:"):
-                code = e["target"][len("perm:"):]
+    fe_perm_checks_in_scope = 0
+    unique_fe_perm_codes: set[str] = set()
+    seen_pm: set[tuple[str, str]] = set()
+    for e in (inv.get("edges") or ()):
+        if e["relation"] in _FE_PERM_RELS and e["target"].startswith("perm:"):
+            ffile = str((nodes.get(e["source"]) or {}).get("file") or "")
+            if not in_scope(ffile):
+                continue
+            fe_perm_checks_in_scope += 1
+            code = e["target"][len("perm:"):]
+            unique_fe_perm_codes.add(code)
+            if len(be_perm_codes) >= 3:
                 if code not in be_perm_codes:
-                    ffile = _node_file(nodes, e["source"])
                     if fq and fq not in f"{code} {ffile}".lower():
                         continue
                     if (code, ffile) not in seen_pm:
@@ -697,23 +1082,55 @@ def run_shape_check(
                             "closestBackendPermissions": close,
                         })
 
-    mismatches.sort(key=lambda m: (0 if m["severity"] == "HIGH" else 1, m["endpoint"], m["missingField"]))
-    mismatches = mismatches[:max_mismatches]
+    perm_warnings: list[str] = []
+    if (len(be_perm_codes) >= 5 and len(unique_fe_perm_codes) == 0) or (
+        len(be_perm_codes) >= 20 and (len(unique_fe_perm_codes) / len(be_perm_codes)) < 0.1
+    ):
+        perm_warnings.append(
+            f"LOW_FE_PERMISSION_COVERAGE: Backend declares {len(be_perm_codes)} guarded permission codes in scope, "
+            f"but only {len(unique_fe_perm_codes)} unique inline frontend permission check(s) were extracted. "
+            "Frontend may store permissions in standalone config tables (e.g. src/config/*.ts) or SQL menu seeds; "
+            "cross-check against `backendPermissions` in `--format json`."
+        )
+    all_warnings = list(coverage["warnings"]) + perm_warnings
+    coverage_out = {**coverage, "warnings": all_warnings}
+    permission_audit = {
+        "mode": "inline_checks_only",
+        "backendGuardCount": len(be_perm_codes),
+        "frontendInlineCheckCount": fe_perm_checks_in_scope,
+        "frontendUniquePermissionCount": len(unique_fe_perm_codes),
+        "warnings": perm_warnings,
+    }
 
+    mismatches.sort(key=lambda m: (0 if m["severity"] == "HIGH" else 1, m["endpoint"], m["missingField"]))
+    total_before_limit = len(mismatches)
     high_cnt = sum(1 for m in mismatches if m["severity"] == "HIGH") + len(orphan_calls)
     med_cnt = sum(1 for m in mismatches if m["severity"] == "MEDIUM") + len(perm_mismatches)
+    if max_mismatches > 0:
+        mismatches = mismatches[:max_mismatches]
+    truncated = len(mismatches) < total_before_limit
 
     md: list[str] = [
         f"## Full-Stack Shape & Contract Audit (`{len(verified_endpoints)}` DTO-bound endpoints verified · `{len(mismatches)}` field mismatches · `{len(orphan_calls)}` orphan FE calls · `{len(perm_mismatches)}` perm mismatches)",
         "",
     ]
+    for w in all_warnings:
+        md.append(f"> **WARNING**: {w}")
+    if not include_ui_heuristics:
+        md.append("- **Mode**: High-signal TypeScript interface/DTO checks only (pass `--include-ui-heuristics` to opt into Vue/React template receiver heuristics).")
+    if coverage["excludedByScope"] > 0:
+        md.append(f"- **Scope Filter**: `{coverage['excludedByScope']}` out-of-scope frontend/TS files excluded.")
+    if truncated:
+        md.append(f"- **Truncated**: Showing `{len(mismatches)}` of `{total_before_limit}` mismatches (pass `--limit 0` or narrow with `--only-repo` / `--exclude` / `--filter`).")
     if mismatches:
         md.append("### Response / DTO Field Mismatches")
         for m in mismatches[:40]:
             hint = f" (closest backend: {', '.join(f'`{c}`' for c in m['closestBackendFields'])})" if m["closestBackendFields"] else ""
             md.append(f"- **[{m['severity']}] `{m['code']}`** `{m['endpoint']}` · `{m['frontendFile']}` (`{m['consumerSymbol']}.{m['missingField']}`){hint}")
+        if len(mismatches) > 40:
+            md.append(f"_Markdown preview capped at 40 of {len(mismatches)} mismatches; use `--format json` for the full list._")
     else:
-        md.append("- No static DTO ↔ Frontend response-field mismatches detected across verified endpoints.")
+        md.append("- No static DTO <-> Frontend response-field mismatches detected across verified endpoints.")
     if orphan_calls:
         md.append("")
         md.append("### Orphan Frontend HTTP Calls (404 Candidates)")
@@ -733,11 +1150,20 @@ def run_shape_check(
         "summary": {
             "verifiedEndpoints": len(verified_endpoints),
             "fieldMismatches": len(mismatches),
+            "totalMismatchesBeforeLimit": total_before_limit,
+            "truncated": truncated,
+            "uiHeuristicsIncluded": include_ui_heuristics,
             "orphanFrontendCalls": len(orphan_calls),
             "permissionMismatches": len(perm_mismatches),
+            "excludedFrontendFiles": coverage["excludedByScope"],
+            "frontendApiExtractionRate": coverage["frontendApiExtractionRate"],
+            "coverageWarnings": len(all_warnings),
             "highCount": high_cnt,
             "mediumCount": med_cnt,
         },
+        "coverage": coverage_out,
+        "permissionAudit": permission_audit,
+        "backendPermissions": sorted(be_perm_codes),
         "mismatches": mismatches,
         "orphanCalls": orphan_calls,
         "permissionMismatches": perm_mismatches,
@@ -1225,13 +1651,13 @@ def run_mesh_sync(
                 grpc_servers[tgt[5:]].append({"repo": al, "file": _node_file(nodes, src)})
             elif rel == "PUBLISHES_EVENT" and tgt.startswith("event:"):
                 event_pubs[tgt[6:]].append({"repo": al, "file": _node_file(nodes, src)})
-            elif rel == "SUBSCRIBES_EVENT" and tgt.startswith("event:"):
+            elif rel in _EVENT_SUB_RELS and tgt.startswith("event:"):
                 event_subs[tgt[6:]].append({"repo": al, "file": _node_file(nodes, src)})
             elif rel in ("WRITES_TABLE", "LOCKS_TABLE") and tgt.startswith("db:table:"):
                 table_repos[tgt[9:]][al].add(_node_short(nodes, src))
-            elif rel == "GUARDS_PERM" and tgt.startswith("perm:"):
+            elif rel in _BE_PERM_RELS and tgt.startswith("perm:"):
                 perm_be[tgt[5:]].append({"repo": al, "file": _node_file(nodes, src)})
-            elif rel == "CHECKS_PERM" and tgt.startswith("perm:"):
+            elif rel in _FE_PERM_RELS and tgt.startswith("perm:"):
                 perm_fe[tgt[5:]].append({"repo": al, "file": _node_file(nodes, src)})
 
         for uc in inv.get("unmatchedFeCalls") or ():

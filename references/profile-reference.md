@@ -37,6 +37,8 @@
 | `ledger` / `ambiguousIdPattern` | `ledgers/pending-and-drift-ledger.md` / `AMB-[0-9]{3,}` | `[AMBIGUOUS:AMB-001 ...]` 必须带 ID 且在账本中出现 |
 | `ruleIdPattern` / `requireStructuredRules` | `RULE-[A-Z0-9][A-Z0-9_-]{2,}` / `false` | 结构化真相规则表行校验正则与是否强制要求 `radarNodePrefixes` 节点包含规则表 |
 | `rejectWeakAcks` | `false` | 为 `true` 时将过短/敷衍或批量重复的 `--ack` 升级为推进阻断（`WEAK_ACK_REJECTED`） |
+| `enforceReviewDates` | `false` | 为 `true` 时将长期节点或 `RULE-*` 行上缺失/过期的 `review_by`（`REVIEW_DATE_MISSING`、`REVIEW_OVERDUE`）升级为强阻断错误 |
+| `maxNodeLinesWarn` | `250` | 非账本节点超过该行数时触发 `NODE_SIZE_BLOAT` 警告（设为 `0` 关闭） |
 | `preset` | — | `init --preset` 生成时记录的技术栈预设名称（说明性字段） |
 | `anchorDensityWarn` | 1.0 | 锚点/行 超过阈值时警告（清单式刷覆盖） |
 | `pathExcludePrefixes` | `["ledgers/"]` | `query --path` 不经过的枢纽节点 |

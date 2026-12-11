@@ -113,6 +113,8 @@
     "ruleIdPattern": { "type": "string" },
     "requireStructuredRules": { "type": "boolean" },
     "rejectWeakAcks": { "type": "boolean" },
+    "enforceReviewDates": { "type": "boolean" },
+    "maxNodeLinesWarn": { "type": "integer", "minimum": 0 },
     "preset": { "type": "string" },
     "anchorDensityWarn": { "type": "number" },
     "pathExcludePrefixes": { "type": "array", "items": { "type": "string" } },

@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.2.0 — 2026-12-11
+
+混合两段式全栈审计升级（`${BASE}` 模板对象与位置参数请求解析修复、精确端点级 TS 响应 DTO 绑定、仓/目录作用域过滤、诚实盲区遥测与通道边名对齐）与 Knowledge Factory 知识卫生闭环（状态/知识分层 TTL、`flag`/`flags` 轻量插旗、`prune [--retire]` 减法体检与独立 `cotouch-curate` 整理技能）：
+
+- **TS 请求解析硬伤修复与通道边名对齐（`contracts.py` + `scan.py` + `audit.py` + `cache.py`）**：
+  - 新增平衡括号/引号/模板字面量 `${...}` 属性解析器 `_extract_ts_obj_prop_expr`（带顶层键位 `at_key` 状态机与 ES6 简写 `{ url }` 支持），彻底修复 `request<T>({ url: `${BASE}/xxx`, method: 'post' })` 及位置参数模板请求 `request.post(`${BASE}/create`, payload)` 漏提问题，隔绝嵌套 `data: { url, method }` 与三元表达式干扰；支持同文件两层 URL 常量与拼接常量（`const BASE = '/api' + '/billing'`）折叠。
+  - 对齐 `audit.py` 与 `channels.py` 的 5 组通道边名（`CHECKS_PERMISSION`、`GUARDS_UI_PERMISSION`、`HANDLES_EVENT`、`CACHES_KEY`、`EVICTS_KEY`），完整恢复全栈权限码、缓存与事件通道审计。
+  - 缓存格式升级至 `CACHE_FORMAT_VERSION = 18` / `FILE_RECORDS_FORMAT_VERSION = 10`。
+- **`shape-check` 精准降噪、多仓作用域过滤与诚实盲区自曝（`audit.py` + `cli.py` + `mcp_server.py` + `skills/`）**：
+  - `shape-check` 默认仅检查高信噪比 TypeScript 接口强契约（Vue/React 模板启发式降级为 `--include-ui-heuristics` 可选项并过滤 `v-for="d in ..."` 单字符循环变量）；Check A 剔除请求/查询类 TS 类型并改用 3 级端点精确绑定（`CALLS_HTTP` 携带的纯响应类型 `responseDtoTypes` → 后端 DTO 符号词干匹配 → 小文件最优匹配），根除同文件多接口笛卡尔积误报。
+  - `route-map` 与 `shape-check` 新增 `--only-repo`（冷扫跳过未选兄弟仓且不覆写共享全仓缓存，拼错别名报 `UNKNOWN_ONLY_REPO`）、`--exclude`、`--all-unmonitored`（默认自动尊重 `project-profile.json` 兄弟仓 `monitoredPrefixes` 路径段边界）与 `--limit 0` 无截断 JSON 底座导出；MCP `cotouch_route_map` / `cotouch_shape_check` 同步开放对应可选参数，保持 8 工具向后兼容。
+  - 新增诚实提取覆盖率遥测 `coverage`（`LOW_FE_EXTRACTION`，剔除纯 `*Mapper`/`*Helper`/`*Factory` 定义与类型桶文件干扰）与 `permissionAudit`（`LOW_FE_PERMISSION_COVERAGE` + `backendPermissions` 全量导出），并在 `skills/cotouch/SKILL.md` 与 `skills/cotouch-audit/SKILL.md` 固化“引擎底座 + 盲区交棒 AI 写定向脚本”的混合两段式审计协议。
+- **Knowledge Factory 知识卫生与安全减法闭环（`hygiene.py` + `verify.py` + `profile.py` + `skills/cotouch-curate/`）**：
+  - `verify` 新增长期节点瞬时状态与 TTL 校验（`TRANSIENT_STATUS_IN_LONG_TERM_NODE`、`REVIEW_DATE_MISSING`、`REVIEW_OVERDUE`、`NODE_SIZE_BLOAT`，默认警告不破旧 CI，profile 设 `enforceReviewDates: true` 可升级为强阻断），支持 frontmatter `review_by`、规则表状态列尾注/第 6 列与账本 `Due` 列校验，并校验 `suppressions[].expires` 合法日历日期。
+  - 新增零摩擦施工插旗命令 `cotouch flag` / `cotouch flags`（真正文件追加 UTC + 4 位随机十六进制防分支合并冲突 ID 至 `ledgers/flags.jsonl`，不触发水位漂移）与只读减法体检命令 `cotouch prune [--retire <node>]`（诊断臃肿/高密节点、高频重复 ack 节点、超期临时状态、过期豁免与未结 flag，并基于无向 wikilink BFS 精确算出退役节点是否会造成 `DEAD_WIKILINK` 或 `ORPHAN_NODE` 级联）。
+  - 新增第 3 个独立技能 **`skills/cotouch-curate/SKILL.md`**，将“施工期只插旗”与“整理期集中剪枝提 PR”解耦。
+
 ## 3.1.1 — 2026-12-10
 
 MCP `2025-11-25` 工具契约完整性加固（Server `instructions`、全量只读 `annotations`、`outputSchema` + `structuredContent`）与 GitHub 安全治理补全（CodeQL v4 + Dependabot）：
