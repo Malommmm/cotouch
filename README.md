@@ -5,9 +5,9 @@
 <h1 align="center">cotouch</h1>
 
 <p align="center">
-  <b>Zero-Token Code Knowledge Graph, Full-Stack Blast Radius &amp; Multi-Repo Microservice Contract Guard for AI Coding Agents.</b>
+  <b>Stop AI coding agents from shipping cross-layer omissions — right before they say "Done".</b>
   <br/>
-  Catch "fix one place, forget three" omissions across <b>Monorepos, Separated Dual Git Repos, and Multi-Service Clusters</b>: trace cross-repo <code>DTO / API contracts &harr; Gateway &harr; Vue/React/TS</code> field drift, shared DB tables &amp; MyBatis <code>.xml</code>, Spring AOP, Kafka/RocketMQ tags, gRPC <code>.proto</code> contracts, and Pinia/Zustand store breaks in <b>0.11s–0.76s</b> with zero dependencies and zero LLM tokens.
+  Zero-LLM-token, zero-dependency local execution gate &amp; full-stack blast-radius engine for <b>Monorepos, Separated Dual Git Repos, and Multi-Service Clusters</b>. In <b>0.11s–0.76s</b>, catches broken <code>DTO / API contracts &harr; 3-hop Gateways &harr; Vue/React/uni-app</code>, MyBatis <code>.xml</code> &amp; shared DB tables, Spring AOP, MQ tags, gRPC <code>.proto</code>, and Pinia/Zustand stores — and blocks handover on deterministic breaks with <b>0.0% false blocks</b>.
 </p>
 
 <p align="center">
@@ -27,8 +27,20 @@
 </p>
 
 ```bash
-# Quick install (0 third-party packages · pure Python 3.10+ stdlib · MIT)
-uv tool install cotouch && cotouch setup   # or: npx skills add Malommmm/cotouch
+# 1-line install (0 third-party packages · pure Python 3.10+ stdlib · MIT · 100% offline)
+uv tool install cotouch && cotouch setup --strict   # or: npx skills add Malommmm/cotouch
+```
+
+> **Verified on real open-source repos (100% reproducible, 0 indexing tokens):** **`0 / 80 (0.0%)` `--strict` false blocks** on real merged commits (`macrozheng/mall` + `RuoYi-Vue-Plus`) · **`10 / 10` cross-layer faults caught (`0 / 6` false alarms)** · **`-78.4%` context tokens saved** (`100%` recall) · **`71 / 71` tests passing across Linux / macOS / Windows**.
+
+```text
+# 10-second example: AI edits OmsOrder.java & cancelOrder(), passes javac & tsc, and tries to finish —
+# cotouch Stop / check-diff --strict blocks handover in 0.17s before broken code ships:
+[HOLD / HIGH] FRONTEND_DTO_FIELD_UNSYNCED -> mall-admin-web:src/views/oms/order/orderDetail.vue
+              OmsOrder removed/renamed `payType`, still referenced in untouched frontend repo!
+[HIGH]        ENTITY_FIELD_UNSYNCED       -> mall-mbg/.../OmsOrderMapper.xml (<resultMap> out of sync)
+[MEDIUM]      BYPASS_WRITER_UNTOUCHED     -> @Scheduled OrderTimeOutCancelTask & MQ CancelOrderReceiver
+              also mutate `oms_order` (add `// cotouch-ack: ...` if intentional)
 ```
 
 <p align="center">
@@ -81,7 +93,7 @@ Unlike generic single-repo symbol indexers, `cotouch` focuses on the **10 cross-
 | --- | --- |
 | **1. Wrapped HTTP Clients &amp; Cross-File Constants** | Extracts URLs, HTTP verbs, and generic DTOs from custom Axios/Alova wrappers (`request.post<DTO>({ url })`), **`uni.request` / `uni.uploadFile` &amp; cross-file Promise helpers**, exported URL constants, `index.ts` barrels, and route factories. |
 | **2. 3-Hop Gateway Rewrites &amp; `context-path`** | Chains **Vite** (escaped regex + `.env` proxy keys) → **Nginx** (`location` / `proxy_pass`) → **Spring Cloud Gateway** (`StripPrefix` / `RewritePath`) + `context-path`, with service affinity &amp; prefix-family isolation (`/api/v1` vs `/app-api`). |
-| **3. Deep Cross-Repo DTO / TS / Vue Drift** | Unwraps generic envelopes (`CommonResult<PageResult<T>>`), infers raw `Result<?>` / `AjaxResult` local payloads (`INFERRED`), supports Lombok `@Data`/`@Getter`/`@Value` package-private fields, follows MapStruct `@Mapping`, **6-level nested DTOs**, TS/Zod types (`Omit`/`Pick`/`Partial`/`&`), and Vue table vs form separation. |
+| **3. Deep Cross-Repo DTO / TS / Vue Drift** | Unwraps generic envelopes (`CommonResult<PageResult<T>>`), infers raw `Result<?>` / `AjaxResult` local payloads (`INFERRED`), supports Lombok `@Data`/`@Getter`/`@Value`/`@FieldDefaults` package-private fields, follows MapStruct `@Mapping`, **6-level nested DTOs**, TS/Zod types (`Omit`/`Pick`/`Partial`/`&`), and Vue table vs form separation. |
 | **4. Method-Precise Spring AOP Interception** | Traces `@annotation`, `@within`, `execution(...)`, `bean(*Service)`, cross-class `@Pointcut`, and transitive `IService+` subtypes — keeping un-annotated read-only methods `ALLOW`, reporting real total advised counts, and catching removed guarded annotations. |
 | **5. Shared Physical DB Tables &amp; MyBatis XML** | Method-scoped Service → Mapper → XML tracing (4-hop intra-class private helper closure, `IService<E>`/`BaseMapper<E>`, `@TableName`, `table-prefix`, backtick SQL, cross-XML `<include>`, `<resultMap>`), SQLAlchemy, Go SQL, and Prisma/Drizzle — separating normal vs `@Scheduled`/`@Async`/`afterCommit`/MQ bypass writers. |
 | **6. Tag-Isolated Message Queues &amp; Events** | Bridges Kafka, RabbitMQ DLX, Spring Events, Celery, and **RocketMQ `Topic:Tag` isolation** (`TAG_A \|\| TAG_B`, constant tags, and `*` wildcards without cross-linking unrelated tags). |
@@ -154,17 +166,17 @@ Once installed, your agent automatically runs the underlying engine whenever you
 | **Codex / OpenCode / CodeBuddy / Qoder** | ✅ | ✅ `.codex/config.toml` / `.mcp.json` | — | `cotouch setup --target codex\|mcp` |
 | **Git Hooks &amp; Self-Hosted GitLab CI** | — | — | ✅ `pre-commit` (`HIGH` only) + `post-commit`/`post-checkout` auto-fresh | `cotouch setup --target git` or `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
 
-> **Default mode needs zero docs**: `locate`, `search`, `brief`, `route-map`, `shape-check`, `api-impact`, `trace`, `mesh`, and `query --writers` work out of the box on any bare repo with zero tracked files written (ephemeral single-file `.git/cotouch.sqlite`). Optional persistent rule docs &amp; CI gates (`docs/cotouch/`) are available below for high-stakes payment/order modules.
+> **95% of teams never need `docs/cotouch/`**: By default (`Level-0`), `locate`, `brief`, `check-diff`, `shape-check`, `route-map`, `api-impact`, `trace`, `mesh`, and `query --writers` work on any bare repo with **zero tracked files written** (ephemeral `.git/cotouch.sqlite`). Only turn on the optional **`Level-1/2` Contract Vault** below for the 5% of core payment, ledger, or state-machine modules where you want PR-safe CI watermarks, TLA+ invariants, and zero-Python-process native gates.
 >
 > **Browse &amp; Test Online via Glama MCP Directory**: You can also inspect `cotouch`'s 10 read-only MCP tools (`cotouch_brief`, `cotouch_locate`, `cotouch_search`, `cotouch_route_map`, `cotouch_shape_check`, `cotouch_api_impact`, `cotouch_trace`, `cotouch_writers`, `cotouch_check_diff`, `cotouch_verify`), check its quality score on the **[Glama MCP Server Listing](https://glama.ai/mcp/servers/Malommmm/cotouch)**, or test tool schemas online using **[MCP Inspector](https://glama.ai/mcp/inspector)**.
 
 <details>
-<summary><b>Optional: Standalone CLI, MCP Server &amp; Persistent Contract Gates (<code>docs/cotouch/</code>)</b></summary>
+<summary><b>Optional &amp; Advanced: Standalone CLI, MCP Server, and Level-1/2 Core-Domain Contract Vault (<code>docs/cotouch/</code>)</b></summary>
 
 <br/>
 
-- **Level 0 — Zero-Doc Guardrail *(Default, 0 Maintenance)***: Run `locate`, `search`, `brief`, `query --writers`, `check-diff`, and `cotouch mcp` directly on any bare repository (pure Python stdlib by default; optionally `pip install "cotouch[ast]"` to auto-upgrade Java, TypeScript/TSX/Vue, and Go to full `tree-sitter` concrete syntax trees).
-- **Level 1/2 — Optional Contract Docs &amp; CI Gates**: Curate `docs/cotouch/*.md` (`6–15` core nodes in Lite Mode, full coverage in Full Mode) + PR-safe `"structural"` JUnit/Pytest/Vitest gates + optional `.tla` formal state-machine specs for modules where silent rule drift is unacceptable.
+- **Level-0 — Daily Zero-Setup Guardrail *(95% Default · 0 Docs · 0 Maintenance)***: Run `locate`, `search`, `brief`, `check-diff`, `shape-check`, and `cotouch mcp` directly on any bare repository (pure Python stdlib by default; optionally `pip install "cotouch[ast]"` to auto-upgrade Java, TypeScript/TSX/Vue, and Go to full `tree-sitter` concrete syntax trees).
+- **Level-1/2 — Core-Domain Contract Vault *(5% High-Stakes Optional)***: For payment, settlement, inventory, or complex state-machine modules where silent rule drift is unacceptable, opt into persistent `docs/cotouch/*.md` (`6–15` core nodes in Lite Mode, 100% coverage in Full Mode), PR-conflict-free `"structural"` watermarks, TLA+ `@tla-spec` safety anchors, decoupled `flag` / `prune` knowledge hygiene (`cotouch-curate`), and zero-Python-process native JUnit 5 / Pytest / Vitest CI gates (`Fingerprint Spec v1`).
 
 You can also install `cotouch` globally from PyPI (`uv tool install cotouch` or `pip install cotouch`; add `[ast]` for optional `tree-sitter` syntax trees) or run it directly from a clone against the bundled [`examples/demo-shop/`](examples/demo-shop/) showcase:
 
