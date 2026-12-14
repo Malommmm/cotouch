@@ -18,7 +18,15 @@ from typing import Any
 
 from .channels import extract_permission_codes_from_text
 from .common import is_git_repo, read_text
-from .contracts import camel_to_snake, snake_to_camel, strip_comments_preserve_strings
+from .contracts import (
+    _JAVA_PRIMITIVE_TYPES,
+    _JVM_PKG_FIELD_LINE_RE,
+    _LOMBOK_FIELD_ANNOT_RE,
+    _extract_jvm_fields,
+    camel_to_snake,
+    snake_to_camel,
+    strip_comments_preserve_strings,
+)
 from .profile import siblings
 from .query import run_writers_query
 from .scan import is_production_source
@@ -1362,6 +1370,52 @@ def run_check_diff(
                 add_java_fields: set[str] = set()
                 add_req_fields: set[str] = set()
                 if rel.endswith((".java", ".kt")):
+                    known_ent_fields = {str(f.get("name") or "") for f in (emeta.get("fields") or ()) if isinstance(f, dict)}
+                    old_dto_txt, cur_dto_txt = _load_old_new_file_texts(
+                        root, sib_map, rel, delta, base_ref=base_ref, staged_only=staged_only
+                    )
+                    if not cur_dto_txt:
+                        cur_dto_path = _resolve_workspace_file(root, sib_map, rel)
+                        cur_dto_txt = read_text(cur_dto_path) if cur_dto_path.is_file() else ""
+                    is_lombok_add = bool(cur_dto_txt and _LOMBOK_FIELD_ANNOT_RE.search(cur_dto_txt))
+                    is_lombok_rem = bool(
+                        (old_dto_txt and _LOMBOK_FIELD_ANNOT_RE.search(old_dto_txt)) or is_lombok_add
+                    )
+                    add_pkg_names: set[str] | None = None
+                    if is_lombok_add and cur_dto_txt:
+                        cur_extracted = {
+                            str(f.get("name") or "")
+                            for f in _extract_jvm_fields(strip_comments_preserve_strings(cur_dto_txt), None)
+                            if f.get("name")
+                        }
+                        if cur_extracted:
+                            add_pkg_names = cur_extracted
+                    rem_pkg_names: set[str] | None = None
+                    if is_lombok_rem and old_dto_txt:
+                        old_extracted = {
+                            str(f.get("name") or "")
+                            for f in _extract_jvm_fields(strip_comments_preserve_strings(old_dto_txt), None)
+                            if f.get("name")
+                        }
+                        if old_extracted:
+                            rem_pkg_names = old_extracted | known_ent_fields
+
+                    def _match_java_field_line(cln: str, allow_pkg: bool, allowed_pkg_names: set[str] | None = None) -> re.Match[str] | None:
+                        fm_m = _JAVA_FIELD_ADD_RE.match(cln)
+                        if fm_m:
+                            return fm_m
+                        if allow_pkg:
+                            lhs_m = cln.split("=", 1)[0]
+                            if "(" not in lhs_m and "static " not in lhs_m:
+                                cand_m = _JVM_PKG_FIELD_LINE_RE.match(cln)
+                                if cand_m:
+                                    c_t = cand_m.group(1).strip()
+                                    base_t = c_t.split("<", 1)[0].split("[", 1)[0].rsplit(".", 1)[-1].strip()
+                                    if base_t and (base_t[0].isupper() or base_t in _JAVA_PRIMITIVE_TYPES):
+                                        if allowed_pkg_names is None or cand_m.group(2) in allowed_pkg_names:
+                                            return cand_m
+                        return None
+
                     req_pending = False
                     json_pending: str | None = None
                     for ln in eff_add_dto:
@@ -1371,7 +1425,7 @@ def run_check_diff(
                         jm_a = re.search(r'@(?:[\w.]+\.)?(?:JsonProperty|SerializedName)\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_.-]+)"', clean_ln)
                         if jm_a:
                             json_pending = jm_a.group(1)
-                        fm_a = _JAVA_FIELD_ADD_RE.match(clean_ln)
+                        fm_a = _match_java_field_line(clean_ln, is_lombok_add, add_pkg_names)
                         if fm_a:
                             raw_fn_a = fm_a.group(2)
                             fn_a = json_pending or raw_fn_a
@@ -1391,7 +1445,7 @@ def run_check_diff(
                         jm_r = re.search(r'@(?:[\w.]+\.)?(?:JsonProperty|SerializedName)\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_.-]+)"', clean_ln)
                         if jm_r:
                             json_rem_pending = jm_r.group(1)
-                        fm_r = _JAVA_FIELD_ADD_RE.match(clean_ln)
+                        fm_r = _match_java_field_line(clean_ln, is_lombok_rem, rem_pkg_names)
                         if fm_r:
                             raw_fn_r = fm_r.group(2)
                             fn_r = json_rem_pending or raw_fn_r
@@ -1531,6 +1585,12 @@ def run_check_diff(
                         for ie in in_edges.get(d_nid, ())
                         if ie["source"].startswith("api:") and ie["relation"] == "RETURNS_DTO"
                     }
+                    exact_resp_apis = {
+                        ie["source"]
+                        for d_nid in dto_family
+                        for ie in in_edges.get(d_nid, ())
+                        if ie["source"].startswith("api:") and ie["relation"] == "RETURNS_DTO" and ie.get("confidence") != "INFERRED"
+                    }
                     req_apis = {
                         ie["source"]
                         for d_nid in dto_family
@@ -1620,6 +1680,7 @@ def run_check_diff(
 
                     if removed_only and resp_apis:
                         for fnid, via_api, edge_rdtos, _, is_api_cli in _trace_coupled_fe_consumers(resp_apis):
+                            resp_sev = "HIGH" if via_api in exact_resp_apis else "MEDIUM"
                             fmeta = nodes.get(fnid) or {}
                             ffile = fmeta.get("file", "")
                             raw_ff = ffile.split(":", 1)[1] if (":" in ffile and not Path(ffile).drive) else ffile
@@ -1638,7 +1699,7 @@ def run_check_diff(
                                     if broken_f_sc:
                                         emit(
                                             "FRONTEND_DTO_FIELD_UNSYNCED",
-                                            "HIGH",
+                                            resp_sev,
                                             rel,
                                             tf_path,
                                             (
@@ -1658,7 +1719,7 @@ def run_check_diff(
                             if broken_fields:
                                 emit(
                                     "FRONTEND_DTO_FIELD_UNSYNCED",
-                                    "HIGH",
+                                    resp_sev,
                                     rel,
                                     ffile,
                                     (
@@ -1752,12 +1813,12 @@ def run_check_diff(
                                     f"`{_pretty_ent(enid)}` (`{rel}`) modified publisher of event/MQ `{ekey}`, while async consumer `{_pretty_ent(cnid)}` (`{cfile}`) was untouched.",
                                     {"eventChannel": ekey},
                                 )
-                elif oe["relation"] in ("CACHES_KEY", "EVICTS_KEY") and tgt_v.startswith("cache:"):
+                elif oe["relation"] in ("CACHES_KEY", "EVICTS_KEY", "WRITES_STORAGE") and tgt_v.startswith("cache:"):
                     ckey = tgt_v[6:]
-                    comp_rel = "EVICTS_KEY" if oe["relation"] == "CACHES_KEY" else "CACHES_KEY"
+                    comp_rels = ("EVICTS_KEY", "WRITES_STORAGE") if oe["relation"] == "CACHES_KEY" else ("CACHES_KEY", "EVICTS_KEY", "WRITES_STORAGE")
                     peers = sorted({
                         ie["source"] for ie in in_edges.get(tgt_v, ())
-                        if ie["relation"] in (comp_rel, "EVICTS_KEY") and ie["source"] != enid
+                        if ie["relation"] in comp_rels and ie["source"] != enid
                     })
                     if 1 <= len(peers) <= 4:
                         for pnid in peers[:2]:
@@ -1768,7 +1829,7 @@ def run_check_diff(
                                     "MEDIUM",
                                     rel,
                                     pfile,
-                                    f"`{_pretty_ent(enid)}` (`{rel}`) modified cache logic on key `{ckey}`, while coupled cache reader/evictor `{_pretty_ent(pnid)}` (`{pfile}`) was untouched.",
+                                    f"`{_pretty_ent(enid)}` (`{rel}`) modified cache/storage logic on key `{ckey}`, while coupled reader/writer `{_pretty_ent(pnid)}` (`{pfile}`) was untouched.",
                                     {"cacheKey": ckey},
                                 )
 

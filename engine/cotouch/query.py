@@ -29,12 +29,15 @@ _STOREFRONT_MODULE_PATH_RE = re.compile(
     re.I,
 )
 _PURE_READ_CALL_PREFIXES = (
-    "select", "get", "find", "query", "list", "page", "count", "exist", "has", "is",
+    "select", "get", "find", "query", "list", "page", "count", "exist", "exists", "has", "is",
     "load", "fetch", "search", "read", "peek", "convert", "to", "build", "parse",
     "format", "check", "validate", "verify",
-    "detail", "info", "summary", "summarize", "stat", "calc", "compute", "export",
+    "detail", "details", "info", "summary", "summarize", "stat", "stats", "calc", "calculate", "compute", "export",
     "view", "show", "preview", "lookup", "resolve", "describe", "inspect",
     "can", "should", "allow", "match", "assemble", "render",
+)
+_PURE_READ_CALL_RE = re.compile(
+    r"^(?:" + "|".join(_PURE_READ_CALL_PREFIXES) + r")(?:$|[A-Z_0-9])"
 )
 _FE_BYPASS_OR_ASYNC_RE = re.compile(
     r"(?:^|[/._:-])(?:guard|guards|interceptor|interceptors|middleware|worker|workers|socket|websocket|persist|polling|sync|admin|recovery|backfill)(?:[/._:-]|[A-Z]|$)"
@@ -129,7 +132,7 @@ _EDGE_TIER = {
     "CHECKS_PERMISSION": 0, "<-CHECKS_PERMISSION": 0, "GUARDS_UI_PERMISSION": 0, "<-GUARDS_UI_PERMISSION": 0,
     "CONVERTS_TYPE": 1, "<-CONVERTS_TYPE": 1, "USES_CONVERT": 1, "<-USES_CONVERT": 1,
     "USES_ENTITY": 1, "<-USES_ENTITY": 1, "USES_CONTRACT": 1, "<-USES_CONTRACT": 1,
-    "CACHES_KEY": 1, "<-CACHES_KEY": 1, "EVICTS_KEY": 1, "<-EVICTS_KEY": 1,
+    "CACHES_KEY": 1, "<-CACHES_KEY": 1, "EVICTS_KEY": 1, "<-EVICTS_KEY": 1, "WRITES_STORAGE": 1, "<-WRITES_STORAGE": 1,
     "LOCKS_KEY": 1, "<-LOCKS_KEY": 1,
     "READS_CONFIG": 1, "<-READS_CONFIG": 1,
     "USES_CONSTANTS": 2, "<-USES_CONSTANTS": 2,
@@ -147,7 +150,7 @@ _PPR_EDGE_WEIGHT = {
     "NAVIGATES_TO": 0.7,
     "ADVISES": 0.85,
     "CHECKS_PERMISSION": 0.85, "GUARDS_UI_PERMISSION": 0.85,
-    "EVICTS_KEY": 0.85, "CACHES_KEY": 0.75, "LOCKS_KEY": 0.85,
+    "EVICTS_KEY": 0.85, "WRITES_STORAGE": 0.85, "CACHES_KEY": 0.75, "LOCKS_KEY": 0.85,
     "READS_CONFIG": 0.65,
     "WRITES_TABLE": 0.85, "LOCKS_TABLE": 0.85, "READS_TABLE": 0.6,
     "WRITES_STORE": 0.85, "READS_STORE": 0.65,
@@ -224,6 +227,8 @@ def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
         return "Spring AOP aspect advising this file"
     if via == "ADVISES":
         return "advised target intercepted by this AOP aspect"
+    if via in ("WRITES_STORAGE", "<-WRITES_STORAGE"):
+        return "writes shared frontend storage key"
     if via in ("CACHES_KEY", "<-CACHES_KEY", "EVICTS_KEY", "<-EVICTS_KEY"):
         return "shares cache key (read / evict)"
     if via in ("LOCKS_KEY", "<-LOCKS_KEY"):
@@ -253,7 +258,7 @@ def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
 
 def classify_touchpoint_confidence(via: str, hop: int, reasons: list[str] | None = None, edge_conf: str = "") -> str:
     """Normalize a touchpoint's linkage into EXACT / INFERRED / HEURISTIC for transparent agent & human triage."""
-    if edge_conf == "HEURISTIC" or via == "GIT_HISTORY":
+    if edge_conf == "HEURISTIC" or via in ("GIT_HISTORY", "LEXICAL_BRIDGE"):
         return "HEURISTIC"
     if edge_conf == "EXTRACTED":
         return "EXACT"
@@ -349,6 +354,17 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
             xml_pairs[s].add(t)
             xml_pairs[t].add(s)
 
+    gdeg = cg.get("globalDegrees") or {}
+    for nid, dvals in gdeg.items():
+        if isinstance(dvals, (list, tuple)) and len(dvals) >= 3:
+            gd, gin, gout = int(dvals[0]), int(dvals[1]), int(dvals[2])
+            if gd > deg[nid]:
+                deg[nid] = gd
+            if gin > in_deg[nid]:
+                in_deg[nid] = gin
+            if gout > out_deg[nid]:
+                out_deg[nid] = gout
+
     partners: dict[str, set[tuple[str, str]]] = collections.defaultdict(set)
     for k, vs in xml_pairs.items():
         if len(vs) <= 2:
@@ -360,7 +376,92 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
                 partners[iface].add((im, "<-IMPLEMENTS"))
                 partners[im].add((iface, "IMPLEMENTS"))
     return {"adj": adj, "deg": deg, "inDeg": in_deg, "outDeg": out_deg, "partners": partners,
-            "nodes": cg.get("nodes", {}), "edgeSymbols": edge_symbols, "edgeConf": edge_conf, "rawEdges": cg.get("edges", [])}
+            "nodes": cg.get("nodes", {}), "edgeSymbols": edge_symbols, "edgeConf": edge_conf,
+            "rawEdges": cg.get("edges", []), "globalDegrees": gdeg}
+
+
+_BFS_BUCKET_QUOTAS: tuple[tuple[str, int], ...] = (
+    ("data_contract", 2),
+    ("http_dto", 2),
+    ("async_channel", 2),
+    ("code_structural", 3),
+    ("low_priority", 1),
+)
+_BFS_DATA_RELS = frozenset({
+    "BINDS_XML", "WRITES_TABLE", "LOCKS_TABLE", "MAPS_TABLE", "MANAGES_ENTITY",
+    "CALLS_REPO_WRITE", "CALLS_REPO", "WRITES_STORE", "MAPS_STORE",
+})
+_BFS_HTTP_DTO_RELS = frozenset({
+    "CALLS_HTTP", "HANDLED_BY", "RETURNS_DTO", "ACCEPTS_DTO",
+    "RENDERS_VIEW", "NAVIGATES_TO", "IMPLEMENTS_GRPC", "CALLS_GRPC",
+})
+_BFS_ASYNC_RELS = frozenset({
+    "PUBLISHES_EVENT", "HANDLES_EVENT", "DEFERS_AFTER_COMMIT",
+    "CACHES_KEY", "EVICTS_KEY", "WRITES_STORAGE", "LOCKS_KEY", "ADVISES",
+    "CHECKS_PERMISSION", "GUARDS_UI_PERMISSION", "READS_CONFIG",
+})
+_BFS_STRUCTURAL_RELS = frozenset({
+    "IMPLEMENTS", "USES_CONTRACT", "USES_ENTITY", "USES_CONVERT",
+    "CONVERTS_TYPE", "DEPENDS_ON", "FE_IMPORTS", "READS_TABLE", "READS_STORE",
+})
+
+
+def _bfs_channel_bucket(rel: str, is_cross_http_view: bool = False) -> str:
+    if is_cross_http_view:
+        return "http_dto"
+    base = rel[2:] if rel.startswith("<-") else rel
+    if base in _BFS_DATA_RELS:
+        return "data_contract"
+    if base in _BFS_HTTP_DTO_RELS:
+        return "http_dto"
+    if base in _BFS_ASYNC_RELS:
+        return "async_channel"
+    if base in _BFS_STRUCTURAL_RELS:
+        return "code_structural"
+    return "low_priority"
+
+
+def _interleave_bfs_candidates(
+    candidates: list[tuple[tuple[int, int, int, str], str, str, str]],
+    hop2_cap: int = 22,
+) -> list[tuple[tuple[int, int, int, str], str, str, str]]:
+    """Preserve top global-affinity BFS head order while reserving tail slots via round-robin across underrepresented channels."""
+    candidates.sort(key=lambda x: x[0])
+    if not hop2_cap or len(candidates) <= hop2_cap:
+        return candidates
+    head_keep = max(1, hop2_cap - 4) if hop2_cap >= 12 else max(1, hop2_cap // 2)
+    head = candidates[:head_keep]
+    tail = candidates[head_keep:]
+    if not tail:
+        return head
+    buckets: dict[str, list[tuple[tuple[int, int, int, str], str, str, str]]] = collections.defaultdict(list)
+    for item in tail:
+        buckets[item[3]].append(item)
+    if len(buckets) <= 1:
+        return candidates
+    head_counts = collections.Counter(item[3] for item in head)
+    # Prioritize underrepresented cross-layer channels first when filling reserved tail slots
+    bucket_order = sorted(
+        buckets.keys(),
+        key=lambda b: (0 if head_counts.get(b, 0) == 0 else 1, next((i for i, (bn, _) in enumerate(_BFS_BUCKET_QUOTAS) if bn == b), 9)),
+    )
+    cursors = {k: 0 for k in buckets}
+    interleaved_tail: list[tuple[tuple[int, int, int, str], str, str, str]] = []
+    remaining = len(tail)
+    while remaining > 0:
+        progressed = False
+        for bname in bucket_order:
+            blist = buckets[bname]
+            cur = cursors[bname]
+            if cur >= len(blist):
+                continue
+            interleaved_tail.append(blist[cur])
+            cursors[bname] = cur + 1
+            remaining -= 1
+            progressed = True
+        if not progressed:
+            break
+    return head + interleaved_tail
 
 
 def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
@@ -388,7 +489,7 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
         add_with_partners(s, 0, "seed", frontier)
 
     for d in range(1, depth + 1):
-        candidates: list[tuple[tuple[int, int, int, str], str, str]] = []
+        candidates: list[tuple[tuple[int, int, int, str], str, str, str]] = []
         for cur in frontier:
             cur_via = seen[cur][1]
             cur_role = (nodes.get(cur) or {}).get("role", "")
@@ -430,7 +531,7 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                 if d >= 2 and cur not in seeds:
                     if cur_via.startswith((
                         "DEPENDS_ON", "FE_IMPORTS", "USES_ENUM", "USES_CONSTANTS",
-                        "CACHES_KEY", "<-CACHES_KEY", "EVICTS_KEY", "<-EVICTS_KEY", "LOCKS_KEY", "<-LOCKS_KEY",
+                        "CACHES_KEY", "<-CACHES_KEY", "EVICTS_KEY", "<-EVICTS_KEY", "WRITES_STORAGE", "<-WRITES_STORAGE", "LOCKS_KEY", "<-LOCKS_KEY",
                         "PUBLISHES_EVENT", "<-PUBLISHES_EVENT", "HANDLES_EVENT", "<-HANDLES_EVENT",
                         "CHECKS_PERMISSION", "<-CHECKS_PERMISSION", "GUARDS_UI_PERMISSION", "<-GUARDS_UI_PERMISSION",
                         "READS_CONFIG", "<-READS_CONFIG", "ADVISES", "<-ADVISES",
@@ -459,12 +560,17 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                             continue
                 tier = -1 if is_cross_http_view else _EDGE_TIER.get(rel, 2)
                 pref_bonus = -12 if is_cross_http_view else -_common_prefix_len(seed_ref, nb)
-                candidates.append(((pref_bonus // 4, tier, in_deg[nb], nb), nb, rel))
+                bucket_name = _bfs_channel_bucket(rel, is_cross_http_view=is_cross_http_view)
+                candidates.append(((pref_bonus // 4, tier, in_deg[nb], nb), nb, rel, bucket_name))
 
-        candidates.sort(key=lambda x: x[0])
+        if d >= 2:
+            ordered_candidates = _interleave_bfs_candidates(candidates, hop2_cap=hop2_cap)
+        else:
+            candidates.sort(key=lambda x: x[0])
+            ordered_candidates = candidates
         nxt: list[str] = []
         hop_added = 0
-        for _, nb, rel in candidates:
+        for _, nb, rel, _ in ordered_candidates:
             # Never truncate Hop 1 direct dependencies; only cap transitive Hop >= 2 expansion
             if d >= 2 and hop2_cap and hop_added >= hop2_cap:
                 break
@@ -511,7 +617,7 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                 seen[nb] = (d, rel)
                 if deg[nb] <= 10:
                     for peer, crel in adj.get(nb, ()):
-                        if crel in ("<-CACHES_KEY", "<-EVICTS_KEY", "<-LOCKS_KEY", "CACHES_KEY", "EVICTS_KEY", "LOCKS_KEY") and peer not in seen:
+                        if crel in ("<-CACHES_KEY", "<-EVICTS_KEY", "<-WRITES_STORAGE", "<-LOCKS_KEY", "CACHES_KEY", "EVICTS_KEY", "WRITES_STORAGE", "LOCKS_KEY") and peer not in seen:
                             add_with_partners(peer, d, crel, nxt)
                             hop_added += 1
             elif nb.startswith("perm:"):
@@ -555,8 +661,12 @@ def _ensure_ppr_index(t_idx: dict[str, Any]) -> tuple[dict[str, dict[str, float]
             w_adj[s][t] = w
         if w_adj[t].get(s, 0.0) < w:
             w_adj[t][s] = w
+    gdeg = t_idx.get("globalDegrees") or {}
     w_deg = {u: sum(nbs.values()) for u, nbs in w_adj.items()}
-    n_deg = {u: len(nbs) for u, nbs in w_adj.items()}
+    n_deg = {
+        u: max(len(nbs), int(gdeg[u][3]) if (u in gdeg and len(gdeg[u]) >= 4) else 0)
+        for u, nbs in w_adj.items()
+    }
     res = (w_adj, w_deg, n_deg)
     t_idx["_pprCache"] = res
     return res
@@ -693,7 +803,7 @@ def _ensure_table_store_maps(t_idx: dict[str, Any]) -> dict[str, Any]:
             ck = t_e[6:]
             if r_e == "CACHES_KEY":
                 ent_read_caches[s_e].add(ck)
-            elif r_e == "EVICTS_KEY":
+            elif r_e in ("EVICTS_KEY", "WRITES_STORAGE"):
                 ent_evict_caches[s_e].add(ck)
         elif t_e.startswith("lock:") and r_e == "LOCKS_KEY":
             ent_locks[s_e].add(t_e[5:])
@@ -744,8 +854,10 @@ def rank_coupled_files(
     must_limit: int = 10,
     extended_limit: int = 28,
     precomputed_static: dict[str, Any] | None = None,
+    lexical_partners: list[dict[str, Any]] | None = None,
+    lexical_weight: float = 0.45,
 ) -> dict[str, Any]:
-    """Fuse Smart-BFS hard contracts, Typed Local-Push PPR, and optional Git evolutionary coupling via RRF."""
+    """Fuse Smart-BFS hard contracts, Typed Local-Push PPR, optional Git evo coupling, and optional lexical bridge terms via RRF."""
     nodes = t_idx.get("nodes") or {}
     in_deg = t_idx.get("inDeg") or {}
     excl_files = set(seed_files or ())
@@ -822,8 +934,28 @@ def rank_coupled_files(
             evo_meta[pf] = (conf, cnt, ns)
             evo_files.append(pf)
 
-    if evo_files:
-        raw_hybrid = rrf_fuse([evo_files, ppr_files, bfs_files], weights=[1.0, 1.0, 1.0])
+    lex_files: list[str] = []
+    lex_meta: dict[str, dict[str, Any]] = {}
+    for lp in (lexical_partners or ()):
+        lf = str(lp.get("file") or "")
+        if not lf or lf in excl_files or (allowed_files is not None and lf not in allowed_files):
+            continue
+        if lf not in lex_meta:
+            lex_meta[lf] = lp
+            lex_files.append(lf)
+
+    if evo_files or (lex_files and lexical_weight > 0):
+        fuse_lists: list[list[str]] = []
+        fuse_weights: list[float] = []
+        if evo_files:
+            fuse_lists.append(evo_files)
+            fuse_weights.append(1.0)
+        fuse_lists.extend([ppr_files, bfs_files])
+        fuse_weights.extend([1.0, 1.0])
+        if lex_files and lexical_weight > 0:
+            fuse_lists.append(lex_files)
+            fuse_weights.append(float(lexical_weight))
+        raw_hybrid = rrf_fuse(fuse_lists, weights=fuse_weights)
     else:
         raw_hybrid = raw_static_pairs
 
@@ -887,30 +1019,59 @@ def rank_coupled_files(
         seed_perms.update(ent_perms.get(sp, ()))
         seed_configs.update(ent_configs.get(sp, ()))
     seed_focus_tables = seed_written_tables | seed_mapped_tables
+    if not seed_focus_tables and not target_symbol and seeds:
+        if all((nodes.get(s) or {}).get("role") in ("controller", "vo") for s in seeds):
+            adj_map = t_idx.get("adj") or {}
+            for sp in seed_partners:
+                for nb, nrel in adj_map.get(sp, ()):
+                    if nrel in ("DEPENDS_ON", "USES_ENTITY", "IMPLEMENTS", "<-RETURNS_DTO", "<-ACCEPTS_DTO"):
+                        nb_role = (nodes.get(nb) or {}).get("role", "")
+                        if nb_role in ("service", "entity", "mapper"):
+                            seed_focus_tables.update(ent_writes_tables.get(nb, ()))
+                            seed_focus_tables.update(ent_maps_tables.get(nb, ()))
 
-    must_check: list[dict[str, Any]] = []
-    extended: list[dict[str, Any]] = []
+    aop_pairs = ts_maps.get("entAopPairs") or {}
+    edge_conf_map = t_idx.get("edgeConf") or {}
+    seed_with_partners = list(seeds) + [
+        p_ent for sd in seeds for p_ent, _ in (t_idx.get("partners") or {}).get(sd, ())
+    ]
+
+    _HTTP_DTO_RELS = frozenset({
+        "CALLS_HTTP", "<-CALLS_HTTP", "HANDLED_BY", "<-HANDLED_BY",
+        "RETURNS_DTO", "<-RETURNS_DTO", "ACCEPTS_DTO", "<-ACCEPTS_DTO",
+    })
+
+    scored_items: list[tuple[float, str, bool, bool, dict[str, Any]]] = []
+    boosted_score_by_file: dict[str, float] = {}
     for f, rrf_sc in hybrid_pairs:
         bm = bfs_meta.get(f)
         pm = ppr_meta.get(f)
         em = evo_meta.get(f)
+        lm = lex_meta.get(f)
         is_gen = is_generated_boilerplate(f)
         strong_evo = bool(em and ((em[1] >= 3 and (em[1] / max(1, em[2])) >= 0.25) or (em[1] >= 2 and em[2] <= 5)))
+        strong_lex = bool(lm and (len(lm.get("bridgeTerms") or ()) >= 2 or lm.get("isSpecial")))
 
-        # Require genuinely strong history (>=25% co-change confidence) if candidate has zero static graph support
-        if bm is None and pm is None and not strong_evo:
+        # Require genuinely strong history (>=25%) or strong multi/special bridge token if candidate has zero static support
+        if bm is None and pm is None and not strong_evo and not strong_lex:
+            boosted_score_by_file[f] = rrf_sc
             continue
 
         ent_id = (bm[0] if bm else (pm[0] if pm else file_to_primary_ent.get(f, f"file:{f}")))
         role = (nodes.get(ent_id) or {}).get("role", "")
         hop = bm[1] if bm is not None else (3 if pm is not None else 2)
-        via = bm[2] if bm is not None else ("PPR-3hop" if pm is not None else "GIT_HISTORY")
+        via = (
+            bm[2] if bm is not None
+            else ("PPR-3hop" if pm is not None else ("GIT_HISTORY" if strong_evo else "LEXICAL_BRIDGE"))
+        )
 
         reasons: list[str] = []
+        ev_dims: set[str] = set()
         shared_w_tbls = sorted((ent_writes_tables.get(ent_id, set())) & seed_focus_tables)
         shared_m_tbls = sorted((ent_maps_tables.get(ent_id, set())) & seed_focus_tables)
         shared_w_stores = sorted((ent_writes_stores.get(ent_id, set())) & seed_written_stores)
         if shared_w_tbls:
+            ev_dims.add("data_channel")
             tbl_lbl = ", ".join(shared_w_tbls[:3])
             ent_sym = ent_id.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
             if role == "job" or _ASYNC_OR_BYPASS_SYMBOL_RE.search(ent_sym):
@@ -922,6 +1083,7 @@ def rank_coupled_files(
         elif shared_m_tbls:
             reasons.append(f"maps table: {', '.join(shared_m_tbls[:2])}")
         if shared_w_stores:
+            ev_dims.add("data_channel")
             st_lbl = ", ".join(shared_w_stores[:2])
             if _FE_BYPASS_OR_ASYNC_RE.search(ent_id) or _FE_BYPASS_OR_ASYNC_RE.search(f):
                 reasons.append(f"bypass mutator of same store: {st_lbl}")
@@ -935,19 +1097,31 @@ def rank_coupled_files(
         shared_pm = sorted(ent_perms.get(ent_id, set()) & seed_perms)
         shared_cf = sorted(ent_configs.get(ent_id, set()) & seed_configs)
         if consumed_ev:
+            ev_dims.add("event_mq")
             reasons.append(f"consumes event/MQ channel: {', '.join(consumed_ev[:2])}")
         elif published_ev:
+            ev_dims.add("event_mq")
             reasons.append(f"publishes event/MQ channel: {', '.join(published_ev[:2])}")
         if shared_ck:
+            ev_dims.add("cache_lock")
             reasons.append(f"shares cache key: {', '.join(shared_ck[:3])}")
         if shared_lk:
+            ev_dims.add("cache_lock")
             reasons.append(f"competes on distributed lock: {', '.join(shared_lk[:2])}")
         if shared_pm:
+            ev_dims.add("perm_config")
             reasons.append(f"shares permission code: {', '.join(shared_pm[:2])}")
         if shared_cf:
+            ev_dims.add("perm_config")
             reasons.append(f"shares config key: {', '.join(shared_cf[:2])}")
 
         if bm is not None:
+            if bm[2] in ("BINDS_XML", "<-BINDS_XML"):
+                ev_dims.add("data_channel")
+            elif bm[2] in ("DEFERS_AFTER_COMMIT", "<-DEFERS_AFTER_COMMIT"):
+                ev_dims.add("event_mq")
+            elif bm[2] in _HTTP_DTO_RELS:
+                ev_dims.add("http_dto")
             h_txt = humanize_edge_reason(bm[1], bm[2], role=role)
             redundant_tbl_phrase = bool(
                 (shared_w_tbls and h_txt in ("writes same database table", "mutates shared mapper / repository"))
@@ -964,14 +1138,17 @@ def rank_coupled_files(
 
         if strong_evo and em is not None:
             reasons.append(f"modified together in {em[1]}/{em[2]} past commits")
+        if strong_lex and lm is not None:
+            bterms = [str(t) for t in (lm.get("bridgeTerms") or ())][:3]
+            if bterms:
+                if bm is not None or pm is not None or strong_evo:
+                    ev_dims.add("bridge_term")
+                    reasons.append(f"shares rare bridge token: {', '.join(bterms)}")
+                else:
+                    reasons.append(f"shared rare token [HEURISTIC]: {', '.join(bterms)}")
         if is_gen:
             reasons.append("generated boilerplate (low priority)")
 
-        aop_pairs = ts_maps.get("entAopPairs") or {}
-        edge_conf_map = t_idx.get("edgeConf") or {}
-        seed_with_partners = list(seeds) + [
-            p_ent for sd in seeds for p_ent, _ in (t_idx.get("partners") or {}).get(sd, ())
-        ]
         resolved_edge_conf = ""
         for sd in seed_with_partners:
             if (ent_id, sd) in aop_pairs:
@@ -988,12 +1165,14 @@ def rank_coupled_files(
                 else:
                     resolved_edge_conf = ac
                     lbl_a = ", ".join([s for s in asyms if s.startswith(("@", "execution:", "within:", "bean:"))][:2]) or ", ".join(asyms[:2])
+                ev_dims.add("aop")
                 tag_a = f"AOP aspect advising this file: {lbl_a}" if lbl_a else "Spring AOP aspect advising this file"
                 reasons = [tag_a] + [r for r in reasons if r != "Spring AOP aspect advising this file"]
                 break
             if (sd, ent_id) in aop_pairs:
                 ac, asyms, _ = aop_pairs[(sd, ent_id)]
                 resolved_edge_conf = ac
+                ev_dims.add("aop")
                 lbl_a = ", ".join([s for s in asyms if s.startswith(("@", "execution:", "within:", "bean:"))][:2]) or ", ".join(asyms[:2])
                 tag_a = f"advised by this AOP aspect via {lbl_a}" if lbl_a else "advised target intercepted by this AOP aspect"
                 reasons = [tag_a] + [r for r in reasons if r != "advised target intercepted by this AOP aspect"]
@@ -1005,6 +1184,13 @@ def rank_coupled_files(
                     resolved_edge_conf = ec_hit
                     break
 
+        # Stage-2 confirmed-evidence context boost (multi-channel independent evidence corroboration)
+        ev_mult = 1.0
+        if not is_gen and len(ev_dims) >= 2:
+            ev_mult = 1.0 + min(0.20, 0.08 * len(ev_dims))
+        boosted_sc = rrf_sc * ev_mult
+        boosted_score_by_file[f] = boosted_sc
+
         item: dict[str, Any] = {
             "entity": ent_id,
             "file": f,
@@ -1012,24 +1198,40 @@ def rank_coupled_files(
             "hop": hop,
             "via": via,
             "confidence": classify_touchpoint_confidence(via, hop, reasons, edge_conf=resolved_edge_conf),
-            "rrfScore": round(rrf_sc, 5),
+            "rrfScore": round(boosted_sc, 5),
             "reasons": reasons,
         }
+        if len(ev_dims) >= 2:
+            item["evidenceChannels"] = len(ev_dims)
         if em:
             item["coChangedCommits"] = em[1]
             item["seedTotalCommits"] = em[2]
+        if strong_lex and lm is not None:
+            item["bridgeTerms"] = [str(t) for t in (lm.get("bridgeTerms") or ())][:4]
 
+        strong_enough = bool(
+            bm is not None
+            or strong_evo
+            or strong_lex
+            or (pm is not None and top_ppr_score > 0 and pm[1] >= 0.08 * top_ppr_score)
+        )
+        scored_items.append((boosted_sc, f, is_gen, strong_enough, item))
+
+    scored_items.sort(key=lambda x: (-x[0], x[1]))
+    must_check: list[dict[str, Any]] = []
+    extended: list[dict[str, Any]] = []
+    for _, _, is_gen, strong_enough, item in scored_items:
         # Never let generated boilerplate (*Example.java) consume Top-10 Must-Check slots
         if not is_gen and len(must_check) < must_limit:
             must_check.append(item)
-        elif len(extended) < extended_limit:
-            strong_enough = (
-                bm is not None
-                or strong_evo
-                or (pm is not None and top_ppr_score > 0 and pm[1] >= 0.08 * top_ppr_score)
-            )
-            if strong_enough:
-                extended.append(item)
+        elif len(extended) < extended_limit and strong_enough:
+            extended.append(item)
+
+    hybrid_ranked = [
+        f for f, _ in sorted(boosted_score_by_file.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    if not evo_files and precomputed_static is None:
+        static_ranked = list(hybrid_ranked)
 
     sweep_hubs = [
         {"entity": s, "inDegree": int(in_deg.get(s, 0)), "file": (nodes.get(s) or {}).get("file", "")}
@@ -1088,6 +1290,56 @@ def resolve_code_target(
             line_range = (min(s_ln, e_ln), max(s_ln, e_ln))
         else:
             base_part = spec
+
+    # Direct HTTP route target resolution (e.g. `POST /api/orders/cancel` or `/api/orders/list`)
+    m_route = re.match(r"^(?:(GET|POST|PUT|DELETE|PATCH|ANY)\s+)?(/[A-Za-z0-9_{}:./-]+)$", base_part, re.I)
+    is_existing_abs_file = bool(base_part.startswith("/") and Path(base_part).is_file())
+    if m_route and not is_existing_abs_file and nodes_meta:
+        want_verb = (m_route.group(1) or "").upper()
+        want_path = re.sub(r"/+", "/", m_route.group(2).strip()).rstrip("/") or "/"
+        want_path_low = want_path.lower()
+        api_hits: list[str] = []
+        for nid, meta in sorted(nodes_meta.items()):
+            if not nid.startswith("api:") or not isinstance(meta, dict):
+                continue
+            ep_verb = str(meta.get("method") or "ANY").upper()
+            ep_path = re.sub(r"/+", "/", str(meta.get("path") or nid[4:].split(" ", 1)[-1]).strip()).rstrip("/") or "/"
+            if want_verb and want_verb != "ANY" and ep_verb not in (want_verb, "ANY"):
+                continue
+            ep_low = ep_path.lower()
+            if ep_low == want_path_low or ep_low.endswith(want_path_low) or want_path_low.endswith(ep_low):
+                api_hits.append(nid)
+        if api_hits:
+            seeds_r: list[str] = []
+            files_r: list[str] = []
+            matched_sym_r: str | None = explicit_sym or None
+            matched_span_r: tuple[int, int] | None = None
+            for an in api_hits[:4]:
+                if an not in seeds_r:
+                    seeds_r.append(an)
+                am = nodes_meta.get(an) or {}
+                af = str(am.get("file") or "")
+                ah = str(am.get("handler") or "")
+                if af:
+                    if af not in files_r:
+                        files_r.append(af)
+                    for cnid, cm in nodes_meta.items():
+                        if cnid.startswith("be:") and (cm or {}).get("file") == af and cnid not in seeds_r:
+                            seeds_r.append(cnid)
+                            if ah and len(api_hits) == 1 and not matched_sym_r:
+                                matched_sym_r = ah
+                                for ms in (cm or {}).get("methodSpans", ()):
+                                    if ms.get("name") == ah:
+                                        matched_span_r = (int(ms["startLine"]), int(ms["endLine"]))
+                                        break
+            return {
+                "seeds": seeds_r,
+                "symbol": matched_sym_r,
+                "span": matched_span_r,
+                "files": files_r,
+                "lineRange": line_range,
+                "matchedEndpoints": api_hits[:4],
+            }
 
     norm_rel = ""
     if ("/" in base_part or "\\" in base_part or base_part.endswith((".java", ".kt", ".py", ".ts", ".tsx", ".js", ".jsx", ".vue", ".go", ".xml"))):
@@ -1330,7 +1582,7 @@ def _run_invisible_channel_writers_query(target: str, cg: dict[str, Any]) -> dic
             "channel": f"{e['relation']} -> {e['target']}",
             "evidence": e.get("evidence", ""),
         }
-        if e["relation"] in ("PUBLISHES_EVENT", "EVICTS_KEY", "LOCKS_KEY", "CHECKS_PERMISSION"):
+        if e["relation"] in ("PUBLISHES_EVENT", "EVICTS_KEY", "WRITES_STORAGE", "LOCKS_KEY", "CHECKS_PERMISSION"):
             producers_or_evictors.append(row)
         elif e["relation"] in ("HANDLES_EVENT", "CACHES_KEY", "GUARDS_UI_PERMISSION", "READS_CONFIG"):
             consumers_or_cachers.append(row)
@@ -1522,12 +1774,17 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
         w_funcs = set(wmeta.get("functions") or ())
         w_mwt = wmeta.get("methodWriteTables") or {}
         w_hits = {mn for mn, tbls in w_mwt.items() if set(tbls) & matched_tables}
-        # 1-hop intra-class helper propagation
+        # Bounded 4-hop intra-class helper propagation
         w_fc = wmeta.get("functionCalls") or {}
         if w_hits and w_fc:
-            for cm, syms in w_fc.items():
-                if any(s in w_hits for s in syms):
-                    w_hits.add(cm)
+            for _ in range(4):
+                progressed_wh = False
+                for cm, syms in w_fc.items():
+                    if cm not in w_hits and any(s in w_hits for s in syms):
+                        w_hits.add(cm)
+                        progressed_wh = True
+                if not progressed_wh:
+                    break
         target_write_methods[w].update(w_hits)
         target_all_methods[w].update(w_funcs)
         for iface in impl_to_ifaces.get(w, ()):
@@ -1570,8 +1827,6 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
             tgt_am = target_all_methods.get(tgt, set())
             if ev.startswith("calls:"):
                 called_ms = [m for m in ev[6:].split(",") if m]
-                if called_ms and all(m.startswith(_PURE_READ_CALL_PREFIXES) for m in called_ms):
-                    continue
                 if called_ms and tgt_wm and tgt_am:
                     matched_wm = [m for m in called_ms if m in tgt_wm]
                     if matched_wm:
@@ -1581,11 +1836,15 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
                     elif all(m in tgt_am for m in called_ms):
                         # Every invoked method on target was parsed and confirmed NOT to write `matched_tables`
                         continue
+                    elif all(_PURE_READ_CALL_RE.match(m) for m in called_ms):
+                        continue
                     else:
                         direct_writers[src] = f"CALLS_WRITE_SERVICE -> {tgt}"
                         writer_confidence[src] = "HEURISTIC"
                         writer_called_methods[src] = sorted(set(called_ms))
                 else:
+                    if called_ms and all(_PURE_READ_CALL_RE.match(m) for m in called_ms):
+                        continue
                     direct_writers[src] = f"CALLS_WRITE_SERVICE -> {tgt}"
                     writer_confidence[src] = "INFERRED"
                     if called_ms:
@@ -1850,7 +2109,8 @@ def run_field_query(graph_dir: Path, prof: dict[str, Any], field_spec: str, cg: 
 def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, path_pair: list[str] | None = None,
               god_nodes: bool = False, drifts: bool = False, tla_only: bool = False,
               writers: str | None = None, field: str | None = None, rule: str | None = None,
-              code_graph: dict[str, Any] | None = None, depth: int = 2) -> dict[str, Any]:
+              code_graph: dict[str, Any] | None = None, depth: int = 2,
+              root: Path | None = None, sib: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     if writers:
         if not code_graph:
             return {"mode": "writers", "error": "CODE_GRAPH_REQUIRED: run without --no-code-graph"}
@@ -1864,13 +2124,27 @@ def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, 
     nodes, out_e, in_e = g["nodes"], g["out"], g["in"]
     if rule:
         rq = rule.strip().lower()
-        matched_rules = [
+        exact_rules = [
             {"node": r, **rrow}
             for r, i in sorted(nodes.items())
             for rrow in i.get("rules", [])
             if rq in rrow["ruleId"].lower() or rq in rrow["statement"].lower()
             or rq in rrow["oughtSource"].lower() or any(rq in a.lower() for a in rrow["isAnchors"])
         ]
+        if exact_rules:
+            return {"mode": "rule", "query": rule, "count": len(exact_rules), "rules": exact_rules}
+        from .lexical import tokenize_code_and_text
+        rq_toks = set(tokenize_code_and_text(rq))
+        scored_rules: list[tuple[int, dict[str, Any]]] = []
+        if len(rq_toks) >= 2:
+            for r, i in sorted(nodes.items()):
+                for rrow in i.get("rules", []):
+                    blob = f"{rrow['ruleId']} {rrow['statement']} {rrow['oughtSource']} {' '.join(rrow['isAnchors'])}".lower()
+                    overlap = rq_toks & set(tokenize_code_and_text(blob))
+                    if len(overlap) >= max(2, (len(rq_toks) + 1) // 2):
+                        scored_rules.append((len(overlap) * 10, {"node": r, **rrow}))
+        scored_rules.sort(key=lambda x: (-x[0], x[1]["node"], x[1]["ruleId"]))
+        matched_rules = [row for _, row in scored_rules]
         return {"mode": "rule", "query": rule, "count": len(matched_rules), "rules": matched_rules}
     if god_nodes:
         ranked = sorted(({"node": r, "title": i["title"], "status": i["status"], "inLinks": len(in_e[r]), "outLinks": len(out_e[r]),
@@ -1937,6 +2211,33 @@ def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, 
                 "blastRadiusRadar": i["radarLines"],
                 "neighbors": sorted((out_e[r] | in_e[r]) - {"README.md"}),
             })
+
+    # Optional FTS5 BM25 boost for multi-word / bilingual doc queries when graph_dir exists
+    if root is not None and nodes and graph_dir.is_dir():
+        try:
+            gdir_rel = graph_dir.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            gdir_rel = "docs/cotouch"
+        from .lexical import search_doc_nodes_bm25
+        for doc_rel, bscore in search_doc_nodes_bm25(root, prof, sib, impact or "", graph_dir_rel=gdir_rel, limit=8):
+            if doc_rel not in nodes or doc_rel == "README.md":
+                continue
+            bm25_bonus = max(2, min(14, int(round(bscore * 2.0))))
+            if doc_rel in hits_by_node:
+                old_sc, old_obj = hits_by_node[doc_rel]
+                new_sc = old_sc + bm25_bonus
+                old_obj["score"] = new_sc
+                hits_by_node[doc_rel] = (new_sc, old_obj)
+            else:
+                i = nodes[doc_rel]
+                focus_bonus = 0 if doc_rel.startswith(broad_prefixes) else 4
+                tot_sc = bm25_bonus + focus_bonus
+                hits_by_node[doc_rel] = (tot_sc, {
+                    "node": doc_rel, "title": i["title"], "status": i["status"], "score": tot_sc,
+                    "matchedVia": "bm25", "tlaSpecs": i["tlaSpecs"], "matchedAnchors": [],
+                    "blastRadiusRadar": i["radarLines"],
+                    "neighbors": sorted((out_e[doc_rel] | in_e[doc_rel]) - {"README.md"}),
+                })
 
     # Bridge unanchored VO/DO/Component queries via 1-hop code neighbors into owning doc nodes
     if cg_res:

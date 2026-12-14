@@ -16,7 +16,13 @@ from typing import Any
 
 from .cache import try_load_git_fast_scan
 from .common import glob_match, read_text
-from .contracts import camel_to_snake, snake_to_camel
+from .contracts import (
+    _MP_SERVICE_READ_METHODS,
+    _MP_SERVICE_WRITE_METHODS,
+    camel_to_snake,
+    is_orm_write_method,
+    snake_to_camel,
+)
 from .gateway import (
     extract_gateway_rewrites,
     load_external_snapshots,
@@ -68,7 +74,7 @@ _BYPASS_ROLES = {"job", "listener", "event_consumer", "guard", "interceptor"}
 _BE_PERM_RELS = ("CHECKS_PERMISSION", "GUARDS_PERM")
 _FE_PERM_RELS = ("GUARDS_UI_PERMISSION", "CHECKS_PERM")
 _ALL_PERM_RELS = _BE_PERM_RELS + _FE_PERM_RELS
-_CACHE_RELS = ("CACHES_KEY", "EVICTS_KEY", "READS_CACHE", "WRITES_CACHE", "EVICTS_CACHE")
+_CACHE_RELS = ("CACHES_KEY", "EVICTS_KEY", "WRITES_STORAGE", "READS_CACHE", "WRITES_CACHE", "EVICTS_CACHE")
 _EVENT_SUB_RELS = ("HANDLES_EVENT", "SUBSCRIBES_EVENT")
 _ALL_EVENT_RELS = ("PUBLISHES_EVENT",) + _EVENT_SUB_RELS
 _FORWARD_TRACE_RELS = {
@@ -77,7 +83,7 @@ _FORWARD_TRACE_RELS = {
     "IMPL_OF", "IMPLEMENTS", "DEPENDS_ON", "WRITES_TABLE", "READS_TABLE", "LOCKS_TABLE",
     "MAPS_TABLE", "WRITES_STORE", "READS_STORE", "MAPS_STORE", "CALLS_GRPC",
     "IMPLEMENTS_GRPC", "PUBLISHES_EVENT", "HANDLES_EVENT", "SUBSCRIBES_EVENT",
-    "CACHES_KEY", "EVICTS_KEY", "WRITES_CACHE", "READS_CACHE", "EVICTS_CACHE",
+    "CACHES_KEY", "EVICTS_KEY", "WRITES_STORAGE", "WRITES_CACHE", "READS_CACHE", "EVICTS_CACHE",
     "LOCKS_KEY", "CHECKS_PERMISSION", "GUARDS_UI_PERMISSION", "GUARDS_PERM", "CHECKS_PERM", "ADVISES",
     "DEFERS_AFTER_COMMIT", "NAVIGATES_TO",
 }
@@ -399,20 +405,34 @@ def _collect_backend_downstream(
     sync_seen: set[str] = {ctrl_nid}
     seen_scoped: set[tuple[str, frozenset[str] | None, bool]] = {(ctrl_nid, init_methods, False)}
 
-    def _allowed_for_scoped_methods(meta: dict[str, Any], scoped_ms: frozenset[str]) -> tuple[set[str], dict[str, set[str]], set[str]]:
-        """Expand `scoped_ms` by 1 intra-class hop and return (allowed_target_names, target_name -> called_methods, direct_write_tables)."""
+    def _allowed_for_scoped_methods(
+        meta: dict[str, Any], scoped_ms: frozenset[str]
+    ) -> tuple[bool, set[str], dict[str, set[str]], set[str]]:
+        """Expand `scoped_ms` up to 4 intra-class hops and return (matched_any, allowed_target_names, target_name -> called_methods, direct_write_tables)."""
         fn_calls = meta.get("functionCalls") or {}
         m_collabs = meta.get("methodCollabCalls") or {}
+        m_mappers = meta.get("methodMapperCalls") or {}
         m_wtables = meta.get("methodWriteTables") or {}
-        known_fns = set(meta.get("functions") or ()) | set(fn_calls.keys()) | set(m_collabs.keys()) | set(m_wtables.keys())
+        known_fns = (
+            set(meta.get("functions") or ())
+            | set(fn_calls.keys())
+            | set(m_collabs.keys())
+            | set(m_mappers.keys())
+            | set(m_wtables.keys())
+        )
         matched_ms = {m for m in scoped_ms if m in known_fns}
         if not matched_ms:
-            return set(), {}, set()
+            return False, set(), {}, set()
         expanded_ms = set(matched_ms)
-        for m in list(matched_ms):
-            for sym in fn_calls.get(m, ()):
-                if sym in known_fns:
-                    expanded_ms.add(sym)
+        for _ in range(4):
+            added_any = False
+            for m in list(expanded_ms):
+                for sym in fn_calls.get(m, ()):
+                    if sym in known_fns and sym not in expanded_ms:
+                        expanded_ms.add(sym)
+                        added_any = True
+            if not added_any:
+                break
         allowed_syms: set[str] = set()
         collab_methods: dict[str, set[str]] = collections.defaultdict(set)
         direct_wt: set[str] = set()
@@ -421,9 +441,22 @@ def _collect_backend_downstream(
             for ctype, cms in (m_collabs.get(m) or {}).items():
                 allowed_syms.add(ctype)
                 collab_methods[ctype].update(cms)
+            for mtype, mms in (m_mappers.get(m) or {}).items():
+                allowed_syms.add(mtype)
+                collab_methods[mtype].update(mms)
             direct_wt.update(m_wtables.get(m, ()))
-        return allowed_syms, collab_methods, direct_wt
+        return True, allowed_syms, collab_methods, direct_wt
 
+    def _xml_edge_sql_ids(edge: dict[str, Any]) -> set[str]:
+        syms = {str(s) for s in (edge.get("symbols") or ()) if s}
+        if syms:
+            return syms
+        ev = str(edge.get("evidence") or "")
+        if "#" in ev:
+            return {p.strip() for p in ev.split("#", 1)[1].split(",") if p.strip()}
+        return set()
+
+    start_scoped = False
     while q:
         cur, d, scoped_ms, cur_deferred = q.popleft()
         c_meta = nodes.get(cur) or {}
@@ -436,11 +469,56 @@ def _collect_backend_downstream(
         collab_methods: dict[str, set[str]] = {}
         scoped_wt: set[str] = set()
         is_scoped = False
-        if scoped_ms and cur.startswith("be:class:"):
-            allowed_syms, collab_methods, scoped_wt = _allowed_for_scoped_methods(c_meta, scoped_ms)
-            if allowed_syms or scoped_wt:
+        is_mapper_scoped = False
+        mapper_builtin_write = False
+        mapper_builtin_read = False
+        is_xml_scoped = False
+
+        if scoped_ms and cur.startswith("be:xml:"):
+            is_scoped = True
+            is_xml_scoped = True
+        elif scoped_ms and cur.startswith("be:class:") and c_meta.get("role") == "mapper":
+            is_scoped = True
+            is_mapper_scoped = True
+            xml_sql_ids: set[str] = set()
+            for oe in out_by.get(cur, ()):
+                if oe["relation"] == "BINDS_XML":
+                    xml_sql_ids.update(str(s) for s in (oe.get("symbols") or ()) if s)
+            annot_w_meths = set(c_meta.get("annotWriteMethods") or ())
+            annot_m_w = c_meta.get("annotMethodWriteTables") or {}
+            annot_m_r = c_meta.get("annotMethodReadTables") or {}
+            for m in scoped_ms:
+                write_tables.update(annot_m_w.get(m, ()))
+                read_tables.update(annot_m_r.get(m, ()))
+            non_xml_ms = {
+                m for m in scoped_ms
+                if m not in xml_sql_ids and m not in annot_m_w and m not in annot_m_r
+            }
+            mapper_builtin_write = any(
+                is_orm_write_method(m) or m in _MP_SERVICE_WRITE_METHODS or m in annot_w_meths
+                for m in non_xml_ms
+            )
+            mapper_builtin_read = any(
+                not (is_orm_write_method(m) or m in _MP_SERVICE_WRITE_METHODS or m in annot_w_meths)
+                for m in non_xml_ms
+            )
+        elif scoped_ms and cur.startswith("be:class:"):
+            matched_any, allowed_syms, collab_methods, scoped_wt = _allowed_for_scoped_methods(c_meta, scoped_ms)
+            if matched_any:
                 is_scoped = True
                 write_tables.update(scoped_wt)
+            elif c_meta.get("mpServiceTable"):
+                mp_tbl = str(c_meta["mpServiceTable"])
+                mp_w = any(m in _MP_SERVICE_WRITE_METHODS for m in scoped_ms)
+                mp_r = any(m in _MP_SERVICE_READ_METHODS for m in scoped_ms)
+                if mp_w or mp_r:
+                    is_scoped = True
+                    if mp_w:
+                        write_tables.add(mp_tbl)
+                    if mp_r:
+                        read_tables.add(mp_tbl)
+        if d == 0 and is_scoped:
+            start_scoped = True
 
         for e in out_by.get(cur, ()):
             rel = e["relation"]
@@ -448,12 +526,26 @@ def _collect_backend_downstream(
             if rel == "WRITES_TABLE" or rel == "LOCKS_TABLE":
                 if tgt.startswith("db:table:"):
                     tname = tgt[len("db:table:"):]
-                    if not is_scoped or tname in scoped_wt or f"table:{tname}" in allowed_syms:
+                    if is_xml_scoped and scoped_ms:
+                        e_sids = _xml_edge_sql_ids(e)
+                        if not e_sids or (e_sids & scoped_ms):
+                            write_tables.add(tname)
+                    elif is_mapper_scoped:
+                        if mapper_builtin_write:
+                            write_tables.add(tname)
+                    elif not is_scoped or tname in scoped_wt or f"table:{tname}" in allowed_syms:
                         write_tables.add(tname)
             elif rel == "READS_TABLE":
                 if tgt.startswith("db:table:"):
                     tname = tgt[len("db:table:"):]
-                    if not is_scoped or f"table:{tname}" in allowed_syms:
+                    if is_xml_scoped and scoped_ms:
+                        e_sids = _xml_edge_sql_ids(e)
+                        if not e_sids or (e_sids & scoped_ms):
+                            read_tables.add(tname)
+                    elif is_mapper_scoped:
+                        if mapper_builtin_read:
+                            read_tables.add(tname)
+                    elif not is_scoped or f"table:{tname}" in allowed_syms:
                         read_tables.add(tname)
             elif rel in _ALL_PERM_RELS and tgt.startswith("perm:"):
                 be_perms.add(tgt[len("perm:"):])
@@ -467,6 +559,13 @@ def _collect_backend_downstream(
             ):
                 if tgt.startswith(("db:table:", "api:", "state:")):
                     continue
+                if is_xml_scoped and rel == "DEPENDS_ON" and tgt.startswith("be:xml:"):
+                    # `<include>` table refs are already inlined onto each XML statement ID
+                    continue
+                if is_mapper_scoped and rel == "BINDS_XML":
+                    b_syms = {str(s) for s in (e.get("symbols") or ()) if s}
+                    if b_syms and scoped_ms and not (b_syms & scoped_ms):
+                        continue
                 tgt_short = _node_short(nodes, tgt)
                 tgt_tail = tgt_short.rsplit(".", 1)[-1]
                 # Enforce method-level filter when we have resolved the active method's symbol/call footprint
@@ -475,7 +574,11 @@ def _collect_backend_downstream(
                         continue
                 # Determine next-hop method scope if we know which exact method(s) were called on `tgt`
                 next_scope: frozenset[str] | None = None
-                if is_scoped:
+                if is_mapper_scoped and rel == "BINDS_XML":
+                    next_scope = scoped_ms
+                elif is_scoped and rel in ("IMPLEMENTS", "IMPL_OF"):
+                    next_scope = scoped_ms
+                elif is_scoped:
                     next_cms = collab_methods.get(tgt_short) or collab_methods.get(tgt_tail)
                     if next_cms:
                         next_scope = frozenset(next_cms)
@@ -493,9 +596,9 @@ def _collect_backend_downstream(
                         sync_seen.add(tgt)
                     q.append((tgt, d + 1, next_scope, next_deferred))
                 # Also hop from interface -> implementing ServiceImpl (inheriting `next_scope`!)
-                if tgt.startswith("be:class:"):
+                if tgt.startswith("be:class:") and rel not in ("IMPLEMENTS", "IMPL_OF"):
                     for ie in in_by.get(tgt, ()):
-                        if ie["relation"] in ("IMPLEMENTS", "IMPL_OF"):
+                        if ie["relation"] in ("IMPLEMENTS", "IMPL_OF") and ie["source"] != cur:
                             impl_k = (ie["source"], next_scope, next_deferred)
                             if impl_k not in seen_scoped:
                                 seen_scoped.add(impl_k)
@@ -518,6 +621,7 @@ def _collect_backend_downstream(
 
     return {
         "services": sorted(_node_short(nodes, s) for s in services),
+        "serviceNodes": sorted(services),
         "mapperXmls": sorted(xmls),
         "writeTables": sorted(write_tables),
         "readTables": sorted(read_tables - write_tables),
@@ -525,6 +629,77 @@ def _collect_backend_downstream(
         "bePerms": sorted(be_perms),
         "events": sorted(events),
         "caches": sorted(caches),
+        "methodScoped": start_scoped,
+    }
+
+
+def collect_method_downstream(
+    cg: dict[str, Any],
+    seed_nids: list[str],
+    active_symbol: str | None = None,
+) -> dict[str, Any]:
+    """Unified method-scoped backend downstream tracer (`api:*` / Controller#m / Service#m -> Mapper#m -> XML#sqlId).
+
+    Shared across `route-map`, `api-impact`, and `brief` so method-level write-table attribution stays identical everywhere.
+    """
+    nodes = cg.get("nodes", {}) or {}
+    edges = cg.get("edges", []) or []
+    out_by: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    in_by: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for e in edges:
+        out_by[e["source"]].append(e)
+        in_by[e["target"]].append(e)
+
+    starts: list[tuple[str, str]] = []
+    seen_starts: set[tuple[str, str]] = set()
+
+    def _add_start(nid: str, fn: str) -> None:
+        if not nid or nid not in nodes:
+            return
+        key = (nid, fn)
+        if key not in seen_starts:
+            seen_starts.add(key)
+            starts.append(key)
+
+    for s in seed_nids:
+        if s.startswith("api:"):
+            ameta = nodes.get(s) or {}
+            hdl = active_symbol or str(ameta.get("handler") or "")
+            for oe in out_by.get(s, ()):
+                if oe["relation"] == "HANDLED_BY":
+                    _add_start(oe["target"], hdl)
+        elif s.startswith(("be:class:", "be:mod:")):
+            fn = active_symbol or ""
+            _add_start(s, fn)
+            # If starting from a Java interface (e.g. `OrderService#cancelOrder`), also trace its implementations
+            for ie in in_by.get(s, ()):
+                if ie["relation"] in ("IMPLEMENTS", "IMPL_OF"):
+                    _add_start(ie["source"], fn)
+
+    write_tables: set[str] = set()
+    read_tables: set[str] = set()
+    services: set[str] = set()
+    service_nodes: set[str] = set()
+    xmls: set[str] = set()
+    any_scoped = False
+    wcache: dict[str, list[str]] = {}
+    for st_nid, st_fn in starts:
+        ds = _collect_backend_downstream(st_nid, nodes, out_by, in_by, writers_cache=wcache, handler_fn=st_fn)
+        write_tables.update(ds.get("writeTables") or ())
+        read_tables.update(ds.get("readTables") or ())
+        services.update(ds.get("services") or ())
+        service_nodes.update(ds.get("serviceNodes") or ())
+        xmls.update(ds.get("mapperXmls") or ())
+        if ds.get("methodScoped"):
+            any_scoped = True
+
+    return {
+        "writeTables": sorted(write_tables),
+        "readTables": sorted(read_tables - write_tables),
+        "services": sorted(services),
+        "serviceNodes": sorted(service_nodes),
+        "mapperXmls": sorted(xmls),
+        "methodScoped": any_scoped,
     }
 
 
@@ -547,9 +722,11 @@ def scan_for_audit(
 ) -> dict[str, Any]:
     """Reuse warm full-workspace cache when available; on cold/dirty scans, skip omitted sibling repos without clobbering full-workspace caches."""
     only_list = _flatten_csv_args(only_repos)
+    audit_ctx = {"root": root, "prof": prof, "sib": sib}
     if use_cache:
         fast = try_load_git_fast_scan(root, prof, sib)
         if fast is not None:
+            fast["_auditCtx"] = audit_ctx
             return fast
     if only_list and sib:
         keep_aliases = set(only_list)
@@ -571,9 +748,11 @@ def scan_for_audit(
                 file_records_prof=prof,
             )
             res["knownSiblingAliases"] = sorted(sib.keys())
+            res["_auditCtx"] = audit_ctx
             return res
     res = scan(root, prof, sib, use_cache=use_cache)
     res.setdefault("knownSiblingAliases", sorted(sib.keys()))
+    res["_auditCtx"] = audit_ctx
     return res
 
 
@@ -789,6 +968,9 @@ def build_route_map(
     only_repos: list[str] | None = None,
     exclude_prefixes: list[str] | None = None,
     respect_monitored_prefixes: bool = True,
+    root: Path | None = None,
+    prof: dict[str, Any] | None = None,
+    sib: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Generate full-stack Frontend UI -> API Client -> Gateway Rewrite -> Backend Handler -> DB Table & Bypass matrix."""
     nodes = inv.get("entityNodes") or {}
@@ -1005,7 +1187,54 @@ def build_route_map(
             fn_s = f"#{o['fnName']}" if o["fnName"] else ""
             md.append(f"- **`{o['verb']} {o['rawUrl']}`** in `{o['file']}{fn_s}`{hint}")
 
-    return {
+    heuristic_fe_cands: list[dict[str, Any]] = []
+    if any(w.startswith("LOW_FE_EXTRACTION") for w in coverage.get("warnings") or ()):
+        actx = inv.get("_auditCtx") or {}
+        eff_root = root or actx.get("root")
+        eff_prof = prof if prof is not None else actx.get("prof")
+        eff_sib = sib if sib is not None else actx.get("sib")
+        if eff_root is not None and coverage.get("unparsedApiFileSamples"):
+            from .lexical import recover_low_fe_candidates
+            unmatched_r = [r for r in routes if not r.get("frontendClients")]
+            heuristic_fe_cands = recover_low_fe_candidates(
+                eff_root,
+                eff_prof or {},
+                eff_sib or {},
+                unmatched_r,
+                list(coverage.get("unparsedApiFileSamples") or ()),
+                backend_perms=backend_perms,
+            )
+            if heuristic_fe_cands:
+                md.append("")
+                md.append(f"### Heuristic Frontend Candidates `[HEURISTIC]` (LOW_FE_EXTRACTION Supplement: {len(heuristic_fe_cands)})")
+                md.append("_Lexical leads over unparsed FE API files; `LOW_FE_EXTRACTION` warning remains active until statically verified._")
+                for hc in heuristic_fe_cands[:10]:
+                    r_lbl = ", ".join(f"`{r}`" for r in hc["candidateRoutes"][:3]) or "—"
+                    p_lbl = f" · perms: {', '.join(f'`{p}`' for p in hc['candidatePermissions'][:2])}" if hc["candidatePermissions"] else ""
+                    md.append(f"- **[HEURISTIC]** `{hc['frontendFile']}` → {r_lbl}{p_lbl}")
+
+    rm_blind_spots: list[dict[str, Any]] = []
+    if any(w.startswith("LOW_FE_EXTRACTION") for w in coverage.get("warnings") or ()):
+        rm_blind_spots.append({
+            "kind": "LOW_FE_EXTRACTION",
+            "unparsedFiles": list(coverage.get("unparsedApiFileSamples") or ())[:6],
+            "heuristicCandidateCount": len(heuristic_fe_cands),
+            "hint": "Custom frontend HTTP factory/wrapper limited static URL extraction; inspect unparsedFiles or heuristicFrontendCandidates before assuming 0 orphans.",
+        })
+    raw_rm_eps = [
+        f"{r['method']} {r['path']} ({r['handler']})"
+        for r in routes
+        if (nodes.get(r["apiNode"]) or {}).get("rawResponseWrapper")
+    ]
+    if raw_rm_eps:
+        rm_blind_spots.append({
+            "kind": "RAW_RESPONSE_WRAPPER",
+            "count": len(raw_rm_eps),
+            "samples": raw_rm_eps[:5],
+            "hint": "These endpoints return untyped wrappers (Result<?>/AjaxResult/Map) whose payload DTO could not be statically inferred.",
+        })
+
+    out_rm: dict[str, Any] = {
         "ok": True,
         "schemaVersion": 1,
         "summary": {
@@ -1027,6 +1256,11 @@ def build_route_map(
         "orphanFrontendCalls": orphans,
         "markdown": "\n".join(md),
     }
+    if heuristic_fe_cands:
+        out_rm["heuristicFrontendCandidates"] = heuristic_fe_cands
+    if rm_blind_spots:
+        out_rm["blindSpots"] = rm_blind_spots
+    return out_rm
 
 
 # ----------------------------------------------------------------------------- 2. shape-check
@@ -1039,6 +1273,9 @@ def run_shape_check(
     exclude_prefixes: list[str] | None = None,
     include_ui_heuristics: bool = False,
     respect_monitored_prefixes: bool = True,
+    root: Path | None = None,
+    prof: dict[str, Any] | None = None,
+    sib: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Day-1 whole-repo static DTO/Schema <-> Frontend TS/Vue/React consumer field drift & orphan audit (0 git diff needed)."""
     nodes = inv.get("entityNodes") or {}
@@ -1517,7 +1754,62 @@ def run_shape_check(
             hint = f" (closest: {', '.join(f'`{c}`' for c in pm['closestBackendPermissions'])})" if pm["closestBackendPermissions"] else ""
             md.append(f"- **[MEDIUM] `PERMISSION_CODE_MISMATCH`** `{pm['permissionCode']}` in `{pm['frontendFile']}`{hint}")
 
-    return {
+    heuristic_fe_cands: list[dict[str, Any]] = []
+    if any(w.startswith("LOW_FE_EXTRACTION") for w in coverage.get("warnings") or ()):
+        actx = inv.get("_auditCtx") or {}
+        eff_root = root or actx.get("root")
+        eff_prof = prof if prof is not None else actx.get("prof")
+        eff_sib = sib if sib is not None else actx.get("sib")
+        if eff_root is not None and coverage.get("unparsedApiFileSamples"):
+            from .lexical import recover_low_fe_candidates
+            unmatched_eps = [
+                {
+                    "method": str(meta.get("method") or "ANY"),
+                    "path": str(meta.get("path") or nid[4:].split(" ", 1)[-1]),
+                }
+                for nid, meta in sorted(nodes.items())
+                if nid.startswith("api:") and meta.get("role") != "external_api" and nid not in verified_endpoints
+            ]
+            heuristic_fe_cands = recover_low_fe_candidates(
+                eff_root,
+                eff_prof or {},
+                eff_sib or {},
+                unmatched_eps,
+                list(coverage.get("unparsedApiFileSamples") or ()),
+                backend_perms=sorted(be_perm_codes),
+            )
+            if heuristic_fe_cands:
+                md.append("")
+                md.append(f"### Heuristic Frontend Candidates `[HEURISTIC]` (LOW_FE_EXTRACTION Supplement: {len(heuristic_fe_cands)})")
+                md.append("_Lexical leads over unparsed FE API files; `LOW_FE_EXTRACTION` warning remains active and no `HIGH` findings are added._")
+                for hc in heuristic_fe_cands[:10]:
+                    r_lbl = ", ".join(f"`{r}`" for r in hc["candidateRoutes"][:3]) or "—"
+                    p_lbl = f" · perms: {', '.join(f'`{p}`' for p in hc['candidatePermissions'][:2])}" if hc["candidatePermissions"] else ""
+                    md.append(f"- **[HEURISTIC]** `{hc['frontendFile']}` → {r_lbl}{p_lbl}")
+
+    sc_blind_spots: list[dict[str, Any]] = []
+    if any(w.startswith("LOW_FE_EXTRACTION") for w in all_warnings):
+        sc_blind_spots.append({
+            "kind": "LOW_FE_EXTRACTION",
+            "unparsedFiles": list(coverage.get("unparsedApiFileSamples") or ())[:6],
+            "heuristicCandidateCount": len(heuristic_fe_cands),
+            "hint": "Custom frontend HTTP factory/wrapper limited static URL extraction; inspect unparsedFiles or heuristicFrontendCandidates.",
+        })
+    raw_sc_eps = [
+        f"{nid[4:]} ({meta.get('file', '')}#{meta.get('handler', '')})"
+        for nid, meta in sorted(nodes.items())
+        if nid.startswith("api:") and isinstance(meta, dict) and meta.get("rawResponseWrapper")
+        and (not meta.get("file") or in_scope(str(meta.get("file") or "")))
+    ]
+    if raw_sc_eps:
+        sc_blind_spots.append({
+            "kind": "RAW_RESPONSE_WRAPPER",
+            "count": len(raw_sc_eps),
+            "samples": raw_sc_eps[:5],
+            "hint": "Response shape validation skipped for these untyped wrapper endpoints (Result<?>/AjaxResult/Map); inspect controller return bodies directly.",
+        })
+
+    out_sc: dict[str, Any] = {
         "ok": True,
         "schemaVersion": 1,
         "summary": {
@@ -1542,6 +1834,11 @@ def run_shape_check(
         "permissionMismatches": perm_mismatches,
         "markdown": "\n".join(md),
     }
+    if heuristic_fe_cands:
+        out_sc["heuristicFrontendCandidates"] = heuristic_fe_cands
+    if sc_blind_spots:
+        out_sc["blindSpots"] = sc_blind_spots
+    return out_sc
 
 
 # ----------------------------------------------------------------------------- 3. api-impact
@@ -2007,6 +2304,7 @@ def run_mesh_sync(
                 "file": ep.get("file", ""),
                 "responseDtos": resp_dtos,
                 "writeTables": be_down.get("writeTables", []),
+                "readTables": be_down.get("readTables", []),
                 "bypassWriters": be_down.get("bypassWriters", []),
             }
             all_endpoints.append(rec)
@@ -2152,11 +2450,13 @@ def run_mesh_sync(
                     break
         if hit_eps:
             vf = [ep for ep in hit_eps if fc["verb"] == "ANY" or ep["method"] in (fc["verb"], "ANY")]
-            for ep in (vf or hit_eps):
+            chosen_eps = vf or hit_eps
+            matched_backend_repos = sorted({ep["repo"] for ep in chosen_eps})
+            for ep in chosen_eps:
                 k = (fc["repo"], fc["file"], fc["rawUrl"], ep["repo"], f"{ep['method']} {ep['path']}")
                 if k not in seen_http:
                     seen_http.add(k)
-                    cross_http.append({
+                    link_row: dict[str, Any] = {
                         "fromRepo": fc["repo"],
                         "fromFile": fc["file"],
                         "fnName": fc["fnName"],
@@ -2169,8 +2469,12 @@ def run_mesh_sync(
                         "viaRewrite": via_rw,
                         "responseDtos": ep["responseDtos"],
                         "writeTables": ep["writeTables"],
+                        "readTables": ep.get("readTables", []),
                         "bypassWriters": ep["bypassWriters"],
-                    })
+                    }
+                    if len(matched_backend_repos) > 1:
+                        link_row["ambiguousBackends"] = matched_backend_repos
+                    cross_http.append(link_row)
         elif all_endpoints:
             low_u = fc["rawUrl"].lower()
             if not low_u.startswith(("http://", "https://", "//")):
@@ -2205,6 +2509,7 @@ def run_mesh_sync(
         for code in sorted(set(perm_fe) & set(perm_be))
     ]
 
+    ambiguous_http_cnt = sum(1 for h in cross_http if h.get("ambiguousBackends"))
     registry: dict[str, Any] = {
         "schemaVersion": 1,
         "syncedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -2215,6 +2520,7 @@ def run_mesh_sync(
             "totalEndpoints": len(all_endpoints),
             "gatewayRewrites": len(cluster_rewrites),
             "crossRepoHttpLinks": len(cross_http),
+            "ambiguousHttpLinks": ambiguous_http_cnt,
             "crossRepoGrpcLinks": len(cross_grpc),
             "crossRepoEventLinks": len(cross_events),
             "crossRepoSharedTables": len(shared_tables),
@@ -2420,26 +2726,94 @@ def run_mesh_impact(registry_path: Path, target: str) -> dict[str, Any]:
     if not q:
         return {"ok": False, "error": "TARGET_REQUIRED"}
 
-    http_hits = [
-        h for h in (reg.get("crossRepoHttpLinks") or ())
-        if q in json.dumps(h, ensure_ascii=False).lower()
-    ]
-    grpc_hits = [
-        g for g in (reg.get("crossRepoGrpcLinks") or ())
-        if q in json.dumps(g, ensure_ascii=False).lower()
-    ]
-    event_hits = [
-        ev for ev in (reg.get("crossRepoEventLinks") or ())
-        if q in json.dumps(ev, ensure_ascii=False).lower()
-    ]
-    table_hits = [
-        t for t in (reg.get("crossRepoSharedTables") or ())
-        if q in json.dumps(t, ensure_ascii=False).lower()
-    ]
-    perm_hits = [
-        p for p in (reg.get("crossRepoPermLinks") or ())
-        if q in json.dumps(p, ensure_ascii=False).lower()
-    ]
+    all_http = [h for h in (reg.get("crossRepoHttpLinks") or ()) if isinstance(h, dict)]
+    all_grpc = [g for g in (reg.get("crossRepoGrpcLinks") or ()) if isinstance(g, dict)]
+    all_events = [ev for ev in (reg.get("crossRepoEventLinks") or ()) if isinstance(ev, dict)]
+    all_tables = [t for t in (reg.get("crossRepoSharedTables") or ()) if isinstance(t, dict)]
+    all_perms = [p for p in (reg.get("crossRepoPermLinks") or ()) if isinstance(p, dict)]
+
+    # Exact table mode when target is `db:table:<name>` or matches a known table name in the registry
+    known_reg_tables: set[str] = {str(t.get("table") or "").lower() for t in all_tables if t.get("table")}
+    for h in all_http:
+        known_reg_tables.update(str(tb).lower() for tb in (h.get("writeTables") or ()))
+        known_reg_tables.update(str(tb).lower() for tb in (h.get("readTables") or ()))
+    is_explicit_table = q.startswith("db:table:")
+    table_q = q[len("db:table:"):] if is_explicit_table else q
+    exact_table_mode = is_explicit_table or (table_q in known_reg_tables)
+
+    def _vals_match(vals: list[str], needle: str) -> bool:
+        return any(needle in v.lower() for v in vals if v)
+
+    if exact_table_mode:
+        http_hits = [
+            h for h in all_http
+            if table_q in {str(tb).lower() for tb in (h.get("writeTables") or ())}
+            or table_q in {str(tb).lower() for tb in (h.get("readTables") or ())}
+        ]
+        table_hits = [t for t in all_tables if str(t.get("table") or "").lower() == table_q]
+        grpc_hits = []
+        event_hits = []
+        perm_hits = []
+    else:
+        http_hits = []
+        for h in all_http:
+            fields_h = [
+                str(h.get("fromRepo") or ""),
+                str(h.get("toRepo") or ""),
+                str(h.get("fromFile") or ""),
+                str(h.get("toFile") or ""),
+                str(h.get("fnName") or ""),
+                str(h.get("rawUrl") or ""),
+                str(h.get("toEndpoint") or ""),
+                str(h.get("toHandler") or ""),
+                str(h.get("viaRewrite") or ""),
+                *[str(x) for x in (h.get("uiConsumers") or ())],
+                *[str(x) for x in (h.get("responseDtos") or ())],
+                *[str(x) for x in (h.get("writeTables") or ())],
+                *[str(x) for x in (h.get("readTables") or ())],
+                *[str(x) for x in (h.get("bypassWriters") or ())],
+            ]
+            if _vals_match(fields_h, q):
+                http_hits.append(h)
+        grpc_hits = [
+            g for g in all_grpc
+            if _vals_match([
+                str(g.get("service") or ""),
+                str(g.get("clientRepo") or ""),
+                str(g.get("serverRepo") or ""),
+                str(g.get("clientFile") or ""),
+                str(g.get("serverFile") or ""),
+            ], q)
+        ]
+        event_hits = [
+            ev for ev in all_events
+            if _vals_match([
+                str(ev.get("channel") or ""),
+                *[str(p.get("repo") or "") for p in (ev.get("publishers") or ()) if isinstance(p, dict)],
+                *[str(p.get("file") or "") for p in (ev.get("publishers") or ()) if isinstance(p, dict)],
+                *[str(s.get("repo") or "") for s in (ev.get("subscribers") or ()) if isinstance(s, dict)],
+                *[str(s.get("file") or "") for s in (ev.get("subscribers") or ()) if isinstance(s, dict)],
+            ], q)
+        ]
+        table_hits = [
+            t for t in all_tables
+            if _vals_match([
+                str(t.get("table") or ""),
+                *list((t.get("repos") or {}).keys()),
+                *[str(w) for ws in (t.get("repos") or {}).values() for w in (ws or ())],
+            ], q)
+        ]
+        perm_hits = [
+            p for p in all_perms
+            if _vals_match([
+                str(p.get("permissionCode") or ""),
+                *[str(x.get("repo") or "") for x in (p.get("frontend") or ()) if isinstance(x, dict)],
+                *[str(x.get("file") or "") for x in (p.get("frontend") or ()) if isinstance(x, dict)],
+                *[str(x.get("repo") or "") for x in (p.get("backend") or ()) if isinstance(x, dict)],
+                *[str(x.get("file") or "") for x in (p.get("backend") or ()) if isinstance(x, dict)],
+            ], q)
+        ]
+
     impacted_repos: set[str] = set()
     for h in http_hits:
         impacted_repos.update((h["fromRepo"], h["toRepo"]))
@@ -2450,6 +2824,26 @@ def run_mesh_impact(registry_path: Path, target: str) -> dict[str, Any]:
         impacted_repos.update(s["repo"] for s in ev.get("subscribers", ()))
     for t in table_hits:
         impacted_repos.update((t.get("repos") or {}).keys())
+    for p in perm_hits:
+        impacted_repos.update(x["repo"] for x in p.get("frontend", ()) if isinstance(x, dict) and x.get("repo"))
+        impacted_repos.update(x["repo"] for x in p.get("backend", ()) if isinstance(x, dict) and x.get("repo"))
+
+    blind_spots: list[dict[str, Any]] = []
+    ambig_links = [h for h in http_hits if h.get("ambiguousBackends")]
+    if ambig_links:
+        seen_ambig: set[tuple[str, str]] = set()
+        for ah in ambig_links[:5]:
+            ak = (str(ah.get("fromRepo") or ""), str(ah.get("rawUrl") or ""))
+            if ak in seen_ambig:
+                continue
+            seen_ambig.add(ak)
+            blind_spots.append({
+                "kind": "AMBIGUOUS_MULTI_BACKEND_ROUTE",
+                "file": f"{ah['fromRepo']}:{ah['fromFile']}",
+                "rawUrl": ah["rawUrl"],
+                "candidateRepos": ah["ambiguousBackends"],
+                "hint": "Multiple backend repos expose this identical path without a gateway targetHint; verify which backend handles this frontend call or add a gatewayRewrite rule.",
+            })
 
     md: list[str] = [
         f"## Multi-Repo Contract Mesh Impact: `{target}` (`{len(impacted_repos)}` repos impacted)",
@@ -2461,7 +2855,8 @@ def run_mesh_impact(registry_path: Path, target: str) -> dict[str, Any]:
         for h in http_hits[:25]:
             rw = f" [via `{h['viaRewrite']}`]" if h.get("viaRewrite") else ""
             ui = f" -> UI: {', '.join(h['uiConsumers'][:2])}" if h.get("uiConsumers") else ""
-            md.append(f"- `{h['fromRepo']}:{h['fromFile']}` (`{h['rawUrl']}`){rw} -> `{h['toRepo']}:{h['toEndpoint']}` (`{h['toHandler']}`){ui}")
+            amb = f" [AMBIGUOUS: {', '.join(h['ambiguousBackends'])}]" if h.get("ambiguousBackends") else ""
+            md.append(f"- `{h['fromRepo']}:{h['fromFile']}` (`{h['rawUrl']}`){rw} -> `{h['toRepo']}:{h['toEndpoint']}` (`{h['toHandler']}`){ui}{amb}")
     if grpc_hits:
         md.append(f"\n### Cross-Repo gRPC Links ({len(grpc_hits)})")
         for g in grpc_hits[:20]:
@@ -2474,11 +2869,16 @@ def run_mesh_impact(registry_path: Path, target: str) -> dict[str, Any]:
         md.append(f"\n### Shared Database Tables Across Repos ({len(table_hits)})")
         for t in table_hits[:20]:
             md.append(f"- `db:table:{t['table']}`: {t['repos']}")
+    if blind_spots:
+        md.append(f"\n### Blind Spots & Ambiguous Bindings ({len(blind_spots)})")
+        for bs in blind_spots:
+            md.append(f"- `{bs['kind']}` on `{bs['file']}` (`{bs['rawUrl']}`) -> candidates: {', '.join(bs['candidateRepos'])} — {bs['hint']}")
 
-    return {
+    out_mesh: dict[str, Any] = {
         "ok": True,
         "schemaVersion": 1,
         "target": target,
+        "matchMode": "exact_table" if exact_table_mode else "structured",
         "impactedRepos": sorted(impacted_repos),
         "httpLinks": http_hits,
         "grpcLinks": grpc_hits,
@@ -2487,3 +2887,6 @@ def run_mesh_impact(registry_path: Path, target: str) -> dict[str, Any]:
         "permLinks": perm_hits,
         "markdown": "\n".join(md),
     }
+    if blind_spots:
+        out_mesh["blindSpots"] = blind_spots
+    return out_mesh

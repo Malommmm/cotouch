@@ -1,8 +1,8 @@
-"""Opt-in 8-tool MCP stdio server (pure Python stdlib, JSON-RPC 2.0 over stdio).
+"""Opt-in 10-tool MCP stdio server (pure Python stdlib, JSON-RPC 2.0 over stdio).
 
 Default `cotouch` Skill mode pays 0 resident MCP tokens. Users or MCP registries that want
-native MCP discovery can mount `cotouch mcp` (exposes 8 read-only local analysis tools:
-brief, route_map, shape_check, api_impact, trace, writers, check_diff, verify).
+native MCP discovery can mount `cotouch mcp` (exposes 10 read-only local analysis tools:
+brief, locate, search, route_map, shape_check, api_impact, trace, writers, check_diff, verify).
 """
 from __future__ import annotations
 
@@ -15,33 +15,33 @@ from . import __version__
 from .audit import build_route_map, run_api_impact, run_shape_check, run_trace, scan_for_audit
 from .brief import build_brief
 from .check_diff import run_check_diff
+from .lexical import run_locate, run_search
 from .query import run_writers_query
 from .scan import scan
 from .verify import verify
 
 MCP_PROTOCOL_VERSION = "2025-11-25"
 
-MCP_SERVER_INSTRUCTIONS = """CoTouch is a strictly read-only, 100% local, zero-LLM-token code knowledge graph and blast-radius analysis server. None of its tools modify tracked source files or call external network services; all tools are idempotent for a given repository state (only ephemeral scan caches under `.git/` may be updated).
+MCP_SERVER_INSTRUCTIONS = """CoTouch is a strictly read-only, 100% local, zero-LLM-token code knowledge graph and blast-radius analysis server. None of its tools modify tracked source files or call external network services; all tools are idempotent for a given repository state (only ephemeral scan/FTS5 caches under `.git/cotouch.sqlite` may be updated).
 
-Zero-Setup vs Governance Scope:
-- 7 of the 8 tools (`cotouch_brief`, `cotouch_route_map`, `cotouch_shape_check`, `cotouch_api_impact`, `cotouch_trace`, `cotouch_writers`, `cotouch_check_diff`) work out-of-the-box on ANY bare Git or source repository with NO `docs/cotouch/` directory required.
-- ONLY `cotouch_verify` requires an initialized `docs/cotouch/_meta/project-profile.json` governance directory.
+Default 3-Step Daily Core (Zero-Setup — NO `docs/cotouch/` needed):
+1. `cotouch_locate` — Unknown files, natural-language task, Chinese/English business concept, or error code -> finds seed files via SQLite FTS5 BM25 + immediate deterministic graph impact.
+2. `cotouch_brief` — Before editing ANY known file, `Class#method`, `file:line`, HTTP route (`POST /api/...`), DB table, or frontend store -> returns Decision Gate (`ALLOW`/`WARN`/`HOLD`), Must-Check touchpoints, shared table/store writers, async/AOP channels, affected tests, and `blindSpots`.
+3. `cotouch_check_diff` — After editing code (before commit/PR) -> detects cross-layer omissions across Mapper/XML, DDL/Entity/DTO/FE, bypass writers, and async channels.
 
-Tool Selection Guide:
-- Before editing a file, class, or method: call `cotouch_brief` (broad coupled files, upstream entrypoints, shared table/store writers, and async channels).
-- Before modifying a specific HTTP endpoint or Controller: call `cotouch_api_impact` (single-endpoint risk tier, frontend consumers, permissions, DB tables, bypass writers, and shape mismatches).
-- Before modifying a single DB table, frontend store, cache key, MQ/event topic, or distributed lock: call `cotouch_writers` (exhaustive list of normal and async/bypass writers).
-- To inventory all frontend-to-backend routes or find 404 orphan frontend calls: call `cotouch_route_map`.
-- To run a Day-1 whole-repo DTO-to-frontend field mismatch and RBAC permission audit with no Git diff: call `cotouch_shape_check`.
-- To trace the shortest dependency path between two specific nodes (e.g. a `.vue` view to a DB table or scheduled job): call `cotouch_trace`.
-- After editing code (before committing or opening a PR): call `cotouch_check_diff` (detects cross-layer omissions in uncommitted, staged, or branch Git diffs).
-- To enforce strict coverage, dead-anchor, and watermark checks on an existing `docs/cotouch/` directory: call `cotouch_verify`.
+Day-1 Audit & Specialist Tools (use when specifically needed):
+- `cotouch_shape_check` — Day-1 whole-repo DTO <-> frontend field drift and RBAC permission audit (0 git diff needed).
+- `cotouch_route_map` — Full-stack frontend <-> backend route catalog and 404 orphan FE call detector.
+- `cotouch_api_impact` — Single HTTP endpoint risk tier, frontend consumers, permissions, DB tables, and bypass writers.
+- `cotouch_writers` — Exhaustive writer/bypass list for one DB table, frontend store, cache key, MQ/event topic, or lock.
+- `cotouch_trace` — Shortest cross-stack dependency path between two specific nodes (e.g. `.vue` view -> DB table).
+- `cotouch_search` — Multi-hop lexical search over code, SQL, configs, ADRs/docs, and recent commits (`terms`, `excludeFiles`, `expandBridges`).
+- `cotouch_verify` — ONLY tool requiring an initialized `docs/cotouch/_meta/project-profile.json` governance directory.
 
-Multi-Repo, Scoping & Coverage Honesty:
-- `root` defaults to the server's `--root` directory (or `.` if unset).
-- Complementary sibling frontend/backend repositories adjacent to `root` are auto-discovered when `peers` is omitted; pass `peers` explicitly to override, or use `onlyRepos`/`exclude` on `cotouch_route_map` and `cotouch_shape_check` to drop unused scaffold directories.
-- Optional `openapi` and `actuator` JSON snapshot paths enrich static route and DTO resolution for dynamic or gateway-defined endpoints.
-- Always check `coverage.warnings` (`LOW_FE_EXTRACTION`, `LOW_FE_PERMISSION_COVERAGE`) returned by `cotouch_route_map` and `cotouch_shape_check`: when custom request factories or standalone permission tables cause low static frontend extraction, do not assume `orphanFrontendCalls: 0` or `permissionMismatches: 0` is clean; reuse the deterministic `routes` and `backendPermissions` arrays for targeted verification."""
+Multi-Repo & Honest Static Boundaries (`blindSpots` Handoff):
+- `root` defaults to the server's `--root` directory (or `.` if unset); complementary sibling FE/BE repos are auto-discovered when `peers` is omitted (pass `peers` to override; multi-peer SQLite LRU slots make switching instant).
+- Optional `openapi` and `actuator` JSON snapshots enrich dynamic or gateway-defined endpoints.
+- Whenever any tool returns `blindSpots` or `coverage.warnings` (e.g. `RAW_RESPONSE_WRAPPER` for untyped `Result<?>`/`AjaxResult`, `LOW_FE_EXTRACTION` for custom request factories, `AMBIGUOUS_MULTI_BACKEND_ROUTE`, or `UNMODELED_BRIDGE_TERMS`), do NOT assume zero findings means clean — inspect the 1-2 named files or `[HEURISTIC]` leads directly with semantic reading."""
 
 
 def _as_str_list(val: Any) -> list[str]:
@@ -91,11 +91,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "title": "Pre-Edit Blast-Radius Brief",
         "description": (
             "Generate a read-only, local pre-edit impact brief for files, classes, method slices (`Class#method`, `file:line`), "
-            "tables, or frontend stores. Use BEFORE editing code to inspect top coupled files, upstream entrypoints, shared "
-            "table/store writers (including scheduled/MQ bypass writers), async cache/event/lock channels, and domain rules; "
-            "works zero-setup on any bare repository. Prefer `cotouch_writers` for an exhaustive writer list of one data channel, "
-            "`cotouch_api_impact` for a single HTTP endpoint, or `cotouch_check_diff` after making edits. If `targets` is omitted "
-            "and the Git working tree is clean, returns `ok: true` with empty touchpoint lists."
+            "HTTP routes (`POST /api/orders/cancel`), tables, or frontend stores. Use BEFORE editing code to inspect top coupled files, "
+            "upstream entrypoints, shared table/store writers (including scheduled/MQ bypass writers), async cache/event/lock/AOP channels, "
+            "blindSpots handoff hints, and domain rules; works zero-setup on any bare repository. Prefer `cotouch_writers` for an exhaustive "
+            "writer list of one data channel, `cotouch_api_impact` for a single HTTP endpoint dossier, or `cotouch_check_diff` after making edits. "
+            "If `targets` is omitted and the Git working tree is clean, returns `ok: true` with empty touchpoint lists."
         ),
         "annotations": _ro_annotations("Pre-Edit Blast-Radius Brief"),
         "inputSchema": {
@@ -106,7 +106,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "targets": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Files, classes, method slices ('OrderService#cancelOrder', 'src/OrderService.java:42'), database tables, or frontend stores to brief on. When omitted or empty, automatically falls back to modified files in the Git working tree.",
+                    "description": "Files, classes, method slices ('OrderService#cancelOrder', 'src/OrderService.java:42'), HTTP routes ('POST /api/orders/cancel'), database tables, or frontend stores to brief on. When omitted or empty, automatically falls back to modified files in the Git working tree.",
                 },
                 "diff": {
                     "type": "boolean",
@@ -144,12 +144,159 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "extendedTouchpoints": {"type": "array", "items": {"type": "object"}, "description": "Secondary coupled neighborhood files."},
                 "tableWriteChannels": {"type": "array", "items": {"type": "object"}, "description": "Normal and async/bypass writers for database tables touched by the target."},
                 "storeWriteChannels": {"type": "array", "items": {"type": "object"}, "description": "Normal and guard/async mutators for frontend stores touched by the target."},
-                "invisibleChannels": {"type": "object", "description": "Coupled event/MQ, Spring AOP aspect, cache, distributed lock, permission, and config channels."},
+                "bypassWriterTotal": {"type": "integer", "description": "Optional un-truncated count of distinct bypass/async writers across touched tables."},
+                "invisibleChannels": {"type": "object", "description": "Coupled event/MQ, Spring AOP aspect, cache, distributed lock, permission, and config channels (with channelTotals when truncated)."},
                 "decision": {"type": "object", "description": "Structured pre-edit Decision Gate verdict (`ALLOW`, `WARN`, or `HOLD`) with plain-language reasons."},
                 "affectedTests": {"type": "array", "items": {"type": "object"}, "description": "Targeted test files exercising the edited file(s), coupled collaborators, or touched tables, with run hints."},
-                "whyContext": {"type": "array", "items": {"type": "object"}, "description": "Zero-doc historical rationale mined from inline WHY/INVARIANT comments, local ADRs, and Git commit history."},
+                "whyContext": {"type": "array", "items": {"type": "object"}, "description": "Zero-doc historical rationale mined from inline WHY/INVARIANT comments, local ADRs, multi-hop anchors, and Git commit history."},
+                "unmodeledBridgeTerms": {"type": "array", "items": {"type": "object"}, "description": "Optional [HEURISTIC] rare cross-file constants/tokens without explicit static graph edges."},
+                "blindSpots": {"type": "array", "items": {"type": "object"}, "description": "Optional static-boundary handoff hints naming files that need LLM semantic inspection."},
                 "rules": {"type": "array", "items": {"type": "object"}, "description": "Applicable domain rules when docs/cotouch/ is present."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown rendering of the brief."},
+            },
+        },
+    },
+    {
+        "name": "cotouch_locate",
+        "title": "Natural-Language Entry Locator & Graph Impact",
+        "description": (
+            "Locate the most relevant source files, HTTP endpoints, database tables, and ADRs from a natural-language task, "
+            "Chinese/English business description, error code, or partial route using zero-dependency local SQLite FTS5 BM25, "
+            "then immediately return deterministic graph impact (must-check coupled files, bypass writers, and decision verdict) "
+            "around the top located seeds. Use FIRST when you do not yet know exact file paths; works zero-setup on any bare "
+            "repository. Prefer `cotouch_brief` once you know exact target files/classes, or `cotouch_search` for custom "
+            "multi-hop bridge-term searches with `excludeFiles`. Returns `ok: true, found: false` if nothing matches, or "
+            "`isError: true` if `query` is blank."
+        ),
+        "annotations": _ro_annotations("Natural-Language Entry Locator & Graph Impact"),
+        "inputSchema": {
+            "type": "object",
+            "required": ["query"],
+            "properties": {
+                "root": _PROP_ROOT,
+                "peers": _PROP_PEERS,
+                "query": {
+                    "type": "string",
+                    "description": "Natural-language task description (English or Chinese), business concept, error code (e.g. 'ERR_ORDER_4001'), config key, or partial API path.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 8,
+                    "minimum": 1,
+                    "maximum": 30,
+                    "description": "Maximum candidate code/config/sql seed matches returned (1-30, default 8).",
+                },
+                "openapi": _PROP_OPENAPI,
+                "actuator": _PROP_ACTUATOR,
+            },
+        },
+        "outputSchema": {
+            "type": "object",
+            "required": [
+                "ok",
+                "schemaVersion",
+                "found",
+                "query",
+                "ftsBackend",
+                "seedMatches",
+                "routeMatches",
+                "tableMatches",
+                "graphImpact",
+                "recommendedCommand",
+                "markdown",
+            ],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "schemaVersion": {"type": "integer"},
+                "found": {"type": "boolean", "description": "True if at least one file, route, table, or doc matched the query."},
+                "query": {"type": "string"},
+                "ftsBackend": {"type": "string", "enum": ["fts5", "fallback"], "description": "Active local lexical index backend ('fts5' or stdlib 'fallback')."},
+                "seedMatches": {"type": "array", "items": {"type": "object"}, "description": "BM25-ranked candidate code, config, SQL, and doc hits."},
+                "routeMatches": {"type": "array", "items": {"type": "object"}, "description": "Backend HTTP endpoints matching query tokens."},
+                "tableMatches": {"type": "array", "items": {"type": "string"}, "description": "Database table names matching query tokens."},
+                "graphImpact": {"type": "object", "description": "Deterministic graph neighborhood summary around the top located code seeds."},
+                "recommendedCommand": {"type": "string", "description": "Suggested follow-up `cotouch brief` CLI command for the top seed."},
+                "markdown": {"type": "string", "description": "Human-readable Markdown summary of located seeds and graph impact."},
+            },
+        },
+    },
+    {
+        "name": "cotouch_search",
+        "title": "Agentic Bounded Lexical & Bridge-Term Search",
+        "description": (
+            "Run a read-only, local SQLite FTS5 BM25 search across indexed code, config, SQL, ADRs/docs, and recent Git commits "
+            "with support for host-selected bridge `terms`, `excludeFiles` (skipping already-inspected files across hops), `kinds` "
+            "filtering, and optional 1-round local statistical bridge-term expansion (`expandBridges: true`, marked `[HEURISTIC]`). "
+            "Use for targeted multi-hop evidence discovery when static edges do not model a rare business constant, error code, "
+            "or document reference; works zero-setup on any bare repository. Prefer `cotouch_locate` for first-turn entry discovery "
+            "with graph impact, or `cotouch_brief` before editing known files. Returns `ok: true, totalHits: 0` when nothing "
+            "matches, or `isError: true` if both `query` and `terms` are empty."
+        ),
+        "annotations": _ro_annotations("Agentic Bounded Lexical & Bridge-Term Search"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": _PROP_ROOT,
+                "peers": _PROP_PEERS,
+                "query": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional free-text query (English, Chinese, or code identifiers). At least one of `query` or `terms` must be non-empty.",
+                },
+                "terms": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional explicit bridge terms, rare constants, error codes, or keys picked by the caller (boosted above free-text tokens).",
+                },
+                "excludeFiles": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional file paths already read in prior turns so multi-hop searches return only novel evidence.",
+                },
+                "kinds": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["code", "config", "sql", "doc", "commit"]},
+                    "description": "Optional filter restricting document kinds searched (defaults to all indexed kinds).",
+                },
+                "expandBridges": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, extracts high-IDF statistical bridge terms from top code hits and returns hop-2 [HEURISTIC] candidates.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 15,
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Maximum round-1 hits returned (1-100, default 15).",
+                },
+            },
+        },
+        "outputSchema": {
+            "type": "object",
+            "required": [
+                "ok",
+                "schemaVersion",
+                "query",
+                "terms",
+                "ftsBackend",
+                "totalHits",
+                "hits",
+                "bridgeTerms",
+                "bridgeExpandedHits",
+                "markdown",
+            ],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "schemaVersion": {"type": "integer"},
+                "query": {"type": "string"},
+                "terms": {"type": "array", "items": {"type": "string"}},
+                "ftsBackend": {"type": "string", "enum": ["fts5", "fallback"]},
+                "totalHits": {"type": "integer"},
+                "hits": {"type": "array", "items": {"type": "object"}, "description": "Round-1 BM25-ranked matching files, doc chunks, or commits."},
+                "bridgeTerms": {"type": "array", "items": {"type": "object"}, "description": "Extracted high-IDF bridge terms when expandBridges is true."},
+                "bridgeExpandedHits": {"type": "array", "items": {"type": "object"}, "description": "Hop-2 [HEURISTIC] candidate files reached via statistical bridge terms."},
+                "markdown": {"type": "string"},
             },
         },
     },
@@ -231,6 +378,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "gatewayRewrites": {"type": "array", "items": {"type": "object"}, "description": "Auto-discovered Vite/Webpack/Next/Nginx/Spring Cloud Gateway rewrite rules."},
                 "routes": {"type": "array", "items": {"type": "object"}, "description": "Matched and unreferenced backend HTTP endpoints with consumers, tables, and bypass writers."},
                 "orphanFrontendCalls": {"type": "array", "items": {"type": "object"}, "description": "Frontend HTTP requests with no matching backend route (404 candidates) and closest path suggestions."},
+                "heuristicFrontendCandidates": {"type": "array", "items": {"type": "object"}, "description": "Optional [HEURISTIC] lexical FE candidate leads when LOW_FE_EXTRACTION triggers."},
+                "blindSpots": {"type": "array", "items": {"type": "object"}, "description": "Optional static-boundary handoff hints (LOW_FE_EXTRACTION, RAW_RESPONSE_WRAPPER) naming files for LLM semantic inspection."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown route matrix."},
             },
         },
@@ -316,6 +465,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "mismatches": {"type": "array", "items": {"type": "object"}, "description": "Backend DTO vs frontend TypeScript interface or template field mismatches."},
                 "orphanCalls": {"type": "array", "items": {"type": "object"}, "description": "Frontend HTTP calls missing a backend route (404 candidates)."},
                 "permissionMismatches": {"type": "array", "items": {"type": "object"}, "description": "Frontend RBAC permission codes with no matching backend guard."},
+                "heuristicFrontendCandidates": {"type": "array", "items": {"type": "object"}, "description": "Optional [HEURISTIC] lexical FE candidate leads when LOW_FE_EXTRACTION triggers."},
+                "blindSpots": {"type": "array", "items": {"type": "object"}, "description": "Optional static-boundary handoff hints (LOW_FE_EXTRACTION, RAW_RESPONSE_WRAPPER) naming files for LLM semantic inspection."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown audit report."},
             },
         },
@@ -580,7 +731,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 def _brief_structured(res: dict[str, Any]) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "ok": bool(res.get("ok", True)),
         "schemaVersion": int(res.get("schemaVersion", 1)),
         "mode": str(res.get("mode", "zero-doc")),
@@ -599,6 +750,13 @@ def _brief_structured(res: dict[str, Any]) -> dict[str, Any]:
         "rules": list(res.get("rules") or []),
         "markdown": str(res.get("markdown") or ""),
     }
+    if res.get("bypassWriterTotal"):
+        out["bypassWriterTotal"] = int(res["bypassWriterTotal"])
+    if res.get("unmodeledBridgeTerms"):
+        out["unmodeledBridgeTerms"] = list(res["unmodeledBridgeTerms"])
+    if res.get("blindSpots"):
+        out["blindSpots"] = list(res["blindSpots"])
+    return out
 
 
 def _api_impact_structured(res: dict[str, Any], target: str) -> dict[str, Any]:
@@ -716,12 +874,61 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
             if name in ("cotouch_brief", "deep_graph_brief"):
                 from .agent_hooks import record_session_query
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
-                cg = _get_code_graph(r_p, g_p, prof, sib)
-                res = build_brief(r_p, prof, g_p, sib, targets=list(targs.get("targets") or []), cg=cg, use_diff=bool(targs.get("diff", False)))
-                record_session_query(r_p, kind="brief", targets=list(targs.get("targets") or []) + list(res.get("targets") or []))
+                t_list = list(targs.get("targets") or [])
+                use_diff = bool(targs.get("diff", False))
+                cg = _get_code_graph(r_p, g_p, prof, sib, target_hints=(t_list if (t_list and not use_diff) else None))
+                res = build_brief(r_p, prof, g_p, sib, targets=t_list, cg=cg, use_diff=use_diff)
+                record_session_query(r_p, kind="brief", targets=t_list + list(res.get("targets") or []))
                 return ok({
                     "content": [{"type": "text", "text": res["markdown"]}],
                     "structuredContent": _brief_structured(res),
+                    "isError": False,
+                })
+            if name == "cotouch_locate":
+                from .agent_hooks import record_session_query
+                q_str = str(targs.get("query") or "").strip()
+                if not q_str:
+                    return ok({"content": [{"type": "text", "text": "Missing required argument: query"}], "isError": True})
+                try:
+                    loc_lim = max(1, min(30, int(targs.get("limit") if targs.get("limit") is not None else 8)))
+                except (TypeError, ValueError):
+                    loc_lim = 8
+                r_p, g_p, prof, sib = _ctx(ns, required=False)
+                cg = _get_code_graph(r_p, g_p, prof, sib)
+                res = run_locate(r_p, prof, g_p, sib, query=q_str, cg=cg, limit=loc_lim)
+                seeds_f = [m["file"] for m in (res.get("seedMatches") or [])[:5] if m.get("file")]
+                record_session_query(r_p, kind="locate", targets=[q_str] + seeds_f)
+                return ok({
+                    "content": [{"type": "text", "text": res["markdown"]}],
+                    "structuredContent": res,
+                    "isError": False,
+                })
+            if name == "cotouch_search":
+                from .agent_hooks import record_session_query
+                q_str = str(targs.get("query") or "").strip()
+                terms_l = _as_str_list(targs.get("terms"))
+                if not q_str and not terms_l:
+                    return ok({"content": [{"type": "text", "text": "Missing required argument: provide at least one of `query` or `terms`"}], "isError": True})
+                excl_l = _as_str_list(targs.get("excludeFiles"))
+                kinds_l = _as_str_list(targs.get("kinds"))
+                try:
+                    s_lim = max(1, min(100, int(targs.get("limit") if targs.get("limit") is not None else 15)))
+                except (TypeError, ValueError):
+                    s_lim = 15
+                r_p, _, prof, sib = _ctx(ns, required=False)
+                res = run_search(
+                    r_p, prof, sib,
+                    query=q_str,
+                    terms=terms_l or None,
+                    exclude_files=excl_l or None,
+                    kinds=kinds_l or None,
+                    expand_bridges=bool(targs.get("expandBridges", False)),
+                    limit=s_lim,
+                )
+                record_session_query(r_p, kind="search", targets=([q_str] if q_str else []) + terms_l)
+                return ok({
+                    "content": [{"type": "text", "text": res["markdown"]}],
+                    "structuredContent": res,
                     "isError": False,
                 })
             if name == "cotouch_route_map":
@@ -742,6 +949,9 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                     only_repos=only_r,
                     exclude_prefixes=excl_p,
                     respect_monitored_prefixes=not bool(targs.get("allUnmonitored", False)),
+                    root=r_p,
+                    prof=prof,
+                    sib=sib,
                 )
                 record_session_query(r_p, kind="route-map")
                 return ok({
@@ -767,6 +977,9 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                     exclude_prefixes=excl_p,
                     include_ui_heuristics=bool(targs.get("includeUiHeuristics", False)),
                     respect_monitored_prefixes=not bool(targs.get("allUnmonitored", False)),
+                    root=r_p,
+                    prof=prof,
+                    sib=sib,
                 )
                 record_session_query(r_p, kind="shape-check")
                 return ok({
@@ -814,7 +1027,7 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                 if not tgt:
                     return ok({"content": [{"type": "text", "text": "Missing required argument: target"}], "isError": True})
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
-                cg = _get_code_graph(r_p, g_p, prof, sib)
+                cg = _get_code_graph(r_p, g_p, prof, sib, target_hints=[tgt])
                 wres = run_writers_query(g_p, prof, tgt, cg)
                 record_session_query(r_p, kind="writers", targets=[tgt])
                 structured = _writers_structured(wres, tgt)

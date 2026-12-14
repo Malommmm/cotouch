@@ -289,7 +289,7 @@ def run_pre_search_hook(
     if strict:
         text = (
             "[cotouch --strict | graph-first guard] Query the local code knowledge graph once before running raw Grep/Glob "
-            "on source code: run `cotouch brief <target>` (or MCP `cotouch_brief` / `cotouch_route_map`). "
+            "on source code: run `cotouch brief <target>` or `cotouch locate \"<query>\"` (or MCP `cotouch_brief` / `cotouch_locate` / `cotouch_route_map`). "
             "Raw search unlocks automatically immediately after a graph query.\n"
         )
         return {
@@ -303,8 +303,8 @@ def run_pre_search_hook(
     if not no_dedup and _already_seen_and_mark(root, sess_id, "__pre_search_nudge__"):
         return {"triggered": False, "denied": False, "reason": "deduplicated_in_session", "text": "", "output": ""}
     text = (
-        "[cotouch pre-search] Tip: run `cotouch brief <target>` (or MCP `cotouch_brief`) first to see hidden table bypasses, "
-        "Spring AOP aspects, and cross-repo callers in 1 call instead of blind Grep/Glob.\n"
+        "[cotouch pre-search] Tip: run `cotouch brief <target>` or `cotouch locate \"<query>\"` (or MCP `cotouch_brief` / `cotouch_locate`) "
+        "first to locate entry files and see hidden table bypasses, Spring AOP aspects, and cross-repo callers in 1 call instead of blind Grep/Glob.\n"
     )
     return {
         "triggered": True,

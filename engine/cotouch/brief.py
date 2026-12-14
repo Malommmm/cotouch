@@ -91,6 +91,77 @@ def _fold_touchpoint_sibling_impls(
     return out
 
 
+_DIVERSE_KEY_ROLES = frozenset({
+    "mapper_xml", "mapper", "entity", "job", "aspect",
+    "fe_view", "fe_api", "fe_store", "convert", "controller",
+})
+
+
+def _is_diversity_protected(idx: int, item: dict[str, Any]) -> bool:
+    if idx == 0 or int(item.get("hop", 2)) == 0:
+        return True
+    via = str(item.get("via") or "")
+    if via in ("BYPASS_WRITER", "BYPASS_STORE_WRITER", "<-ADVISES"):
+        return True
+    reasons = item.get("reasons") or ()
+    return any(r.startswith(("bypass ", "AOP aspect")) for r in reasons)
+
+
+def _apply_top_k_role_diversity(
+    must_list: list[dict[str, Any]],
+    ext_list: list[dict[str, Any]],
+    max_same_role: int = 5,
+    max_swaps: int = 2,
+    score_floor_ratio: float = 0.80,
+    exclude_promo_files: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Local Top-K diversity ordering: prevent >=max_same_role homogeneous backend items from crowding out tied cross-layer roles."""
+    if len(must_list) < max_same_role or not ext_list:
+        return must_list, ext_list
+    excl_promo = exclude_promo_files or set()
+    evictable_homogeneous_roles = {"vo", "service", "other", "component"}
+    must = list(must_list)
+    ext = list(ext_list)
+    swaps = 0
+    while swaps < max_swaps:
+        role_counts = collections.Counter((it.get("role") or "other") for it in must)
+        over_roles = {r for r, c in role_counts.items() if c >= max_same_role and r in evictable_homogeneous_roles}
+        if not over_roles:
+            break
+        evict_idx = -1
+        for i in range(len(must) - 1, 0, -1):
+            r_i = must[i].get("role") or "other"
+            if r_i in over_roles and not _is_diversity_protected(i, must[i]):
+                evict_idx = i
+                break
+        if evict_idx < 0:
+            break
+        evict_score = float(must[evict_idx].get("rrfScore") or 0.0)
+        promo_idx = -1
+        for j, cand in enumerate(ext[:10]):
+            c_file = cand.get("file", "")
+            if c_file in excl_promo:
+                continue
+            c_role = cand.get("role") or "other"
+            if c_role not in _DIVERSE_KEY_ROLES or role_counts.get(c_role, 0) > 0:
+                continue
+            if is_generated_boilerplate(c_file):
+                continue
+            c_score = float(cand.get("rrfScore") or 0.0)
+            if evict_score > 0 and c_score < score_floor_ratio * evict_score:
+                continue
+            promo_idx = j
+            break
+        if promo_idx < 0:
+            break
+        evicted = must.pop(evict_idx)
+        promoted = ext.pop(promo_idx)
+        must.append(promoted)
+        ext.insert(0, evicted)
+        swaps += 1
+    return must, ext
+
+
 def compose_delivered_brief_tiers(
     ranked_bundle: dict[str, Any],
     seed_entities: list[str],
@@ -104,6 +175,8 @@ def compose_delivered_brief_tiers(
     extended_limit: int = 20,
     max_pinned_bypasses: int = MAX_PINNED_BYPASS,
     impl_to_ifaces: dict[str, list[str]] | None = None,
+    confirmed_write_tables: set[str] | None = None,
+    confirmed_downstream_services: set[str] | None = None,
 ) -> dict[str, Any]:
     """Produce the exact post-pinning, post-folding Must-Check & Extended lists delivered by `cotouch brief`."""
     nodes_meta = cg.get("nodes", {})
@@ -140,6 +213,8 @@ def compose_delivered_brief_tiers(
                 if tbl_i:
                     seed_family.add(f"db:table:{tbl_i}")
 
+    confirmed_wt = set(confirmed_write_tables or ())
+    bypass_service_family = set(seed_family) | set(confirmed_downstream_services or ())
     bypass_by_file: dict[str, dict[str, Any]] = {}
     cowriter_by_file: dict[str, list[str]] = {}
     seed_owned_table_writers: list[dict[str, Any]] = []
@@ -154,7 +229,11 @@ def compose_delivered_brief_tiers(
             | {x["xml"] for x in w.get("xmlWriteChannels", [])}
         )
         tbl_names = w.get("tables", [])
-        if not tbl_names or not ((seed_family & w_ents) or any(f"db:table:{t}" in seed_family for t in tbl_names)):
+        if not tbl_names or not (
+            (seed_family & w_ents)
+            or any(f"db:table:{t}" in seed_family for t in tbl_names)
+            or any(t in confirmed_wt for t in tbl_names)
+        ):
             continue
         seed_owned_table_writers.append(w)
         t_lbl = tbl_names[0]
@@ -164,9 +243,9 @@ def compose_delivered_brief_tiers(
                 continue
             chan = bw.get("channel", "")
             bkind = bw.get("bypassKind", "async_or_job")
-            calls_seed = chan.startswith("CALLS_WRITE_SERVICE -> ") and chan.split("->", 1)[1].strip() in seed_family
+            calls_seed = chan.startswith("CALLS_WRITE_SERVICE -> ") and chan.split("->", 1)[1].strip() in bypass_service_family
             is_direct_table = not chan.startswith("CALLS_WRITE_SERVICE")
-            # Confidence order: 1 = @Scheduled/@Async/afterCommit/MQ/Listener (direct SQL/repo OR calling seed directly),
+            # Confidence order: 1 = @Scheduled/@Async/afterCommit/MQ/Listener (direct SQL/repo OR calling seed/downstream service),
             # 2 = Back-office direct bypass writer, 3 = Indirect @Scheduled/Listener via another peer service.
             if bkind in ("async_or_job", "async_method", "after_commit") and (is_direct_table or calls_seed):
                 conf_tier = 1
@@ -254,6 +333,7 @@ def compose_delivered_brief_tiers(
     )
     pinned_bypasses = sorted_bypasses[:max_pinned_bypasses]
     overflow_bypasses = sorted_bypasses[max_pinned_bypasses:]
+    overflow_bypass_files = {bf for bf, _ in overflow_bypasses}
 
     pinned_must: dict[str, dict[str, Any]] = {}
     for f_key, item in list(coupled_must.items()):
@@ -281,18 +361,20 @@ def compose_delivered_brief_tiers(
             }
 
     for f_key, item in coupled_must.items():
-        if len(pinned_must) < must_limit:
+        if f_key in overflow_bypass_files and int(item.get("hop", 2)) >= 2:
+            coupled_ext = {f_key: item, **coupled_ext}
+        elif len(pinned_must) < must_limit:
             pinned_must[f_key] = item
         else:
             coupled_ext = {f_key: item, **coupled_ext}
 
-    # Refill Must-Check only for slots freed by sibling implementation folding, and never promote generated boilerplate
+    # Refill Must-Check only for slots freed by sibling implementation folding, and never promote generated boilerplate or overflow bypasses
     if folded_slots_freed > 0:
         refilled = 0
         for f_key, item in list(coupled_ext.items()):
             if len(pinned_must) >= must_limit or refilled >= folded_slots_freed:
                 break
-            if is_generated_boilerplate(f_key):
+            if is_generated_boilerplate(f_key) or (f_key in overflow_bypass_files and int(item.get("hop", 2)) >= 2):
                 continue
             pinned_must[f_key] = coupled_ext.pop(f_key)
             refilled += 1
@@ -316,6 +398,9 @@ def compose_delivered_brief_tiers(
 
     must_list = list(pinned_must.values())[:must_limit]
     ext_list = list(coupled_ext.values())[:extended_limit]
+    must_list, ext_list = _apply_top_k_role_diversity(must_list, ext_list, exclude_promo_files=overflow_bypass_files)
+    must_list = must_list[:must_limit]
+    ext_list = ext_list[:extended_limit]
     for it in must_list + ext_list:
         if not it.get("confidence"):
             it["confidence"] = classify_touchpoint_confidence(
@@ -342,6 +427,7 @@ def compose_delivered_brief_tiers(
         "deliveredRankedFiles": delivered_files,
         "tableWriteChannels": active_tws,
         "storeWriteChannels": active_sws,
+        "bypassWriterTotal": len(bypass_by_file),
     }
 
 
@@ -384,8 +470,11 @@ def _collect_brief_invisible_channels(
             touched_virt.add(v)
 
     if not touched_virt:
-        aop_only = _collect_brief_aop_channels(cg, seed_set, active_symbol=active_symbol)
-        return {"events": [], "caches": [], "locks": [], "permissions": [], "configs": [], "aopAspects": aop_only}
+        aop_only, aop_adv_total = _collect_brief_aop_channels(cg, seed_set, active_symbol=active_symbol)
+        out_inv: dict[str, Any] = {"events": [], "caches": [], "locks": [], "permissions": [], "configs": [], "aopAspects": aop_only}
+        if aop_adv_total > 0:
+            out_inv["aopAdvisingTotal"] = aop_adv_total
+        return out_inv
 
     by_virt: dict[str, list[dict[str, Any]]] = {}
     for e in edges:
@@ -407,8 +496,12 @@ def _collect_brief_invisible_channels(
             ev_rows.append({"channel": vid, "kind": vmeta.get("channelKind", "event"), "key": key, "publishers": pubs, "consumers": subs})
         elif vid.startswith("cache:"):
             readers = sorted({e["source"] for e in ves if e["relation"] == "CACHES_KEY"})
-            evictors = sorted({e["source"] for e in ves if e["relation"] == "EVICTS_KEY"})
-            ck_rows.append({"channel": vid, "key": key, "readers": readers, "evictors": evictors})
+            writers_s = sorted({e["source"] for e in ves if e["relation"] == "WRITES_STORAGE"})
+            evictors = sorted({e["source"] for e in ves if e["relation"] in ("EVICTS_KEY", "WRITES_STORAGE")})
+            row_ck: dict[str, Any] = {"channel": vid, "key": key, "readers": readers, "evictors": evictors}
+            if writers_s:
+                row_ck["writers"] = writers_s
+            ck_rows.append(row_ck)
         elif vid.startswith("lock:"):
             holders = sorted({e["source"] for e in ves if e["relation"] == "LOCKS_KEY"})
             lk_rows.append({"channel": vid, "key": key, "holders": holders})
@@ -421,21 +514,40 @@ def _collect_brief_invisible_channels(
             readers_c = sorted({e["source"] for e in ves if e["relation"] == "READS_CONFIG"})
             if len(readers_c) >= 2:
                 cf_rows.append({"channel": vid, "key": key, "readers": readers_c})
-    return {
+    aop_rows, aop_adv_total = _collect_brief_aop_channels(cg, seed_set, active_symbol=active_symbol)
+    raw_totals = {
+        "events": len(ev_rows),
+        "caches": len(ck_rows),
+        "locks": len(lk_rows),
+        "permissions": len(pm_rows),
+        "configs": len(cf_rows),
+        "aopAdvising": aop_adv_total,
+    }
+    res_inv: dict[str, Any] = {
         "events": ev_rows[:6],
         "caches": ck_rows[:6],
         "locks": lk_rows[:6],
         "permissions": pm_rows[:6],
         "configs": cf_rows[:6],
-        "aopAspects": _collect_brief_aop_channels(cg, seed_set, active_symbol=active_symbol),
+        "aopAspects": aop_rows,
     }
+    if aop_adv_total > 0:
+        res_inv["aopAdvisingTotal"] = aop_adv_total
+    truncated_totals = {
+        k: v for k, v in raw_totals.items()
+        if (k == "aopAdvising" and v > sum(1 for a in aop_rows if a.get("direction") == "advises"))
+        or (k != "aopAdvising" and v > len(res_inv[k]))
+    }
+    if truncated_totals:
+        res_inv["channelTotals"] = raw_totals
+    return res_inv
 
 
 def _collect_brief_aop_channels(
     cg: dict[str, Any],
     seed_set: set[str],
     active_symbol: str | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], int]:
     nodes = cg.get("nodes") or {}
     edges = cg.get("edges") or []
     rows: list[dict[str, Any]] = []
@@ -513,7 +625,8 @@ def _collect_brief_aop_channels(
                     "evidence": e.get("evidence", ""),
                 })
     rows.sort(key=lambda r: (0 if r["direction"] == "advised_by" else 1, 0 if r["confidence"] == "EXACT" else 1, r["aspect"], r["target"]))
-    return rows[:10]
+    advising_total = len({r["target"] for r in rows if r["direction"] == "advises"})
+    return rows[:10], advising_total
 
 
 def _test_run_hint(trec: dict[str, Any], sibling_scopes: dict[str, Any] | None = None) -> str:
@@ -667,27 +780,49 @@ def compute_brief_decision(data: dict[str, Any]) -> dict[str, Any]:
         for x in must
         if any(r.startswith(("bypass writer", "bypass mutator")) for r in (x.get("reasons") or ()))
     ]
+    bypass_total = max(len(bypasses), int(data.get("bypassWriterTotal") or 0))
     inv_ch = data.get("invisibleChannels") or {}
+    ch_totals = inv_ch.get("channelTotals") or {}
     aop_list = inv_ch.get("aopAspects") or []
     advising_targets = [a for a in aop_list if a.get("direction") == "advises"]
+    advising_total = max(
+        len(advising_targets),
+        int(inv_ch.get("aopAdvisingTotal") or 0),
+        int(ch_totals.get("aopAdvising") or 0),
+    )
     advised_by = [a for a in aop_list if a.get("direction") == "advised_by"]
 
-    if advising_targets:
-        hold_reasons.append(f"editing Spring @Aspect advising {len(advising_targets)} target(s)")
-    if len(bypasses) >= 2:
-        hold_reasons.append(f"multiple bypass/async writers on same data channel ({', '.join(bypasses[:3])})")
-    elif data.get("tier") == "T2" and (bypasses or advised_by):
+    if advising_total > 0:
+        hold_reasons.append(f"editing Spring @Aspect advising {advising_total} target(s)")
+    if bypass_total >= 2:
+        bp_preview = ", ".join(bypasses[:3])
+        if bypass_total > len(bypasses[:3]) and bp_preview:
+            bp_preview = f"{bp_preview}, +{bypass_total - len(bypasses[:3])} more"
+        elif not bp_preview:
+            bp_preview = f"{bypass_total} total"
+        hold_reasons.append(f"multiple bypass/async writers on same data channel ({bp_preview})")
+    elif data.get("tier") == "T2" and (bypass_total > 0 or advised_by):
         hold_reasons.append(f"T2 high-risk file with hidden bypass/AOP channels ({', '.join((bypasses or [a['pointcut'] for a in advised_by])[:2])})")
 
-    if bypasses and not hold_reasons:
-        warn_reasons.append(f"same-table/store bypass writer(s): {', '.join(bypasses[:3])}")
+    if bypass_total > 0 and not hold_reasons:
+        warn_reasons.append(f"same-table/store bypass writer(s): {', '.join(bypasses[:3]) or f'{bypass_total} total'}")
     if advised_by:
         warn_reasons.append(f"intercepted by Spring AOP aspect(s): {', '.join(a['pointcut'] for a in advised_by[:3])}")
     if inv_ch.get("events"):
-        warn_reasons.append(f"async Event/MQ channel(s): {', '.join(e['key'] for e in inv_ch['events'][:2])}")
+        ev_tot = max(len(inv_ch["events"]), int(ch_totals.get("events") or 0))
+        ev_lbl = ", ".join(e["key"] for e in inv_ch["events"][:2])
+        if ev_tot > 2:
+            ev_lbl = f"{ev_lbl}, +{ev_tot - 2} more"
+        warn_reasons.append(f"async Event/MQ channel(s): {ev_lbl}")
     if inv_ch.get("caches") or inv_ch.get("locks"):
         keys = [c["key"] for c in inv_ch.get("caches", [])[:2]] + [lk["key"] for lk in inv_ch.get("locks", [])[:2]]
-        warn_reasons.append(f"shared cache/lock key(s): {', '.join(keys[:3])}")
+        ck_lk_tot = max(len(inv_ch.get("caches", [])), int(ch_totals.get("caches") or 0)) + max(
+            len(inv_ch.get("locks", [])), int(ch_totals.get("locks") or 0)
+        )
+        key_lbl = ", ".join(keys[:3])
+        if ck_lk_tot > len(keys[:3]):
+            key_lbl = f"{key_lbl}, +{ck_lk_tot - len(keys[:3])} more"
+        warn_reasons.append(f"shared cache/lock key(s): {key_lbl}")
     if any(x.get("role") in ("mapper", "mapper_xml") for x in must):
         warn_reasons.append("coupled MyBatis Mapper / XML contract")
     if data.get("tier") == "T2" and not hold_reasons:
@@ -837,6 +972,7 @@ def build_brief(
     cg: dict[str, Any],
     use_diff: bool = False,
     depth: int = 2,
+    include_lexical_bridges: bool = True,
 ) -> dict[str, Any]:
     resolved_targets = list(targets)
     diff_files: list[str] = []
@@ -871,7 +1007,6 @@ def build_brief(
     t_idx = build_traversal_index(cg)
     nodes_meta = cg.get("nodes", {})
     all_ents = sorted(set(t_idx["adj"]) | set(nodes_meta))
-    evo_idx = load_or_build_evo_index(root)
 
     all_matched_seeds: list[str] = []
     all_seed_files: set[str] = {Path(fc).as_posix() for fc in file_candidates}
@@ -903,11 +1038,30 @@ def build_brief(
         is_path_tgt = ("/" in base_clean or "\\" in base_clean) and (root / base_clean).is_file()
         term = Path(base_clean).stem if is_path_tgt else base_clean
         if len(term.strip()) >= 3:
-            qres = run_query(graph_dir, prof, impact=term, code_graph=cg, depth=depth)
+            qres = run_query(graph_dir, prof, impact=term, code_graph=cg, depth=depth, root=root, sib=sib)
             for dn in qres.get("docNodes", []):
                 doc_hits.setdefault(dn["node"], dn)
 
+    # Zero-seed auto-fallback: when caller passed a natural-language phrase or unmodeled term, locate code seeds via FTS5
+    locate_fallback_files: list[str] = []
+    if resolved_targets and not all_matched_seeds and not all_seed_files and include_lexical_bridges:
+        from .lexical import run_search
+        sres = run_search(root, prof, sib, query=" ".join(resolved_targets[:4]), kinds=["code"], limit=3)
+        for h in sres.get("hits") or ():
+            hf = h.get("file") or ""
+            if not hf:
+                continue
+            locate_fallback_files.append(hf)
+            res_fb = resolve_code_target(hf, all_ents, nodes_meta, root=root)
+            all_seed_files.add(hf)
+            for sf in res_fb["files"]:
+                all_seed_files.add(sf)
+            for s in res_fb["seeds"]:
+                if s not in all_matched_seeds:
+                    all_matched_seeds.append(s)
+
     active_sym = matched_sym_first if len(resolved_targets) == 1 else None
+    evo_idx = load_or_build_evo_index(root, seed_files=(sorted(all_seed_files) or None), need_commits=bool(active_sym))
     evo_partners = rank_evo_partners(
         evo_idx,
         sorted(all_seed_files),
@@ -915,26 +1069,53 @@ def build_brief(
         root=root,
         seed_methods=seed_methods_map if active_sym else None,
     )
+    lex_bundle: dict[str, Any] = {"bridgeTerms": [], "candidates": []}
+    if include_lexical_bridges and all_seed_files:
+        from .lexical import retrieve_bridge_candidates
+        seed_spans = {sf: sp for sf, (_, sp) in seed_methods_map.items() if sp is not None}
+        lex_bundle = retrieve_bridge_candidates(
+            root,
+            sorted(all_seed_files),
+            prof,
+            sib,
+            seed_spans=seed_spans or None,
+        )
     ranked_bundle = rank_coupled_files(
         t_idx,
         all_matched_seeds,
         seed_files=all_seed_files,
         evo_partners=evo_partners,
+        lexical_partners=lex_bundle.get("candidates") or None,
         target_symbol=active_sym,
         must_limit=10,
         extended_limit=20,
     )
-    touched_tables.update(ranked_bundle["touchedTables"])
     touched_stores.update(ranked_bundle["touchedStores"])
+    confirmed_write_tables: set[str] = set()
+    confirmed_ds_services: set[str] = set()
     if active_sym:
-        # Scope table channels precisely to tables touched by the sliced method when methodWriteTables is available
+        # Scope table channels precisely to tables written by the sliced method (including Controller/Facade -> Service -> Mapper -> XML)
         has_scoped_mw = False
         for s in all_matched_seeds:
             mwt = (nodes_meta.get(s) or {}).get("methodWriteTables")
             if mwt is not None:
                 has_scoped_mw = True
-                touched_tables.update(mwt.get(active_sym, ()))
-        if not has_scoped_mw:
+                confirmed_write_tables.update(mwt.get(active_sym, ()))
+        backend_method_seeds = [s for s in all_matched_seeds if s.startswith(("api:", "be:class:", "be:mod:"))]
+        if backend_method_seeds:
+            from .audit import collect_method_downstream
+            ds_m = collect_method_downstream(cg, backend_method_seeds, active_sym)
+            confirmed_ds_services.update(ds_m.get("serviceNodes") or ())
+            if ds_m.get("writeTables"):
+                has_scoped_mw = True
+                confirmed_write_tables.update(ds_m["writeTables"])
+            elif ds_m.get("methodScoped"):
+                # Method was positively resolved and confirmed read-only (no write tables)
+                has_scoped_mw = True
+        if has_scoped_mw:
+            touched_tables.update(confirmed_write_tables)
+        else:
+            touched_tables.update(ranked_bundle["touchedTables"])
             seed_and_hop1 = set(all_matched_seeds) | {
                 item["entity"] for item in ranked_bundle["mustCheck"] if item.get("hop", 9) <= 1
             }
@@ -945,6 +1126,15 @@ def build_brief(
                     elif edge["target"].startswith("state:store:"):
                         touched_stores.add(edge["target"][12:])
     else:
+        touched_tables.update(ranked_bundle["touchedTables"])
+        api_seeds = [s for s in all_matched_seeds if s.startswith("api:")]
+        if api_seeds:
+            from .audit import collect_method_downstream
+            ds_api = collect_method_downstream(cg, api_seeds, None)
+            confirmed_ds_services.update(ds_api.get("serviceNodes") or ())
+            if ds_api.get("writeTables"):
+                confirmed_write_tables.update(ds_api["writeTables"])
+                touched_tables.update(confirmed_write_tables)
         seed_and_hop1 = set(all_matched_seeds) | {
             item["entity"] for item in ranked_bundle["mustCheck"] if item.get("hop", 9) <= 1
         }
@@ -960,6 +1150,16 @@ def build_brief(
                     for oe in cg.get("edges", []):
                         if oe["source"] == ent_i and oe["relation"] in ("IMPLEMENTS", "USES_ENTITY"):
                             seed_and_hop1.add(oe["target"])
+        elif all_matched_seeds and all(
+            (nodes_meta.get(s) or {}).get("role") in ("controller", "vo")
+            for s in all_matched_seeds
+        ):
+            base_h1 = set(seed_and_hop1)
+            for oe in cg.get("edges", []):
+                if oe["source"] in base_h1 and oe["relation"] in ("IMPLEMENTS", "USES_ENTITY", "CALLS_REPO_WRITE"):
+                    seed_and_hop1.add(oe["target"])
+                elif oe["target"] in base_h1 and oe["relation"] == "IMPLEMENTS":
+                    seed_and_hop1.add(oe["source"])
         for edge in cg.get("edges", []):
             if edge["source"] in seed_and_hop1:
                 if edge["target"].startswith("db:table:"):
@@ -990,6 +1190,8 @@ def build_brief(
         must_limit=10,
         extended_limit=20,
         max_pinned_bypasses=MAX_PINNED_BYPASS,
+        confirmed_write_tables=confirmed_write_tables or None,
+        confirmed_downstream_services=confirmed_ds_services or None,
     )
 
     rules: list[dict[str, Any]] = []
@@ -1046,8 +1248,96 @@ def build_brief(
         touched_tables=touched_tables,
         limit=8,
     )
-    why_context = mine_file_why_context(root, sorted(all_seed_files), max_items=8)
-    data = {
+    why_anchors: list[str] = list(sorted(touched_tables))
+    for ev in (invisible_channels.get("events") or ()):
+        if ev.get("key"):
+            why_anchors.append(str(ev["key"]))
+    for ck in (invisible_channels.get("caches") or ()):
+        if ck.get("key"):
+            why_anchors.append(str(ck["key"]))
+    for lk in (invisible_channels.get("locks") or ()):
+        if lk.get("key"):
+            why_anchors.append(str(lk["key"]))
+    for pm in (invisible_channels.get("permissions") or ()):
+        if pm.get("key"):
+            why_anchors.append(str(pm["key"]))
+    for cf in (invisible_channels.get("configs") or ()):
+        if cf.get("key"):
+            why_anchors.append(str(cf["key"]))
+    for bt in (lex_bundle.get("bridgeTerms") or ()):
+        if bt.get("isSpecial") and bt.get("term"):
+            why_anchors.append(str(bt["term"]))
+    why_context = mine_file_why_context(
+        root,
+        sorted(all_seed_files),
+        max_items=8,
+        anchors=why_anchors or None,
+        prof=prof,
+        sib=sib,
+    )
+
+    # Surface concise unmodeledBridgeTerms ONLY when rare special bridge terms link to files without explicit static edges
+    static_1hop_files = {
+        x.get("file", "") for x in (must_list + ext_list)
+        if x.get("via") not in ("LEXICAL_BRIDGE", "GIT_HISTORY") and int(x.get("hop", 9)) <= 1
+    }
+    unmodeled_bridges: list[dict[str, Any]] = []
+    lex_only_by_term: dict[str, list[str]] = collections.defaultdict(list)
+    for cand in (lex_bundle.get("candidates") or ()):
+        cf = str(cand.get("file") or "")
+        if not cf or cf in all_seed_files or cf in static_1hop_files:
+            continue
+        for bt_str in (cand.get("bridgeTerms") or ()):
+            if cf not in lex_only_by_term[bt_str]:
+                lex_only_by_term[bt_str].append(cf)
+    for bt in (lex_bundle.get("bridgeTerms") or ()):
+        t_str = str(bt.get("term") or "")
+        if not bt.get("isSpecial") or t_str not in lex_only_by_term:
+            continue
+        unmodeled_bridges.append({
+            "term": t_str,
+            "df": int(bt.get("df", 0)),
+            "confidence": "HEURISTIC",
+            "candidateFiles": lex_only_by_term[t_str][:5],
+        })
+        if len(unmodeled_bridges) >= 5:
+            break
+
+    blind_spots: list[dict[str, Any]] = []
+    # 1. Unresolved raw Result<?>/AjaxResult response wrappers on seed files/methods
+    raw_wrapper_eps: list[str] = []
+    for nid_w, meta_w in sorted(nodes_meta.items()):
+        if not nid_w.startswith("api:") or not isinstance(meta_w, dict) or not meta_w.get("rawResponseWrapper"):
+            continue
+        ef_w = str(meta_w.get("file") or "")
+        if ef_w and ef_w in all_seed_files:
+            eh_w = str(meta_w.get("handler") or "")
+            if active_sym and eh_w and eh_w != active_sym:
+                continue
+            raw_wrapper_eps.append(f"{nid_w[4:]} ({ef_w}#{eh_w})" if eh_w else f"{nid_w[4:]} ({ef_w})")
+    if raw_wrapper_eps:
+        blind_spots.append({
+            "kind": "RAW_RESPONSE_WRAPPER",
+            "count": len(raw_wrapper_eps),
+            "samples": raw_wrapper_eps[:5],
+            "hint": "Handler returns untyped wrapper (Result<?>/AjaxResult/Map) whose payload DTO could not be statically inferred; inspect return body directly for response field changes.",
+        })
+    if unmodeled_bridges:
+        blind_spots.append({
+            "kind": "UNMODELED_BRIDGE_TERMS",
+            "count": len(unmodeled_bridges),
+            "terms": [u["term"] for u in unmodeled_bridges[:4]],
+            "candidateFiles": sorted({cf for u in unmodeled_bridges for cf in u.get("candidateFiles", ())})[:5],
+            "hint": "Rare shared error codes or config/event literals point outside static call edges; verify whether these candidate files also require updates.",
+        })
+    if resolved_targets and not all_matched_seeds and not locate_fallback_files:
+        blind_spots.append({
+            "kind": "NO_STATIC_GRAPH_EDGES",
+            "targets": resolved_targets[:5],
+            "hint": "No static cross-layer graph nodes matched these targets (may use dynamic dispatch, reflection, or an unmodeled framework); inspect callers semantically.",
+        })
+
+    data: dict[str, Any] = {
         "schemaVersion": 1,
         "ok": True,
         "mode": "full-graph" if has_docs else "zero-doc",
@@ -1074,6 +1364,14 @@ def build_brief(
         "tlaSpecs": sorted(tla_specs),
         "radarItems": [{"node": n, "line": ln} for n, ln in radars[:15]],
     }
+    if delivered.get("bypassWriterTotal"):
+        data["bypassWriterTotal"] = int(delivered["bypassWriterTotal"])
+    if unmodeled_bridges:
+        data["unmodeledBridgeTerms"] = unmodeled_bridges
+    if locate_fallback_files:
+        data["locateFallbackFiles"] = locate_fallback_files
+    if blind_spots:
+        data["blindSpots"] = blind_spots
     data["decision"] = compute_brief_decision(data)
     data["markdown"] = render_brief_markdown(data)
     return data
@@ -1105,6 +1403,11 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         f"# cotouch Guardrail Brief ({d['mode']} | Tier: {d['tier']})",
         f"- **Targets**: {', '.join(f'`{t}`' for t in d['targets']) or '_(working tree clean)_'}",
     ]
+    if d.get("locateFallbackFiles"):
+        lines.append(
+            "- **Auto-Located Seeds (FTS5 Fallback)**: "
+            + ", ".join(f"`{f}`" for f in d["locateFallbackFiles"][:3])
+        )
     dec = d.get("decision") or {}
     if dec.get("verdict"):
         d_why = "; ".join(dec.get("reasons") or [])
@@ -1180,11 +1483,16 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
     inv_ch = d.get("invisibleChannels") or {}
     if any(inv_ch.get(k) for k in ("events", "caches", "locks", "permissions", "configs", "aopAspects")):
         lines.append("\n## Async Event/MQ, AOP, Cache, Permission & Lock Channels")
+        displayed_advising = 0
         for aop in inv_ch.get("aopAspects", []):
             if aop.get("direction") == "advised_by":
                 lines.append(f"- **Spring AOP `{aop['pointcut']}`** [{aop['confidence']}] — advised by `{_pretty_entity_name(aop['aspect'])}` (`{aop.get('aspectFile', '')}`)")
             else:
+                displayed_advising += 1
                 lines.append(f"- **Spring AOP `{aop['pointcut']}`** [{aop['confidence']}] — advises `{_pretty_entity_name(aop['target'])}` (`{aop.get('targetFile', '')}`)")
+        aop_adv_total = int(inv_ch.get("aopAdvisingTotal") or 0)
+        if aop_adv_total > displayed_advising:
+            lines.append(f"- _(... plus {aop_adv_total - displayed_advising} more advised target(s); {aop_adv_total} total)_")
         for ev in inv_ch.get("events", []):
             pubs = ", ".join(f"`{_pretty_entity_name(p)}`" for p in ev.get("publishers", [])[:5]) or "_none_"
             subs = ", ".join(f"`{_pretty_entity_name(s)}`" for s in ev.get("consumers", [])[:5]) or "_none_"
@@ -1203,6 +1511,21 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         for cf in inv_ch.get("configs", []):
             rds_c = ", ".join(f"`{_pretty_entity_name(r)}`" for r in cf.get("readers", [])[:6]) or "_none_"
             lines.append(f"- **Config `{cf['key']}`** — coupled readers: {rds_c}")
+        ch_totals = inv_ch.get("channelTotals") or {}
+        if ch_totals:
+            extra_notes = [
+                f"{lbl}: +{int(ch_totals[k]) - len(inv_ch.get(k) or [])} more ({ch_totals[k]} total)"
+                for k, lbl in (("events", "events"), ("caches", "caches"), ("locks", "locks"), ("permissions", "permissions"), ("configs", "configs"))
+                if int(ch_totals.get(k) or 0) > len(inv_ch.get(k) or [])
+            ]
+            if extra_notes:
+                lines.append(f"- _(... truncated channels — {'; '.join(extra_notes)})_")
+
+    if d.get("unmodeledBridgeTerms"):
+        lines.append("\n## Unmodeled Rare Bridge Terms `[HEURISTIC]`")
+        for ub in d["unmodeledBridgeTerms"][:5]:
+            cfiles = ", ".join(f"`{cf}`" for cf in ub.get("candidateFiles", [])[:4])
+            lines.append(f"- **`{ub['term']}`** (df={ub.get('df', 0)}) → {cfiles}")
 
     aff_tests = d.get("affectedTests") or []
     if aff_tests:
@@ -1219,6 +1542,12 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
                 lines.append(f"- **[{wc['tag']}]** `{wc['file']}:{wc['line']}` — {wc['summary']}")
             elif wc.get("source") == "adr":
                 lines.append(f"- **[ADR]** `{wc['file']}` ({wc.get('matchedSymbol', '')}) — {wc['summary']}")
+            elif wc.get("source") == "adr_or_doc_anchor":
+                ancs = ", ".join(f"`{a}`" for a in (wc.get("matchedAnchors") or ())[:3])
+                lines.append(f"- **[Doc via {ancs}]** `{wc['file']}` — {wc['summary']}")
+            elif wc.get("source") == "git_commit_anchor":
+                ancs = ", ".join(f"`{a}`" for a in (wc.get("matchedAnchors") or ())[:3])
+                lines.append(f"- **[Git `{wc.get('sha', '')}` via {ancs}]** {wc['summary']}")
             else:
                 det = f" ({wc['detail']})" if wc.get("detail") else ""
                 lines.append(f"- **[Git `{wc.get('sha', '')}` · {wc.get('date', '')}]** {wc['summary']}{det}")
@@ -1235,5 +1564,12 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
             if item["line"] not in seen_r:
                 seen_r.add(item["line"])
                 lines.append(f"- ({item['node']}) {item['line']}")
+
+    if d.get("blindSpots"):
+        lines.append("\n## Static Boundaries & LLM Handoff (`blindSpots`)")
+        for bs in d["blindSpots"][:5]:
+            samples = bs.get("samples") or bs.get("candidateFiles") or bs.get("targets") or ()
+            s_lbl = (" → " + ", ".join(f"`{x}`" for x in samples[:4])) if samples else ""
+            lines.append(f"- **`{bs['kind']}`**{s_lbl}: {bs.get('hint', '')}")
 
     return "\n".join(lines) + "\n"

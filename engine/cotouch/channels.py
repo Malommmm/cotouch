@@ -107,10 +107,15 @@ _TS_DOM_NATIVE_EVENTS = {
     "mouseenter", "mouseleave", "touchstart", "touchend", "touchmove", "wheel", "contextmenu",
     "visibilitychange", "storage", "message", "error", "popstate", "hashchange",
 }
-_TS_STORAGE_WRITE_RE = re.compile(
-    r"""\b(?:localStorage|sessionStorage|uni|wx)\s*\.\s*(?:setItem|removeItem|setStorageSync|removeStorageSync)\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
-    r"""|\bCookies\s*\.\s*(?:set|remove)\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
-    r"""|\b(?:uni|wx)\s*\.\s*(?:setStorage|removeStorage)\s*\(\s*\{[^}]{0,240}?\bkey\s*:\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
+_TS_STORAGE_SET_RE = re.compile(
+    r"""\b(?:localStorage|sessionStorage|uni|wx)\s*\.\s*(?:setItem|setStorageSync)\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
+    r"""|\bCookies\s*\.\s*set\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
+    r"""|\b(?:uni|wx)\s*\.\s*setStorage\s*\(\s*\{[^}]{0,240}?\bkey\s*:\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
+)
+_TS_STORAGE_CLEAR_RE = re.compile(
+    r"""\b(?:localStorage|sessionStorage|uni|wx)\s*\.\s*(?:removeItem|removeStorageSync)\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
+    r"""|\bCookies\s*\.\s*remove\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
+    r"""|\b(?:uni|wx)\s*\.\s*removeStorage\s*\(\s*\{[^}]{0,240}?\bkey\s*:\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
 )
 _TS_STORAGE_READ_RE = re.compile(
     r"""\b(?:localStorage|sessionStorage|uni|wx)\s*\.\s*(?:getItem|getStorageSync)\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
@@ -529,6 +534,7 @@ def extract_jvm_methods(
     mp_write_re: re.Pattern[str],
     mp_lambda_re: re.Pattern[str],
     extract_sql_fn: Any,
+    has_mp_service: bool = False,
 ) -> dict[str, Any]:
     """Extract method spans `[startLine, endLine]` and per-method type/mapper/collaborator/SQL footprints."""
     lidx = LineIndex(clean)
@@ -537,12 +543,21 @@ def extract_jvm_methods(
     method_mapper_calls: dict[str, dict[str, list[str]]] = {}
     method_collab_calls: dict[str, dict[str, list[str]]] = {}
     method_raw_writes: dict[str, list[str]] = {}
+    method_mp_self_writes: list[str] = []
+    raw_self_calls: dict[str, set[str]] = collections.defaultdict(set)
     async_methods: list[str] = []
     after_commit_methods: list[str] = []
     after_commit_calls: list[dict[str, Any]] = []
 
     mvar_patterns = [(mvar, mtype, re.compile(rf"\b{re.escape(mvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(")) for mvar, mtype in mapper_vars.items()]
     cvar_patterns = [(cvar, ctype, re.compile(rf"\b{re.escape(cvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(")) for cvar, ctype in collab_vars.items()]
+    get_base_mapper_re = re.compile(r"\bgetBaseMapper\s*\(\s*\)\s*\.\s*([a-zA-Z_]\w*)\s*\(")
+    mp_read_re = re.compile(
+        r"(?:(?:\bthis|\bsuper)\s*\.\s*|(?:^|[;{}()\n=:,]|return|&&|\|\||!)\s*)"
+        r"(getById|getOne|getMap|getObj|list|listByIds|listByMap|listMaps|listObjs|page|pageMaps|count|exists|lambdaQuery|ktQuery)\s*\("
+    )
+    self_call_re = re.compile(r"(?<![.\w])(?:this\s*\.\s*)?([a-zA-Z_]\w*)\s*\(")
+    self_mref_re = re.compile(r"\bthis\s*::\s*([a-zA-Z_]\w*)\b")
     async_annot_re = re.compile(r"@(?:[\w.]+\.)?Async\b")
     tx_listener_re = re.compile(r"@(?:[\w.]+\.)?TransactionalEventListener\b")
     after_commit_re = re.compile(r"\b(?:afterCommit|afterCompletion)\s*\([^)]*\)\s*\{")
@@ -625,12 +640,21 @@ def extract_jvm_methods(
             brace_depth = max(0, brace_depth - 1)
             if brace_depth == 1:
                 if active_method is not None:
-                    mname, h_off, _, is_async_m, is_tx_l = active_method
+                    mname, h_off, body_open_off, is_async_m, is_tx_l = active_method
                     active_method = None
                     sl = lidx.line_of(h_off)
                     el = lidx.line_of(m.end())
                     chunk = clean[h_off : m.end()]
+                    body_chunk = clean[body_open_off + 1 : m.end()]
                     used_set: set[str] = set(_UPPER_IDENT_RE.findall(chunk)) - {stem}
+
+                    # Record unqualified / `this.` / `this::` calls for intra-class helper resolution after loop
+                    for sc in self_call_re.findall(body_chunk):
+                        if sc not in _JVM_CONTROL_KEYWORDS and sc != mname:
+                            raw_self_calls[mname].add(sc)
+                    for mr in self_mref_re.findall(body_chunk):
+                        if mr not in _JVM_CONTROL_KEYWORDS and mr != mname:
+                            raw_self_calls[mname].add(mr)
 
                     m_calls: dict[str, set[str]] = collections.defaultdict(set)
                     for _, mtype, rx in mvar_patterns:
@@ -640,14 +664,30 @@ def extract_jvm_methods(
                             used_set.add(mtype)
                             used_set.update(found_m)
                     if inherited_mappers:
-                        inh_w = set(mp_write_re.findall(chunk))
-                        if mp_lambda_re.search(chunk):
+                        gbm_calls = get_base_mapper_re.findall(chunk)
+                        if gbm_calls:
+                            for im in inherited_mappers:
+                                m_calls[im].update(gbm_calls)
+                                used_set.add(im)
+                                used_set.update(gbm_calls)
+                    if inherited_mappers or has_mp_service:
+                        inh_w = set(mp_write_re.findall(body_chunk))
+                        if mp_lambda_re.search(body_chunk):
                             inh_w.add("update")
                         if inh_w:
+                            if mname not in method_mp_self_writes:
+                                method_mp_self_writes.append(mname)
                             for im in inherited_mappers:
                                 m_calls[im].update(inh_w)
                                 used_set.add(im)
                                 used_set.update(inh_w)
+                        if inherited_mappers:
+                            inh_r = set(mp_read_re.findall(body_chunk))
+                            if inh_r:
+                                for im in inherited_mappers:
+                                    m_calls[im].update(inh_r)
+                                    used_set.add(im)
+                                    used_set.update(inh_r)
 
                     c_calls: dict[str, set[str]] = collections.defaultdict(set)
                     for _, ctype, rx in cvar_patterns:
@@ -657,7 +697,8 @@ def extract_jvm_methods(
                             used_set.add(ctype)
                             used_set.update(found_c)
 
-                    rw, rr, rl, _ = extract_sql_fn(chunk)
+                    sql_res = extract_sql_fn(chunk)
+                    rw, rr, rl = sql_res[0], sql_res[1], sql_res[2]
                     for tbl in (rw | rr | rl):
                         used_set.add(f"table:{tbl}")
 
@@ -682,13 +723,18 @@ def extract_jvm_methods(
                             if fm:
                                 ac_mapper[mtype].update(fm)
                         if inherited_mappers:
+                            ac_gbm = get_base_mapper_re.findall(ac_blob)
+                            if ac_gbm:
+                                for im in inherited_mappers:
+                                    ac_mapper[im].update(ac_gbm)
                             ac_inh = set(mp_write_re.findall(ac_blob))
                             if mp_lambda_re.search(ac_blob):
                                 ac_inh.add("update")
                             if ac_inh:
                                 for im in inherited_mappers:
                                     ac_mapper[im].update(ac_inh)
-                        ac_rw, _, ac_rl, _ = extract_sql_fn(ac_blob)
+                        ac_sql = extract_sql_fn(ac_blob)
+                        ac_rw, ac_rl = ac_sql[0], ac_sql[2]
                         after_commit_calls.append({
                             "method": mname,
                             "collabCalls": {k: sorted(v) for k, v in ac_collab.items()},
@@ -710,6 +756,14 @@ def extract_jvm_methods(
                         method_raw_writes[mname] = sorted(set(method_raw_writes.get(mname, ())) | rw | rl)
                 stmt_start = m.end()
 
+    # Resolve intra-class helper method calls against all declared methods in this class
+    known_method_names = {m["name"] for m in methods}
+    if known_method_names and raw_self_calls:
+        for caller_m, cands in raw_self_calls.items():
+            matched_helpers = (cands & known_method_names) - {caller_m}
+            if matched_helpers:
+                fn_calls[caller_m] = sorted(set(fn_calls.get(caller_m, ())) | matched_helpers)
+
     return {
         "methods": methods[:160],
         "functions": list(dict.fromkeys(m["name"] for m in methods))[:160],
@@ -717,6 +771,7 @@ def extract_jvm_methods(
         "methodMapperCalls": method_mapper_calls,
         "methodCollabCalls": method_collab_calls,
         "methodRawWriteTables": method_raw_writes,
+        "methodMpSelfWrites": method_mp_self_writes,
         "asyncMethods": async_methods[:60],
         "afterCommitMethods": after_commit_methods[:60],
         "afterCommitCalls": after_commit_calls[:60],
@@ -1239,6 +1294,7 @@ def extract_ts_methods_and_channels(clean: str, is_backend_controller: bool = Fa
     events_pub: list[dict[str, str]] = []
     events_sub: list[dict[str, str]] = []
     caches_read: list[dict[str, str]] = []
+    caches_write: list[dict[str, str]] = []
     caches_evict: list[dict[str, str]] = []
     perms_check: list[dict[str, str]] = []
     perms_guard: list[dict[str, str]] = []
@@ -1254,7 +1310,12 @@ def extract_ts_methods_and_channels(clean: str, is_backend_controller: bool = Fa
         if ev_k and ev_k.lower() not in _TS_DOM_NATIVE_EVENTS:
             meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
             events_sub.append({"kind": "fe_bus", "token": f"lit:{ev_k}", "method": meth})
-    for m in _TS_STORAGE_WRITE_RE.finditer(clean):
+    for m in _TS_STORAGE_SET_RE.finditer(clean):
+        sk = next((g for g in m.groups() if g), "").strip()
+        if sk:
+            meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
+            caches_write.append({"token": f"fe_storage:{sk}", "method": meth})
+    for m in _TS_STORAGE_CLEAR_RE.finditer(clean):
         sk = next((g for g in m.groups() if g), "").strip()
         if sk:
             meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
@@ -1305,6 +1366,7 @@ def extract_ts_methods_and_channels(clean: str, is_backend_controller: bool = Fa
         "eventsPub": events_pub,
         "eventsSub": events_sub,
         "cachesRead": caches_read,
+        "cachesWrite": caches_write,
         "cachesEvict": caches_evict,
         "permsCheck": perms_check,
         "permsGuard": perms_guard,
@@ -1501,6 +1563,13 @@ def wire_invisible_channels(
                 ev = f"{file_rel}#{cr['method']}" if cr.get("method") else file_rel
                 add_edge(nid, vid, "CACHES_KEY", "EXTRACTED", ev, [key])
                 _register_fn_sym(nid, cr.get("method", ""), key)
+        for cw in (ch.get("cachesWrite") or ()):
+            for key in _resolve_tok(cw["token"], "cache"):
+                vid = f"cache:{key}"
+                entity_nodes.setdefault(vid, {"file": "", "role": "cache_key", "channelKey": key})
+                ev = f"{file_rel}#{cw['method']}" if cw.get("method") else file_rel
+                add_edge(nid, vid, "WRITES_STORAGE", "EXTRACTED", ev, [key])
+                _register_fn_sym(nid, cw.get("method", ""), key)
         for ce in (ch.get("cachesEvict") or ()):
             for key in _resolve_tok(ce["token"], "cache"):
                 vid = f"cache:{key}"

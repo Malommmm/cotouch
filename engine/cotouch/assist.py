@@ -127,6 +127,8 @@ def _discover_candidate_siblings(root: Path) -> dict[str, dict[str, Any]]:
         return {}
     base = root.name.lower()
     root_kind = _repo_stack_kind(root)
+    if not root_kind:
+        return {}
     root_toks = _repo_identity_tokens(root)
     out: dict[str, dict[str, Any]] = {}
     try:
@@ -143,7 +145,7 @@ def _discover_candidate_siblings(root: Path) -> dict[str, dict[str, Any]]:
         if not p_kind:
             continue
         complementary = (
-            (root_kind in ("be", "fullstack", "") and p_kind == "fe")
+            (root_kind in ("be", "fullstack") and p_kind == "fe")
             or (root_kind == "fe" and p_kind in ("be", "fullstack"))
         )
         if not complementary:

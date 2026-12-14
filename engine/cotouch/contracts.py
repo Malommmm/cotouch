@@ -67,6 +67,15 @@ _JVM_FIELD_LINE_RE = re.compile(
     r"^\s*(?:private|protected|public)\s+(?!static\b)(?:final\s+|transient\s+|volatile\s+)*"
     r"([A-Za-z_][\w.<>, ?\[\]]*?)\s+([a-zA-Z_]\w*)\s*(?:=[^;]+)?;"
 )
+_LOMBOK_FIELD_ANNOT_RE = re.compile(r"@(?:lombok\.(?:experimental\.)?)?(?:Data|Getter|Value|FieldDefaults)\b")
+_JVM_PKG_FIELD_LINE_RE = re.compile(
+    r"^\s*(?!return\b|throw\b|package\b|import\b|class\b|interface\b|enum\b|record\b|"
+    r"public\b|private\b|protected\b|static\b|void\b|new\b|if\b|else\b|for\b|while\b|"
+    r"switch\b|case\b|default\b|break\b|continue\b|super\b|this\b|assert\b|@)"
+    r"(?:final\s+|transient\s+|volatile\s+)*"
+    r"([A-Za-z_][\w.<>, ?\[\]]*?)\s+([a-zA-Z_]\w*)\s*(?:=[^;]+)?;"
+)
+_JAVA_PRIMITIVE_TYPES = {"boolean", "byte", "short", "int", "long", "float", "double", "char"}
 _JVM_JACKSON_GETTER_RE = re.compile(
     r"^\s*public\s+(?!static\b)(?:final\s+)?([A-Za-z_][\w.<>, ?\[\]]*?)\s+(get|is)([A-Z]\w*)\s*\(\s*\)\s*(?:\{|throws\b)"
 )
@@ -90,6 +99,11 @@ _MP_SERVICE_WRITE_METHODS = {
     "update", "updateById", "updateBatchById",
     "remove", "removeById", "removeByIds", "removeByMap", "removeBatchByIds",
     "lambdaUpdate", "ktUpdate",
+}
+_MP_SERVICE_READ_METHODS = {
+    "getById", "getOne", "getMap", "getObj",
+    "list", "listByIds", "listByMap", "listMaps", "listObjs",
+    "page", "pageMaps", "count", "exists", "lambdaQuery", "ktQuery",
 }
 _MAPPER_VAR_RE = re.compile(
     r"\b([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\s+([a-zA-Z_]\w*)\b"
@@ -118,6 +132,7 @@ _JAVA_STR_LITERAL_RE = re.compile(r'"""([\s\S]*?)"""|"((?:\\.|[^"\\])*)"')
 _SQL_KEYWORDS_BLACKLIST = {
     "set", "into", "from", "where", "values", "select", "table", "only",
     "dual", "lateral", "unnest", "join", "inner", "left", "right", "outer",
+    "sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_sequence",
 }
 _UPPER_IDENT_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\b")
 
@@ -292,6 +307,12 @@ _IGNORE_SUPERTYPES = {
     "BaseMapper", "BaseMapperX", "MPJBaseMapper", "JpaRepository", "CrudRepository",
 }
 _ORM_WRITE_PREFIXES = ("insert", "update", "delete", "save", "remove", "upsert", "replace", "lock")
+_ORM_WRITE_CALL_RE = re.compile(r"^(?:" + "|".join(_ORM_WRITE_PREFIXES) + r")(?:$|[A-Z_0-9])")
+
+
+def is_orm_write_method(name: str) -> bool:
+    """Return True when an ORM/Mapper method name begins with a write verb on a camelCase/snake_case boundary."""
+    return bool(name and _ORM_WRITE_CALL_RE.match(name))
 
 
 def strip_comments_preserve_strings(source: str) -> str:
@@ -375,10 +396,15 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
     pending_json: str | None = None
     pending_req = False
     pending_ignore = False
+    has_lombok_fields = bool(_LOMBOK_FIELD_ANNOT_RE.search(clean_txt))
+    brace_depth = 0
     for line in clean_txt.splitlines():
         st = line.strip()
         if not st:
             continue
+        cur_depth = brace_depth
+        masked_line = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", line)
+        brace_depth = max(0, brace_depth + masked_line.count("{") - masked_line.count("}"))
         if "TableField" in st:
             if _TABLE_FIELD_EXIST_FALSE_RE.search(st):
                 pending_persisted = False
@@ -395,6 +421,15 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
         if _JVM_REQUIRED_ANNOT_RE.search(st):
             pending_req = True
         fm = _JVM_FIELD_LINE_RE.match(line)
+        if not fm and has_lombok_fields and cur_depth == 1:
+            lhs = line.split("=", 1)[0]
+            if "(" not in lhs and "static " not in lhs:
+                cand_fm = _JVM_PKG_FIELD_LINE_RE.match(line)
+                if cand_fm:
+                    c_type = cand_fm.group(1).strip()
+                    base_t = c_type.split("<", 1)[0].split("[", 1)[0].rsplit(".", 1)[-1].strip()
+                    if base_t and (base_t[0].isupper() or base_t in _JAVA_PRIMITIVE_TYPES):
+                        fm = cand_fm
         if fm:
             ftype, fname = fm.group(1).strip(), fm.group(2).strip()
             if fname not in ("serialVersionUID", "log", "logger", "LOG", "INSTANCE") and fname not in seen:
@@ -492,12 +527,14 @@ def _extract_tables_from_sql_snippet(sql_text: str) -> tuple[set[str], set[str],
     return writes, reads, locks
 
 
-def _extract_jvm_sql_sinks(clean: str) -> tuple[set[str], set[str], set[str], set[str]]:
+def _extract_jvm_sql_sinks(clean: str) -> tuple[set[str], set[str], set[str], set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Extract SQL tables strictly from JDBC/JPA/MyBatis execution sinks & SQL annotations (never random log strings)."""
     write_tables: set[str] = set()
     read_tables: set[str] = set()
     lock_tables: set[str] = set()
     annot_write_methods: set[str] = set()
+    annot_method_writes: dict[str, set[str]] = collections.defaultdict(set)
+    annot_method_reads: dict[str, set[str]] = collections.defaultdict(set)
 
     sink_vars = set(_JVM_SQL_SINK_VAR_RE.findall(clean)) | {
         "jdbc", "jdbcTemplate", "namedJdbc", "namedParameterJdbcTemplate",
@@ -525,13 +562,17 @@ def _extract_jvm_sql_sinks(clean: str) -> tuple[set[str], set[str], set[str], se
             write_tables |= wt
             read_tables |= rt
             lock_tables |= lt
-            if akind in ("Update", "Insert", "Delete") or wt:
-                tail = clean[after_idx:after_idx + 240]
-                mm = re.search(r"\b([a-zA-Z_]\w*)\s*\(", tail)
-                if mm:
-                    annot_write_methods.add(mm.group(1))
+            tail = clean[after_idx:after_idx + 240]
+            mm = re.search(r"\b([a-zA-Z_]\w*)\s*\(", tail)
+            if mm:
+                mname_a = mm.group(1)
+                if akind in ("Update", "Insert", "Delete") or wt or lt:
+                    annot_write_methods.add(mname_a)
+                    annot_method_writes[mname_a].update(wt | lt)
+                if rt:
+                    annot_method_reads[mname_a].update(rt)
 
-    return write_tables, read_tables, lock_tables, annot_write_methods
+    return write_tables, read_tables, lock_tables, annot_write_methods, dict(annot_method_writes), dict(annot_method_reads)
 
 
 def _split_top_level_generics(inner: str) -> list[str]:
@@ -717,6 +758,9 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         for meth in re.findall(rf"\b{re.escape(mvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(", clean):
             mapper_calls[mtype].add(meth)
     if inherited_mappers:
+        for meth in re.findall(r"\bgetBaseMapper\s*\(\s*\)\s*\.\s*([a-zA-Z_]\w*)\s*\(", clean):
+            for im in inherited_mappers:
+                mapper_calls[im].add(meth)
         inh_writes = set(_MP_ISERVICE_WRITE_CALL_RE.findall(clean))
         if _MP_LAMBDA_WRITE_RE.search(clean):
             inh_writes.add("update")
@@ -736,11 +780,12 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
             collab_calls[ctype].add(meth)
 
     tokens = (set(_UPPER_IDENT_RE.findall(clean)) - {stem} - set(type_params)) | set(inherited_mappers)
-    raw_w, raw_r, raw_l, annot_w_methods = _extract_jvm_sql_sinks(clean)
+    raw_w, raw_r, raw_l, annot_w_methods, annot_m_writes, annot_m_reads = _extract_jvm_sql_sinks(clean)
     const_strings = extract_jvm_const_strings(clean, stem, kind)
     m_data = extract_jvm_methods(
         clean, kind, stem, mapper_vars, collab_vars, inherited_mappers,
         _MP_ISERVICE_WRITE_CALL_RE, _MP_LAMBDA_WRITE_RE, _extract_jvm_sql_sinks,
+        has_mp_service=bool(mp_service_entity or inherited_mappers),
     )
     ast_jvm = enrich_java_with_ast(txt, stem)
     if ast_jvm is not None:
@@ -793,6 +838,8 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "rawSqlReadTables": sorted(raw_r),
         "rawSqlLockTables": sorted(raw_l),
         "annotWriteMethods": sorted(annot_w_methods),
+        "annotMethodWriteTables": {k: sorted(v) for k, v in annot_m_writes.items() if v},
+        "annotMethodReadTables": {k: sorted(v) for k, v in annot_m_reads.items() if v},
         "constStrings": const_strings,
         "methods": m_data["methods"],
         "functions": m_data["functions"],
@@ -800,6 +847,7 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "methodMapperCalls": m_data["methodMapperCalls"],
         "methodCollabCalls": m_data["methodCollabCalls"],
         "methodRawWriteTables": m_data["methodRawWriteTables"],
+        "methodMpSelfWrites": m_data["methodMpSelfWrites"],
         "asyncMethods": m_data["asyncMethods"],
         "afterCommitMethods": m_data["afterCommitMethods"],
         "afterCommitCalls": m_data["afterCommitCalls"],
@@ -2308,12 +2356,26 @@ _UI_RECEIVER_SKIP = {
 }
 
 
+_UI_TABLE_COL_TAG_RE = re.compile(
+    r"""<(?:el-table-column|a-table-column|vxe-column|vxe-table-column|van-table-column|n-data-table|uni-td|[a-zA-Z][\w-]*-table-column)\b[^>]*?\b(?:prop|data-?index|field)\s*=\s*['"]([a-zA-Z_][A-Za-z0-9_]*)['"]"""
+)
+_UI_TABLE_COL_OBJ_RE = re.compile(
+    r"""\b(?:dataIndex|accessorKey)\s*:\s*['"]([a-zA-Z_][A-Za-z0-9_]*)['"]"""
+    r"""|\{[^}]{0,220}?\b(?:label|title|header)\s*:[^}]{0,220}?\b(?:prop|field)\s*:\s*['"]([a-zA-Z_][A-Za-z0-9_]*)['"]"""
+    r"""|\{[^}]{0,220}?\b(?:prop|field)\s*:\s*['"]([a-zA-Z_][A-Za-z0-9_]*)['"][^}]{0,220}?\b(?:label|title|header)\s*:"""
+)
+
+
 def extract_ui_field_groups(raw_txt: str, clean_txt: str, rel: str) -> dict[str, list[str]]:
     """Group UI property accesses by template/script receiver variable for high-precision shape-check."""
     groups: dict[str, set[str]] = collections.defaultdict(set)
-    for m in _UI_PROP_ATTR_RE.finditer(raw_txt):
+    for m in _UI_TABLE_COL_TAG_RE.finditer(raw_txt):
         fn = m.group(1)
         if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
+            groups["__table_props__"].add(fn)
+    for m in _UI_TABLE_COL_OBJ_RE.finditer(clean_txt):
+        fn = next((g for g in m.groups() if g), "")
+        if fn and fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
             groups["__table_props__"].add(fn)
     if rel.endswith(".vue"):
         for m in _UI_VMODEL_GROUP_RE.finditer(raw_txt):
@@ -3425,6 +3487,7 @@ def analyze_ts_file(
         "eventsPub": ts_ch["eventsPub"],
         "eventsSub": ts_ch["eventsSub"],
         "cachesRead": ts_ch["cachesRead"],
+        "cachesWrite": ts_ch.get("cachesWrite", []),
         "cachesEvict": ts_ch["cachesEvict"],
         "permsCheck": ts_ch["permsCheck"],
         "permsGuard": ts_ch["permsGuard"],
@@ -4066,6 +4129,17 @@ def wire_jvm_and_xml_edges(
                 mn: {ct: list(ms) for ct, ms in mp.items()}
                 for mn, mp in it["methodCollabCalls"].items()
             }
+        if it.get("methodMapperCalls"):
+            node_info["methodMapperCalls"] = {
+                mn: {mt: list(ms) for mt, ms in mp.items()}
+                for mn, mp in it["methodMapperCalls"].items()
+            }
+        if it.get("annotWriteMethods"):
+            node_info["annotWriteMethods"] = list(it["annotWriteMethods"])
+        if it.get("annotMethodWriteTables"):
+            node_info["annotMethodWriteTables"] = {k: list(v) for k, v in it["annotMethodWriteTables"].items()}
+        if it.get("annotMethodReadTables"):
+            node_info["annotMethodReadTables"] = {k: list(v) for k, v in it["annotMethodReadTables"].items()}
         if it.get("asyncMethods"):
             node_info["asyncMethods"] = list(it["asyncMethods"])
         if it.get("afterCommitMethods"):
@@ -4091,6 +4165,10 @@ def wire_jvm_and_xml_edges(
     for nid, it in meta_by_id.items():
         if it.get("annotWriteMethods"):
             xml_write_methods[nid].update(it["annotWriteMethods"])
+        for sid_a, atbls in (it.get("annotMethodWriteTables") or {}).items():
+            for t in atbls:
+                if not known_tables or t in known_tables:
+                    mapper_sql_write_tables[nid][sid_a].add(t)
     table_xmls: dict[str, set[str]] = collections.defaultdict(set)
     for key, xi in mapper_xmls.items():
         xnode = f"be:xml:{key}"
@@ -4112,15 +4190,15 @@ def wire_jvm_and_xml_edges(
             add_edge(f"be:class:{xi['mapperClass']}", xnode, "BINDS_XML", "INFERRED", ns, xi.get("sqlIds") or None)
         for t, sids in xi.get("writeTables", {}).items():
             if (not known_tables or t in known_tables) and t not in _SQL_KEYWORDS_BLACKLIST:
-                add_edge(xnode, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}")
+                add_edge(xnode, f"db:table:{t}", "WRITES_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}", sorted(sids))
                 table_xmls[t].add(key)
         for t, sids in xi.get("lockTables", {}).items():
             if (not known_tables or t in known_tables) and t not in _SQL_KEYWORDS_BLACKLIST and t not in xi.get("writeTables", {}):
-                add_edge(xnode, f"db:table:{t}", "LOCKS_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}")
+                add_edge(xnode, f"db:table:{t}", "LOCKS_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}", sorted(sids))
                 table_xmls[t].add(key)
         for t, sids in xi.get("readTables", {}).items():
             if (not known_tables or t in known_tables) and t not in _SQL_KEYWORDS_BLACKLIST:
-                add_edge(xnode, f"db:table:{t}", "READS_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}")
+                add_edge(xnode, f"db:table:{t}", "READS_TABLE", "EXTRACTED", f"{key}#{','.join(sids[:5])}", sorted(sids))
                 table_xmls[t].add(key)
 
     # Resolve DO -> Table bindings (supports explicit @TableName/@Table + MyBatis-Plus global table-prefix)
@@ -4358,6 +4436,7 @@ def wire_jvm_and_xml_edges(
         tbl_mp = entity_table.get(ent_nid or "")
         if tbl_mp:
             mp_service_table[nid] = tbl_mp
+            entity_Nodes[nid]["mpServiceTable"] = tbl_mp
 
     # Inherit superclass fields across JVM model hierarchies (up to 6 levels, e.g. BaseSettlementVO<T> -> SubVO -> OrderRespVO)
     for _ in range(6):
@@ -4426,7 +4505,7 @@ def wire_jvm_and_xml_edges(
             elif dst_role == "mapper":
                 called = it["mapperCalls"].get(tok, set())
                 w_sqls = xml_write_methods.get(dst_id, set())
-                is_write = any(m.startswith(_ORM_WRITE_PREFIXES) or m in w_sqls for m in called)
+                is_write = any(is_orm_write_method(m) or m in w_sqls for m in called)
                 rel_type = "CALLS_REPO_WRITE" if is_write else "CALLS_REPO"
                 if is_write:
                     ent_nid = dst.get("managedEntityNode") or visible.get(dst.get("managedEntity") or "") or by_simple_unique.get(dst.get("managedEntity") or "")
@@ -4472,6 +4551,16 @@ def wire_jvm_and_xml_edges(
         mw_tables: dict[str, set[str]] = collections.defaultdict(set)
         for mname, rtbls in (it.get("methodRawWriteTables") or {}).items():
             mw_tables[mname].update(t for t in rtbls if not known_tables or t in known_tables)
+        for mname, atbls in (it.get("annotMethodWriteTables") or {}).items():
+            mw_tables[mname].update(t for t in atbls if not known_tables or t in known_tables)
+        self_mp_tbl = mp_service_table.get(nid)
+        if self_mp_tbl and it.get("methodMpSelfWrites"):
+            for mname in it["methodMpSelfWrites"]:
+                mw_tables[mname].add(self_mp_tbl)
+            add_edge(
+                nid, f"db:table:{self_mp_tbl}", "WRITES_TABLE", "EXTRACTED",
+                f"IService self write via {it['stem']}", list(it["methodMpSelfWrites"][:8]),
+            )
         for mname, mc_map in (it.get("methodMapperCalls") or {}).items():
             for mtype, sql_ids in mc_map.items():
                 m_nid = visible.get(mtype) or by_simple_unique.get(mtype)
@@ -4489,7 +4578,7 @@ def wire_jvm_and_xml_edges(
                 for sid in sql_ids:
                     if sid in sql_t_map:
                         mw_tables[mname].update(sql_t_map[sid])
-                    elif managed_t and (sid.startswith(_ORM_WRITE_PREFIXES) or sid in w_sqls):
+                    elif managed_t and (is_orm_write_method(sid) or sid in w_sqls):
                         mw_tables[mname].add(managed_t)
         for mname, cc_map in (it.get("methodCollabCalls") or {}).items():
             for ctype, cmeths in cc_map.items():
@@ -4497,14 +4586,20 @@ def wire_jvm_and_xml_edges(
                 mp_tbl = mp_service_table.get(c_nid or "")
                 if mp_tbl and any(cm in _MP_SERVICE_WRITE_METHODS for cm in cmeths):
                     mw_tables[mname].add(mp_tbl)
-        # 1-hop intra-class call propagation (e.g. `@Async public void run()` -> `private void doInsert()`)
+        # Bounded 4-hop intra-class call closure (e.g. `savePatch -> writePatch -> updateRecord`)
         fn_calls_map = it.get("functionCalls") or {}
         if mw_tables and fn_calls_map:
-            known_w_fns = set(mw_tables.keys())
-            for caller_m, syms in fn_calls_map.items():
-                for sym in syms:
-                    if sym in known_w_fns and sym != caller_m:
-                        mw_tables[caller_m].update(mw_tables[sym])
+            for _ in range(4):
+                progressed_mw = False
+                for caller_m, syms in fn_calls_map.items():
+                    for sym in syms:
+                        if sym != caller_m and sym in mw_tables:
+                            before_n = len(mw_tables[caller_m])
+                            mw_tables[caller_m].update(mw_tables[sym])
+                            if len(mw_tables[caller_m]) > before_n:
+                                progressed_mw = True
+                if not progressed_mw:
+                    break
         if mw_tables:
             entity_Nodes[nid]["methodWriteTables"] = {mn: sorted(ts) for mn, ts in mw_tables.items() if ts}
 
@@ -4539,7 +4634,7 @@ def wire_jvm_and_xml_edges(
                 for sid in sql_ids:
                     if sid in sql_t_map:
                         ac_w_tables.update(sql_t_map[sid])
-                    elif managed_t and (sid.startswith(_ORM_WRITE_PREFIXES) or sid in w_sqls):
+                    elif managed_t and (is_orm_write_method(sid) or sid in w_sqls):
                         ac_w_tables.add(managed_t)
             for ctype, cmeths in (ac.get("collabCalls") or {}).items():
                 c_nid = visible.get(ctype) or by_simple_unique.get(ctype)

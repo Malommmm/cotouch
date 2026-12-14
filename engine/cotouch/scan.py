@@ -392,6 +392,63 @@ def _extract_mybatis_table_prefixes(file_lists: list[tuple[Path, list[Path]]]) -
     return prefixes
 
 
+_RAW_RESULT_WRAPPER_NAMES = {
+    "Result", "R", "AjaxResult", "CommonResult", "ApiResult",
+    "RestResponse", "Response", "ResponseEntity", "TableDataInfo", "Object", "Map",
+}
+_RAW_RESULT_RETURN_RE = re.compile(
+    r"\breturn\s+(?:"
+    r"(?:[A-Z]\w*\s*\.\s*)?(?:success|ok|data|of|body|getDataTable)\s*\(([^;]{1,220})\)"
+    r"|new\s+(?:ResponseEntity|AjaxResult|Result|R|CommonResult|ApiResult)\s*(?:<[^>]*>)?\s*\(([^;]{1,220})\)"
+    r")"
+)
+_RAW_RESULT_NEW_RE = re.compile(r"\bnew\s+([A-Z][A-Za-z0-9_]*(?:\s*<[^>]*>)?)\s*\(")
+_RAW_RESULT_CAST_RE = re.compile(r"\(\s*([A-Z][A-Za-z0-9_]*(?:\s*<[^>]*>)?)\s*\)")
+_RAW_RESULT_BUILDER_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*\.\s*(?:builder|from|of|valueOf)\s*\(")
+_RAW_RESULT_IDENT_RE = re.compile(r"^[a-z_][A-Za-z0-9_]*$")
+
+
+def _infer_raw_result_dto_types(method_body: str, params_inner: str) -> list[str]:
+    """Lightweight local DTO inference for `Result<?>` / raw `Result` / `AjaxResult` Spring handlers."""
+    if not method_body:
+        return []
+    out: list[str] = []
+    search_scope = f"{params_inner}\n{method_body}"
+    for m in _RAW_RESULT_RETURN_RE.finditer(method_body):
+        raw_args = (m.group(1) or m.group(2) or "").strip()
+        if not raw_args:
+            continue
+        # Strip trailing `)` if matched greedily
+        arg_parts = _split_args(raw_args)
+        for arg in arg_parts:
+            a = arg.strip()
+            if not a or a.startswith(('"', "'")) or a in ("null", "true", "false"):
+                continue
+            cands: list[str] = []
+            nm = _RAW_RESULT_NEW_RE.search(a)
+            if nm:
+                cands.extend(unwrap_dto_type_names(nm.group(1)))
+            if not cands:
+                cm = _RAW_RESULT_CAST_RE.search(a)
+                if cm:
+                    cands.extend(unwrap_dto_type_names(cm.group(1)))
+            if not cands:
+                bm = _RAW_RESULT_BUILDER_RE.search(a)
+                if bm:
+                    cands.extend(unwrap_dto_type_names(bm.group(1)))
+            if not cands and _RAW_RESULT_IDENT_RE.match(a):
+                dm = re.search(
+                    rf"(?<![.\w])([A-Z][\w.<>, ?\[\]]*?)\s+{re.escape(a)}\b\s*(?:=|;|,|\))",
+                    search_scope,
+                )
+                if dm:
+                    cands.extend(unwrap_dto_type_names(dm.group(1)))
+            for dt in cands:
+                if dt not in out:
+                    out.append(dt)
+    return out[:4]
+
+
 def parse_spring_controller(
     source: str,
     rel: str,
@@ -487,10 +544,20 @@ def parse_spring_controller(
             tail_after_params = source[p_close:i]
             if ":" in tail_after_params and "throws" not in tail_after_params:
                 ret_expr = ret_expr + " " + tail_after_params.split(":", 1)[1]
+            params_inner = source[p_open + 1 : max(p_open + 1, p_close - 1)].strip()
             resp_types = unwrap_dto_type_names(ret_expr)
+            inferred_resp_types: list[str] = []
+            raw_resp_wrapper = False
+            if not resp_types and i < len(source) and source[i] == "{":
+                ret_upper = set(re.findall(r"\b([A-Z][A-Za-z0-9_]*)\b", ret_expr))
+                if ret_upper & _RAW_RESULT_WRAPPER_NAMES:
+                    m_end = _balanced_end(source, i)
+                    m_body = source[i + 1 : max(i + 1, m_end - 1)]
+                    inferred_resp_types = _infer_raw_result_dto_types(m_body, params_inner)
+                    if not inferred_resp_types:
+                        raw_resp_wrapper = True
             req_types: list[str] = []
             body_types: list[str] = []
-            params_inner = source[p_open + 1 : max(p_open + 1, p_close - 1)].strip()
             if params_inner:
                 for p_arg in _split_args(params_inner):
                     is_body = "@RequestBody" in p_arg
@@ -515,6 +582,10 @@ def parse_spring_controller(
                 }
                 if resp_types:
                     ep_item["responseTypes"] = resp_types
+                elif inferred_resp_types:
+                    ep_item["inferredResponseTypes"] = inferred_resp_types
+                elif raw_resp_wrapper:
+                    ep_item["rawResponseWrapper"] = True
                 if req_types:
                     ep_item["requestTypes"] = req_types
                 if body_types:
@@ -611,12 +682,66 @@ def _join_route_prefix(parent: str, child: str) -> str:
     return f"{base}/{c}" if base else f"/{c}"
 
 
+_NODE_SERVER_ROUTER_RE = re.compile(
+    r"""(?:require\s*\(\s*['"]|from\s+['"])(?:koa|@koa/router|koa-router|express|fastify|hono|@hapi/hapi|restify|polka|micro)(?:/[^'"]*)?['"]"""
+    r"""|\bexpress\s*\.\s*Router\s*\("""
+)
+_FE_ROUTER_FRAMEWORK_RE = re.compile(
+    r"""(?:from\s+['"]|require\s*\(\s*['"])(?:vue-router|react-router(?:-dom)?|@tanstack/react-router|@angular/router|solid-app-router|wouter|vue|react)['"]"""
+    r"""|\bcreateRouter\s*\(|\bcreateWeb(?:Hash|History)History\s*\(|\bcreateBrowserRouter\s*\(|\buseRoutes\s*\("""
+)
+_NODE_SERVER_PKGS = frozenset({
+    "koa", "@koa/router", "koa-router", "express", "fastify", "hono",
+    "@hapi/hapi", "restify", "polka", "micro", "@nestjs/core", "@nestjs/common",
+    "egg", "@midwayjs/core",
+})
+_FE_UI_PKGS = frozenset({
+    "vue", "react", "react-dom", "preact", "solid-js", "svelte", "next", "nuxt",
+    "@nuxt/kit", "vue-router", "react-router", "react-router-dom",
+    "@tanstack/react-router", "@angular/core", "@dcloudio/uni-app", "@tarojs/taro",
+})
+
+
+def _is_pure_node_server_file(fp: Path, repo_root: Path, pkg_cache: dict[Path, bool]) -> bool:
+    """Return True when the nearest package.json up to repo_root declares Node server frameworks without frontend UI frameworks."""
+    try:
+        root_res = repo_root.resolve()
+        cur = fp.parent.resolve()
+    except OSError:
+        return False
+    while True:
+        pkg = cur / "package.json"
+        if pkg.is_file():
+            cached = pkg_cache.get(cur)
+            if cached is not None:
+                return cached
+            is_srv = False
+            try:
+                raw = json.loads(pkg.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(raw, dict):
+                    deps: set[str] = set()
+                    for k in ("dependencies", "devDependencies", "peerDependencies"):
+                        sec = raw.get(k)
+                        if isinstance(sec, dict):
+                            deps.update(str(dk).lower() for dk in sec)
+                    is_srv = bool(deps & _NODE_SERVER_PKGS) and not bool(deps & _FE_UI_PKGS)
+            except (OSError, json.JSONDecodeError, TypeError):
+                is_srv = False
+            pkg_cache[cur] = is_srv
+            return is_srv
+        if cur == root_res or cur.parent == cur:
+            return False
+        cur = cur.parent
+
+
 def parse_declarative_fe_routes(
     txt: str,
     rel: str,
     known_files: set[str],
 ) -> list[dict[str, str]]:
     clean = strip_comments_preserve_strings(txt)
+    if _NODE_SERVER_ROUTER_RE.search(clean) and not _FE_ROUTER_FRAMEWORK_RE.search(clean):
+        return []
     comp_imports: dict[str, str] = {}
     for m in _STATIC_COMP_IMPORT_RE.finditer(clean):
         resolved = resolve_ts_import(rel, m.group(2), known_files)
@@ -1247,6 +1372,7 @@ def scan(
     custom_ctrl_candidates: list[tuple[Path, str, list[str], dict[str, Any]]] = []
     go_group_calls_by_repo: dict[str, dict[str, list[str]]] = collections.defaultdict(lambda: collections.defaultdict(list))
     go_router_func_defs_by_repo: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    node_srv_pkg_cache: dict[Path, bool] = {}
 
     for fp, rel in zip(files, rels):
         name = fp.name
@@ -1472,22 +1598,24 @@ def scan(
                         tel["extractedCalls"] = len(rec_fe_calls)
                         tinfo["apiTelemetry"] = tel
                 rec_routes: list[dict[str, Any]] = []
-                m_app_page = _NEXT_APP_PAGE_RE.search(rel)
-                if m_app_page:
-                    rpath = _fs_segments_to_route(m_app_page.group(1))
-                    rec_routes.append({"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route", "overwrite": True})
-                elif not has_uniapp_pages_json:
-                    m_pages_view = _PAGES_VIEW_RE.search(rel)
-                    if m_pages_view:
-                        sub_p = m_pages_view.group(1)
-                        fname_only = sub_p.rsplit("/", 1)[-1]
-                        is_fs_page_name = has_fs_pages_framework or not fname_only[:1].isupper()
-                        if is_fs_page_name and not sub_p.startswith("api/") and "/components/" not in f"/{sub_p}/" and not fname_only.startswith("_"):
-                            rpath = _fs_segments_to_route(sub_p)
-                            rec_routes.append({"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route", "overwrite": False})
-                if glob_match(rel, decl_route_globs):
-                    for dr in parse_declarative_fe_routes(txt, rel, ts_known):
-                        rec_routes.append({**dr, "overwrite": False})
+                is_pure_node_srv = _is_pure_node_server_file(fp, root, node_srv_pkg_cache)
+                if not is_pure_node_srv:
+                    m_app_page = _NEXT_APP_PAGE_RE.search(rel)
+                    if m_app_page:
+                        rpath = _fs_segments_to_route(m_app_page.group(1))
+                        rec_routes.append({"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route", "overwrite": True})
+                    elif not has_uniapp_pages_json:
+                        m_pages_view = _PAGES_VIEW_RE.search(rel)
+                        if m_pages_view:
+                            sub_p = m_pages_view.group(1)
+                            fname_only = sub_p.rsplit("/", 1)[-1]
+                            is_fs_page_name = has_fs_pages_framework or not fname_only[:1].isupper()
+                            if is_fs_page_name and not sub_p.startswith("api/") and "/components/" not in f"/{sub_p}/" and not fname_only.startswith("_"):
+                                rpath = _fs_segments_to_route(sub_p)
+                                rec_routes.append({"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route", "overwrite": False})
+                    if glob_match(rel, decl_route_globs):
+                        for dr in parse_declarative_fe_routes(txt, rel, ts_known):
+                            rec_routes.append({**dr, "overwrite": False})
                 rec = {
                     "kind": "ts",
                     "hotspot": rec_hotspot,
@@ -1807,7 +1935,11 @@ def scan(
                         tel_s = dict(ts_info.get("apiTelemetry") or {"isApiModule": True, "unresolvedCalls": 0, "customFactoryCalls": 0})
                         tel_s["extractedCalls"] = len(rec_sib_calls)
                         ts_info["apiTelemetry"] = tel_s
-                    rec_sib_routes = parse_declarative_fe_routes(ftxt, frel, ts_sib_known) if glob_match(frel, decl_route_globs) else []
+                    rec_sib_routes = (
+                        parse_declarative_fe_routes(ftxt, frel, ts_sib_known)
+                        if (glob_match(frel, decl_route_globs) and not _is_pure_node_server_file(p, s["abs"], node_srv_pkg_cache))
+                        else []
+                    )
                     s_rec = {"kind": "fe_ts", "ts": ts_info, "feCalls": rec_sib_calls, "feRoutes": rec_sib_routes, "grpcRefs": extract_grpc_refs(ftxt, s_ext)}
 
             if use_cache and s_sig:
@@ -2597,6 +2729,10 @@ def scan(
             api_meta["handler"] = ep_hdl
         if ep.get("responseTypes"):
             api_meta["responseTypes"] = ep["responseTypes"]
+        if ep.get("inferredResponseTypes"):
+            api_meta["inferredResponseTypes"] = ep["inferredResponseTypes"]
+        if ep.get("rawResponseWrapper"):
+            api_meta["rawResponseWrapper"] = True
         if ep.get("requestTypes"):
             api_meta["requestTypes"] = ep["requestTypes"]
         if ep.get("bodyTypes"):
@@ -2619,6 +2755,14 @@ def scan(
         for r_dt in (ep.get("responseTypes") or ()):
             for dto_nid in _pick_dto_nodes(r_dt, ep["file"]):
                 add(api_nid, dto_nid, "RETURNS_DTO", "EXTRACTED", ep_ev, [r_dt])
+        if not ep.get("responseTypes") and ep.get("inferredResponseTypes"):
+            inferred_linked = False
+            for ir_dt in ep["inferredResponseTypes"]:
+                for dto_nid in _pick_dto_nodes(ir_dt, ep["file"]):
+                    add(api_nid, dto_nid, "RETURNS_DTO", "INFERRED", f"{ep_ev} (raw-result inferred)", [ir_dt])
+                    inferred_linked = True
+            if not inferred_linked:
+                entity_nodes[api_nid]["rawResponseWrapper"] = True
         for q_dt in (ep.get("requestTypes") or ()):
             for dto_nid in _pick_dto_nodes(q_dt, ep["file"]):
                 add(api_nid, dto_nid, "ACCEPTS_DTO", "EXTRACTED", ep_ev, [q_dt])

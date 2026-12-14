@@ -10,10 +10,21 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .store import (
+    load_file_records_from_store,
+    load_local_code_graph_from_store,
+    load_scan_slot_from_store,
+    load_serialized_inv_from_store,
+    read_scan_meta,
+    read_scan_slot_meta,
+    save_file_records_delta_to_store,
+    save_scan_to_store,
+    sqlite_db_path,
+)
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 27
-FILE_RECORDS_FORMAT_VERSION = 19
+CACHE_FORMAT_VERSION = 30
+FILE_RECORDS_FORMAT_VERSION = 22
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".nvue", ".uvue",
@@ -53,11 +64,7 @@ def _iter_env_cfg_files(base: Path) -> list[Path]:
 
 
 def cache_path(root: Path) -> Path:
-    git_dir = root / ".git"
-    if git_dir.is_dir():
-        return git_dir / "cotouch-scan-cache.json"
-    key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"cotouch-scan-{key}.json"
+    return sqlite_db_path(root)
 
 
 def file_records_cache_path(root: Path) -> Path:
@@ -301,30 +308,53 @@ def compute_workspace_git_fast_stamp(root: Path, sib: dict[str, dict[str, Any]])
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
+def try_load_local_code_graph(
+    root: Path,
+    prof: dict[str, Any],
+    sib: dict[str, dict[str, Any]],
+    raw_targets: list[str],
+) -> dict[str, Any] | None:
+    """Sub-100ms indexed local-subgraph lookup for `brief`, `PreToolUse` hooks, and `writers` on large repos."""
+    if not raw_targets or not cache_path(root).is_file():
+        return None
+    g_stamp = compute_workspace_git_fast_stamp(root, sib)
+    if not g_stamp:
+        return None
+    expected = {
+        "format_version": str(CACHE_FORMAT_VERSION),
+        "engine_version": __version__,
+        "profile_digest": _profile_scan_digest(prof),
+        "git_fast_stamp": g_stamp,
+    }
+    return load_local_code_graph_from_store(root, expected, raw_targets)
+
+
 def try_load_git_fast_scan(
     root: Path,
     prof: dict[str, Any],
     sib: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Zero-walk warm cache check for single-repo & multi-repo Git workspaces (~20-50ms even on 10k-file repos)."""
-    cp = cache_path(root)
-    if not cp.is_file():
+    """Zero-walk warm cache check for single-repo & multi-repo Git workspaces backed by single-file SQLite."""
+    if not cache_path(root).is_file():
         return None
     g_stamp = compute_workspace_git_fast_stamp(root, sib)
     if not g_stamp:
         return None
+    prof_digest = _profile_scan_digest(prof)
+    meta = read_scan_slot_meta(root, prof_digest)
+    if not meta:
+        return None
+    if meta.get("format_version") != str(CACHE_FORMAT_VERSION) or meta.get("engine_version") != __version__:
+        return None
+    if meta.get("profile_digest") != prof_digest:
+        return None
+    if meta.get("git_fast_stamp") != g_stamp:
+        return None
+    data = load_scan_slot_from_store(root, prof_digest, promote=True)
+    if data is None:
+        return None
     try:
-        blob = json.loads(cp.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if blob.get("formatVersion") != CACHE_FORMAT_VERSION or blob.get("engineVersion") != __version__:
-        return None
-    if blob.get("profileDigest") != _profile_scan_digest(prof):
-        return None
-    if blob.get("gitFastStamp") != g_stamp:
-        return None
-    try:
-        out = _deserialize_inv(blob["inventory"], sib)
+        out = _deserialize_inv(data, sib)
         out["gitFastCacheHit"] = True
         return out
     except (KeyError, TypeError):
@@ -338,24 +368,29 @@ def try_load_cached_scan(
     primary_files: list[Path],
     sib_files: dict[str, list[Path]],
 ) -> dict[str, Any] | None:
-    cp = cache_path(root)
-    if not cp.is_file():
+    if not cache_path(root).is_file():
         return None
+    prof_digest = _profile_scan_digest(prof)
+    meta = read_scan_slot_meta(root, prof_digest)
+    if not meta:
+        return None
+    if meta.get("format_version") != str(CACHE_FORMAT_VERSION) or meta.get("engine_version") != __version__:
+        return None
+    if meta.get("profile_digest") != prof_digest:
+        return None
+    saved_ns = int(meta.get("saved_at_ns") or 0)
     try:
-        blob = json.loads(cp.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if blob.get("formatVersion") != CACHE_FORMAT_VERSION or blob.get("engineVersion") != __version__:
-        return None
-    if blob.get("profileDigest") != _profile_scan_digest(prof):
-        return None
-    saved_ns = int(blob.get("savedAtNs") or 0)
-    prev_racy = blob.get("racyDigests") or {}
+        prev_racy = json.loads(meta.get("racy_digests_json") or "{}")
+    except json.JSONDecodeError:
+        prev_racy = {}
     sig, _ = compute_tree_manifest(root, primary_files, sib, sib_files, saved_ns - RACY_WINDOW_NS, prev_racy)
-    if sig != blob.get("treeSignature"):
+    if sig != meta.get("tree_signature"):
+        return None
+    data = load_scan_slot_from_store(root, prof_digest, promote=True)
+    if data is None:
         return None
     try:
-        return _deserialize_inv(blob["inventory"], sib)
+        return _deserialize_inv(data, sib)
     except (KeyError, TypeError):
         return None
 
@@ -370,52 +405,23 @@ def save_cached_scan(
 ) -> None:
     now_ns = time.time_ns()
     sig, racy = compute_tree_manifest(root, primary_files, sib, sib_files, now_ns - RACY_WINDOW_NS, None)
-    g_stamp = compute_workspace_git_fast_stamp(root, sib)
-    payload = {
-        "formatVersion": CACHE_FORMAT_VERSION,
-        "engineVersion": __version__,
-        "savedAtNs": now_ns,
-        "profileDigest": _profile_scan_digest(prof),
-        "treeSignature": sig,
-        "gitFastStamp": g_stamp,
-        "racyDigests": racy,
-        "inventory": _serialize_inv(inv),
+    g_stamp = compute_workspace_git_fast_stamp(root, sib) or ""
+    meta_fields = {
+        "format_version": str(CACHE_FORMAT_VERSION),
+        "engine_version": __version__,
+        "saved_at_ns": str(now_ns),
+        "profile_digest": _profile_scan_digest(prof),
+        "tree_signature": sig,
+        "git_fast_stamp": g_stamp,
+        "racy_digests_json": json.dumps(racy, ensure_ascii=False, separators=(",", ":")),
+        "scanned_at": str(inv.get("scannedAt") or ""),
     }
-    cp = cache_path(root)
-    try:
-        cp.parent.mkdir(parents=True, exist_ok=True)
-        cp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    except OSError:
-        pass
+    save_scan_to_store(root, meta_fields, _serialize_inv(inv))
 
 
 def load_file_records_cache(root: Path, prof: dict[str, Any]) -> tuple[int, dict[str, dict[str, Any]]]:
-    fp = file_records_cache_path(root)
-    if not fp.is_file():
-        return 0, {}
-    try:
-        blob = json.loads(fp.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return 0, {}
-    if blob.get("formatVersion") != FILE_RECORDS_FORMAT_VERSION or blob.get("engineVersion") != __version__:
-        return 0, {}
-    if blob.get("profileDigest") != _profile_scan_digest(prof):
-        return 0, {}
-    return int(blob.get("savedAtNs") or 0), dict(blob.get("records") or {})
+    return load_file_records_from_store(root, __version__, FILE_RECORDS_FORMAT_VERSION, _profile_scan_digest(prof))
 
 
 def save_file_records_cache(root: Path, prof: dict[str, Any], records: dict[str, dict[str, Any]]) -> None:
-    payload = {
-        "formatVersion": FILE_RECORDS_FORMAT_VERSION,
-        "engineVersion": __version__,
-        "savedAtNs": time.time_ns(),
-        "profileDigest": _profile_scan_digest(prof),
-        "records": records,
-    }
-    fp = file_records_cache_path(root)
-    try:
-        fp.parent.mkdir(parents=True, exist_ok=True)
-        raw_json = json.dumps(payload, ensure_ascii=False, default=lambda o: sorted(o) if isinstance(o, set) else list(o))
-        fp.write_text(raw_json + "\n", encoding="utf-8", newline="\n")
-    except OSError:
-        pass
+    save_file_records_delta_to_store(root, __version__, FILE_RECORDS_FORMAT_VERSION, _profile_scan_digest(prof), records)

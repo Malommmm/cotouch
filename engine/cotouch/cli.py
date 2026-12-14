@@ -138,10 +138,16 @@ def _get_code_graph(
     prof: dict[str, Any],
     sib: dict[str, dict[str, Any]],
     refresh: bool = False,
+    target_hints: list[str] | None = None,
 ) -> dict[str, Any]:
     cg = None if refresh else load_code_graph(gdir)
     if cg is not None:
         return cg
+    if not refresh and target_hints and not ((gdir / "_meta/project-profile.json").is_file() or gdir.is_dir()):
+        from .cache import try_load_local_code_graph
+        local_cg = try_load_local_code_graph(root, prof, sib, target_hints)
+        if local_cg is not None:
+            return local_cg
     inv = scan(root, prof, sib)
     if (gdir / "_meta/project-profile.json").is_file() or gdir.is_dir():
         write_code_graph(gdir, inv)
@@ -283,11 +289,12 @@ def cmd_query(a: argparse.Namespace) -> int:
     root, gdir, prof, sib = _ctx(a, required=False)
     cg = None
     if not a.no_code_graph and (a.impact or a.god_nodes or a.writers or a.field):
-        cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
+        q_hints = [a.writers] if (a.writers and not a.impact and not a.god_nodes and not a.field) else None
+        cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph, target_hints=q_hints)
     record_session_query(root, kind="query", targets=[x for x in (a.impact, a.writers, a.field) if x])
     _dump(run_query(gdir, prof, impact=a.impact or None, path_pair=a.path, god_nodes=a.god_nodes, drifts=a.drifts,
                     tla_only=a.tla, writers=a.writers or None, field=a.field or None, rule=a.rule or None,
-                    code_graph=None if a.no_code_graph else cg, depth=a.depth))
+                    code_graph=None if a.no_code_graph else cg, depth=a.depth, root=root, sib=sib))
     return 0
 
 
@@ -302,13 +309,71 @@ def cmd_brief(a: argparse.Namespace) -> int:
     from .agent_hooks import record_session_query
     from .brief import build_brief
     root, gdir, prof, sib = _ctx(a, required=False)
-    cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
-    res = build_brief(root, prof, gdir, sib, targets=list(a.targets or []), cg=cg, use_diff=a.diff, depth=a.depth)
-    record_session_query(root, kind="brief", targets=list(a.targets or []) + list(res.get("targets") or []))
+    b_targets = list(a.targets or [])
+    cg = _get_code_graph(
+        root, gdir, prof, sib,
+        refresh=a.refresh_code_graph,
+        target_hints=(b_targets if (b_targets and not a.diff) else None),
+    )
+    res = build_brief(root, prof, gdir, sib, targets=b_targets, cg=cg, use_diff=a.diff, depth=a.depth)
+    record_session_query(root, kind="brief", targets=b_targets + list(res.get("targets") or []))
     if a.format == "json":
         _dump({k: v for k, v in res.items() if k != "markdown"})
     else:
         sys.stdout.write(res["markdown"])
+    return 0
+
+
+def cmd_locate(a: argparse.Namespace) -> int:
+    from .agent_hooks import record_session_query
+    from .lexical import run_locate
+    root, gdir, prof, sib = _ctx(a, required=False)
+    query_text = " ".join(a.query or []).strip()
+    cg = None if a.no_code_graph else _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
+    res = run_locate(root, prof, gdir, sib, query=query_text, cg=cg, limit=a.limit)
+    seed_files = [m["file"] for m in (res.get("seedMatches") or [])[:5] if m.get("file")]
+    record_session_query(root, kind="locate", targets=[query_text] + seed_files)
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        sys.stdout.write(res["markdown"] + "\n")
+    return 0
+
+
+def cmd_search(a: argparse.Namespace) -> int:
+    from .agent_hooks import record_session_query
+    from .lexical import run_search
+    root, _, prof, sib = _ctx(a, required=False)
+    query_text = " ".join(a.query or []).strip()
+    terms_list: list[str] = []
+    for raw_t in (a.terms or ()):
+        for part in str(raw_t).split(","):
+            if part.strip():
+                terms_list.append(part.strip())
+    excl_list: list[str] = []
+    for raw_e in (a.exclude or ()):
+        for part in str(raw_e).split(","):
+            if part.strip():
+                excl_list.append(part.strip())
+    kind_list: list[str] = []
+    for raw_k in (a.kind or ()):
+        for part in str(raw_k).split(","):
+            if part.strip():
+                kind_list.append(part.strip().lower())
+    res = run_search(
+        root, prof, sib,
+        query=query_text,
+        terms=terms_list or None,
+        exclude_files=excl_list or None,
+        kinds=kind_list or None,
+        expand_bridges=bool(a.expand_bridges),
+        limit=a.limit,
+    )
+    record_session_query(root, kind="search", targets=([query_text] if query_text else []) + terms_list)
+    if a.format == "json":
+        _dump({k: v for k, v in res.items() if k != "markdown"})
+    else:
+        sys.stdout.write(res["markdown"] + "\n")
     return 0
 
 
@@ -334,6 +399,7 @@ def cmd_check_diff(a: argparse.Namespace) -> int:
 
 def cmd_hook(a: argparse.Namespace) -> int:
     from .agent_hooks import (
+        extract_target_file_from_payload,
         parse_hook_stdin_payload,
         run_post_edit_hook,
         run_pre_edit_hook,
@@ -354,7 +420,12 @@ def cmd_hook(a: argparse.Namespace) -> int:
         res = run_pre_search_hook(root, payload=pl, strict=a.strict, no_dedup=a.no_dedup)
     else:
         root, gdir, prof, sib = _ctx(a, required=False)
-        cg = _get_code_graph(root, gdir, prof, sib, refresh=False)
+        hook_hints: list[str] | None = None
+        if a.phase == "pre-edit":
+            raw_f = extract_target_file_from_payload(pl, explicit_file=a.file)
+            if raw_f:
+                hook_hints = [raw_f]
+        cg = _get_code_graph(root, gdir, prof, sib, refresh=False, target_hints=hook_hints)
         if a.phase == "pre-edit":
             res = run_pre_edit_hook(
                 root, prof, gdir, sib, cg,
@@ -482,6 +553,9 @@ def cmd_route_map(a: argparse.Namespace) -> int:
         only_repos=a.only_repo,
         exclude_prefixes=a.exclude,
         respect_monitored_prefixes=not a.all_unmonitored,
+        root=root,
+        prof=prof,
+        sib=sib,
     )
     record_session_query(root, kind="route-map")
     if a.format == "json":
@@ -504,6 +578,9 @@ def cmd_shape_check(a: argparse.Namespace) -> int:
         exclude_prefixes=a.exclude,
         include_ui_heuristics=a.include_ui_heuristics,
         respect_monitored_prefixes=not a.all_unmonitored,
+        root=root,
+        prof=prof,
+        sib=sib,
     )
     record_session_query(root, kind="shape-check")
     if a.format == "json":
@@ -639,7 +716,27 @@ def cmd_mcp(a: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="cotouch", description=f"{ENGINE_NAME} engine v{__version__}")
+    epilog = (
+        "Recommended Workflow (Zero-Setup — works on any repo, 0 LLM tokens):\n"
+        "  Daily Core 3:\n"
+        "    1. locate      Find code seeds + impact from natural language / error codes\n"
+        "    2. brief       Pre-edit blast radius (files, Class#method, POST /api/..., tables, stores)\n"
+        "    3. check-diff  Post-edit omission detector on git diff (--strict for CI)\n\n"
+        "  Day-1 Onboarding & Full-Stack Audit:\n"
+        "    setup          1-command integration for Claude Code / Cursor / Codex / Gemini / OpenClaw\n"
+        "    shape-check    Day-1 whole-repo DTO <-> frontend field & RBAC audit (no git diff needed)\n"
+        "    route-map      Full-stack FE <-> BE route catalog & 404 orphan call detector\n\n"
+        "  Specialist & Multi-Repo Tools:\n"
+        "    search | api-impact | trace | query | mesh | export | doctor | mcp | hooks\n\n"
+        "  Optional docs/cotouch/ Governance (only if you maintain explicit domain docs):\n"
+        "    init | draft | verify | sync | fix-anchors | prune | triage | scan | vendor"
+    )
+    p = argparse.ArgumentParser(
+        prog="cotouch",
+        description=f"{ENGINE_NAME} engine v{__version__} — Zero-LLM-token cross-layer code impact & omission guardrail",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -863,7 +960,27 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--format", choices=["markdown", "json"], default="markdown")
     s.set_defaults(fn=cmd_prune)
 
-    s = sub.add_parser("mcp", help="run opt-in 8-tool MCP server over stdio (brief, route_map, shape_check, api_impact, trace, writers, check_diff, verify)")
+    s = sub.add_parser("locate", help="natural-language / business-intent locator: FTS5 BM25 seed discovery + deterministic graph impact (Zero-Doc)")
+    common(s)
+    s.add_argument("query", nargs="+", help="natural-language task, Chinese/English concept, error code, or route keywords")
+    s.add_argument("--limit", type=int, default=8, help="max candidate code/config/sql seed matches (default 8)")
+    s.add_argument("--no-code-graph", action="store_true", help="skip graph neighborhood enrichment (BM25 ranking only)")
+    s.add_argument("--refresh-code-graph", action="store_true")
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.set_defaults(fn=cmd_locate)
+
+    s = sub.add_parser("search", help="Agentic bounded FTS5 lexical + optional 1-round statistical bridge-term search over code, config, SQL, docs & commits")
+    common(s)
+    s.add_argument("query", nargs="*", help="optional free-text search query (English/Chinese/code symbols)")
+    s.add_argument("--terms", action="append", default=[], help="explicit bridge terms or exact identifiers (repeatable or comma-separated)")
+    s.add_argument("--exclude", action="append", default=[], help="already-inspected file paths to exclude from results (repeatable or comma-separated)")
+    s.add_argument("--kind", action="append", default=[], help="restrict document kinds: code, config, sql, doc, commit (repeatable or comma-separated)")
+    s.add_argument("--expand-bridges", action="store_true", help="run 1 local statistical bridge-term expansion round over top hits")
+    s.add_argument("--limit", type=int, default=15, help="max hits returned (default 15)")
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.set_defaults(fn=cmd_search)
+
+    s = sub.add_parser("mcp", help="run opt-in 10-tool MCP server over stdio (brief, locate, search, route_map, shape_check, api_impact, trace, writers, check_diff, verify)")
     common(s)
     s.set_defaults(fn=cmd_mcp)
     return p

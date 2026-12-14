@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.6.0 — 2026-12-14
+
+借鉴无向量化多跳检索（SAG2）工程思想并全面响应社区实测反馈（修复 [#6](https://github.com/Malommmm/cotouch/issues/6) 与 [#7](https://github.com/Malommmm/cotouch/issues/7)），同时完成**交互门面收纳、统一 `blindSpots` 盲区交接与 4 项同类根因架构加固**。在**严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 离线、不改动 Fingerprint Spec v1** 的前提下完成核心升级（71 项单元测试含全引擎 AST 不变量守卫 + Python/Node 原生门禁全绿，10 故障遗漏基准保持 `10/10` 捕获 / `0/6` 误报，80 提交真实开源仓历史回放保持 `0/80` `--strict` 误拦、13 组真实故障注入 `6/6` 捕获 / `0/7` 误报）：
+
+- **P0：图遍历防饥饿与多通道证据精排（`query.py` + `brief.py`）**：
+  - **通道分桶尾槽轮转（`expand_smart_bfs`）**：在 `hop2_cap` 截断前保留高亲和力头部顺序，并将尾部槽位按 `code_structural`、`data_contract`、`async_channel`、`http_fe` 四大通道轮转交错，消除高频 DTO/VO 扇出挤死 2 跳 MQ 消费者与前端 API 调用方的饥饿问题。
+  - **正交多通道二阶段证据提权（`rank_coupled_files`）**：仅当候选文件与种子存在 $\ge 2$ 个独立正交通道（物理表/XML/Store、Event/MQ、Cache/Lock、权限/配置、Spring AOP、HTTP/DTO、稀有桥接词）交叉印证时给予上限 `+20%` 的确定性提权，同时补齐 `controller`/`vo` 种子表通道反查。
+  - **Top-10 局部角色多样性保底（`compose_delivered_brief_tiers`）**：限制单一匀质角色（`vo`/`service`/`other`）在 Must-Check 中的过度堆叠并严格守住旁路写手 Top-3 上限，绝不动摇 `#1`、直连 1 跳核心、旁路写手与 AOP 切面。
+- **P2：单文件 SQLite 持久化底座、多 `--peer` LRU 槽位与索引局部子图引擎（新增 `store.py`，重构 `cache.py` / `evo.py` / `cli.py` / `mcp_server.py`）**：
+  - **统一单文件 `.git/cotouch.sqlite`（`STORE_SCHEMA_VERSION = 2`）**：将原本分散的 4 份全量 JSON 缓存整合为单文件 SQLite（`PRAGMA journal_mode = DELETE`，零 `-wal`/`-shm` 伴生锁文件，Windows `unlink()` 安全，损坏/版本不匹配自动重建），缓存版本升至 `CACHE_FORMAT_VERSION = 30` / `FILE_RECORDS_FORMAT_VERSION = 22`。
+  - **多 `--peer` LRU 扫描槽位（[#7](https://github.com/Malommmm/cotouch/issues/7)）**：在同一 `.git/cotouch.sqlite` 内新增 `scan_slots`（最多保留最近 5 个 `profile_digest` 槽位并自动晋升激活），在 `--peer fe1` 与 `--peer fe2` 之间反复切换实现即时缓存命中、告别重复冷扫。
+  - **索引局部子图加载（`try_load_local_code_graph`）与行级增量 `UPSERT`**：在 `brief`、`query --writers`、`hook pre-edit` 及 MCP `cotouch_brief`/`cotouch_writers` 路径中按 SQLite 节点/边索引只加载目标周围有界 4 跳局部子图（并透传全库预计算的 `globalDegrees` 保证 Hub 阻尼、`sweepMode` 与 PPR 度归一化等价）；实测 `macrozheng/mall` 纯 SQL 局部子图加载 **13.4 ms**（全量 `54.5 ms`，**4.1×** 提速）、端到端热 `brief` 耗时降 `14.1%`，2,505 文件仓热 `brief` 耗时降 `17.4%`、`file_records` 单文件编辑仅行级更新 1 行。
+- **P1：零依赖 SQLite FTS5 双语词法引擎、统计桥接词与 Agentic 多跳检索（新增 `lexical.py`，接入 `query.py` / `brief.py` / `evo.py` / `audit.py` / `cli.py` / `mcp_server.py` / `agent_hooks.py`）**：
+  - **零依赖代码 + 中英双语分词器与 FTS5 增量索引**：保留精确复合业务符（`sys:user:create`、`ERR_ORDER_4001`、`/api/...`、`oms_order`）、驼峰/蛇形拆词与无词典中文 2-gram，增量收录主仓及兄弟仓代码、配置、SQL、Markdown/ADR 文档块与最近 300 条 Git 提交，运行时自动探测 FTS5 并在缺失环境无缝回退至标准库 `lex_fallback`。
+  - **SAG2 纯统计桥接词与第 4 路 `[HEURISTIC]` RRF 融合（校准权重 `0.45`）**：按全库 `lex_df` 稀有度（`2 <= df <= min(12, max(6, int(0.015 * N)))`）与方法切片聚焦加权抽取稀有跨文件暗号（错误码、常量、配置键），分桥接词轮转召回；纯词法命中严格标 `[HEURISTIC]` 并仅输出 `unmodeledBridgeTerms`，绝不触发 `HOLD` 或 `--strict` `HIGH` 拦截。3 个真实开源仓严格无泄漏历史共变实测：
+    - `elunez/eladmin`（Java JPA）：`MustCheck@10` **`34.05% → 36.82%`（`+2.77pp`）**，`Hybrid R@38` **`59.23% → 63.31%`（`+4.08pp`）**；
+    - `macrozheng/mall`（Java MyBatis）：`MustCheck@10` **`45.70% → 47.08%`（`+1.38pp`）**，`Hybrid R@38` **`66.40% → 68.33%`（`+1.93pp`）**；
+    - `Netflix/dispatch`（Python FastAPI + Vue）：`Static R@10` **`20.47% → 27.34%`（`+6.87pp`）**，`MustCheck@10` **`26.33% → 31.17%`（`+4.84pp`）**，`Hybrid R@38` **`48.15% → 53.93%`（`+5.78pp`）**。
+  - **新增 `cotouch locate` 与 `cotouch search` 命令 + 10 工具 MCP `2025-11-25` 契约**：`locate "<自然语言/中文概念/错误码>"` 一键完成 FTS5 BM25 入口定位 + 确定性图谱爆炸半径交底（同时支持 `brief` 零命中自动回退并解锁 `--strict` 预搜钩子）；`search` 支持宿主 Agent 指定桥接 `terms`、`excludeFiles` 去重、`kinds` 过滤与 `--expand-bridges` 本地 2 跳扩展；MCP 服务扩展为 10 个只读工具（新增 `cotouch_locate`、`cotouch_search`）。
+  - **多跳 `WHY` 历史决策检索与 `LOW_FE_EXTRACTION` 启发式补盲**：`whyContext` 自动以表/MQ/缓存/权限/稀有错误码为锚点反查全仓 ADR/文档与历史提交；`route-map` / `shape-check` 触发 `LOW_FE_EXTRACTION` 时自动附带 `[HEURISTIC]` 级别的 `heuristicFrontendCandidates` 线索（保留盲区警告，不增加 `HIGH` 误报）。
+- **Spring / MyBatis-Plus 精度加固、同类根因统一收口与多仓/前端边缘修复（[#6](https://github.com/Malommmm/cotouch/issues/6) & [#7](https://github.com/Malommmm/cotouch/issues/7)，`channels.py` / `contracts.py` / `scan.py` / `audit.py` / `brief.py` / `query.py` / `assist.py` / `check_diff.py`）**：
+  - **全链路方法级作用域统一（#6.1 + `brief` 对齐）**：修复 `ServiceImpl --IMPLEMENTS--> Service` 反向回弹丢失方法作用域及 Mapper/XML 回退全类表的缺陷，为 `be:xml:* -> db:table:*` 边挂全量 SQL 语句 ID `symbols`，支持 MyBatis-Plus 继承 `IService` 读写方法与 `getBaseMapper()`；抽象公共方法级下游追踪器 `collect_method_downstream` 并接入 `brief`，让 `cotouch brief "POST /order/cancelUserOrder"` 与 `Controller#method`/`Facade#method` 精准浮出同表异步/MQ 旁路写手，同时保证同 Controller 下只读 `GET` 接口零写表串扰。
+  - **类内私有辅助方法 4 跳闭包传播与全引擎词边界守卫（#6.2）**：纯标准库模式补齐类内小写方法调用与 `this::` 方法引用解析，`methodWriteTables` 与 `query --writers` 升级为有界 4 跳不动点闭包；全引擎统一方法名读写启发式词边界（`is_orm_write_method` + `_PURE_READ_CALL_RE`，并新增全引擎 AST 不变量单测禁止裸 `startswith`），杜绝 `"can"` 误伤 `cancelOrder`/`cancelTimeOutOrder` 及 `deletedCount`/`savedFilter`/`updatedAt` 被误判为写表，且确保已解析的精确写表方法永远优先于名称启发式。
+  - **真实计数与展示截断彻底解耦（#6.3）**：`brief` 在切片截断前保留 `aopAdvisingTotal`、`bypassWriterTotal` 与 `invisibleChannels.channelTotals`，Decision Gate 与 Markdown 均基于未截断真实总数报告并在截断时显式注明 `+N more`。
+  - **无泛型 `Result<?>` / `AjaxResult` 轻量级局部 DTO 推断（#6.4）**：解析方法体 `return Result.success(vo)` 局部类型并输出 `INFERRED` 级 `RETURNS_DTO`（在 `check-diff` 中降级为 `MEDIUM`，绝不误拦 `--strict`）；无法推断的动态 `Map` 标记 `rawResponseWrapper` 并在 `blindSpots` 诚实提示。
+  - **Lombok `@Data`/`@Getter`/`@Value`/`@FieldDefaults` 包级私有字段支持（#6.5）**：在类体深度 `brace_depth == 1` 精准提取无访问修饰符字段（同步覆盖 `check-diff` 字段增删比对），过滤方法局部变量与 `static` 常量。
+  - **多仓/前端 5 项精准修复（#7）**：修复 `generic`/未识别工程误把隔壁 Vue 仓吸成兄弟仓的缺陷（#7.1）；Vue `<el-form-item prop="...">` 不再混入表格列 `__table_props__`（结构白名单，同步免疫其他 UI 库表单组件）（#7.2）；`mesh impact` 改为表名精确成员匹配 + 结构化字段匹配，并标出多后端同路径歧义 `AMBIGUOUS_MULTI_BACKEND_ROUTE`（#7.3）；区分前端存储写入 `WRITES_STORAGE` 与清理 `EVICTS_KEY`（覆盖 `localStorage`/`sessionStorage`/`Cookies`/`uni`/`wx`）（#7.4.2）；纯 Node/Koa/Express/Fastify/Hono/NestJS 包在 `package.json` 级别与文件级双层隔离，不再误判为 `fe_route`（#7.4.3）。
+- **交互门面收纳与统一 `blindSpots` 交接协议（`cli.py` + `query.py` + `brief.py` + `audit.py` + `mcp_server.py` + `README*` + `skills/`）**：
+  - **`brief` 原生支持 HTTP 路由目标**：`cotouch brief "POST /api/orders/cancel"` 自动锁定对应端点、Controller 方法切片与方法级下游旁路写手；CLI `--help`、MCP `instructions` 与中英文文档统一收拢为**日常 3 步核心流（`locate` → `brief` → `check-diff`）+ Day-1（`shape-check`/`setup`）**，高阶与治理命令折叠分层且保持 100% 向后兼容。
+  - **统一结构化 `blindSpots` 交接字段**：在 `brief`、`route-map`、`shape-check`、`mesh impact` 命中静态边界（无泛型 `Result<?>`、自定义请求工厂 `LOW_FE_EXTRACTION`、多后端路径歧义、无静态边目标）时按需输出精简 `blindSpots`，明确告知宿主大模型哪 1–2 个文件需要语义补查。
+
 ## 3.5.0 — 2026-12-14
 
 响应社区实测反馈（修复 [#4](https://github.com/Malommmm/cotouch/issues/4) 与 [#5](https://github.com/Malommmm/cotouch/issues/5)），全面补齐 **Spring / MyBatis-Plus 隐式写点与方法级收敛** 及 **uni-app 生态预设与全栈扫描支持**（64 项单测全绿，保持纯 Python 3.10+ 标准库零依赖）：

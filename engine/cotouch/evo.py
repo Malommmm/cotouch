@@ -12,6 +12,12 @@ from typing import Any
 
 from .common import _git, git_head, is_git_repo
 from .scan import is_production_source
+from .store import (
+    load_evo_from_store,
+    load_evo_method_hunks_from_store,
+    save_evo_method_hunks_to_store,
+    save_evo_to_store,
+)
 
 EVO_CACHE_FORMAT_VERSION = 4
 _HUNK_HDR_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(?:\s*(.*))?$")
@@ -107,8 +113,10 @@ def load_or_build_evo_index(
     max_commit_files: int = 30,
     top_partners_per_file: int = 50,
     use_cache: bool = True,
+    seed_files: list[str] | None = None,
+    need_commits: bool = True,
 ) -> dict[str, Any]:
-    """Mine co-change counts from local Git history with HEAD-keyed cache; gracefully degrades on shallow clones."""
+    """Mine co-change counts from local Git history with HEAD-keyed SQLite cache; gracefully degrades on shallow clones."""
     empty = {
         "available": False, "headSha": None, "commitsParsed": 0,
         "counts": {}, "co": {}, "fileList": [], "commits": {},
@@ -119,28 +127,18 @@ def load_or_build_evo_index(
     if not head_sha:
         return empty
 
-    cp = _evo_cache_path(root)
-    if use_cache and cp.is_file():
-        try:
-            blob = json.loads(cp.read_text(encoding="utf-8"))
-            if (
-                blob.get("formatVersion") == EVO_CACHE_FORMAT_VERSION
-                and blob.get("headSha") == head_sha
-                and blob.get("maxCommits") == max_commits
-                and blob.get("maxCommitFiles") == max_commit_files
-            ):
-                return {
-                    "available": bool(blob.get("available", False)),
-                    "headSha": head_sha,
-                    "commitsParsed": int(blob.get("commitsParsed", 0)),
-                    "counts": blob.get("counts") or {},
-                    "co": blob.get("co") or {},
-                    "fileList": blob.get("fileList") or [],
-                    "commits": blob.get("commits") or {},
-                    "cacheHit": True,
-                }
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
-            pass
+    if use_cache:
+        cached = load_evo_from_store(
+            root,
+            EVO_CACHE_FORMAT_VERSION,
+            head_sha,
+            max_commits,
+            max_commit_files,
+            seed_files=seed_files,
+            need_commits=need_commits,
+        )
+        if cached is not None:
+            return cached
 
     proc = _git(
         root, "log", "--no-merges", "--no-renames", "--name-only",
@@ -205,23 +203,19 @@ def load_or_build_evo_index(
 
     counts_dict = dict(n_file) if available else {}
     if use_cache:
-        payload = {
-            "formatVersion": EVO_CACHE_FORMAT_VERSION,
-            "headSha": head_sha,
-            "maxCommits": max_commits,
-            "maxCommitFiles": max_commit_files,
-            "available": available,
-            "commitsParsed": commits_parsed,
-            "counts": counts_dict,
-            "co": compact_co,
-            "fileList": file_list,
-            "commits": compact_commits,
-        }
-        try:
-            cp.parent.mkdir(parents=True, exist_ok=True)
-            cp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-        except OSError:
-            pass
+        save_evo_to_store(
+            root,
+            EVO_CACHE_FORMAT_VERSION,
+            head_sha,
+            max_commits,
+            max_commit_files,
+            available,
+            commits_parsed,
+            counts_dict,
+            compact_co,
+            file_list,
+            compact_commits,
+        )
 
     return {
         "available": available,
@@ -242,17 +236,9 @@ def _load_file_method_hunks(
     max_file_commits: int = 200,
 ) -> list[dict[str, Any]]:
     """Mine per-commit hunk headers & line ranges for a single `seed_file` (~15–40ms cold, <1ms cached)."""
-    mcp = _evo_method_cache_path(root)
-    cache_blob: dict[str, Any] = {}
-    if mcp.is_file():
-        try:
-            raw = json.loads(mcp.read_text(encoding="utf-8"))
-            if raw.get("formatVersion") == EVO_CACHE_FORMAT_VERSION and raw.get("headSha") == head_sha:
-                cache_blob = raw.get("files") or {}
-                if seed_file in cache_blob:
-                    return cache_blob[seed_file]
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
-            cache_blob = {}
+    cached_hunks = load_evo_method_hunks_from_store(root, EVO_CACHE_FORMAT_VERSION, head_sha, seed_file)
+    if cached_hunks is not None:
+        return cached_hunks
 
     proc = _git(
         root, "log", "--no-merges", "--no-renames", "-p", "-U0",
@@ -301,16 +287,7 @@ def _load_file_method_hunks(
                             cur_syms.add(fn_tok)
         _flush_c()
 
-    cache_blob[seed_file] = entries
-    try:
-        mcp.parent.mkdir(parents=True, exist_ok=True)
-        mcp.write_text(
-            json.dumps({"formatVersion": EVO_CACHE_FORMAT_VERSION, "headSha": head_sha, "files": cache_blob}, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-    except OSError:
-        pass
+    save_evo_method_hunks_to_store(root, EVO_CACHE_FORMAT_VERSION, head_sha, seed_file, entries)
     return entries
 
 
@@ -508,13 +485,16 @@ def mine_file_why_context(
     files: list[str],
     max_items: int = 8,
     max_commits: int = 12,
+    anchors: list[str] | None = None,
+    prof: dict[str, Any] | None = None,
+    sib: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Zero-doc historical rationale mining from inline `WHY:`/`INVARIANT:` comments, local ADR docs, and Git commit history."""
+    """Zero-doc historical rationale mining from inline `WHY:`/`INVARIANT:` comments, local ADR docs, Git commits, and multi-hop anchor search."""
     clean_files = [
         f for f in dict.fromkeys(files)
         if f and not (":" in f and not Path(f).drive) and (root / f).is_file()
     ][:6]
-    if not clean_files:
+    if not clean_files and not anchors:
         return []
 
     items: list[dict[str, Any]] = []
@@ -587,7 +567,7 @@ def mine_file_why_context(
                         return items
 
     # 3. Git commit rationale history touching these target files
-    if (root / ".git").exists():
+    if clean_files and (root / ".git").exists() and len(items) < max_items:
         try:
             cp = subprocess.run(
                 [
@@ -628,5 +608,27 @@ def mine_file_why_context(
                     items.append(entry)
                     if len(items) >= max_items:
                         break
+
+    # 4. Multi-hop anchor retrieval via SQLite FTS5 over ADRs/docs & commits (e.g. docs naming table/error code without class name)
+    if anchors and prof is not None and len(items) < max_items:
+        from .lexical import search_why_docs_and_commits
+        extra_why = search_why_docs_and_commits(
+            root,
+            prof,
+            sib or {},
+            anchors,
+            exclude_files=set(clean_files),
+            max_items=max_items - len(items),
+        )
+        for ew in extra_why:
+            if ew.get("source") == "adr_or_doc_anchor":
+                sig = f"adr:{ew.get('file', '')}"
+            else:
+                sig = f"git:{ew.get('sha', '')}"
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                items.append(ew)
+                if len(items) >= max_items:
+                    break
 
     return items[:max_items]

@@ -55,14 +55,15 @@ uv tool install cotouch && cotouch setup   # 或: npx skills add Malommmm/cotouc
 
 | 命令 | 触发时机 | 一键交付什么（0 模型 Token · 纯 Python 标准库 · MIT） |
 | --- | --- | --- |
-| **`cotouch brief <target>`** | **改代码前** | **`ALLOW` / `WARN` / `HOLD` 决策门禁** · 附 `[EXACT]`/`[INFERRED]`/`[HEURISTIC]` 置信度触点 · 方法级精确 Spring AOP 切面 · `@Scheduled`/MQ/Redis/Pinia 旁路写手 · 受影响测试反推 · Git 共变配置与零配置 `WHY` 溯源 |
-| **`cotouch check-diff [--strict]`** | **改完代码 / MR** | 自动发现并继承集群 `.cotouch/contract-registry.json` 中的网关重写与耦合仓 · **`HIGH` 确定性断链**（路由/DTO 漂移、`.proto` 破坏性变更、Store 删成员、AOP 注解被删、MapStruct/XML/DDL/权限码漏改，详见[错误码手册](references/error-codes.md)）· 非阻断 **`MEDIUM`** 提醒（支持 `// cotouch-ack`） |
-| **`cotouch shape-check`** | **Day-1 存量体检** | 无需 `git diff`，穿透 **3 跳 Vite / Nginx / Spring Cloud Gateway 路径重写与 `context-path`** · 揪出**最高 6 层嵌套 DTO 与 TS `Omit`/`Pick`/`&` 字段错位**、**404 孤儿请求**、权限缺口，并诚实报告覆盖率盲区（`LOW_FE_EXTRACTION`） |
+| **`cotouch locate "<query>"`** | **冷启动（不知文件名）** | 基于**标准库 SQLite FTS5 双语 BM25**，用中英文自然语言需求或错误码一键定位入口文件，并直接透出确定性图谱影响面、旁路写手与决策门禁 |
+| **`cotouch brief <target>`** | **改代码前** | 支持文件、`Class#method`、`file:line`、**HTTP 路由（`POST /api/...`）**、表或 Store · **`ALLOW`/`WARN`/`HOLD` 决策门禁** · `[EXACT]`/`[INFERRED]`/`[HEURISTIC]` 触点 · Spring AOP（真实切中总数）· `@Scheduled`/`@Async`/`afterCommit`/MQ/Pinia 旁路写手 · 受影响测试 · 稀有桥接词与 **`blindSpots` 盲区交接** |
+| **`cotouch check-diff [--strict]`** | **改完代码 / MR** | 自动发现并继承集群 `.cotouch/contract-registry.json` 中的网关重写与耦合仓 · **`HIGH` 确定性断链**（路由/DTO 漂移、Lombok 字段、`.proto` 破坏性变更、Store 删成员、AOP 注解被删、MapStruct/XML/DDL/权限码漏改，详见[错误码手册](references/error-codes.md)）· 非阻断 **`MEDIUM`** 提醒（支持 `// cotouch-ack`） |
+| **`cotouch shape-check`** | **Day-1 存量体检** | 无需 `git diff`，穿透 **3 跳 Vite / Nginx / Spring Cloud Gateway 路径重写与 `context-path`** · 揪出**最高 6 层嵌套 DTO 与 TS `Omit`/`Pick`/`&` 字段错位**、**404 孤儿请求**、权限缺口，并诚实输出 **`blindSpots`** 盲区交接（`LOW_FE_EXTRACTION`、`RAW_RESPONSE_WRAPPER` + `[HEURISTIC]` 前端候选线索） |
 | **`cotouch setup [--strict]`** | **单仓一次接入** | 自动接线 **Claude Code**（`PreToolUse`/`PostToolUse`/`Stop` + 可选 `--strict` 硬拦截）、**Cursor**、**Codex**、**Gemini CLI**、**Windsurf**、**Trae**，并安装 **Git `pre-commit` + 非阻塞 `post-commit`/`post-checkout` 缓存保鲜钩子** |
 
 ### 不止防漏改：单仓也能帮 AI 少走弯路、省下 70%+ 探索 Token
 
-平时用 Claude Code / Cursor 改需求，哪怕是单仓库项目，AI 没图谱也经常要连续 `grep` + 翻十几个无关文件，既烧额度又容易漏掉定时任务、XML 或隔壁前端页。改代码前跑一次本地 `cotouch`（`0` 索引 Token、热缓存约 `0.17s`、返回精简交底单平均仅约 `840` 估算 Token），直接一步定位关联文件：
+平时用 Claude Code / Cursor 改需求，哪怕是单仓库项目，AI 没图谱也经常要连续 `grep` + 翻十几个无关文件，既烧额度又容易漏掉定时任务、XML 或隔壁前端页。改代码前跑一次本地 `cotouch`（`0` 索引 Token、单文件 `.git/cotouch.sqlite` 索引局部子图加载 + 多 `--peer` LRU 槽位 + FTS5、热缓存约 `0.17s`、返回精简交底单平均仅约 `840` 估算 Token），直接一步定位关联文件：
 
 | 实测范围（8 项真实开源仓改前探索任务） | 常规 Grep + 翻文件基线（强基线） | `cotouch` + 精准读文件 *（0 索引 Token）* | 上下文节省与召回提升 |
 | --- | :---: | :---: | :---: |
@@ -80,14 +81,25 @@ uv tool install cotouch && cotouch setup   # 或: npx skills add Malommmm/cotouc
 | --- | --- |
 | **1. 二次封装 HTTP 请求与跨文件常量** | 原生识别 Axios / Alova 对象传参封装（`request.post<VO>({ url })`）、**`uni.request`/`uni.uploadFile` 与跨文件二次封装函数追踪**、跨文件 URL 前缀常量、`index.ts` 桶重导出及自定义路由工厂。 |
 | **2. 3 跳网关代理重写与 `context-path`** | 串联 **Vite**（转义正则 + `.env` 动态键）→ **Nginx**（`location`/`proxy_pass`）→ **Spring Cloud Gateway**（`StripPrefix`/`RewritePath`）+ `context-path`，支持服务亲和与互斥前缀族隔离（`/api/v1` vs `/app-api`）。 |
-| **3. 深层跨仓 DTO / VO / TS / Vue 守卫** | 自动解包 `CommonResult<PageResult<VO>>`、穿透泛型父类与 MapStruct `@Mapping`，核对 **6 层嵌套 DTO**、TS/Zod（`Omit`/`Pick`/`Partial`/`&`）及 ES6 解构重命名。 |
-| **4. 方法级精确 Spring AOP 切面追踪** | 覆盖 `@annotation`、`@within`、`execution(...)`、`bean(*Service)`、跨类 `@Pointcut` 与 `IService+` 子树；精确到方法维度，未挂注解的只读方法保持 `ALLOW`，误删受切注解直接阻断。 |
-| **5. 跨语言共享物理表与 MyBatis XML** | 将 MyBatis / MyBatis-Plus（`IService<E>`/`BaseMapper<E>` 泛型写入、`@TableName`、`table-prefix`、反引号 SQL、跨 XML `<include>`、`<resultMap>`）、SQLAlchemy、Go SQL 与 Prisma/Drizzle 汇聚到统一 `db:table:*` 节点，分离常规写点与 `@Scheduled`/`@Async`/`afterCommit`/MQ 旁路。 |
+| **3. 深层跨仓 DTO / VO / TS / Vue 守卫** | 自动解包 `CommonResult<PageResult<VO>>`、局部推断无泛型 `Result<?>`/`AjaxResult`（`INFERRED`）、支持 Lombok `@Data`/`@Getter`/`@Value` 包级私有字段、MapStruct `@Mapping`、**6 层嵌套 DTO**、TS/Zod（`Omit`/`Pick`/`Partial`/`&`），并精准区分 Vue 表格列与表单项。 |
+| **4. 方法级精确 Spring AOP 切面追踪** | 覆盖 `@annotation`、`@within`、`execution(...)`、`bean(*Service)`、跨类 `@Pointcut` 与 `IService+` 子树；精确到方法维度，准确报告真实切中总数，未挂注解的只读方法保持 `ALLOW`，误删受切注解直接阻断。 |
+| **5. 跨语言共享物理表与 MyBatis XML** | 方法级隔离的 Service → Mapper → XML 追踪（支持 4 跳类内私有辅助方法写闭包、`IService<E>`/`BaseMapper<E>`、`@TableName`、`table-prefix`、反引号 SQL、跨 XML `<include>`、`<resultMap>`）、SQLAlchemy、Go SQL 与 Prisma/Drizzle，分离常规写点与 `@Scheduled`/`@Async`/`afterCommit`/MQ 旁路。 |
 | **6. Tag 隔离的跨仓消息队列与事件** | 打通 Kafka、RabbitMQ 死信队列（DLX）、Spring Events、Celery 与 **RocketMQ `Topic:Tag` 严格隔离**（支持 `TAG_A \|\| TAG_B`、常量 Tag 与 `*` 通配符，不同业务 Tag 零误连）。 |
-| **7. 多语言跨文件路由前缀组装** | 打通 FastAPI / Flask 多跳 `include_router(prefix=...)`、Go Gin / Echo / Fiber / Chi 跨文件 `*RouterGroup` 挂载，以及 Spring 自定义组合元注解（`@AdminRestController`）。 |
+| **7. 多语言跨文件路由前缀组装** | 打通 FastAPI / Flask 多跳 `include_router(prefix=...)`、Go Gin / Echo / Fiber / Chi 跨文件 `*RouterGroup` 挂载，以及 Spring 自定义组合元注解（`@AdminRestController`），并自动排除纯 Node/Koa/Express 后端路由误判。 |
 | **8. 跨仓 gRPC 服务与 `.proto` 破坏性守卫** | 跨独立仓库自动连通 Go / Java（`newBlockingStub` / `newBlockingV2Stub`）/ Python / TS 客户端与服务端；删改 `.proto` 服务、RPC 或消息字段直接触发 `HIGH` 阻断。 |
-| **9. 跨端 RBAC 权限码与 Store 删成员守卫** | 对齐 `@PreAuthorize` / `@SaCheckPermission` / `@RequiresPermissions` 与 `v-hasPermi` / `v-auth`；穿透 `stores/index.ts` 桶导出追踪 Pinia 与 Zustand（含柯里化 TS），拦截状态/Action 删改断链。 |
-| **10. 多仓网格 `mesh` ↔ `check-diff` 合脑** | `cotouch mesh sync --auto` 将网关 + N 个微服务 + M 个前端拼成 `.cotouch/contract-registry.json`，`check-diff` 与 `brief` 自动继承集群规则无需手拼 `--peer`；融合 Git 历史共变召回伴生配置与脚本。 |
+| **9. 跨端 RBAC 权限码与 Store 删成员守卫** | 对齐 `@PreAuthorize` / `@SaCheckPermission` / `@RequiresPermissions` 与 `v-hasPermi` / `v-auth`；区分前端本地存储写入（`WRITES_STORAGE`）与清理（`EVICTS_KEY`），穿透 `stores/index.ts` 桶导出追踪 Pinia 与 Zustand。 |
+| **10. 多仓网格 + 单文件 SQLite FTS5 多跳检索** | `cotouch mesh sync --auto` 串联集群契约并支持精确表名 `mesh impact`；单文件 `.git/cotouch.sqlite` 支撑索引局部子图秒级加载、**5 槽位多 `--peer` LRU 缓存**、中英双语 FTS5 `locate`/`search`、统计桥接词召回（`[HEURISTIC]`）与多跳 `WHY` 溯源。 |
+
+### 诚实的能力边界：确定性测绘底图 vs. 大模型语义交接
+
+`cotouch` 是**零成本的确定性底图测绘仪**，不是用来替代大模型的。遇到静态规则看不穿的暗角时，`cotouch` 从不瞎猜，而是输出精简的 **`blindSpots`** 交接清单，精准点名哪 1–2 个文件需要交给宿主 AI 读代码：
+
+| 场景 / 层级 | `cotouch`（确定性铁证 · 0 Token · 每次结果一致） | 明确的 `blindSpots` 交接给大模型 |
+| --- | --- | --- |
+| **Spring / MyBatis-Plus / JPA + Vue / React / uni-app** | 完整端点、方法级 Mapper/XML、写表旁路、DTO/TS、AOP、权限与网关重写证明 | 无泛型 `Result<?>` / 动态 `Map` 输出 `RAW_RESPONSE_WRAPPER` 交由 AI 核对返回体 |
+| **多仓微服务与前后端分离双仓** | 精确跨仓 HTTP/gRPC/MQ/共享表图谱（`mesh sync` + 多 `--peer` LRU 槽位） | 多个后端同路径无网关分流时输出 `AMBIGUOUS_MULTI_BACKEND_ROUTE` 交由人工/AI 确认 |
+| **自定义请求工厂与冷门框架** | 诚实报告 `LOW_FE_EXTRACTION` 警告 + SQLite FTS5 `[HEURISTIC]` 候选线索 | 输出 `LOW_FE_EXTRACTION` / `NO_STATIC_GRAPH_EDGES` 并点名未解析文件 |
+| **隐性业务约定与跨文件错误码** | 提取稀有跨文件暗号（`unmodeledBridgeTerms`）与多跳 ADR/Commit `WHY` 溯源 | 输出 `UNMODELED_BRIDGE_TERMS` 交由大模型理解业务意图 |
 
 <p align="center">
   <img src="assets/brief-mall-output.svg" width="940" alt="macrozheng/mall 仓库上运行 cotouch brief OmsPortalOrderServiceImpl 的真实零配置输出"/>
@@ -97,7 +109,7 @@ uv tool install cotouch && cotouch setup   # 或: npx skills add Malommmm/cotouc
 
 ## 快速开始（2 步搞定 —— 本质就是一个 Skill）
 
-无需 `pip install` 第三方包、无需数据库、无需 API Key，**更不需要背任何命令行参数**（仅需系统自带的 Python 3.10+ 标准库与 `git`）。
+无需 `pip install` 第三方包、无需外部数据库、无需 API Key，**更不需要背任何命令行参数**（仅需系统自带的 Python 3.10+ 标准库含 `sqlite3` FTS5 与 `git`）。
 
 ### 1. 一行命令把 `cotouch` 装进你的 AI 编程工具
 
@@ -123,6 +135,7 @@ git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch     
 
 | 你的场景 | 直接对 AI 说的话 |
 | --- | --- |
+| **不知文件名时的冷启动定位** *（中英文自然语言 / 错误码）* | *“用 `cotouch locate "订单超时取消 优惠券"` 找到核心入口和定时任务，或用 `cotouch search --terms ERR_ORDER_4001 --expand-bridges` 顺藤摸瓜排查隐藏引用。”* |
 | **存量全库接口体检与路线图** *（无需 `git diff`）* | *“用 `cotouch route-map` 和 `shape-check` 扫一下前后端接口映射表，揪出 404 孤儿请求和存量 DTO↔Vue 字段错位。”* |
 | **改接口前风险单 &amp; 跨栈最短路径** | *“对 `POST /order/update/close` 跑一次 `cotouch api-impact`，或跑 `cotouch trace orderDetail.vue oms_order` 看完整调用链。”* |
 | **日常改代码前防漏改** *（支持 `Class#method` / `file:line`）* | *“改 `OrderService#cancelOrder`（或 `useCartStore`）之前，先用 `cotouch brief` 查清关联表、旁路任务、MQ/缓存 Key 和前端页面。”* |
@@ -132,7 +145,7 @@ git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch     
 
 ### 支持的 AI 编程工具与内网 CI 矩阵
 
-| 工具 / 环境 | Skills（`3` 个） | MCP（`8` 工具） | 零轮次自动钩子 / 门禁 | 一键接入命令 |
+| 工具 / 环境 | Skills（`3` 个） | MCP（`10` 工具） | 零轮次自动钩子 / 门禁 | 一键接入命令 |
 | --- | :---: | :---: | :---: | --- |
 | **Claude Code** | ✅ | ✅ | ✅ `PreToolUse`（支持 `--strict` 防盲搜/防高危直改）+ `PostToolUse` + `Stop` | `npx skills add Malommmm/cotouch` + `cotouch setup [--strict]` |
 | **Cursor / Windsurf / Trae** | ✅ | ✅ `.cursor` / `.windsurf` / `.trae` | — | `cotouch setup --target cursor\|windsurf\|trae` |
@@ -141,19 +154,23 @@ git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch     
 | **Codex / OpenCode / CodeBuddy（腾讯）/ Qoder（阿里）** | ✅ | ✅ `.codex/config.toml` / `.mcp.json` | — | `cotouch setup --target codex\|mcp` |
 | **本地 Git 钩子 &amp; 公司内网自建 GitLab CI** | — | — | ✅ `pre-commit`（仅拦 `HIGH`）+ `post-commit`/`post-checkout` 自动保鲜 | `cotouch setup --target git` 或 `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
 
-> **默认全程零文档、零维护**：日常改代码只需用默认零配置模式（不生成、不维护任何文档）；支付、订单等核心域如需持久化业务契约与 CI 门禁，可展开下方进阶选项。
+> **默认全程零文档、零维护**：日常改代码只需用默认零配置模式（不生成、不维护任何文档，仅在 `.git/cotouch.sqlite` 落单文件缓存）；支付、订单等核心域如需持久化业务契约与 CI 门禁，可展开下方进阶选项。
 
 <details>
 <summary><b>进阶选项：独立 CLI、MCP 服务与业务契约 CI 门禁（<code>docs/cotouch/</code>）</b></summary>
 
 <br/>
 
-- **Level-0 零文档防漏改护栏（默认推荐 · 零维护）** — 在任意裸仓库直接用 `brief`、`query --writers`、`check-diff` 或 `cotouch mcp`，不写任何 Markdown；默认纯 Python 标准库零依赖，若环境可选安装 `pip install "cotouch[ast]"` 则自动无缝升级 Java / TypeScript / Vue / Go 至 `tree-sitter` 语法树精度。
+- **Level-0 零文档防漏改护栏（默认推荐 · 零维护）** — 在任意裸仓库直接用 `locate`、`search`、`brief`、`query --writers`、`check-diff` 或 `cotouch mcp`，不写任何 Markdown；默认纯 Python 标准库零依赖，若环境可选安装 `pip install "cotouch[ast]"` 则自动无缝升级 Java / TypeScript / Vue / Go 至 `tree-sitter` 语法树精度。
 - **Level-1/2 活契约与 CI 门禁治理（可选进阶）** — 仅对支付/订单/状态机等高危模块按需维护 `docs/cotouch/*.md`（Lite 模式 6–15 个核心节点，Full 模式全覆盖）+ PR 零冲突 `"structural"` JUnit/Pytest/Vitest 测试门禁。
 
 如果你希望在终端或 CI 流水线中直接运行，可通过 PyPI 安装全局命令（`uv tool install cotouch` 或 `pip install cotouch`，加 `[ast]` 可选启用 `tree-sitter`），或直接对仓库自带的 [`examples/demo-shop/`](examples/demo-shop/) 示例试跑：
 
 ```bash
+# 自然语言 / 错误码冷启动入口定位 + Agentic 有界多跳检索（零依赖 SQLite FTS5）
+python scripts/cotouch_cli.py locate     --root examples/demo-shop "cancel order recovery"
+python scripts/cotouch_cli.py search     --root examples/demo-shop --terms orders --expand-bridges
+
 # 一键生成 Markdown 防漏改交底单（支持 文件 / 类名 / Class#method / file:line 方法级精准切片）
 python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#cancelOrder
 
@@ -184,7 +201,7 @@ python scripts/cotouch_cli.py export-html --root <repo> --out graph.html
 python scripts/cotouch_cli.py flag        --root <repo> --kind custom-factory --target src/api/factory.ts --note "自定义请求工厂"
 python scripts/cotouch_cli.py prune       --root <repo> [--retire flows/legacy.md]
 
-# 可选：以 8 工具 stdio MCP 服务运行（brief / route_map / shape_check / api_impact / trace / writers / check_diff / verify）
+# 可选：以 10 工具 stdio MCP 服务运行（brief / locate / search / route_map / shape_check / api_impact / trace / writers / check_diff / verify）
 python scripts/cotouch_cli.py mcp        --root /path/to/your-project
 ```
 
@@ -247,7 +264,7 @@ docs/cotouch/
 2. **真实大仓 `macrozheng/mall`（625 文件）+ `dromara/RuoYi-Vue-Plus`（731 文件）历史回放与故障注入审计** —— [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py)（结果见 [`benchmarks/results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)）：
    - **连续 80 笔真实已合入提交回放（`mall` 40 笔 + `RuoYi-Vue-Plus` 40 笔）**：`--strict`（`HIGH`）误拦率为 **`0 / 80`（`0.0%`）**；非阻断 `MEDIUM` 提醒仅触发 **`2 / 80`（`2.5%`）**（均为真实修改共享缓存初始化与工作流事件发布的提交；纯改 `log.error` / `log.info` 日志文案的真实提交 `91a71f5c`、`42b5dd19` **实现 `0` 误报**）。
    - **13 组真实仓库故障注入与无害改动反例**：**`6 / 6`（`100%`）真实漏改全部抓获**（含 `PortalOrderDao` 漏写 XML、无 `@TableName` 的 MBG 生成实体 `OmsOrder` 加字段漏同步 `OmsOrderMapper.xml` `<resultMap>`、`mall.sql` 加列漏改 `OmsOrder`、`cancelOrder` 改订单状态提醒 `OrderTimeOutCancelTask` 等旁路、RabbitMQ 死信 `CancelOrderSender → CancelOrderReceiver`、`RuoYi-Vue-Plus` `sys_oss_config` 缓存联动）；**7 组无害改动 `0 / 7`（`0.0%`）零误报**（包括在 `cancelOrder.setStatus(4); // closed` 后加行尾注释、单行注释、空行、只读查询注释、`// cotouch-ack` 行内确认及真实日志提交）。
-3. **7 仓多语言微服务集群回归与 10 类跨层漏改基准** —— [`tests/test_engine.py`](tests/test_engine.py)（`62` 项标准库单元测试）与 [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py)：
+3. **7 仓多语言微服务集群回归与 10 类跨层漏改基准** —— [`tests/test_engine.py`](tests/test_engine.py)（`71` 项标准库单元测试）与 [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py)：
    - 完整覆盖 7 仓多语言集群（`api-gateway` + Java/Go/Python 微服务 + 2 个 Vue/TS 前端仓）：端到端回归 3 跳 `Vite（正则 + .env）→ Nginx → SCG` 与 Spring `context-path`、HTTP 前缀族与 RocketMQ `:TAG` 隔离、Go 跨文件 `*gin.RouterGroup` 与 FastAPI 多跳 `include_router`、`mesh` ↔ `check-diff` 注册表自动合脑、Pinia/Zustand 删成员 `HIGH` 拦截、`.proto` 破坏性变更 `HIGH` 拦截及 Spring AOP 跨类 `@Pointcut` / `bean()` / `IService+` / 方法级防连坐。
 
 | 检查层级 | 拦住跨层漏改 *(共 10 类真实事故)* | 正常改动误报 *(共 6 类日常操作)* | 原因说明 |
