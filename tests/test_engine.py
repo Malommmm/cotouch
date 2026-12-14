@@ -8212,6 +8212,16 @@ export const useCartStore = create<CartState>()(
             "  }\n"
             "}\n"
         ))
+        _w(ws / "shop-admin-api/src/main/java/com/acme/admin/controller/AdminAccountController.java", (
+            "package com.acme.admin.controller;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/admin/admin\")\n"
+            "public class AdminAccountController {\n"
+            "  @GetMapping(\"/list\")\n"
+            "  public Object list() { return null; }\n"
+            "}\n"
+        ))
         _w(ws / "shop-wx-api/src/main/java/com/acme/wx/controller/WxGoodsController.java", (
             "package com.acme.wx.controller;\n"
             "import com.acme.admin.service.ShopGoodsService;\n"
@@ -8236,6 +8246,7 @@ export const useCartStore = create<CartState>()(
             "import request from '@/utils/request'\n"
             "export function listGoods(query) { return request({ url: '/goods/list', method: 'get', params: query }) }\n"
             "export function deleteGoods(data) { return request({ url: '/goods/delete', method: 'post', data }) }\n"
+            "export function listAdmins(query) { return request({ url: '/admin/list', method: 'get', params: query }) }\n"
             "export function pingExternal() { return request({ url: 'https://cdn.example.com/status.json', method: 'get' }) }\n"
         ))
         # Sub-package B: shop-wx (Vue CLI 2 `config/dev.env.js` -> `'"http://localhost:8080/wx"'`)
@@ -8257,7 +8268,12 @@ export const useCartStore = create<CartState>()(
         git(ws, "add", "-A")
         git(ws, "commit", "-m", "init mono")
 
-        # 1b. `cotouch setup` installs SKILL.md alongside rules/hooks/MCP and `--uninstall` cleans them cleanly
+        # 1b. `cotouch setup` installs SKILL.md alongside rules/hooks/MCP, prints IDE hint when auto-detecting fresh repo, and `--uninstall` cleans them cleanly
+        auto_setup = install_hooks(ws, target="auto", warmup=True)
+        self.assertTrue(auto_setup["ok"])
+        self.assertIn("--target cursor", auto_setup.get("receipt", ""), auto_setup.get("receipt"))
+        uninstall_hooks(ws)
+
         setup_res = install_hooks(ws, target="all", warmup=True)
         self.assertTrue(setup_res["ok"])
         self.assertTrue(setup_res["withSkills"])
@@ -8266,6 +8282,7 @@ export const useCartStore = create<CartState>()(
         self.assertTrue((ws / ".cursor/skills/cotouch-audit/SKILL.md").is_file())
         self.assertTrue((ws / ".agent/skills/cotouch-curate/SKILL.md").is_file())
         self.assertIn("skills/cotouch*", setup_res.get("receipt", ""))
+        self.assertNotIn("--target cursor", setup_res.get("receipt", ""), setup_res.get("receipt"))
         un_res = uninstall_hooks(ws)
         self.assertTrue(un_res["ok"])
         self.assertFalse((ws / ".claude/skills/cotouch/SKILL.md").exists())
@@ -8277,7 +8294,7 @@ export const useCartStore = create<CartState>()(
         self.assertEqual(doc_res["recommendedCommand"], "cotouch setup", doc_res)
         self.assertNotIn("Mode A", doc_res["advice"], doc_res)
 
-        # 3 & 4. Axios baseURL + .env monorepo scoping + Java GET permission & write-table isolation
+        # 3 & 4. Axios baseURL + .env monorepo scoping + `/admin`+`/admin/list` + Java GET permission & write-table isolation
         prof = load_profile(ws, ws / "docs/cotouch", required=False)
         inv = scan(ws, prof, {}, use_cache=False)
         rm = build_route_map(inv, include_unused=True)
@@ -8285,13 +8302,16 @@ export const useCartStore = create<CartState>()(
 
         admin_list = by_ep["GET /admin/goods/list"]
         admin_del = by_ep["POST /admin/goods/delete"]
+        admin_acct_list = by_ep["GET /admin/admin/list"]
         wx_list = by_ep["GET /wx/goods/list"]
 
         self.assertEqual(admin_list["status"], "MATCHED_REWRITTEN", admin_list)
         self.assertEqual(admin_del["status"], "MATCHED_REWRITTEN", admin_del)
+        self.assertEqual(admin_acct_list["status"], "MATCHED_REWRITTEN", admin_acct_list)
         self.assertEqual(wx_list["status"], "MATCHED_REWRITTEN", wx_list)
         # Strict subpackage scoping: shop-admin matches ONLY /admin/*, shop-wx matches ONLY /wx/*
         self.assertTrue(any("shop-admin/src/api/goods.js" in c["file"] for c in admin_list["frontendClients"]), admin_list)
+        self.assertTrue(any("shop-admin/src/api/goods.js" in c["file"] for c in admin_acct_list["frontendClients"]), admin_acct_list)
         self.assertFalse(any("shop-wx/" in c["file"] for c in admin_list["frontendClients"]), admin_list)
         self.assertTrue(any("shop-wx/src/api/wxGoods.js" in c["file"] for c in wx_list["frontendClients"]), wx_list)
         self.assertFalse(any("shop-admin/" in c["file"] for c in wx_list["frontendClients"]), wx_list)
@@ -8422,6 +8442,84 @@ export const useCartStore = create<CartState>()(
         self.assertNotIn(("be:py:app/routes/items.py", "db:table:user"), py_writes, py_writes)
         self.assertIn(("be:py:app/routes/users.py", "db:table:user"), py_writes, py_writes)
         self.assertNotIn(("be:py:app/routes/users.py", "db:table:item"), py_writes, py_writes)
+
+        # 8. Retest fixes: (a) preserve `http://`/`https://`/`//` inside baseURL string literals while stripping real `//` comments,
+        #    and (b) Rule 11b Tier-2 `be_strip` fallback catches FE 404 edits in separated dual repos even without statically parsed `baseURL`
+        from cotouch.gateway import _parse_fe_baseurl_rules
+
+        js_proto_rel = (
+            "// baseURL: 'http://commented-out.example.com/ignored'\n"
+            "axios.defaults.baseURL = process.env.NODE_ENV == 'development' ? '//api.example.com/api/v1' : '//api.example.com/api/v1' // env switch\n"
+            "const client2 = axios.create({\n"
+            "  baseURL: isDev ?\n"
+            "    'http://localhost:8080/portal' :\n"
+            "    'https://prod.example.com/portal' // prod\n"
+            "})\n"
+        )
+        parsed_r = _parse_fe_baseurl_rules(js_proto_rel, "src/utils/axios.js", {})
+        parsed_repls = [r["replacement"] for r in parsed_r]
+        self.assertIn("/api/v1/", parsed_repls, parsed_r)
+        self.assertIn("/portal/", parsed_repls, parsed_r)
+        self.assertNotIn("/ignored/", parsed_repls, parsed_r)
+
+        dual_parent = Path(self._tmp.name) / "v370_dual_strip_404"
+        dual_be = dual_parent / "mall-be"
+        dual_fe = dual_parent / "mall-fe"
+        dual_be.mkdir(parents=True)
+        dual_fe.mkdir(parents=True)
+        _w(dual_be / "pom.xml", "<project><artifactId>mall-be</artifactId></project>\n")
+        _w(dual_be / "src/main/java/com/acme/api/UserApiController.java", (
+            "package com.acme.api;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/api/v1\")\n"
+            "public class UserApiController {\n"
+            "  @GetMapping(\"/user/info\")\n"
+            "  public Object getUserInfo() { return null; }\n"
+            "}\n"
+        ))
+        _w(dual_fe / "package.json", '{"name": "mall-fe", "dependencies": {"vue": "^3.4.0", "axios": "^1.6.0"}}\n')
+        _w(dual_fe / "src/api/user.js", (
+            "import axios from 'axios'\n"
+            "export function getUserInfo() { return axios.get('/user/info') }\n"
+        ))
+        for repo_d in (dual_be, dual_fe):
+            git(repo_d, "init")
+            git(repo_d, "config", "user.email", "t@t.local")
+            git(repo_d, "config", "user.name", "Test")
+            git(repo_d, "add", "-A")
+            git(repo_d, "commit", "-m", "init")
+
+        # 8a. Without any `baseURL` file in FE, changing `/user/info` -> `/user/info-404` MUST still be blocked via Tier-2 `be_strip`!
+        from cotouch.cli import _build_runtime_context
+
+        fe_user_js = dual_fe / "src/api/user.js"
+        orig_user_js = fe_user_js.read_text(encoding="utf-8")
+        _w(fe_user_js, orig_user_js.replace("'/user/info'", "'/user/info-404'"))
+        _root_d, _gdir_d, prof_dual, dual_sibs = _build_runtime_context(dual_fe, required=False)
+        self.assertTrue(dual_sibs, prof_dual)
+        cd_dual_404 = run_check_diff(
+            dual_fe,
+            prof_dual,
+            dual_fe / "docs/cotouch",
+            build_code_graph_payload(scan(dual_fe, prof_dual, dual_sibs, use_cache=False)),
+        )
+        self.assertFalse(cd_dual_404["ok"], cd_dual_404)
+        self.assertTrue(
+            any(f["code"] == "FRONTEND_ENDPOINT_ORPHANED" and f["severity"] == "HIGH" for f in cd_dual_404["findings"]),
+            cd_dual_404["findings"],
+        )
+        _w(fe_user_js, orig_user_js)
+
+        # 8b. Adding protocol-relative `axios.defaults.baseURL = ... ? '//api.example.com/api/v1' : ...` upgrades route-map to MATCHED_REWRITTEN
+        _w(dual_fe / "src/utils/axios.js", (
+            "import axios from 'axios'\n"
+            "axios.defaults.baseURL = process.env.NODE_ENV == 'development' ? '//api.example.com/api/v1' : '//api.example.com/api/v1'\n"
+            "export default axios\n"
+        ))
+        rm_dual = build_route_map(scan(dual_fe, prof_dual, dual_sibs, use_cache=False), include_unused=True)
+        dual_ep = {f"{r['method']} {r['path']}": r for r in rm_dual["routes"]}["GET /api/v1/user/info"]
+        self.assertEqual(dual_ep["status"], "MATCHED_REWRITTEN", dual_ep)
 
 
 if __name__ == "__main__":

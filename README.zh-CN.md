@@ -216,7 +216,7 @@ python scripts/cotouch_cli.py locate     --root examples/demo-shop "cancel order
 python scripts/cotouch_cli.py search     --root examples/demo-shop --terms orders --expand-bridges
 
 # 一键生成 Markdown 防漏改交底单（支持 文件 / 类名 / Class#method / file:line 方法级精准切片）
-python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#cancelOrder
+python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#capturePayment
 
 # 改后基于 git diff 自动揪出跨层漏改（+ 可选安装 Claude Code PreToolUse/PostToolUse 与 Git 零轮次自动钩子）
 python scripts/cotouch_cli.py check-diff --root examples/demo-shop
@@ -308,7 +308,7 @@ docs/cotouch/
 2. **真实大仓 `macrozheng/mall`（625 文件）+ `dromara/RuoYi-Vue-Plus`（731 文件）历史回放与故障注入审计** —— [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py)（结果见 [`benchmarks/results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)）：
    - **连续 80 笔真实已合入提交回放（`mall` 40 笔 + `RuoYi-Vue-Plus` 40 笔）**：`--strict`（`HIGH`）误拦率为 **`0 / 80`（`0.0%`）**；非阻断 `MEDIUM` 提醒仅触发 **`2 / 80`（`2.5%`）**（均为真实修改共享缓存初始化与工作流事件发布的提交；纯改 `log.error` / `log.info` 日志文案的真实提交 `91a71f5c`、`42b5dd19` **实现 `0` 误报**）。
    - **13 组真实仓库故障注入与无害改动反例**：**`6 / 6`（`100%`）真实漏改全部抓获**（含 `PortalOrderDao` 漏写 XML、无 `@TableName` 的 MBG 生成实体 `OmsOrder` 加字段漏同步 `OmsOrderMapper.xml` `<resultMap>`、`mall.sql` 加列漏改 `OmsOrder`、`cancelOrder` 改订单状态提醒 `OrderTimeOutCancelTask` 等旁路、RabbitMQ 死信 `CancelOrderSender → CancelOrderReceiver`、`RuoYi-Vue-Plus` `sys_oss_config` 缓存联动）；**7 组无害改动 `0 / 7`（`0.0%`）零误报**（包括在 `cancelOrder.setStatus(4); // closed` 后加行尾注释、单行注释、空行、只读查询注释、`// cotouch-ack` 行内确认及真实日志提交）。
-3. **7 仓多语言微服务集群回归与 10 类跨层漏改基准** —— [`tests/test_engine.py`](tests/test_engine.py)（`71` 项标准库单元测试）与 [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py)：
+3. **7 仓多语言微服务集群回归与 10 类跨层漏改基准** —— [`tests/test_engine.py`](tests/test_engine.py)（`74` 项标准库单元测试）与 [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py)：
    - 完整覆盖 7 仓多语言集群（`api-gateway` + Java/Go/Python 微服务 + 2 个 Vue/TS 前端仓）：端到端回归 3 跳 `Vite（正则 + .env）→ Nginx → SCG` 与 Spring `context-path`、HTTP 前缀族与 RocketMQ `:TAG` 隔离、Go 跨文件 `*gin.RouterGroup` 与 FastAPI 多跳 `include_router`、`mesh` ↔ `check-diff` 注册表自动合脑、Pinia/Zustand 删成员 `HIGH` 拦截、`.proto` 破坏性变更 `HIGH` 拦截及 Spring AOP 跨类 `@Pointcut` / `bean()` / `IService+` / 方法级防连坐。
 
 | 检查层级 | 拦住跨层漏改 *(共 10 类真实事故)* | 正常改动误报 *(共 6 类日常操作)* | 原因说明 |

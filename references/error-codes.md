@@ -51,3 +51,43 @@
 ## sync --status 备注
 
 `LEGACY_STATE`（v1 写的水位，需迁移）、`BASE_UNREACHABLE`（base 提交不可达，只影响受影响清单，不影响对齐判定）。
+
+---
+
+## check-diff（改后跨层防漏改守卫）
+
+> `--strict` 仅对 **`HIGH`**（100% 确定性契约断链）返回非零退出码；**`MEDIUM`** 为非阻断提醒，确认无需联动时可在改动行或文件顶部加 `// cotouch-ack: <目标文件名或原因>`（Python 用 `# cotouch-ack: ...`）静默。
+
+| 错误码 | 级别 | 含义 | 修复建议 |
+| --- | :---: | --- | --- |
+| `FRONTEND_DTO_FIELD_UNSYNCED` | `HIGH` | 后端 DTO/VO 删除或重命名了字段，但耦合前端 TS/Vue 仍直接引用旧字段 | 同步更新对应前端页面/接口类型，或保留向后兼容字段 |
+| `BREAKING_API_ROUTE_CHANGE` | `HIGH` | 后端删除/重命名接口路径或变更 HTTP 方法，但前端调用方未同步 | 同步更新前端 API 调用路径或 HTTP 方法 |
+| `FRONTEND_ENDPOINT_ORPHANED` | `HIGH` | 前端把原本命中后端路由的 URL 或 HTTP 方法改成了 404 孤儿 / 405 方法冲突 | 核对后端 Controller 路由与方法，修正拼写或同步修改后端 |
+| `ENTITY_FIELD_UNSYNCED` | `HIGH` | 后端实体增删改字段，但关联 MyBatis `Mapper.xml`（`<resultMap>` / SQL）未同步 | 同步更新对应 `Mapper.xml` 映射与列清单 |
+| `DDL_COLUMN_UNSYNCED` | `HIGH` | SQL 迁移脚本新增/删改列，但对应后端 Entity / XML 未同步 | 同步更新实体类字段与 ORM 映射 |
+| `UNBOUND_MAPPER_XML_METHOD` | `HIGH` | Java Mapper 接口新增/改名方法在绑定 `Mapper.xml` 中找不到对应 `<select>/<update>/<insert>/<delete>` id | 在对应 `Mapper.xml` 中补齐或同步 SQL 语句 id |
+| `XML_INCLUDE_COLUMN_UNSYNCED` / `XML_INCLUDE_FRAGMENT_CHANGED` | `HIGH` / `MEDIUM` | 公共 `<sql id="...">` 片段删改列，但 `<include>` 该片段的其他 XML 未同步 | 核对所有引用该片段的 `Mapper.xml` 与返回结果映射 |
+| `MAPSTRUCT_MAPPING_BROKEN` | `HIGH` | DTO/Entity 字段删改导致 MapStruct `@Mapping(source/target=...)` 失效 | 同步调整 MapStruct Mapper 接口注解 |
+| `STORE_MEMBER_REMOVED` | `HIGH` | Pinia / Zustand Store 删除了 state/action/getter 成员，但消费组件仍在引用 | 同步更新所有消费该 Store 成员的前端组件 |
+| `PERMISSION_CODE_UNSYNCED` | `HIGH` | 后端 `@PreAuthorize`/`@SaCheckPermission`/`@RequiresPermissions` 与前端 `v-hasPermi`/`v-auth` 权限码漂移 | 保持前后端权限标识符一致 |
+| `AOP_ANNOTATION_REMOVED` | `HIGH` | 移除了被 Spring `@Aspect` 拦截的自定义注解（如 `@DataScope`/`@TenantGuard`） | 确认是否真的要解除该切面守卫，误删则补回 |
+| `PROTO_CONTRACT_BREAKING_CHANGE` | `HIGH` | `.proto` 删除或重命名了 service / RPC / message / field，但耦合 gRPC 客户端/服务端未同步 | 同步更新跨仓 gRPC 实现或保持字段号向后兼容 |
+| `BYPASS_WRITER_UNTOUCHED` | `MEDIUM` | 修改了表写逻辑或状态流转，同表存在未触碰的 `@Scheduled`/`@Async`/`afterCommit`/MQ 旁路写手 | 核对这些异步/定时任务是否需要同步状态逻辑（无需则 `// cotouch-ack`） |
+| `STORE_BYPASS_MUTATOR_UNTOUCHED` | `MEDIUM` | 修改了前端 Store 状态，存在未触碰的路由守卫/拦截器/WebSocket 旁路写手 | 检查旁路写手对新状态字段的兼容 |
+| `FRONTEND_API_CONTRACT_UNSYNCED` | `MEDIUM` | 后端接口或无泛型包装返回体发生结构变动，关联前端未触碰 | 人工核对前端接口契约 |
+| `CACHE_CHANNEL_UNTOUCHED` / `EVENT_CONSUMER_UNTOUCHED` / `ENUM_CONSUMER_UNTOUCHED` / `AOP_ASPECT_CHANGED` | `MEDIUM` | 共享缓存 Key、MQ/事件载荷、枚举或 `@Aspect` 切面自身发生变化，关联消费端未同步 | 逐项确认是否需要联动，无需则加 `// cotouch-ack` |
+
+---
+
+## shape-check 与 `blindSpots`（存量体检与盲区交接）
+
+| 代码 | 含义 | 处理方式 |
+| --- | --- | --- |
+| `TS_INTERFACE_FIELD_MISMATCH` / `TS_NESTED_FIELD_MISMATCH` | 前端 TS/Zod 接口（含深层嵌套）引用的字段在后端 VO 中不存在 | 对齐后端返回 DTO 或修正前端类型定义 |
+| `UI_TEMPLATE_FIELD_MISMATCH` | Vue 模板表格列/插值绑定的字段在后端返回 DTO 中缺失 | 核对接口响应结构与模板绑定字段 |
+| `PERMISSION_CODE_MISMATCH` | 同一路由前后端 RBAC 权限码不一致 | 对齐前后端权限码 |
+| `RAW_RESPONSE_WRAPPER` | 后端返回无泛型 `Result<?>` / `AjaxResult` / 动态 `Map`，静态无法确定精确字段 | 交由 AI 直接阅读对应 Controller 方法返回体 |
+| `LOW_FE_EXTRACTION` | 前端使用自定义请求工厂导致常规 URL 抽取覆盖率偏低 | 结合附带的 `heuristicFrontendCandidates` 或在 profile 配置 `frontendRequestHelpers` |
+| `AMBIGUOUS_MULTI_BACKEND_ROUTE` | 多仓网格中多个后端暴露完全相同的路径且无网关分流规则 | 确认目标后端服务或补充网关重写规则 |
+| `UNMODELED_BRIDGE_TERMS` | 通过本地 FTS5 统计发现跨文件共享的稀有业务错误码/配置键/事件常量 | 顺手核查命中的 1–2 个候选文件是否需要联动 |
+

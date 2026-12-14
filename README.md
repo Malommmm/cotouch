@@ -218,7 +218,7 @@ python scripts/cotouch_cli.py locate     --root examples/demo-shop "cancel order
 python scripts/cotouch_cli.py search     --root examples/demo-shop --terms orders --expand-bridges
 
 # One-shot Markdown guardrail brief (supports file, Class, Class#method, or file:line method slicing)
-python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#cancelOrder
+python scripts/cotouch_cli.py brief      --root examples/demo-shop OrderService#capturePayment
 
 # Post-edit cross-layer omission detector on git diff (+ optional zero-turn Claude Code & Git pre-commit hooks)
 python scripts/cotouch_cli.py check-diff --root examples/demo-shop
@@ -310,7 +310,7 @@ Different code-intelligence tools optimize for different layers of the stack. Ge
 2. **Real-Repo Historical Replay Audit on `macrozheng/mall` (625 files) &amp; `dromara/RuoYi-Vue-Plus` (731 files)** — [`benchmarks/run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) ([`benchmarks/results/real-repo-audit.json`](benchmarks/results/real-repo-audit.json)):
    - **80 Consecutive Real Merged Commits (`40` `mall` + `40` `RuoYi-Vue-Plus`)**: **`0 / 80` (`0.0%`) false `--strict` blocks**, and only **`2 / 80` (`2.5%`) non-blocking `MEDIUM` reminders** (both on genuine shared-cache / workflow-event edits; **`0` false warnings** on pure `log.error` / `log.info` commits `91a71f5c` &amp; `42b5dd19`).
    - **13 Real-Repo Adversarial Faults &amp; Benign Controls**: **`6 / 6` (`100%`) real faults caught** (unbound `PortalOrderDao` method, plain MyBatis-Generator `OmsOrder` field missing from `OmsOrderMapper.xml` `<resultMap>`, `mall.sql` column missing from `OmsOrder`, `cancelOrder` status write bypassing `OrderTimeOutCancelTask`, RabbitMQ DLX `CancelOrderSender → CancelOrderReceiver`, and `RuoYi-Vue-Plus` `sys_oss_config` cache drift) with **`0 / 7` (`0.0%`) false alarms** on trailing inline comments (`setStatus(4); // closed`), own-line comments, blank lines, read-only queries, inline `// cotouch-ack`, and log-only commits.
-3. **Polyglot 7-Repo Microservice Cluster &amp; Controlled 10-Fault Cross-Layer Suite** — [`tests/test_engine.py`](tests/test_engine.py) (`71` stdlib unit tests) &amp; [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py):
+3. **Polyglot 7-Repo Microservice Cluster &amp; Controlled 10-Fault Cross-Layer Suite** — [`tests/test_engine.py`](tests/test_engine.py) (`74` stdlib unit tests) &amp; [`benchmarks/run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py):
    - End-to-end regression coverage across a 7-repo cluster (`api-gateway` + Java/Go/Python microservices + 2 Vue/TS frontends): verifies 3-hop `Vite (regex + .env) → Nginx → SCG` + Spring `context-path`, HTTP prefix-family &amp; RocketMQ `:TAG` isolation, cross-file Go `*gin.RouterGroup` &amp; FastAPI `include_router`, `mesh` ↔ `check-diff` auto-discovery, Pinia/Zustand deleted-member `HIGH` blocks, `.proto` breaking contract `HIGH` blocks, and Spring AOP cross-class `@Pointcut` / `bean()` / `IService+` / method-level precision.
 
 | Verification Layer | Cross-Layer Bugs Caught *(out of 10)* | False Alarms on Clean Edits *(out of 6)* | Why |

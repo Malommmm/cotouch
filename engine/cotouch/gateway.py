@@ -135,9 +135,6 @@ def _load_vite_env_vars(repo_root: Path) -> dict[str, str]:
     return env_map
 
 
-_FE_BASEURL_ASSIGN_RE = re.compile(
-    r"""(?:\b(?:baseURL|prefixUrl)\s*:\s*|\bdefaults\.baseURL\s*=\s*|\bOpenAPI\.BASE\s*=\s*)([^\n,;}\)]{1,260})"""
-)
 _FE_BASEURL_SHORTHAND_RE = re.compile(
     r"""\b(?:axios|alova|ky|ofetch)\s*\.\s*create\s*\(\s*\{[^}]{0,400}\bbaseURL\b(?!\s*:)""",
     re.S,
@@ -226,6 +223,22 @@ def _iter_fe_http_client_files(repo_root: Path) -> list[tuple[Path, Path]]:
     return results
 
 
+_JS_STR_OR_COMMENT_RE = re.compile(
+    r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|//[^\n]*|/\*[\s\S]*?\*/"""
+)
+_FE_BASEURL_ASSIGN_RE = re.compile(
+    r"""(?:\b(?:baseURL|prefixUrl)\s*:\s*|\bdefaults\.baseURL\s*=\s*|\bOpenAPI\.BASE\s*=\s*)([^\n,;}\)]{1,260}(?:(?:(?<=[?:|+])[ \t]*\n[ \t]*|\n[ \t]*(?:\?|:|\|\||\+))[^\n,;}\)]{1,180}){0,3})"""
+)
+
+
+def _strip_js_comments_keep_strings(txt: str) -> str:
+    """Strip JS/TS `//` and `/* ... */` comments without mangling `http://`, `https://`, or `//host/...` inside string literals."""
+    return _JS_STR_OR_COMMENT_RE.sub(
+        lambda m: m.group(0) if m.group(0)[0] in ("'", '"', "`") else "\n" * m.group(0).count("\n"),
+        txt,
+    )
+
+
 def _parse_fe_baseurl_rules(
     txt: str,
     file_label: str,
@@ -236,7 +249,7 @@ def _parse_fe_baseurl_rules(
     """Extract scoped `fe-baseurl` prefix-prepend rules from Axios/Alova/Ky/OpenAPI client files + `.env` vars."""
     if "baseURL" not in txt and "prefixUrl" not in txt and "OpenAPI.BASE" not in txt:
         return []
-    clean = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", lambda m: "\n" * m.group().count("\n"), txt)
+    clean = _strip_js_comments_keep_strings(txt)
     vars_map: dict[str, str] = dict(env_vars or {})
     # Resolve local const assignments (`const baseURL = process.env.VUE_APP_BASE_API || '/admin'`)
     for cm in re.finditer(
@@ -281,11 +294,12 @@ def _parse_fe_baseurl_rules(
             if not pfx or pfx in seen_pfx:
                 continue
             seen_pfx.add(pfx)
-            pfx_bare = pfx.lstrip("/")
+            # Match Axios runtime concatenation (`baseURL + url`) faithfully, including `/admin` + `/admin/list` -> `/admin/admin/list`
+            # (unrewritten Candidate 0 is always tried first, and Hop 2/3 exclude fe-baseurl so it never double-loops).
             rules.append({
                 "source": "fe-baseurl",
                 "matchPrefix": "/",
-                "regexPattern": rf"^/(?!{re.escape(pfx_bare)}(?:/|$))",
+                "regexPattern": r"^/",
                 "replacement": f"{pfx}/",
                 "stripSegments": 0,
                 "targetHint": lit if lit.startswith(("http://", "https://", "//")) else "",

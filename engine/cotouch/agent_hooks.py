@@ -822,6 +822,12 @@ def _run_setup_warmup(
     if wired_items or skill_suffix:
         wired_part = f"{', '.join(wired_items[:6])}" + (f" (+{len(wired_items) - 6} more)" if len(wired_items) > 6 else "")
         receipt_lines.append(f"  - Auto-wired guardrails: {wired_part}{skill_suffix}")
+    has_other_ide = any(
+        any(tok in w for tok in (".cursor/", ".windsurf/", ".trae/", ".agent/", ".codex/"))
+        for w in wired_items
+    )
+    if not has_other_ide:
+        receipt_lines.append("  - Using Cursor / Windsurf / Antigravity / Trae / Codex? Run: `cotouch setup --target cursor` (or `windsurf|antigravity|trae|codex|all`)")
     receipt_lines.append("  - Next step: no commands to memorize — ask your AI to edit code normally, or type `/cotouch` / `cotouch auto` anytime.")
 
     return {

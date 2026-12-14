@@ -2201,12 +2201,23 @@ def run_check_diff(
             )
             path_verbs: set[str] = set()
             path_be_file = ""
+            # Tier 1: exact / gateway-or-baseURL-rewritten path against backend exact normPath
             for cand_norm, rw_lbl, _hints, is_s in rcands:
+                if is_s:
+                    continue
+                for be_m, be_exact, _be_strip, be_f in active_be_full:
+                    if cand_norm == be_exact or url_shapes_match(cand_norm, be_exact):
+                        path_verbs.add(be_m)
+                        if not path_be_file and be_f:
+                            path_be_file = be_f
+                        if verb == "ANY" or be_m in (verb, "ANY"):
+                            return True, f"{be_m} {be_exact}", be_f, path_verbs
+            # Tier 2: stripped-prefix fallback (mirrors scan.py: handles backend `/api/v1/...` called as `/...` when FE baseURL isn't statically parsed)
+            for cand_norm, rw_lbl, _hints, _is_s in rcands:
                 for be_m, be_exact, be_strip, be_f in active_be_full:
-                    target_p = be_strip if is_s else be_exact
-                    if is_s and not _pfx_compat(raw_u, be_exact, via_rewrite=rw_lbl):
+                    if not _pfx_compat(raw_u, be_exact, via_rewrite=rw_lbl):
                         continue
-                    if cand_norm == target_p or url_shapes_match(cand_norm, target_p):
+                    if cand_norm == be_strip or url_shapes_match(cand_norm, be_strip):
                         path_verbs.add(be_m)
                         if not path_be_file and be_f:
                             path_be_file = be_f
