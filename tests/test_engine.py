@@ -1979,11 +1979,12 @@ class EngineTest(unittest.TestCase):
         )
         self.assertEqual(p_approve[0][0], "src/LoanRiskPolicy.java")
         self.assertEqual(p_disburse[0][0], "src/TreasuryLedger.java")
+        import contextlib
         import sqlite3
         db_file = repo / ".git/cotouch.sqlite"
         self.assertTrue(db_file.is_file())
         self.assertFalse((repo / ".git/cotouch-evo-methods.json").exists())
-        with sqlite3.connect(str(db_file)) as _c:
+        with contextlib.closing(sqlite3.connect(str(db_file))) as _c:
             hunk_cnt = _c.execute("SELECT COUNT(*) FROM evo_method_hunks WHERE seed_file = ?", ("src/MegaLoanService.java",)).fetchone()[0]
         self.assertEqual(hunk_cnt, 1)
 
@@ -6702,7 +6703,8 @@ export const useCartStore = create<CartState>()(
         )
 
         # 3. Row-level incremental update: editing 1 file changes only 1 row sig in file_records
-        with sqlite3.connect(str(db_file)) as conn:
+        import contextlib
+        with contextlib.closing(sqlite3.connect(str(db_file))) as conn:
             sigs_before = dict(conn.execute("SELECT rel_key, sig FROM file_records").fetchall())
         _w(repo / "src/main/java/acme/order/P2OrderService.java", (
             "package acme.order;\n"
@@ -6716,7 +6718,7 @@ export const useCartStore = create<CartState>()(
         self.assertTrue(inv2.get("incrementalDelta"))
         self.assertGreaterEqual(inv2.get("reusedCachedFiles", 0), len(sigs_before) - 2)
         self.assertLessEqual(inv2.get("reparsedFiles", 999), 2)
-        with sqlite3.connect(str(db_file)) as conn:
+        with contextlib.closing(sqlite3.connect(str(db_file))) as conn:
             sigs_after = dict(conn.execute("SELECT rel_key, sig FROM file_records").fetchall())
         changed_rows = [k for k in sigs_before if sigs_before[k] != sigs_after.get(k)]
         self.assertEqual(changed_rows, ["src/main/java/acme/order/P2OrderService.java"])
@@ -6726,7 +6728,7 @@ export const useCartStore = create<CartState>()(
         inv3 = scan(repo, prof, {}, use_cache=True)
         self.assertIn("p2_orders", inv3["tables"])
         self.assertTrue(db_file.is_file())
-        with sqlite3.connect(str(db_file)) as conn:
+        with contextlib.closing(sqlite3.connect(str(db_file))) as conn:
             self.assertGreater(conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0], 400)
 
     def test_v360_p1_fts5_locate_bridge_agentic_search_why_low_fe_and_fallback(self) -> None:
