@@ -139,28 +139,13 @@ class CotouchGateTest {
 
     private static String graphDirRel() {
         String envDir = System.getenv("COTOUCH_DIR");
-        if (envDir == null || envDir.isBlank()) {
-            envDir = System.getenv("DEEP_GRAPH_DIR");
-        }
-        if (envDir == null || envDir.isBlank()) {
-            envDir = System.getenv("DOMAIN_GRAPH_DIR");
-        }
-        String raw = System.getProperty("cotouch.dir",
-                System.getProperty("deep.graph.dir",
-                        System.getProperty("domain.graph.dir", envDir != null && !envDir.isBlank() ? envDir : "docs/cotouch")));
+        String raw = System.getProperty("cotouch.dir", envDir != null && !envDir.isBlank() ? envDir : "docs/cotouch");
         return raw.replace('\\', '/').replaceAll("^/+|/+$", "");
     }
 
     private static Path resolveRepoRootOrNull() {
         String envRoot = System.getenv("COTOUCH_ROOT");
-        if (envRoot == null || envRoot.isBlank()) {
-            envRoot = System.getenv("DEEP_GRAPH_ROOT");
-        }
-        if (envRoot == null || envRoot.isBlank()) {
-            envRoot = System.getenv("DOMAIN_GRAPH_ROOT");
-        }
-        String propRoot = System.getProperty("cotouch.root",
-                System.getProperty("deep.graph.root", System.getProperty("domain.graph.root", envRoot)));
+        String propRoot = System.getProperty("cotouch.root", envRoot);
         if (propRoot != null && !propRoot.isBlank()) {
             return Path.of(propRoot).toAbsolutePath().normalize();
         }
@@ -182,11 +167,9 @@ class CotouchGateTest {
             if (Files.isRegularFile(profPath)) {
                 String engineDir = textOrNull(readJson(profPath).get("engineDir"));
                 if (engineDir != null && !engineDir.isBlank()) {
-                    for (String pkg : List.of("cotouch", "deep_graph", "domain_graph")) {
-                        Path v = repoRoot.resolve(trimSlashes(engineDir)).resolve(pkg + "/fingerprint_vectors.json");
-                        if (Files.isRegularFile(v)) {
-                            return v;
-                        }
+                    Path v = repoRoot.resolve(trimSlashes(engineDir)).resolve("cotouch/fingerprint_vectors.json");
+                    if (Files.isRegularFile(v)) {
+                        return v;
                     }
                 }
             }

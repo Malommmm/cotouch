@@ -916,9 +916,23 @@ def extract_jvm_channels(
             for tok in _extract_key_tokens_from_expr(m.group(1), stem, local_key_vars=local_key_vars, require_namespace_for_literal=req_ns):
                 bucket.append({"token": tok, "method": meth})
 
+    def _annot_target_method(ln_end: int) -> str:
+        direct = _enclosing_method_at(ln_end, method_spans)
+        if direct:
+            return direct
+        # Handle stacked annotations above a method signature (e.g. @RequiresPermissions + @RequiresPermissionsDesc + @GetMapping)
+        nearest_name = ""
+        nearest_delta = 13
+        for sp in method_spans:
+            st_ln = int(sp.get("startLine") or 0)
+            if ln_end <= st_ln < ln_end + nearest_delta:
+                nearest_delta = st_ln - ln_end
+                nearest_name = str(sp.get("name") or "")
+        return nearest_name
+
     for m in _JVM_LOCK_ANNOT_RE.finditer(clean):
         ln = lidx.line_of(m.end())
-        meth = _enclosing_method_at(ln, method_spans) or _enclosing_method_at(ln + 2, method_spans)
+        meth = _annot_target_method(ln)
         toks = _extract_key_tokens_from_expr(m.group(1), stem, require_namespace_for_literal=False)
         for tok in toks:
             locks.append({"token": tok, "method": meth})
@@ -934,7 +948,7 @@ def extract_jvm_channels(
     for m in _JVM_PERM_ANNOT_RE.finditer(clean):
         body = m.group(1)
         ln = lidx.line_of(m.end())
-        meth = _enclosing_method_at(ln, method_spans) or _enclosing_method_at(ln + 2, method_spans)
+        meth = _annot_target_method(ln)
         codes = extract_permission_codes_from_text(body)
         if codes:
             for c in codes:

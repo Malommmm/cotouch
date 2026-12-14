@@ -46,6 +46,7 @@ jobs:
           .venv-wheel/bin/python -c "import json, subprocess; out = subprocess.check_output(['.venv-wheel/bin/cotouch', 'brief', '--root', 'examples/demo-shop', 'OrderService', '--format', 'json'], text=True); d = json.loads(out); assert d['ok'] is True and d['decision']['verdict'] in ('ALLOW','WARN','HOLD')"
           .venv-wheel/bin/cotouch export --root examples/demo-shop --out /tmp/wheel-graph.html
           test -s /tmp/wheel-graph.html
+          .venv-wheel/bin/python -c "from pathlib import Path; import cotouch; d = Path(cotouch.__file__).parent / 'bundled_skills'; assert all((d / s / 'SKILL.md').is_file() for s in ('cotouch', 'cotouch-audit', 'cotouch-curate'))"
           python -m venv .venv-sdist
           .venv-sdist/bin/pip install dist/*.tar.gz
           .venv-sdist/bin/cotouch --version

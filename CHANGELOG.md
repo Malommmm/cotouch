@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.7.0 — 2026-12-14
+
+聚焦**零记忆触发体验、PyPI 一条龙闭环安装、离线图谱渲染重构与 4 套真实开源脚手架硬伤修复**（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`；74 项单元测试 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：
+
+- **零记忆被动护航与 PyPI 一条龙闭环安装（`agent_hooks.py` + `cli.py` + `lexical.py` + `hooks/hooks.json` + `scripts/cotouch_hook.py` + `pyproject.toml` + `skills/`）**：
+  - **PyPI 内置 `SKILL.md` 与 `cotouch setup` 一次闭环**：将 3 份 `SKILL.md` 同步打包进 `engine/cotouch/bundled_skills/`，运行 `uv tool install cotouch`（或 `pip install cotouch`）后在项目根目录跑一次 `cotouch setup`，一次性写齐 6 端极简 5 行 `always_on` 常驻规则（Cursor / Windsurf / Antigravity / `CLAUDE.md` / `AGENTS.md` / Copilot）、Claude Hooks、MCP、Git Hooks 与各端 `SKILL.md`（支持 `--no-rules` / `--no-skills` / `--no-warmup` / `--uninstall` 干净撤销），并在首次冷扫预热 `.git/cotouch.sqlite` 后打印 4 行激活回执单。
+  - **非阻断 `pre-search` 图谱增广与 `SessionStart(compact)` 压缩恢复**：默认模式（不加 `--strict`）在 AI 执行 `Grep`/`Glob` 或 `rg` 时静默从本地 `.git/cotouch.sqlite` FTS5 + 图谱注入 3–5 条精简关联线索（`try_enrich_query_from_store`），零打断、同会话去重；新增 `SessionStart(compact)` 钩子在长对话上下文压缩后自动补回护栏提醒；同步内置插件级 `hooks/hooks.json` 与 fail-safe 启动器 `scripts/cotouch_hook.py`。
+  - **新增 `cotouch auto` 零记忆智能入口与 3 层 Skill 自动回退**：按工作区状态与输入形态自动分流至 `check-diff` / `shape-check` / `brief` / `locate`；全部 3 份 `SKILL.md` 升级为 `cotouch` → `<plugin-root>/scripts/cotouch_cli.py` → `uvx cotouch` 三层自动探测（并给 `cotouch-curate` 加上 `disable-model-invocation: true`）；清理遗留 `deep-graph` / `domain-graph` 历史别名，聚焦单一 `cotouch` 品牌入口。
+  - **`run_doctor` 默认对齐 Level-0 零文档体验（`assist.py`）**：对普通及前后端分离双仓项目默认返回 `LEVEL_0_ZERO_DOC`（`recommendedLevel: 0`、`recommendedCommand: "cotouch setup"`），仅在已有 `docs/cotouch/` 或 TLA+/超大规模高状态机热点时提示可选 Level-1/2 CI 门禁。
+- **主流开源脚手架兼容性与对称守卫加固（`gateway.py` + `check_diff.py` + `lexical.py` + `contracts.py` + `scan.py` + `channels.py` + `audit.py`）**：
+  - **Axios / Fetch / OpenAPI `baseURL` + `.env` / `config/*.env.js` 前缀补全与子包隔离**：自动解析 `axios.create({ baseURL })`、`axios.defaults.baseURL`、`createAlova`、`ky`、`OpenAPI.BASE` 配合 `.env*` 与 Vue CLI 2 `config/dev.env.js`，提取路径前缀（如 `/admin`、`/wx`、`/api/v1`）并按仓库与 Monorepo 子包严格隔离（`scopeRepo`/`scopeDir`），与 Vite → Nginx → Gateway 多跳重写链无缝串联，根治 `vue-element-admin` / `litemall` 体系路由失配。
+  - **`check-diff` 对称前端 404/405 拦截（Rule 11b `FRONTEND_ENDPOINT_ORPHANED`）**：修改前端 API 文件把原本命中的后端 URL 或 HTTP 动词改坏为 404 孤儿 / 405 方法冲突时直接触发 `HIGH` 阻断；前后端同步改名、第三方外链与静态资源保持 `0%` 误报。
+  - **`UNMODELED_BRIDGE_TERMS` 深度降噪**：桥接词抽取前剥离 Java/Python/Go/JS/TS `import`/`package` 声明行，过滤跨语言标准库/框架包名与通用成员访问（如 `this.items.toString`），并收紧 `isSpecial` 判定，只保留真正业务错误码、配置键与事件常量。
+  - **Python 多模型共文件写表隔离与 Java `GET` 接口写表/权限去串台**：Python AST 按类记录 `classTables` 并追踪局部模型变量类型（如 `db_item = Item.model_validate(...)` → `session.add(db_item)`），回退写表仅映射当前文件实际导入的模型符号；Java 权限注解解析前瞻 12 行兼容多层堆叠注解（`@RequiresPermissions` + `@RequiresPermissionsDesc` + `@GetMapping`），`route-map` / `mesh` 按 handler 方法隔离权限/事件/缓存并禁止 `GET` 接口吸收无作用域整类写表。
+- **离线可视化图谱 `export-html` 全面重构（`export_html.py` + `graph_template.html` + `cli.py`）**：
+  - 修复 `.stage` 缺 `min-width: 0` 导致 `<canvas>` 在 1440px 下把右侧边栏挤出视口的布局崩溃，并将 `doc` 与 `swimlane` 两种模式顶栏统一收紧为严格 1440px 单行。
+  - `doc` 模式升级为 5 列清晰泳道（`Capabilities / Flows / Lineage / Infra & Jobs / Ledgers`）+ 2D 碰撞检测胶囊标签 + 模式自适应筛选按钮/热点快捷跳转/默认最短路径追踪，彻底消除 703 边毛线球塌缩与 80% 标签被隐藏问题。
+  - 节点胶囊支持直接点击/悬停命中，跳转改用安全的 `data-jmp` 事件委托（消除内联转义风险）；`export-html --diff` 改为内存实时增量扫描（不再读旧 `_meta/code-graph.json` 也不污染元数据）、收紧聚焦节点上限并新增红/绿/蓝三态 Diff 状态横幅。
+
 ## 3.6.0 — 2026-12-14
 
 借鉴无向量化多跳检索（SAG2）工程思想并全面响应社区实测反馈（修复 [#6](https://github.com/Malommmm/cotouch/issues/6) 与 [#7](https://github.com/Malommmm/cotouch/issues/7)），同时完成**交互门面收纳、统一 `blindSpots` 盲区交接与 4 项同类根因架构加固**。在**严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 离线、不改动 Fingerprint Spec v1** 的前提下完成核心升级（71 项单元测试含全引擎 AST 不变量守卫 + Python/Node 原生门禁全绿，10 故障遗漏基准保持 `10/10` 捕获 / `0/6` 误报，80 提交真实开源仓历史回放保持 `0/80` `--strict` 误拦、13 组真实故障注入 `6/6` 捕获 / `0/7` 误报）：

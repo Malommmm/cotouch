@@ -1,23 +1,29 @@
 ---
 name: cotouch-curate
+disable-model-invocation: true
 description: >-
-  Periodic Knowledge Factory Curator workflow for cotouch graphs (`prune`, `flags`,
-  `eval`, and safe node retirement). Use periodically, before releases, or when asked
-  to clean up stale `PENDING_DEPLOY`/`PROVISIONAL_RULE` statuses, split bloated or
-  high-churn `--ack` nodes, resolve working-agent `flags.jsonl` signals, or safely
-  delete/merge obsolete documentation nodes without breaking `verify --strict-100`.
+  Manual Knowledge Factory Curator workflow for Level-1/2 `docs/cotouch/` graphs
+  (`prune`, `flags`, `eval`, and safe node retirement). Invoke explicitly via
+  `/cotouch-curate` before releases or during periodic doc hygiene to clean up stale
+  `PENDING_DEPLOY`/`PROVISIONAL_RULE` statuses, split bloated or high-churn `--ack`
+  nodes, resolve working-agent `flags.jsonl` signals, or safely retire obsolete nodes.
 ---
 
 # cotouch-curate
 
-Decouples **working agents (sensors)** from **knowledge maintenance (curators)** so long-term domain graphs never rot into bloated, append-only noise.
+Decouples **working agents (sensors)** from **knowledge maintenance (curators)** so long-term Level-1/2 `docs/cotouch/` graphs never rot into bloated, append-only noise.
+
+```bash
+# Resolve <cotouch> launcher in priority order:
+# 1. cotouch   |   2. python <plugin-root>/scripts/cotouch_cli.py   |   3. uvx cotouch
+```
 
 ## 1. During Feature Work (Working Agent = Sensor Only)
 
 When a working agent hits a stale rule, custom HTTP wrapper gap, ViewModel false positive, or bloated node mid-task, **do NOT stall the feature or append sprint progress into long-term nodes**. Drop a 1-second structured flag instead:
 
 ```bash
-python <plugin-root>/scripts/cotouch_cli.py flag --root <repo> \
+<cotouch> flag --root <repo> \
   --kind <gap|stale-rule|false-positive|custom-factory|bypass|bloat|other> \
   --target <node-or-file-or-rule> \
   --note "<concise factual observation>"
@@ -28,9 +34,9 @@ python <plugin-root>/scripts/cotouch_cli.py flag --root <repo> \
 Run the read-only hygiene & governance audit first:
 
 ```bash
-python <plugin-root>/scripts/cotouch_cli.py prune --root <repo>
-python <plugin-root>/scripts/cotouch_cli.py flags --root <repo>
-python <plugin-root>/scripts/cotouch_cli.py eval  --root <repo>
+<cotouch> prune --root <repo>
+<cotouch> flags --root <repo>
+<cotouch> eval  --root <repo>
 ```
 
 Then apply disciplined **subtraction and promotion** in a single reviewable PR:
@@ -45,13 +51,13 @@ Then apply disciplined **subtraction and promotion** in a single reviewable PR:
 3. **Safe Deletion / Merging (`prune --retire`)**:
    - Before deleting or merging an obsolete node, run:
      ```bash
-     python <plugin-root>/scripts/cotouch_cli.py prune --root <repo> --retire <subdir/node.md>
+     <cotouch> prune --root <repo> --retire <subdir/node.md>
      ```
    - Migrate or confirm code-removal of every `uniqueAnchorsToMigrateOrConfirmDeleted` item and `rulesToMigrateOrRetire`, update every `inboundWikilinks` caller, then delete the node cleanly.
 4. **Close the Loop on Working-Agent Flags**:
    - Triage each open `FLG-*` item from `cotouch flags` (promote verified gaps into radar checkpoints / rules / `project-profile.json`, or dismiss obsolete flags) and close it:
      ```bash
-     python <plugin-root>/scripts/cotouch_cli.py flags --root <repo> --resolve <FLG-ID> --resolution "<what changed>"
+     <cotouch> flags --root <repo> --resolve <FLG-ID> --resolution "<what changed>"
      ```
 5. **Gate & Hand Off for Human Review**:
    - Run `verify --strict-100` and `sync --status` (never auto-advance or weaken gates without approval). Present the pruned diff summary for human sign-off.

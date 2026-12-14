@@ -281,15 +281,30 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
         score += 2
         reasons.append(f"{tla_cnt} TLA+ formal specification(s) present")
 
-    if score <= 1:
-        verdict = "SKIP_OR_README_ONLY"
-        advice = "Project is compact with low cross-layer coupling. Run Zero-Doc `query`/`brief`/`export` directly without maintaining Markdown nodes."
-    elif score <= 3:
-        verdict = "LITE"
-        advice = "Moderate complexity. Use Zero-Doc `brief`/`query` or `init --preset auto` + 6-15 focused flow/lineage nodes."
+    existing_graph = (graph_dir / "README.md").is_file()
+    if existing_graph:
+        verdict = "LEVEL_1_ACTIVE"
+        recommended_level = 1
+        recommended_cmd = "cotouch verify && cotouch setup"
+        advice = "Existing governed domain graph detected (`docs/cotouch/`). Run `cotouch setup` for live IDE guardrails and keep `verify`/`advance` active in CI."
+    elif tla_cnt >= 1 or (approx_loc >= 50_000 and hotspots >= 5 and score >= 7):
+        verdict = "LEVEL_0_WITH_OPTIONAL_GATES"
+        recommended_level = 0
+        recommended_cmd = "cotouch setup"
+        advice = (
+            "Start with Level-0 Zero-Doc (`cotouch setup`, then `brief`/`check-diff` — zero Markdown docs required). "
+            "Because this repo has TLA+ specs or high state-machine criticality, you may optionally add Level-1/2 CI watermark gates (`cotouch init --preset auto`) for core modules later."
+        )
+    elif score <= 1:
+        verdict = "LEVEL_0_COMPACT"
+        recommended_level = 0
+        recommended_cmd = "cotouch setup"
+        advice = "Compact codebase with low cross-layer coupling. Use Level-0 Zero-Doc (`cotouch setup`, or ad-hoc `brief`/`check-diff`) directly with zero Markdown docs."
     else:
-        verdict = "FULL"
-        advice = "High cross-layer/multi-repo coupling. Full Mode A recommended (20-60 cohesive nodes + Blast-Radius Radar + watermark gate)."
+        verdict = "LEVEL_0_ZERO_DOC"
+        recommended_level = 0
+        recommended_cmd = "cotouch setup"
+        advice = "Level-0 Zero-Doc recommended: run `cotouch setup` inside the repo root and use `brief`/`check-diff`/`shape-check` directly with zero Markdown docs or config overhead."
 
     preset = (
         "spring-mybatis-vue" if ("spring-mybatis" in stacks and "vue" in stacks) else
@@ -307,10 +322,12 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
     return {
         "ok": True,
         "verdict": verdict,
+        "recommendedLevel": recommended_level,
+        "recommendedCommand": recommended_cmd,
         "complexityScore": score,
         "advice": advice,
         "recommendedPreset": preset,
-        "existingGraphDetected": (graph_dir / "README.md").is_file(),
+        "existingGraphDetected": existing_graph,
         "existingProfileDetected": has_profile,
         "astBackend": ast_backend_status(),
         "detectedStacks": stacks,

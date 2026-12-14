@@ -388,6 +388,7 @@ def _collect_backend_downstream(
     in_by: dict[str, list[dict[str, Any]]],
     writers_cache: dict[str, list[str]] | None = None,
     handler_fn: str = "",
+    http_method: str = "",
 ) -> dict[str, Any]:
     """Trace Controller(#handler_fn) -> Service -> Mapper/XML -> DB Tables & pinned bypass writers with method-level scoping."""
     services: set[str] = set()
@@ -397,6 +398,7 @@ def _collect_backend_downstream(
     be_perms: set[str] = set()
     events: set[str] = set()
     caches: set[str] = set()
+    is_get_ep = (http_method or "").upper() == "GET"
 
     # Queue carries `(node_id, depth, scoped_methods_or_None, is_deferred)` so controller handler methods don't bleed unrelated services/tables
     init_methods: frozenset[str] | None = frozenset({handler_fn}) if handler_fn else None
@@ -455,6 +457,12 @@ def _collect_backend_downstream(
         if "#" in ev:
             return {p.strip() for p in ev.split("#", 1)[1].split(",") if p.strip()}
         return set()
+
+    def _edge_evidence_method(edge: dict[str, Any]) -> str:
+        ev = str(edge.get("evidence") or "")
+        if "#" in ev:
+            return ev.rsplit("#", 1)[1].strip()
+        return ""
 
     start_scoped = False
     while q:
@@ -528,12 +536,16 @@ def _collect_backend_downstream(
                     tname = tgt[len("db:table:"):]
                     if is_xml_scoped and scoped_ms:
                         e_sids = _xml_edge_sql_ids(e)
-                        if not e_sids or (e_sids & scoped_ms):
+                        if (e_sids and (e_sids & scoped_ms)) or (not e_sids and not is_get_ep):
                             write_tables.add(tname)
                     elif is_mapper_scoped:
                         if mapper_builtin_write:
                             write_tables.add(tname)
-                    elif not is_scoped or tname in scoped_wt or f"table:{tname}" in allowed_syms:
+                    elif is_scoped:
+                        if tname in scoped_wt or f"table:{tname}" in allowed_syms:
+                            write_tables.add(tname)
+                    elif not is_get_ep:
+                        # Unscoped fallback: never let a GET endpoint blindly absorb class-wide write tables
                         write_tables.add(tname)
             elif rel == "READS_TABLE":
                 if tgt.startswith("db:table:"):
@@ -548,11 +560,17 @@ def _collect_backend_downstream(
                     elif not is_scoped or f"table:{tname}" in allowed_syms:
                         read_tables.add(tname)
             elif rel in _ALL_PERM_RELS and tgt.startswith("perm:"):
-                be_perms.add(tgt[len("perm:"):])
+                ev_m = _edge_evidence_method(e)
+                if not scoped_ms or not ev_m or ev_m in scoped_ms:
+                    be_perms.add(tgt[len("perm:"):])
             elif rel in _ALL_EVENT_RELS and tgt.startswith("event:"):
-                events.add(tgt[len("event:"):])
+                ev_m = _edge_evidence_method(e)
+                if not scoped_ms or not ev_m or ev_m in scoped_ms:
+                    events.add(tgt[len("event:"):])
             elif rel in _CACHE_RELS and tgt.startswith("cache:"):
-                caches.add(tgt[len("cache:"):])
+                ev_m = _edge_evidence_method(e)
+                if not scoped_ms or not ev_m or ev_m in scoped_ms:
+                    caches.add(tgt[len("cache:"):])
             elif d < 4 and rel in (
                 "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO_WRITE", "CALLS_REPO_READ", "CALLS_REPO",
                 "IMPL_OF", "IMPLEMENTS", "BINDS_XML", "DEPENDS_ON", "DEFERS_AFTER_COMMIT",
@@ -1074,7 +1092,9 @@ def build_route_map(
         pre_matched = (not fq) or (fq in pre_hay)
 
         be_down = (
-            _collect_backend_downstream(handler_nid, nodes, out_by, in_by, writers_cache=writers_cache, handler_fn=handler_fn)
+            _collect_backend_downstream(
+                handler_nid, nodes, out_by, in_by, writers_cache=writers_cache, handler_fn=handler_fn, http_method=method,
+            )
             if (handler_nid and (pre_matched or "_" in fq))
             else {"services": [], "mapperXmls": [], "writeTables": [], "readTables": [], "bypassWriters": [], "bePerms": [], "events": [], "caches": []}
         )
@@ -2287,7 +2307,8 @@ def run_mesh_sync(
                     break
             be_down = (
                 _collect_backend_downstream(
-                    handler_nid, nodes, out_by, in_by, writers_cache=m_wcache, handler_fn=str(ep.get("handler") or ""),
+                    handler_nid, nodes, out_by, in_by, writers_cache=m_wcache,
+                    handler_fn=str(ep.get("handler") or ""), http_method=str(ep.get("method") or ""),
                 )
                 if handler_nid
                 else {}
@@ -2398,7 +2419,14 @@ def run_mesh_sync(
     mesh_orphans: list[dict[str, Any]] = []
     seen_http: set[tuple[str, str, str, str, str]] = set()
     for fc in all_fe_calls:
-        rich_cands = rewrite_url_candidates_rich(fc["rawUrl"], cluster_rewrites, strip, normalize_url)
+        rich_cands = rewrite_url_candidates_rich(
+            fc["rawUrl"],
+            cluster_rewrites,
+            strip,
+            normalize_url,
+            caller_repo=str(fc.get("repo") or ""),
+            caller_file=str(fc.get("file") or ""),
+        )
         exact_cands = [(u, l, h) for u, l, h, is_s in rich_cands if not is_s]
         stripped_cands = [(u, l, h) for u, l, h, is_s in rich_cands if is_s]
         hit_eps: list[dict[str, Any]] = []

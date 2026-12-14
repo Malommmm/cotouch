@@ -816,30 +816,34 @@ class EngineTest(unittest.TestCase):
         for mrel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json"):
             mdata = json.loads((repo_root / mrel).read_text(encoding="utf-8"))
             self.assertEqual(mdata["version"], __version__, mrel)
-        for srel in ("skills/cotouch/SKILL.md", "skills/cotouch-audit/SKILL.md"):
+        for srel in ("skills/cotouch/SKILL.md", "skills/cotouch-audit/SKILL.md", "skills/cotouch-curate/SKILL.md"):
             sp = repo_root / srel
             stxt = sp.read_text(encoding="utf-8")
             for link in re.findall(r"\]\(([^)#]+)\)", stxt):
                 if not link.startswith(("http://", "https://")):
                     self.assertTrue((sp.parent / link).is_file(), f"broken link '{link}' in {srel}")
+        curate_txt = (repo_root / "skills/cotouch-curate/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("disable-model-invocation: true", curate_txt)
+        claude_plugin = json.loads((repo_root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(claude_plugin.get("hooks"), "./hooks/hooks.json")
+        plugin_hooks = json.loads((repo_root / "hooks/hooks.json").read_text(encoding="utf-8"))
+        self.assertIn("PreToolUse", plugin_hooks.get("hooks") or {})
+        self.assertIn("SessionStart", plugin_hooks.get("hooks") or {})
+        pyproj_txt = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertNotIn("deep-graph =", pyproj_txt)
+        self.assertNotIn("domain-graph =", pyproj_txt)
 
-        # 5. Legacy docs/domain-graph & docs/deep-graph fallback & git mv birth commit preservation
+        # 5. `git mv` birth commit preservation when moving an existing graph into docs/cotouch
         from cotouch.eval import detect_graph_birth
         leg = Path(self._tmp.name) / "legacy_rename"
-        _w(leg / ("docs/dom" + "ain-graph/README.md"), "# Legacy Graph\n")
-        _w(leg / ("docs/dom" + "ain-graph/_meta/project-profile.json"),
-           json.dumps({"schemaVersion": 2, "graphDir": "docs/dom" + "ain-graph"}))
-        self.assertEqual(cli.main(["fingerprint", "--root", str(leg)]), 0)
-        leg_dg = Path(self._tmp.name) / "legacy_dg"
-        _w(leg_dg / ("docs/de" + "ep-graph/README.md"), "# Legacy Deep Graph\n")
-        _w(leg_dg / ("docs/de" + "ep-graph/_meta/project-profile.json"),
-           json.dumps({"schemaVersion": 2, "graphDir": "docs/de" + "ep-graph"}))
-        self.assertEqual(cli.main(["fingerprint", "--root", str(leg_dg)]), 0)
+        _w(leg / "docs/old-graph/README.md", "# Old Graph\n")
+        _w(leg / "docs/old-graph/_meta/project-profile.json",
+           json.dumps({"schemaVersion": 2, "graphDir": "docs/old-graph"}))
         git(leg, "init", "-q")
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "birth")
         birth_sha = subprocess.run(["git", "-C", str(leg), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-        git(leg, "mv", "docs/dom" + "ain-graph", "docs/cotouch")
+        git(leg, "mv", "docs/old-graph", "docs/cotouch")
         _w(leg / "docs/cotouch/_meta/project-profile.json", json.dumps({"schemaVersion": 2, "graphDir": "docs/cotouch"}))
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "rename to cotouch")
@@ -1764,8 +1768,9 @@ class EngineTest(unittest.TestCase):
         self.assertTrue((repo / ".git/hooks/pre-commit").is_file())
         ih2 = install_hooks(repo, target="all")
         claude_cfg = json.loads((repo / ".claude/settings.local.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(claude_cfg["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(len(claude_cfg["hooks"]["PreToolUse"]), 2)
         self.assertEqual(len(claude_cfg["hooks"]["PostToolUse"]), 1)
+        self.assertEqual(len(claude_cfg["hooks"]["SessionStart"]), 1)
         self.assertTrue(ih2["ok"])
 
     def test_phase2_method_level_slicing_and_line_resolution_across_stacks(self):
@@ -3983,10 +3988,11 @@ public class OrderService {
         self.assertIn(") &", pc_txt)
         self.assertIn('${3:-1}', pco_txt)
 
-        # Re-running setup with strict=False cleanly removes stranded pre-search --strict hook
+        # Re-running setup with strict=False cleanly downgrades pre-search --strict to non-blocking Enrich
         install_hooks(repo, target="claude", strict=False)
         claude_relaxed = json.loads((repo / ".claude/settings.local.json").read_text(encoding="utf-8"))
-        self.assertFalse(any("pre-search" in json.dumps(x) for x in claude_relaxed["hooks"]["PreToolUse"]))
+        self.assertFalse(any("pre-search --strict" in json.dumps(x) for x in claude_relaxed["hooks"]["PreToolUse"]))
+        self.assertTrue(any("hook pre-search" in json.dumps(x) for x in claude_relaxed["hooks"]["PreToolUse"]))
 
     def test_v330_nested_dto_paths_breaking_route_guard_and_why_mining(self):
         from cotouch.audit import run_shape_check
@@ -7757,6 +7763,665 @@ export const useCartStore = create<CartState>()(
         self.assertIn("/orders", fe_routes_m, fe_routes_m)
         self.assertNotIn("/health", fe_routes_m, fe_routes_m)
         self.assertNotIn("/v1/orders", fe_routes_m, fe_routes_m)
+
+    # ---------------------------------------------------------------- v3.7.0
+    def test_v370_zero_memory_enrich_always_on_rules_warmup_and_auto_router(self):
+        import io
+        from contextlib import redirect_stdout
+        from cotouch.agent_hooks import (
+            RULE_MARKER_END,
+            RULE_MARKER_START,
+            install_hooks,
+            run_pre_search_hook,
+            run_session_start_hook,
+            uninstall_hooks,
+        )
+
+        # Build a realistic separated backend + sibling frontend workspace
+        ws = Path(self._tmp.name) / "v370-ws"
+        be = ws / "order-backend"
+        fe = ws / "order-frontend"
+        _w(be / "pom.xml", "<project><artifactId>order-backend</artifactId></project>\n")
+        _w(be / "src/main/java/acme/order/vo/OrderRespVO.java", (
+            "package acme.order.vo;\n"
+            "public class OrderRespVO {\n"
+            "  private Long orderId;\n"
+            "  private Integer payType;\n"
+            "}\n"
+        ))
+        _w(be / "src/main/java/acme/order/controller/OrderController.java", (
+            "package acme.order.controller;\n"
+            "import acme.order.vo.OrderRespVO;\n"
+            "import acme.order.service.OrderService;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/api/orders\")\n"
+            "public class OrderController {\n"
+            "  private OrderService orderService;\n"
+            "  @PostMapping(\"/cancel\")\n"
+            "  public OrderRespVO cancel(@RequestParam Long id) {\n"
+            "    return orderService.cancelOrder(id);\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(be / "src/main/java/acme/order/service/OrderService.java", (
+            "package acme.order.service;\n"
+            "import acme.order.vo.OrderRespVO;\n"
+            "public class OrderService {\n"
+            "  private Object jdbcTemplate;\n"
+            "  // ERR_ORDER_TIMEOUT_9001\n"
+            "  public OrderRespVO cancelOrder(Long id) {\n"
+            "    jdbcTemplate.update(\"UPDATE oms_order SET status = 4 WHERE id = ?\", id);\n"
+            "    return new OrderRespVO();\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(be / "src/main/java/acme/order/job/OrderTimeoutCancelJob.java", (
+            "package acme.order.job;\n"
+            "import org.springframework.scheduling.annotation.Scheduled;\n"
+            "public class OrderTimeoutCancelJob {\n"
+            "  private Object jdbcTemplate;\n"
+            "  @Scheduled(cron = \"0 */5 * * * ?\")\n"
+            "  public void sweepExpired() {\n"
+            "    jdbcTemplate.update(\"UPDATE oms_order SET status = 5 WHERE expired = 1\");\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(fe / "package.json", '{"name": "order-frontend", "dependencies": {"vue": "^3.4.0", "axios": "^1.7.0"}}\n')
+        _w(fe / "src/api/order.ts", (
+            "import axios from 'axios';\n"
+            "export interface OrderRespVO { orderId: number; payType: number; }\n"
+            "export function cancelOrderApi(id: number) {\n"
+            "  return axios.post<OrderRespVO>('/api/orders/cancel', { id });\n"
+            "}\n"
+        ))
+        _w(fe / "src/views/OrderDetail.vue", (
+            "<script setup lang='ts'>\n"
+            "import { cancelOrderApi } from '@/api/order';\n"
+            "const res = await cancelOrderApi(1);\n"
+            "</script>\n"
+            "<template><div>{{ res.payType }}</div></template>\n"
+        ))
+        _w(be / "CLAUDE.md", "# Existing Team Rules\nKeep commits small.\n")
+        git(be, "init", "-q")
+        git(be, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(be, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init backend")
+        git(fe, "init", "-q")
+        git(fe, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(fe, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init frontend")
+
+        # 1. Cold-start `install_hooks(target="all", warmup=True)`: writes all 6 always-on rules,
+        #    preserves existing CLAUDE.md, warms up `.git/cotouch.sqlite`, auto-pairs sibling frontend, returns 4-line receipt
+        res_setup = install_hooks(be, target="all", strict=False, with_rules=True, warmup=True)
+        self.assertTrue(res_setup["ok"])
+        self.assertTrue((be / ".git/cotouch.sqlite").is_file())
+        self.assertIn("warmup", res_setup)
+        self.assertIn("receipt", res_setup)
+        self.assertIn("Cold-start complete", res_setup["receipt"])
+        self.assertGreaterEqual(res_setup["warmup"]["fileCount"], 4)
+        self.assertTrue(res_setup["warmup"]["siblings"], res_setup["warmup"])
+
+        # Verify all 6 always-on rule files & idempotent marker preservation
+        cursor_mdc = (be / ".cursor/rules/cotouch.mdc").read_text(encoding="utf-8")
+        self.assertIn("alwaysApply: true", cursor_mdc)
+        self.assertIn(RULE_MARKER_START, cursor_mdc)
+        ag_rule = (be / ".agent/rules/cotouch.md").read_text(encoding="utf-8")
+        self.assertIn("trigger: always_on", ag_rule)
+        ws_rule = (be / ".windsurf/rules/cotouch.md").read_text(encoding="utf-8")
+        self.assertIn("trigger: always_on", ws_rule)
+        claude_md = (be / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertIn("# Existing Team Rules", claude_md)
+        self.assertEqual(claude_md.count(RULE_MARKER_START), 1)
+        self.assertTrue((be / "AGENTS.md").is_file())
+        self.assertTrue((be / ".github/copilot-instructions.md").is_file())
+
+        # Verify statusMessage + SessionStart(compact) in Claude settings.local.json
+        c_cfg = json.loads((be / ".claude/settings.local.json").read_text(encoding="utf-8"))
+        self.assertTrue(all("statusMessage" in e["hooks"][0] for e in c_cfg["hooks"]["PreToolUse"]))
+        self.assertEqual(c_cfg["hooks"]["SessionStart"][0]["matcher"], "compact")
+
+        # Idempotent re-run must not duplicate rule blocks
+        install_hooks(be, target="all", strict=False, with_rules=True, warmup=False)
+        self.assertEqual((be / "CLAUDE.md").read_text(encoding="utf-8").count(RULE_MARKER_START), 1)
+
+        # 2. Non-blocking `pre-search` Enrich on warm SQLite store (both Grep pattern and Bash `rg`)
+        sid = "v370-enrich-sess"
+        en_grep = run_pre_search_hook(
+            be,
+            payload={"hook_event_name": "PreToolUse", "session_id": sid, "tool_input": {"pattern": "cancelOrder"}},
+            strict=False,
+        )
+        self.assertTrue(en_grep["triggered"], en_grep)
+        self.assertFalse(en_grep["denied"])
+        self.assertEqual(en_grep["reason"], "graph_enriched")
+        self.assertIn("OrderService.java", en_grep["text"])
+        self.assertIn("oms_order", en_grep["text"])
+        self.assertIn("OrderTimeoutCancelJob.java", en_grep["text"])
+        # Same query deduplicates in same session
+        en_dup = run_pre_search_hook(
+            be,
+            payload={"hook_event_name": "PreToolUse", "session_id": sid, "tool_input": {"pattern": "cancelOrder"}},
+            strict=False,
+        )
+        self.assertFalse(en_dup["triggered"])
+        # Bash `rg ERR_ORDER_TIMEOUT_9001` also enriches cleanly
+        en_bash = run_pre_search_hook(
+            be,
+            payload={"hook_event_name": "PreToolUse", "session_id": sid, "tool_input": {"command": "rg -n ERR_ORDER_TIMEOUT_9001 src/"}},
+            strict=False,
+        )
+        self.assertTrue(en_bash["triggered"], en_bash)
+        self.assertEqual(en_bash["reason"], "graph_enriched")
+        self.assertIn("OrderService.java", en_bash["text"])
+
+        # 3. `SessionStart` compact-recovery hook: fires on compact, silent on startup & empty non-code dir
+        ss_compact = run_session_start_hook(be, payload={"hook_event_name": "SessionStart", "source": "compact"})
+        self.assertTrue(ss_compact["triggered"])
+        ss_json = json.loads(ss_compact["output"])
+        self.assertEqual(ss_json["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertIn("cotouch brief", ss_json["hookSpecificOutput"]["additionalContext"])
+        ss_cursor = run_session_start_hook(be, payload={"hook_event_name": "sessionStart", "source": "compact"})
+        self.assertIn("additional_context", json.loads(ss_cursor["output"]))
+        ss_startup = run_session_start_hook(be, payload={"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertFalse(ss_startup["triggered"])
+        empty_dir = Path(self._tmp.name) / "v370-empty-notes"
+        empty_dir.mkdir()
+        ss_empty = run_session_start_hook(empty_dir, payload={"hook_event_name": "SessionStart", "source": "compact"})
+        self.assertFalse(ss_empty["triggered"])
+
+        # 4. `cotouch auto` zero-memorization smart router:
+        #    4a. Clean tree -> shape-check
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc_clean = cli.main(["auto", "--root", str(be), "--format", "json"])
+        self.assertEqual(rc_clean, 0)
+        auto_clean = json.loads(buf.getvalue())
+        self.assertEqual(auto_clean["routedTo"], "shape-check")
+
+        #    4b. Explicit Class#method / HTTP route -> brief
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc_brief = cli.main(["auto", "--root", str(be), "POST /api/orders/cancel", "--format", "json"])
+        self.assertEqual(rc_brief, 0)
+        auto_brief = json.loads(buf.getvalue())
+        self.assertEqual(auto_brief["routedTo"], "brief")
+
+        #    4c. Error code or natural language -> locate
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc_loc = cli.main(["auto", "--root", str(be), "ERR_ORDER_TIMEOUT_9001", "--format", "json"])
+        self.assertEqual(rc_loc, 0)
+        auto_loc = json.loads(buf.getvalue())
+        self.assertEqual(auto_loc["routedTo"], "locate")
+        self.assertTrue(auto_loc.get("found"))
+
+        #    4d. Dirty tree -> check-diff (breaking payType removal caught!)
+        _w(be / "src/main/java/acme/order/vo/OrderRespVO.java", (
+            "package acme.order.vo;\n"
+            "public class OrderRespVO {\n"
+            "  private Long orderId;\n"
+            "  private Integer payChannel;\n"
+            "}\n"
+        ))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc_dirty = cli.main(["auto", "--root", str(be), "--format", "json", "--strict"])
+        self.assertEqual(rc_dirty, 1)
+        auto_dirty = json.loads(buf.getvalue())
+        self.assertEqual(auto_dirty["routedTo"], "check-diff")
+        self.assertGreater(auto_dirty["highCount"], 0)
+
+        # 5. `uninstall_hooks` cleanly reverts all cotouch configs while keeping user's CLAUDE.md lines intact
+        un = uninstall_hooks(be)
+        self.assertTrue(un["ok"])
+        self.assertFalse((be / ".cursor/rules/cotouch.mdc").exists())
+        self.assertFalse((be / ".agent/rules/cotouch.md").exists())
+        self.assertFalse((be / ".windsurf/rules/cotouch.md").exists())
+        self.assertFalse((be / "AGENTS.md").exists())
+        self.assertFalse((be / ".claude/settings.local.json").exists())
+        self.assertFalse((be / ".git/hooks/pre-commit").exists())
+        rem_claude = (be / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertIn("# Existing Team Rules", rem_claude)
+        self.assertNotIn(RULE_MARKER_START, rem_claude)
+        self.assertNotIn(RULE_MARKER_END, rem_claude)
+
+        # 6. Plugin hook launcher script (`scripts/cotouch_hook.py`) fail-safe smoke check
+        launcher = Path(__file__).resolve().parent.parent / "scripts/cotouch_hook.py"
+        proc = subprocess.run(
+            [sys.executable, str(launcher), "session-start", "--root", str(be)],
+            input=json.dumps({"hook_event_name": "SessionStart", "source": "compact"}),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("cotouch guardrail active", proc.stdout)
+
+    def test_v370_export_html_doc_swimlane_diff_layout_and_safety(self) -> None:
+        """Regression guard for export-html doc-mode 5-column swimlane layout, diffMeta banners, stale code-graph bypass, focused node cap, and safe data-jmp delegation."""
+        import io
+        import re
+        from contextlib import redirect_stdout
+        from cotouch import cli
+        from cotouch.export_html import export_html
+
+        ws = Path(self._tmp.name) / "v370_export_html_ws"
+        be = ws / "proj-server"
+        fe = ws / "proj-web"
+        be.mkdir(parents=True)
+        fe.mkdir(parents=True)
+
+        # 1. Doc mode with all 5 layers + an unknown subfolder + drift node
+        gdir = be / "docs/cotouch"
+        _w(gdir / "_meta/project-profile.json", json.dumps({"projectName": "acme-demo", "monitoredPrefixes": ["src/"]}) + "\n")
+        _w(gdir / "capabilities/cap-project.md", "---\nstatus: ACTIVE\n---\n# Project Cap\nLinks: [[flows/project-flow]]\n")
+        _w(gdir / "flows/project-flow.md", "---\nstatus: DRIFT\n---\n# Project Flow\nLinks: [[lineage/project-lin]]\n")
+        _w(gdir / "lineage/project-lin.md", "---\nstatus: ACTIVE\n---\n# Project Lineage\nLinks: [[infra/project-job]]\n")
+        _w(gdir / "infra/project-job.md", "---\nstatus: ACTIVE\n---\n# Project Job\nLinks: [[ledgers/project-ledger]]\n")
+        _w(gdir / "ledgers/project-ledger.md", "---\nstatus: ACTIVE\n---\n# Project Ledger\n")
+        _w(gdir / "misc/custom-note.md", "---\nstatus: ACTIVE\n---\n# Misc Note\n")
+
+        doc_out = ws / "doc_graph.html"
+        prof_doc = load_profile(be, gdir, required=False)
+        doc_res = export_html(gdir, prof_doc, doc_out)
+        self.assertEqual(doc_res["mode"], "doc")
+        doc_html = doc_out.read_text(encoding="utf-8")
+        # Layout & XSS/escaping safety checks in template
+        self.assertIn("min-width:0", doc_html)
+        self.assertIn("const DOC_LANES=", doc_html)
+        self.assertIn("data-jmp=", doc_html)
+        self.assertIn("hitPill", doc_html)
+        self.assertNotIn('onclick="jmp(', doc_html)
+
+        m_doc = re.search(r"const DATA=(\{.*?\});\n", doc_html)
+        self.assertIsNotNone(m_doc)
+        doc_data = json.loads(m_doc.group(1))
+        self.assertEqual(doc_data["mode"], "doc")
+        self.assertEqual(doc_data["summary"]["totalNodes"], 6)
+        self.assertEqual(doc_data["summary"]["alertCount"], 1)
+        self.assertEqual(doc_data["summary"]["laneCounts"]["ledgers"], 1)
+        self.assertEqual(doc_data["summary"]["laneCounts"]["flows"], 2)  # flows/ + normalized misc/
+        self.assertTrue(all(n.get("lane") == n.get("layer") for n in doc_data["nodes"]))
+        self.assertTrue(len(doc_data["presets"]) >= 2)
+        self.assertEqual(len(doc_data["tracePair"]), 2)
+
+        # 2. Real CLI `export-html --diff` (clean tree + dirty breaking DTO removal, with stale _meta/code-graph.json present!)
+        _w(be / "pom.xml", "<project><artifactId>proj-server</artifactId></project>\n")
+        _w(fe / "package.json", '{"name":"proj-web","dependencies":{"vue":"^3.4.0"}}\n')
+        _w(be / "src/main/java/com/acme/dto/ItemVO.java", (
+            "package com.acme.dto;\n"
+            "public class ItemVO {\n"
+            "  private Long id;\n"
+            "  private String itemName;\n"
+            "  private Integer legacyScore;\n"
+            "}\n"
+        ))
+        _w(be / "src/main/java/com/acme/controller/ItemController.java", (
+            "package com.acme.controller;\n"
+            "import com.acme.dto.ItemVO;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/api/item\")\n"
+            "public class ItemController {\n"
+            "  @GetMapping(\"/{id}\")\n"
+            "  public ItemVO detail(@PathVariable Long id) { return new ItemVO(); }\n"
+            "}\n"
+        ))
+        _w(fe / "src/api/item.ts", "import request from '@/utils/request';\nexport const getItem = (id: number) => request.get(`/api/item/${id}`);\n")
+        _w(fe / "src/views/ItemDetail.vue", (
+            "<template><div>{{ info.itemName }} - {{ info.legacyScore }}</div></template>\n"
+            "<script setup lang=\"ts\">\nimport { ref } from 'vue';\nimport { getItem } from '@/api/item';\n"
+            "const info = ref<any>({});\ngetItem(1).then(r => info.value = r);\n</script>\n"
+        ))
+        # Write a deliberately stale code-graph.json that must NOT be read or overwritten by `--diff`
+        stale_cg_path = gdir / "_meta/code-graph.json"
+        stale_sentinel = '{"stale": true, "nodes": {}, "edges": []}\n'
+        _w(stale_cg_path, stale_sentinel)
+
+        for d in (be, fe):
+            git(d, "init")
+            git(d, "config", "user.email", "t@t.local")
+            git(d, "config", "user.name", "Test")
+            git(d, "add", "-A")
+            git(d, "commit", "-m", "init")
+
+        # 2a. Clean tree `--diff`
+        clean_out = ws / "diff_clean.html"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["export-html", "--root", str(be), "--peer", str(fe), "--diff", "--out", str(clean_out)])
+        self.assertEqual(rc, 0)
+        m_clean = re.search(r"const DATA=(\{.*?\});\n", clean_out.read_text(encoding="utf-8"))
+        self.assertIsNotNone(m_clean)
+        clean_data = json.loads(m_clean.group(1))
+        self.assertEqual(clean_data["mode"], "swimlane")
+        self.assertEqual(clean_data["diffMeta"], {"enabled": True, "changedFileCount": 0, "highCount": 0, "mediumCount": 0})
+        self.assertEqual(stale_cg_path.read_text(encoding="utf-8"), stale_sentinel)
+
+        # 2b. Dirty breaking edit `--diff`: removes `legacyScore` from ItemVO while Vue still binds it
+        _w(be / "src/main/java/com/acme/dto/ItemVO.java", (
+            "package com.acme.dto;\n"
+            "public class ItemVO {\n"
+            "  private Long id;\n"
+            "  private String itemName;\n"
+            "}\n"
+        ))
+        dirty_out = ws / "diff_dirty.html"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["export-html", "--root", str(be), "--peer", str(fe), "--diff", "--out", str(dirty_out)])
+        self.assertEqual(rc, 0)
+        dirty_html = dirty_out.read_text(encoding="utf-8")
+        m_dirty = re.search(r"const DATA=(\{.*?\});\n", dirty_html)
+        self.assertIsNotNone(m_dirty)
+        dirty_data = json.loads(m_dirty.group(1))
+        self.assertEqual(dirty_data["diffMeta"]["enabled"], True)
+        self.assertEqual(dirty_data["diffMeta"]["changedFileCount"], 1)
+        self.assertGreaterEqual(dirty_data["diffMeta"]["highCount"], 1)
+        self.assertIn("be:class:ItemVO", dirty_data["focusIds"])
+        self.assertTrue(any(f["code"] == "FRONTEND_DTO_FIELD_UNSYNCED" for f in dirty_data["findings"]), dirty_data["findings"])
+        self.assertEqual(stale_cg_path.read_text(encoding="utf-8"), stale_sentinel)
+
+        # 3. Focused diff/symbol view on a large 180-node synthetic graph must stay compact (<= 75 nodes, not drowned to 150)
+        big_nodes = {f"be:class:Svc{i}": {"file": f"src/Svc{i}.java", "role": "service"} for i in range(180)}
+        big_edges = [{"source": "be:class:Svc0", "target": f"be:class:Svc{i}", "relation": "CALLS"} for i in range(1, 6)]
+        big_cg = {"nodes": big_nodes, "edges": big_edges, "tables": {}}
+        cap_out = ws / "cap_focus.html"
+        cap_res = export_html(ws / "no_docs", {"projectName": "big"}, cap_out, code_graph=big_cg, root=ws, focus_targets=["Svc0"])
+        self.assertLessEqual(cap_res["nodeCount"], 32, cap_res)
+
+    def test_v370_beginner_audit_bundled_skills_doctor_baseurl_404_bridge_noise_and_crosstalk(self) -> None:
+        """Regression guard for beginner UX & 4 real-world OSS scaffold audit fixes:
+        1) PyPI bundled SKILL.md parity + cotouch setup install/uninstall
+        2) run_doctor defaults to Level-0 Zero-Doc on typical 10k-LOC / multi-repo apps
+        3) Axios baseURL + .env / config/dev.env.js monorepo-scoped prefix matching (vue-element-admin/litemall)
+        4) Java GET endpoint permission & write-table crosstalk isolation
+        5) check-diff symmetric HIGH FRONTEND_ENDPOINT_ORPHANED (404 & 405) with 0 FP on synced/external URLs
+        6) UNMODELED_BRIDGE_TERMS stdlib/import/package noise filtering
+        7) Python multi-model same-file write-table isolation (FastAPI SQLModel models.py)
+        """
+        from cotouch.agent_hooks import install_hooks, uninstall_hooks
+        from cotouch.assist import run_doctor
+        from cotouch.audit import build_route_map
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+
+        repo_root = Path(__file__).resolve().parent.parent
+        # 1. Bundled SKILL.md files inside engine/cotouch/bundled_skills must stay byte-identical to skills/
+        for sname in ("cotouch", "cotouch-audit", "cotouch-curate"):
+            src_sk = repo_root / "skills" / sname / "SKILL.md"
+            pkg_sk = repo_root / "engine" / "cotouch" / "bundled_skills" / sname / "SKILL.md"
+            self.assertTrue(pkg_sk.is_file(), f"Missing bundled skill: {pkg_sk}")
+            self.assertEqual(pkg_sk.read_text(encoding="utf-8"), src_sk.read_text(encoding="utf-8"), sname)
+
+        # Build a realistic litemall-style monorepo: shop-admin (Vue CLI .env) + shop-wx (config/dev.env.js) + Spring Boot backend
+        ws = Path(self._tmp.name) / "v370_audit_mono"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>shop-mono</artifactId></project>\n")
+        _w(ws / "sql/schema.sql", "CREATE TABLE shop_goods (id BIGINT PRIMARY KEY, goods_sn VARCHAR(64), name VARCHAR(128));\n")
+        _w(ws / "shop-admin-api/src/main/java/com/acme/admin/entity/ShopGoods.java", (
+            "package com.acme.admin.entity;\n"
+            "@TableName(\"shop_goods\")\n"
+            "public class ShopGoods {\n  private Long id;\n  private String goodsSn;\n  private String name;\n}\n"
+        ))
+        _w(ws / "shop-admin-api/src/main/java/com/acme/admin/mapper/ShopGoodsMapper.java", (
+            "package com.acme.admin.mapper;\n"
+            "import com.acme.admin.entity.ShopGoods;\n"
+            "public interface ShopGoodsMapper {\n"
+            "  java.util.List<ShopGoods> selectByExample(Object ex);\n"
+            "  int deleteByPrimaryKey(Long id);\n"
+            "}\n"
+        ))
+        _w(ws / "shop-admin-api/src/main/resources/mapper/ShopGoodsMapper.xml", (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<mapper namespace="com.acme.admin.mapper.ShopGoodsMapper">\n'
+            '  <select id="selectByExample" resultType="com.acme.admin.entity.ShopGoods">SELECT id, goods_sn, name FROM shop_goods</select>\n'
+            '  <delete id="deleteByPrimaryKey">DELETE FROM shop_goods WHERE id = #{id}</delete>\n'
+            '</mapper>\n'
+        ))
+        _w(ws / "shop-admin-api/src/main/java/com/acme/admin/service/ShopGoodsService.java", (
+            "package com.acme.admin.service;\n"
+            "import com.acme.admin.mapper.ShopGoodsMapper;\n"
+            "import com.acme.admin.entity.ShopGoods;\n"
+            "@Service\n"
+            "public class ShopGoodsService {\n"
+            "  @Resource private ShopGoodsMapper goodsMapper;\n"
+            "  public java.util.List<ShopGoods> querySelective() { return goodsMapper.selectByExample(null); }\n"
+            "  public int deleteById(Long id) { return goodsMapper.deleteByPrimaryKey(id); }\n"
+            "}\n"
+        ))
+        _w(ws / "shop-admin-api/src/main/java/com/acme/admin/controller/AdminGoodsController.java", (
+            "package com.acme.admin.controller;\n"
+            "import com.acme.admin.service.ShopGoodsService;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "import org.apache.shiro.authz.annotation.RequiresPermissions;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/admin/goods\")\n"
+            "public class AdminGoodsController {\n"
+            "  @Resource private ShopGoodsService goodsService;\n"
+            "  @RequiresPermissions(\"admin:goods:list\")\n"
+            "  @RequiresPermissionsDesc(menu = {\"Shop\", \"Goods\"}, button = \"List\")\n"
+            "  @GetMapping(\"/list\")\n"
+            "  public Object list() {\n"
+            "    return goodsService.querySelective();\n"
+            "  }\n"
+            "  @RequiresPermissions(\"admin:goods:delete\")\n"
+            "  @RequiresPermissionsDesc(menu = {\"Shop\", \"Goods\"}, button = \"Delete\")\n"
+            "  @PostMapping(\"/delete\")\n"
+            "  public Object delete(Long id) {\n"
+            "    return goodsService.deleteById(id);\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(ws / "shop-wx-api/src/main/java/com/acme/wx/controller/WxGoodsController.java", (
+            "package com.acme.wx.controller;\n"
+            "import com.acme.admin.service.ShopGoodsService;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/wx/goods\")\n"
+            "public class WxGoodsController {\n"
+            "  @Resource private ShopGoodsService goodsService;\n"
+            "  @GetMapping(\"/list\")\n"
+            "  public Object list() { return goodsService.querySelective(); }\n"
+            "}\n"
+        ))
+        # Sub-package A: shop-admin (Vue CLI 3 `.env.development` -> `http://localhost:8080/admin`)
+        _w(ws / "shop-admin/package.json", '{"name": "shop-admin", "dependencies": {"vue": "^2.6.0", "axios": "^0.21.0"}}\n')
+        _w(ws / "shop-admin/.env.development", "VUE_APP_BASE_API = 'http://localhost:8080/admin'\n")
+        _w(ws / "shop-admin/src/utils/request.js", (
+            "import axios from 'axios'\n"
+            "const service = axios.create({ baseURL: process.env.VUE_APP_BASE_API, timeout: 5000 })\n"
+            "export default service\n"
+        ))
+        _w(ws / "shop-admin/src/api/goods.js", (
+            "import request from '@/utils/request'\n"
+            "export function listGoods(query) { return request({ url: '/goods/list', method: 'get', params: query }) }\n"
+            "export function deleteGoods(data) { return request({ url: '/goods/delete', method: 'post', data }) }\n"
+            "export function pingExternal() { return request({ url: 'https://cdn.example.com/status.json', method: 'get' }) }\n"
+        ))
+        # Sub-package B: shop-wx (Vue CLI 2 `config/dev.env.js` -> `'"http://localhost:8080/wx"'`)
+        _w(ws / "shop-wx/package.json", '{"name": "shop-wx", "dependencies": {"vue": "^2.6.0", "axios": "^0.21.0"}}\n')
+        _w(ws / "shop-wx/config/dev.env.js", "module.exports = {\n  BASE_API: '\"http://localhost:8080/wx\"'\n}\n")
+        _w(ws / "shop-wx/src/utils/request.js", (
+            "import axios from 'axios'\n"
+            "axios.defaults.baseURL = process.env.BASE_API\n"
+            "export default axios\n"
+        ))
+        _w(ws / "shop-wx/src/api/wxGoods.js", (
+            "import request from '@/utils/request'\n"
+            "export function fetchWxGoods() { return request({ url: '/goods/list', method: 'get' }) }\n"
+        ))
+
+        git(ws, "init")
+        git(ws, "config", "user.email", "t@t.local")
+        git(ws, "config", "user.name", "Test")
+        git(ws, "add", "-A")
+        git(ws, "commit", "-m", "init mono")
+
+        # 1b. `cotouch setup` installs SKILL.md alongside rules/hooks/MCP and `--uninstall` cleans them cleanly
+        setup_res = install_hooks(ws, target="all", warmup=True)
+        self.assertTrue(setup_res["ok"])
+        self.assertTrue(setup_res["withSkills"])
+        self.assertGreaterEqual(len(setup_res["skillsWritten"]), 9, setup_res["skillsWritten"])
+        self.assertTrue((ws / ".claude/skills/cotouch/SKILL.md").is_file())
+        self.assertTrue((ws / ".cursor/skills/cotouch-audit/SKILL.md").is_file())
+        self.assertTrue((ws / ".agent/skills/cotouch-curate/SKILL.md").is_file())
+        self.assertIn("skills/cotouch*", setup_res.get("receipt", ""))
+        un_res = uninstall_hooks(ws)
+        self.assertTrue(un_res["ok"])
+        self.assertFalse((ws / ".claude/skills/cotouch/SKILL.md").exists())
+        self.assertFalse((ws / ".cursor/skills/cotouch-audit/SKILL.md").exists())
+
+        # 2. `run_doctor` defaults to Level-0 Zero-Doc (never pushes a normal repo to Mode A)
+        doc_res = run_doctor(ws, ws / "docs/cotouch")
+        self.assertEqual(doc_res["recommendedLevel"], 0, doc_res)
+        self.assertEqual(doc_res["recommendedCommand"], "cotouch setup", doc_res)
+        self.assertNotIn("Mode A", doc_res["advice"], doc_res)
+
+        # 3 & 4. Axios baseURL + .env monorepo scoping + Java GET permission & write-table isolation
+        prof = load_profile(ws, ws / "docs/cotouch", required=False)
+        inv = scan(ws, prof, {}, use_cache=False)
+        rm = build_route_map(inv, include_unused=True)
+        by_ep = {f"{r['method']} {r['path']}": r for r in rm["routes"]}
+
+        admin_list = by_ep["GET /admin/goods/list"]
+        admin_del = by_ep["POST /admin/goods/delete"]
+        wx_list = by_ep["GET /wx/goods/list"]
+
+        self.assertEqual(admin_list["status"], "MATCHED_REWRITTEN", admin_list)
+        self.assertEqual(admin_del["status"], "MATCHED_REWRITTEN", admin_del)
+        self.assertEqual(wx_list["status"], "MATCHED_REWRITTEN", wx_list)
+        # Strict subpackage scoping: shop-admin matches ONLY /admin/*, shop-wx matches ONLY /wx/*
+        self.assertTrue(any("shop-admin/src/api/goods.js" in c["file"] for c in admin_list["frontendClients"]), admin_list)
+        self.assertFalse(any("shop-wx/" in c["file"] for c in admin_list["frontendClients"]), admin_list)
+        self.assertTrue(any("shop-wx/src/api/wxGoods.js" in c["file"] for c in wx_list["frontendClients"]), wx_list)
+        self.assertFalse(any("shop-admin/" in c["file"] for c in wx_list["frontendClients"]), wx_list)
+
+        # Java GET permission & write-table isolation (stacked @RequiresPermissions + @RequiresPermissionsDesc)
+        self.assertEqual(admin_list["permissions"], ["admin:goods:list"], admin_list)
+        self.assertNotIn("admin:goods:delete", admin_list["permissions"], admin_list)
+        self.assertEqual(admin_list["writeTables"], [], admin_list)
+        self.assertEqual(admin_del["permissions"], ["admin:goods:delete"], admin_del)
+        self.assertNotIn("admin:goods:list", admin_del["permissions"], admin_del)
+        self.assertIn("shop_goods", admin_del["writeTables"], admin_del)
+
+        # 5. Symmetric `check-diff` FRONTEND_ENDPOINT_ORPHANED (404 typo & 405 method mismatch & 0 FP when synced)
+        goods_api = ws / "shop-admin/src/api/goods.js"
+        orig_goods_js = goods_api.read_text(encoding="utf-8")
+        # 5a. Typo URL `/goods/list` -> `/goods/list-broken` (404)
+        _w(goods_api, orig_goods_js.replace("'/goods/list'", "'/goods/list-broken'"))
+        cd_404 = run_check_diff(ws, prof, ws / "docs/cotouch", build_code_graph_payload(scan(ws, prof, {}, use_cache=False)))
+        self.assertFalse(cd_404["ok"], cd_404)
+        self.assertTrue(
+            any(f["code"] == "FRONTEND_ENDPOINT_ORPHANED" and f["severity"] == "HIGH" for f in cd_404["findings"]),
+            cd_404["findings"],
+        )
+        # 5b. Wrong HTTP verb `get` -> `delete` on `/goods/list` (405)
+        _w(goods_api, orig_goods_js.replace("method: 'get'", "method: 'delete'", 1))
+        cd_405 = run_check_diff(ws, prof, ws / "docs/cotouch", build_code_graph_payload(scan(ws, prof, {}, use_cache=False)))
+        self.assertFalse(cd_405["ok"], cd_405)
+        f405 = [f for f in cd_405["findings"] if f["code"] == "FRONTEND_ENDPOINT_ORPHANED"]
+        self.assertTrue(f405 and "GET" in f405[0]["allowedMethods"], cd_405["findings"])
+        # 5c. Synced rename on BOTH frontend & backend -> 0 FP!
+        ctrl_fp = ws / "shop-admin-api/src/main/java/com/acme/admin/controller/AdminGoodsController.java"
+        orig_ctrl = ctrl_fp.read_text(encoding="utf-8")
+        _w(goods_api, orig_goods_js.replace("'/goods/list'", "'/goods/catalog'"))
+        _w(ctrl_fp, orig_ctrl.replace('"/list"', '"/catalog"'))
+        cd_sync = run_check_diff(ws, prof, ws / "docs/cotouch", build_code_graph_payload(scan(ws, prof, {}, use_cache=False)))
+        self.assertFalse(
+            any(f["code"] == "FRONTEND_ENDPOINT_ORPHANED" for f in cd_sync["findings"]),
+            cd_sync["findings"],
+        )
+        # Restore clean working tree
+        _w(goods_api, orig_goods_js)
+        _w(ctrl_fp, orig_ctrl)
+
+        # 6. UNMODELED_BRIDGE_TERMS filters stdlib/package/member-access noise while preserving real business error codes
+        br_ws = Path(self._tmp.name) / "v370_bridge_noise"
+        br_ws.mkdir(parents=True)
+        _w(br_ws / "pom.xml", "<project><artifactId>bridge-noise</artifactId></project>\n")
+        _w(br_ws / "src/main/java/com/acme/svc/SettleService.java", (
+            "package com.acme.svc;\n"
+            "import com.fasterxml.jackson.databind.ObjectMapper;\n"
+            "import org.springframework.web.bind.annotation.RestController;\n"
+            "public class SettleService {\n"
+            "  public String freeze() {\n"
+            "    String s = this.items.toString();\n"
+            "    return \"ERR_SETTLEMENT_FREEZE_409\";\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(br_ws / "src/main/java/com/acme/err/ErrorCatalog.java", (
+            "package com.acme.err;\n"
+            "import com.fasterxml.jackson.databind.ObjectMapper;\n"
+            "import org.springframework.web.bind.annotation.RestController;\n"
+            "public class ErrorCatalog {\n"
+            "  public static final String FREEZE = \"ERR_SETTLEMENT_FREEZE_409\";\n"
+            "  public String dump() { return this.items.toString(); }\n"
+            "}\n"
+        ))
+        # Extra dummy files so df=2 passes the statistical rarity gate (`2 <= df <= cap`)
+        for i in range(6):
+            _w(br_ws / f"src/main/java/com/acme/other/Dummy{i}.java", f"package com.acme.other;\npublic class Dummy{i} {{ int x = {i}; }}\n")
+        prof_b = load_profile(br_ws, br_ws / "docs/cotouch", required=False)
+        cg_b = build_code_graph_payload(scan(br_ws, prof_b, {}, use_cache=False))
+        br_out = build_brief(br_ws, prof_b, br_ws / "docs/cotouch", {}, ["SettleService"], cg=cg_b)
+        ub_spots = [bs for bs in (br_out.get("blindSpots") or ()) if bs.get("kind") == "UNMODELED_BRIDGE_TERMS"]
+        all_ub_terms = [t for bs in ub_spots for t in (bs.get("terms") or ())]
+        self.assertIn("err_settlement_freeze_409", all_ub_terms, br_out.get("blindSpots"))
+        for bad_tok in all_ub_terms:
+            self.assertFalse(
+                bad_tok.startswith(("com.fasterxml.", "org.springframework.", "this.", "java.")),
+                f"Noise token leaked into UNMODELED_BRIDGE_TERMS: {bad_tok}",
+            )
+
+        # 7. Python multi-model same-file write-table isolation (FastAPI SQLModel `app/models.py`)
+        py_ws = Path(self._tmp.name) / "v370_py_multimodel"
+        py_ws.mkdir(parents=True)
+        _w(py_ws / "pyproject.toml", "[project]\nname = 'fastapi-multi'\n")
+        _w(py_ws / "app/models.py", (
+            "from sqlmodel import SQLModel, Field\n"
+            "class User(SQLModel, table=True):\n"
+            "    id: int | None = Field(default=None, primary_key=True)\n"
+            "    email: str\n"
+            "class Item(SQLModel, table=True):\n"
+            "    id: int | None = Field(default=None, primary_key=True)\n"
+            "    title: str\n"
+            "class ItemCreate(SQLModel):\n"
+            "    title: str\n"
+        ))
+        _w(py_ws / "app/routes/items.py", (
+            "from fastapi import APIRouter\n"
+            "from app.models import Item, ItemCreate\n"
+            "router = APIRouter(prefix='/api/v1/items')\n"
+            "@router.post('/')\n"
+            "def create_item(session, item_in: ItemCreate):\n"
+            "    db_item = Item.model_validate(item_in)\n"
+            "    session.add(db_item)\n"
+            "    session.commit()\n"
+            "    return db_item\n"
+        ))
+        _w(py_ws / "app/routes/users.py", (
+            "from fastapi import APIRouter\n"
+            "from app.models import User\n"
+            "router = APIRouter(prefix='/api/v1/users')\n"
+            "@router.post('/')\n"
+            "def create_user(session, user_in):\n"
+            "    db_user = User.model_validate(user_in)\n"
+            "    session.add(db_user)\n"
+            "    session.commit()\n"
+            "    return db_user\n"
+        ))
+        prof_py = load_profile(py_ws, py_ws / "docs/cotouch", required=False)
+        inv_py = scan(py_ws, prof_py, {}, use_cache=False)
+        py_writes = {
+            (e["source"], e["target"])
+            for e in inv_py["edges"]
+            if e["relation"] == "WRITES_TABLE"
+        }
+        self.assertIn(("be:py:app/routes/items.py", "db:table:item"), py_writes, py_writes)
+        self.assertNotIn(("be:py:app/routes/items.py", "db:table:user"), py_writes, py_writes)
+        self.assertIn(("be:py:app/routes/users.py", "db:table:user"), py_writes, py_writes)
+        self.assertNotIn(("be:py:app/routes/users.py", "db:table:item"), py_writes, py_writes)
 
 
 if __name__ == "__main__":

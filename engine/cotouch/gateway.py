@@ -85,9 +85,30 @@ def _normalize_scg_regex(pat: str) -> str:
     return s
 
 
+_JS_ENV_PROP_RE = re.compile(r"""^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(['"`])(.+?)\2\s*,?\s*$""")
+
+
 def _load_vite_env_vars(repo_root: Path) -> dict[str, str]:
-    """Read `.env` / `.env.development` / `.env.local` in a dir to resolve `[env.VITE_PROXY]` proxy keys (dev overrides prod)."""
+    """Read `.env*` and Vue CLI `config/*.env.js` in a dir to resolve proxy keys and Axios `baseURL` vars (dev overrides prod)."""
     env_map: dict[str, str] = {}
+    for js_env_rel in ("config/prod.env.js", "config/dev.env.js"):
+        jfp = repo_root / js_env_rel
+        if not jfp.is_file():
+            continue
+        try:
+            if jfp.stat().st_size > 65536:
+                continue
+        except OSError:
+            continue
+        for ln in read_text(jfp).splitlines():
+            m = _JS_ENV_PROP_RE.match(ln)
+            if not m:
+                continue
+            k, v = m.group(1), m.group(3).strip()
+            if len(v) >= 2 and v[0] in ("'", '"') and v[-1] == v[0]:
+                v = v[1:-1]
+            if v:
+                env_map[k] = v
     for fname in (".env.production", ".env", ".env.local", ".env.development", ".env.development.local"):
         fp = repo_root / fname
         if not fp.is_file():
@@ -112,6 +133,168 @@ def _load_vite_env_vars(repo_root: Path) -> dict[str, str]:
             if v:
                 env_map[k] = v
     return env_map
+
+
+_FE_BASEURL_ASSIGN_RE = re.compile(
+    r"""(?:\b(?:baseURL|prefixUrl)\s*:\s*|\bdefaults\.baseURL\s*=\s*|\bOpenAPI\.BASE\s*=\s*)([^\n,;}\)]{1,260})"""
+)
+_FE_BASEURL_SHORTHAND_RE = re.compile(
+    r"""\b(?:axios|alova|ky|ofetch)\s*\.\s*create\s*\(\s*\{[^}]{0,400}\bbaseURL\b(?!\s*:)""",
+    re.S,
+)
+_FE_BASEURL_STR_LITERAL_RE = re.compile(r"""['"`]([^'"`\n]{1,200})['"`]""")
+_FE_BASEURL_CLIENT_DIRS = {"utils", "util", "api", "apis", "http", "request", "service", "services", "client", "lib", "config", "plugins", "core", "common"}
+
+
+def _extract_path_prefix_from_baseurl_val(val: str) -> str:
+    """Extract a clean leading URL path prefix (e.g. `/admin`, `/api/v1`) from a baseURL string, or empty string."""
+    s = (val or "").strip().strip("\"'`")
+    if not s or "${" in s or "{" in s:
+        return ""
+    m_abs = re.match(r"^(?:https?:)?//[^/\s]+(/[^?#\s]*)", s, re.I)
+    if m_abs:
+        path = m_abs.group(1)
+    elif s.startswith("/") and not s.startswith("//"):
+        path = s.split("?", 1)[0].split("#", 1)[0]
+    else:
+        return ""
+    path = re.sub(r"/+", "/", path).rstrip("/")
+    if not path or path == "/" or len(path) < 2:
+        return ""
+    if not re.match(r"^/[A-Za-z0-9_./-]+$", path):
+        return ""
+    return path
+
+
+def _iter_fe_http_client_files(repo_root: Path) -> list[tuple[Path, Path]]:
+    """Return `(fe_pkg_root, client_js_ts_file)` pairs likely defining Axios/Fetch/OpenAPI `baseURL`."""
+    if not repo_root.is_dir():
+        return []
+    pkg_roots: list[Path] = []
+    if (repo_root / "package.json").is_file() or (repo_root / "src").is_dir():
+        pkg_roots.append(repo_root)
+    skip_dirs = {
+        ".git", "node_modules", "dist", "build", "target", ".venv", "venv",
+        "__pycache__", ".idea", ".vscode", ".next", ".nuxt", "coverage",
+        "unpackage", "uni_modules", "nativeplugins", "examples", "fixtures", "tests", "test",
+    }
+    try:
+        for child in sorted(repo_root.iterdir()):
+            if child.is_dir() and not child.name.startswith(".") and child.name not in skip_dirs:
+                if (child / "package.json").is_file():
+                    pkg_roots.append(child)
+    except OSError:
+        pass
+
+    results: list[tuple[Path, Path]] = []
+    seen_files: set[Path] = set()
+    for pkg_root in pkg_roots:
+        scan_bases = [pkg_root / "src"] if (pkg_root / "src").is_dir() else [pkg_root]
+        for base in scan_bases:
+            b_depth = len(base.parts)
+            stack: list[Path] = [base]
+            while stack:
+                cur = stack.pop()
+                depth = len(cur.parts) - b_depth
+                try:
+                    entries = sorted(cur.iterdir())
+                except OSError:
+                    continue
+                for p in entries:
+                    nm = p.name
+                    if p.is_dir():
+                        if nm.startswith(".") or nm in skip_dirs or depth >= 4:
+                            continue
+                        if depth == 0 and nm.lower() not in _FE_BASEURL_CLIENT_DIRS:
+                            continue
+                        stack.append(p)
+                    elif p.is_file() and p.suffix.lower() in (".js", ".ts", ".mjs", ".cjs"):
+                        low_n = nm.lower()
+                        if low_n.endswith((".d.ts", ".spec.ts", ".test.ts", ".spec.js", ".test.js", ".min.js")):
+                            continue
+                        if depth == 0 and low_n not in ("main.ts", "main.js", "axios.ts", "axios.js", "request.ts", "request.js", "http.ts", "http.js", "openapi.ts", "openapi.js"):
+                            continue
+                        if p in seen_files:
+                            continue
+                        try:
+                            if p.stat().st_size > 131072:
+                                continue
+                        except OSError:
+                            continue
+                        seen_files.add(p)
+                        results.append((pkg_root, p))
+    return results
+
+
+def _parse_fe_baseurl_rules(
+    txt: str,
+    file_label: str,
+    env_vars: dict[str, str],
+    scope_repo: str = "",
+    scope_dir: str = "",
+) -> list[dict[str, Any]]:
+    """Extract scoped `fe-baseurl` prefix-prepend rules from Axios/Alova/Ky/OpenAPI client files + `.env` vars."""
+    if "baseURL" not in txt and "prefixUrl" not in txt and "OpenAPI.BASE" not in txt:
+        return []
+    clean = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", lambda m: "\n" * m.group().count("\n"), txt)
+    vars_map: dict[str, str] = dict(env_vars or {})
+    # Resolve local const assignments (`const baseURL = process.env.VUE_APP_BASE_API || '/admin'`)
+    for cm in re.finditer(
+        r"""\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^\n;]{1,220})""",
+        clean,
+    ):
+        vn, rhs = cm.group(1), cm.group(2).strip()
+        rhs_sub = _substitute_js_env_exprs(rhs, vars_map)
+        # Fold `'a' + 'b'` concatenations
+        rhs_sub = re.sub(r"""(['"`])([^'"`]*)\1\s*\+\s*(['"`])([^'"`]*)\3""", lambda m: f"'{m.group(2)}{m.group(4)}'", rhs_sub)
+        lits = _FE_BASEURL_STR_LITERAL_RE.findall(rhs_sub)
+        if lits:
+            vars_map[vn] = lits[0]
+
+    exprs: list[str] = [m.group(1).strip() for m in _FE_BASEURL_ASSIGN_RE.finditer(clean)]
+    if _FE_BASEURL_SHORTHAND_RE.search(clean) and "baseURL" in vars_map:
+        exprs.append(f"'{vars_map['baseURL']}'")
+
+    rules: list[dict[str, Any]] = []
+    seen_pfx: set[str] = set()
+    for expr in exprs:
+        sub = _substitute_js_env_exprs(expr, vars_map)
+        # Fold bare `process.env.K` / `import.meta.env.K` even when expression starts at index 0
+        for k, v in vars_map.items():
+            sub = re.sub(
+                rf"""(?<![\w$])(?:(?:process\.env|import\.meta\.env)\.{re.escape(k)}|{re.escape(k)})(?![\w$])""",
+                lambda _m, _v=v: f"'{_v}'",
+                sub,
+            )
+        # Fold adjacent string concatenations (`'http://host' + '/api/v1'`)
+        for _ in range(3):
+            new_sub = re.sub(
+                r"""(['"`])([^'"`]*)\1\s*\+\s*(['"`])([^'"`]*)\3""",
+                lambda m: f"'{m.group(2)}{m.group(4)}'",
+                sub,
+            )
+            if new_sub == sub:
+                break
+            sub = new_sub
+        for lit in _FE_BASEURL_STR_LITERAL_RE.findall(sub):
+            pfx = _extract_path_prefix_from_baseurl_val(lit)
+            if not pfx or pfx in seen_pfx:
+                continue
+            seen_pfx.add(pfx)
+            pfx_bare = pfx.lstrip("/")
+            rules.append({
+                "source": "fe-baseurl",
+                "matchPrefix": "/",
+                "regexPattern": rf"^/(?!{re.escape(pfx_bare)}(?:/|$))",
+                "replacement": f"{pfx}/",
+                "stripSegments": 0,
+                "targetHint": lit if lit.startswith(("http://", "https://", "//")) else "",
+                "scopeRepo": scope_repo,
+                "scopeDir": scope_dir,
+                "file": file_label,
+                "label": f"baseURL({file_label}: +{pfx})",
+            })
+    return rules
 
 
 def _substitute_js_env_exprs(body: str, vars_map: dict[str, str]) -> str:
@@ -382,7 +565,7 @@ def extract_gateway_rewrites(
 ) -> list[dict[str, Any]]:
     """Extract URL rewrite rules across primary + sibling repos plus optional profile overrides."""
     rules: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str, str, int]] = set()
+    seen_keys: set[tuple[str, str, str, int, str, str]] = set()
 
     def _add_rule(r: dict[str, Any]) -> None:
         key = (
@@ -390,6 +573,8 @@ def extract_gateway_rewrites(
             str(r.get("regexPattern") or ""),
             str(r.get("replacement") or ""),
             int(r.get("stripSegments") or 0),
+            str(r.get("scopeRepo") or ""),
+            str(r.get("scopeDir") or ""),
         )
         if key not in seen_keys:
             seen_keys.add(key)
@@ -432,6 +617,26 @@ def extract_gateway_rewrites(
             elif low.endswith(".conf"):
                 for r in _parse_nginx_conf(txt, flabel):
                     _add_rule(r)
+        # Extract Axios/Alova/Ky/OpenAPI `baseURL` + `.env` / `config/*.env.js` path prefixes scoped per FE package
+        pkg_env_cache: dict[Path, dict[str, str]] = {rpath: env_vars}
+        for pkg_root, cfile in _iter_fe_http_client_files(rpath):
+            if pkg_root not in pkg_env_cache:
+                local_e = _load_vite_env_vars(pkg_root)
+                pkg_env_cache[pkg_root] = {**env_vars, **local_e} if local_e else env_vars
+            rel_c = cfile.relative_to(rpath).as_posix()
+            flabel_c = f"{alias}:{rel_c}" if alias else rel_c
+            txt_c = read_text(cfile)
+            if not txt_c:
+                continue
+            scope_dir = (pkg_root.relative_to(rpath).as_posix().rstrip("/") + "/") if pkg_root != rpath else ""
+            for r in _parse_fe_baseurl_rules(
+                txt_c,
+                flabel_c,
+                env_vars=pkg_env_cache[pkg_root],
+                scope_repo=alias,
+                scope_dir=scope_dir,
+            ):
+                _add_rule(r)
     return rules
 
 
@@ -468,15 +673,39 @@ def apply_gateway_rewrite(raw_url: str, rule: dict[str, Any]) -> str | None:
     return out if out != (u.rstrip("/") or "/") else None
 
 
+def _rule_matches_caller(rule: dict[str, Any], caller_repo: str, caller_file: str) -> bool:
+    """Restrict `fe-baseurl` rules to the repo & monorepo subpackage where the HTTP client lives."""
+    if rule.get("source") != "fe-baseurl":
+        return True
+    if not caller_repo and not caller_file:
+        return True
+    norm_caller_repo = "" if caller_repo in ("", "primary") else caller_repo
+    s_repo = str(rule.get("scopeRepo") or "")
+    if s_repo != norm_caller_repo:
+        return False
+    s_dir = str(rule.get("scopeDir") or "")
+    if s_dir and caller_file:
+        cf = caller_file.lstrip("/")
+        if not cf.startswith(s_dir):
+            return False
+    return True
+
+
 def rewrite_url_candidates_rich(
     raw_url: str,
     rewrites: list[dict[str, Any]],
     strip_prefixes: list[str],
     normalize_fn: Callable[[str, list[str]], str],
+    *,
+    caller_repo: str = "",
+    caller_file: str = "",
 ) -> list[tuple[str, str | None, list[str], bool]]:
-    """Return ordered `(normalized_url, rule_label_or_None, target_hints, is_stripped_fallback)` candidates across up to 3 chained rewrites (e.g. Vite -> Nginx -> SCG)."""
+    """Return ordered `(normalized_url, rule_label_or_None, target_hints, is_stripped_fallback)` candidates across up to 3 chained rewrites (e.g. baseURL -> Vite -> Nginx -> SCG)."""
     out: list[tuple[str, str | None, list[str], bool]] = []
     seen: dict[tuple[str, bool], int] = {}
+    eff_rewrites = [r for r in rewrites if _rule_matches_caller(r, caller_repo, caller_file)]
+    # In Hop 2 & Hop 3 only run proxy/gateway rules (never re-prepend fe-baseurl after a gateway strip!)
+    chain_rewrites = [r for r in eff_rewrites if r.get("source") != "fe-baseurl"]
 
     def _push(cand: str, label: str | None, hints: list[str], is_stripped: bool, is_direct: bool = False) -> None:
         if not cand:
@@ -501,14 +730,14 @@ def rewrite_url_candidates_rich(
     if norm_stripped != norm_raw:
         _push(norm_stripped, None, [], True, is_direct=True)
 
-    # Hop 1: direct gateway/proxy rewrites (e.g. Vite proxy or Nginx or SCG)
+    # Hop 1: direct FE baseURL prepend or gateway/proxy rewrites (e.g. Axios baseURL, Vite proxy, Nginx, SCG)
     hop1: list[tuple[str, list[str], list[str], bool]] = []
-    for r in rewrites:
+    for r in eff_rewrites:
         lbl = str(r.get("label") or r.get("source") or "rewrite")
         th = str(r.get("targetHint") or "")
         hints = [th] if th else []
         for base_u, base_is_s in ((norm_raw, False), (norm_stripped, True)):
-            if base_is_s and base_u == norm_raw:
+            if base_is_s and (base_u == norm_raw or r.get("source") == "fe-baseurl"):
                 continue
             rw = apply_gateway_rewrite(base_u, r)
             if rw:
@@ -519,10 +748,10 @@ def rewrite_url_candidates_rich(
                     _push(nrw_s, lbl, hints, True)
                 hop1.append((nrw, [lbl], hints, base_is_s))
 
-    # Hop 2: 2-stage chain (e.g. Vite -> SCG or Nginx -> SCG)
+    # Hop 2: 2-stage chain (e.g. baseURL -> Vite, Vite -> SCG, or Nginx -> SCG)
     hop2: list[tuple[str, list[str], list[str], bool]] = []
     for mid_u, lbls1, hints1, is_s1 in hop1[:12]:
-        for r in rewrites:
+        for r in chain_rewrites:
             lbl2 = str(r.get("label") or r.get("source") or "rewrite")
             if lbl2 in lbls1:
                 continue
@@ -538,9 +767,9 @@ def rewrite_url_candidates_rich(
                     _push(nrw2_s, chain_lbl, hints2, True)
                 hop2.append((nrw2, lbls1 + [lbl2], hints2, is_s1))
 
-    # Hop 3: 3-stage chain (e.g. Vite -> Nginx -> SCG)
+    # Hop 3: 3-stage chain (e.g. baseURL -> Vite -> SCG or Vite -> Nginx -> SCG)
     for mid2_u, lbls2, hints2, is_s2 in hop2[:12]:
-        for r in rewrites:
+        for r in chain_rewrites:
             lbl3 = str(r.get("label") or r.get("source") or "rewrite")
             if lbl3 in lbls2:
                 continue
@@ -591,9 +820,15 @@ def rewrite_url_candidates(
     rewrites: list[dict[str, Any]],
     strip_prefixes: list[str],
     normalize_fn: Callable[[str, list[str]], str],
+    *,
+    caller_repo: str = "",
+    caller_file: str = "",
 ) -> list[tuple[str, str | None]]:
     """Return ordered `(normalized_url, rule_label_or_None)` candidates (direct + up to 3-hop chained rewrites)."""
-    rich = rewrite_url_candidates_rich(raw_url, rewrites, strip_prefixes, normalize_fn)
+    rich = rewrite_url_candidates_rich(
+        raw_url, rewrites, strip_prefixes, normalize_fn,
+        caller_repo=caller_repo, caller_file=caller_file,
+    )
     out: list[tuple[str, str | None]] = []
     seen_u: set[str] = set()
     # Preserve exact-first priority while returning unique normalized URLs

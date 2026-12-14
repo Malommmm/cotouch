@@ -798,7 +798,12 @@ def run_check_diff(
     }
 
     def emit(code: str, severity: str, source_file: str, missing_file: str, message: str, details: dict[str, Any] | None = None) -> None:
-        sub_key = str((details or {}).get("endpoint", "")) if code == "BREAKING_API_ROUTE_CHANGE" else ""
+        if code == "BREAKING_API_ROUTE_CHANGE":
+            sub_key = str((details or {}).get("endpoint", ""))
+        elif code == "FRONTEND_ENDPOINT_ORPHANED":
+            sub_key = str((details or {}).get("newCall", ""))
+        else:
+            sub_key = ""
         k = (code, source_file, missing_file, sub_key)
         if k in seen_finding_keys:
             return
@@ -2154,6 +2159,132 @@ def run_check_diff(
                         f"Backend `{Path(rel).name}` {change_desc}, while frontend consumer `{fe_file}` still calls `{fe_verb} {matched_fe_path}` and was untouched.",
                         {"endpoint": f"{rm_verb} {rm_path}", "newMethods": changed_verbs},
                     )
+
+    # ------------------------------------------------------------------
+    # Rule 11b: FRONTEND_ENDPOINT_ORPHANED (Symmetric guard: frontend edited a matched API URL/verb into a 404/405 orphan)
+    # ------------------------------------------------------------------
+    # Build complete catalog of currently active backend endpoints (exact + stripped paths + controller file)
+    active_be_full: list[tuple[str, str, str, str]] = []  # (method, norm_exact, norm_stripped, be_file)
+    for e in edges:
+        if e.get("relation") == "HANDLED_BY" and e["source"].startswith("api:"):
+            ameta = nodes.get(e["source"]) or {}
+            am = str(ameta.get("method", "ANY")).upper()
+            raw_ap = str(ameta.get("path", e["source"].split(" ", 1)[-1]))
+            be_f = str((nodes.get(e["target"]) or {}).get("file") or ameta.get("file") or "")
+            active_be_full.append((am, normalize_url(raw_ap, []), normalize_url(raw_ap, strip_pfxs), be_f))
+
+    if active_be_full:
+        from .contracts import analyze_ts_file as _analyze_ts_for_diff
+        from .gateway import prefix_families_compatible as _pfx_compat
+        from .gateway import rewrite_url_candidates_rich as _rw_cands_rich
+
+        gw_rws = list(cg.get("gatewayRewrites") or ())
+        fe_exts = (".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue")
+        extra_fe_helpers = prof.get("frontendRequestHelpers") if isinstance(prof.get("frontendRequestHelpers"), dict) else None
+        _fe_static_exts = (".png", ".jpg", ".jpeg", ".svg", ".gif", ".ico", ".css", ".js", ".json", ".woff", ".woff2", ".html")
+
+        def _match_fe_call_to_be(
+            verb: str, raw_u: str, caller_repo: str, caller_file: str
+        ) -> tuple[bool, str, str, set[str]]:
+            """Return `(matched_exact_verb, matched_be_label, matched_be_file, allowed_verbs_on_path)`."""
+            low_u = (raw_u or "").strip().lower()
+            if (
+                not low_u
+                or low_u.startswith(("http://", "https://", "//", "ws://", "wss://"))
+                or low_u.endswith(_fe_static_exts)
+                or len(normalize_url(raw_u, strip_pfxs)) <= 2
+            ):
+                return True, "", "", set()  # Ignore external/asset/trivial strings (0 FP)
+            rcands = _rw_cands_rich(
+                raw_u, gw_rws, strip_pfxs, normalize_url,
+                caller_repo=caller_repo, caller_file=caller_file,
+            )
+            path_verbs: set[str] = set()
+            path_be_file = ""
+            for cand_norm, rw_lbl, _hints, is_s in rcands:
+                for be_m, be_exact, be_strip, be_f in active_be_full:
+                    target_p = be_strip if is_s else be_exact
+                    if is_s and not _pfx_compat(raw_u, be_exact, via_rewrite=rw_lbl):
+                        continue
+                    if cand_norm == target_p or url_shapes_match(cand_norm, target_p):
+                        path_verbs.add(be_m)
+                        if not path_be_file and be_f:
+                            path_be_file = be_f
+                        if verb == "ANY" or be_m in (verb, "ANY"):
+                            return True, f"{be_m} {be_exact}", be_f, path_verbs
+            return False, "", path_be_file, path_verbs
+
+        for rel, delta in deltas.items():
+            if delta.get("isDeleted") or not rel.endswith(fe_exts):
+                continue
+            eff_changed = delta.get("effectiveAdded", delta["added"]) + delta.get("effectiveRemoved", delta["removed"])
+            if not any("/" in ln for ln in eff_changed):
+                continue
+            old_fe_txt, new_fe_txt = _load_old_new_file_texts(
+                root, sib_map, rel, delta, base_ref=base_ref, staged_only=staged_only
+            )
+            if not old_fe_txt or not new_fe_txt:
+                continue
+            if ":" in rel and not Path(rel).drive:
+                c_repo, c_sub = rel.split(":", 1)
+                raw_sib = delta.get("rawSiblingRel") or ""
+                c_file = raw_sib.split(":", 1)[1] if ":" in raw_sib else c_sub
+            else:
+                c_repo, c_file = "", rel
+            old_calls = (_analyze_ts_for_diff(old_fe_txt, c_file, set(), has_routes=False, extra_http_helpers=extra_fe_helpers).get("httpCalls") or [])
+            new_calls = (_analyze_ts_for_diff(new_fe_txt, c_file, set(), has_routes=False, extra_http_helpers=extra_fe_helpers).get("httpCalls") or [])
+            if not old_calls or not new_calls:
+                continue
+
+            old_sigs = {(str(c.get("verb") or "ANY").upper(), normalize_url(str(c.get("raw") or ""), [])) for c in old_calls}
+            new_sigs = {(str(c.get("verb") or "ANY").upper(), normalize_url(str(c.get("raw") or ""), [])) for c in new_calls}
+
+            # Only consider previously-matched calls that disappeared AND newly-introduced calls that now fail to match any backend endpoint
+            removed_matched: list[tuple[dict[str, Any], str, str]] = []
+            for oc in old_calls:
+                ov = str(oc.get("verb") or "ANY").upper()
+                oraw = str(oc.get("raw") or "")
+                if (ov, normalize_url(oraw, [])) in new_sigs:
+                    continue
+                ok_m, be_lbl, be_f, _ = _match_fe_call_to_be(ov, oraw, c_repo, c_file)
+                if ok_m and be_lbl:
+                    removed_matched.append((oc, be_lbl, be_f))
+            if not removed_matched:
+                continue
+
+            for nc in new_calls:
+                nv = str(nc.get("verb") or "ANY").upper()
+                nraw = str(nc.get("raw") or "")
+                if (nv, normalize_url(nraw, [])) in old_sigs:
+                    continue
+                ok_new, _, path_be_f, path_verbs = _match_fe_call_to_be(nv, nraw, c_repo, c_file)
+                if ok_new:
+                    continue
+                # Pair with the matching removed call (same enclosing function first, else first removed matched call in this file)
+                nfn = str(nc.get("fnName") or "")
+                paired = next((x for x in removed_matched if nfn and str(x[0].get("fnName") or "") == nfn), removed_matched[0])
+                p_oc, p_be_lbl, p_be_f = paired
+                target_be_f = path_be_f or p_be_f or rel
+                if path_verbs:
+                    reason_s = f"HTTP method `{nv}` is not served on `{nraw}` (backend only exposes `{'/'.join(sorted(path_verbs))}`)"
+                else:
+                    reason_s = f"`{nv} {nraw}` matches no active backend endpoint (404 orphan)"
+                emit(
+                    "FRONTEND_ENDPOINT_ORPHANED",
+                    "HIGH",
+                    rel,
+                    target_be_f,
+                    (
+                        f"Frontend `{Path(rel).name}` changed HTTP call from `{p_oc.get('verb', 'ANY')} {p_oc.get('raw', '')}` "
+                        f"(previously matched `{p_be_lbl}` in `{target_be_f}`) to `{nv} {nraw}`, but {reason_s}."
+                    ),
+                    {
+                        "oldCall": f"{p_oc.get('verb', 'ANY')} {p_oc.get('raw', '')}",
+                        "newCall": f"{nv} {nraw}",
+                        "previousEndpoint": p_be_lbl,
+                        "allowedMethods": sorted(path_verbs),
+                    },
+                )
 
     # ------------------------------------------------------------------
     # Rule 12: XML_INCLUDE_COLUMN_UNSYNCED (Shared MyBatis `<sql id="...">` fragment changed/removed columns included by other XMLs)

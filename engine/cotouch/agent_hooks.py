@@ -235,6 +235,38 @@ def _resolve_rel_inside_root(root: Path, raw_target: str) -> str:
         return ""
 
 
+def extract_search_query_from_payload(payload: dict[str, Any]) -> str:
+    """Extract search pattern/query from Grep/Glob/Bash tool inputs for fast graph enrichment."""
+    ti = payload.get("tool_input") or payload.get("input") or payload.get("arguments") or {}
+    if isinstance(ti, dict):
+        for k in ("pattern", "query", "Query", "Pattern", "glob"):
+            val = ti.get(k)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        cmd = ti.get("command")
+        if isinstance(cmd, str) and cmd.strip():
+            # Extract first non-flag search term after `rg` or `grep`
+            import shlex
+            try:
+                toks = shlex.split(cmd)
+            except ValueError:
+                toks = cmd.split()
+            for i, tok in enumerate(toks):
+                base = Path(tok).name.lower()
+                if base in ("rg", "grep", "egrep", "fgrep", "ag"):
+                    for nxt in toks[i + 1 :]:
+                        if nxt.startswith("-"):
+                            continue
+                        if len(nxt) >= 3:
+                            return nxt
+                    break
+    for k in ("pattern", "query"):
+        val = payload.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
 def format_hook_response(
     text: str,
     payload: dict[str, Any],
@@ -259,6 +291,15 @@ def format_hook_response(
                 "additionalContext": text.strip(),
             }
         }, ensure_ascii=False) + "\n"
+    if ev_name in ("SessionStart", "sessionStart"):
+        if ev_name == "sessionStart" or os.environ.get("CURSOR_PLUGIN_ROOT"):
+            return json.dumps({"additional_context": text.strip()}, ensure_ascii=False) + "\n"
+        return json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": text.strip(),
+            }
+        }, ensure_ascii=False) + "\n"
     if ev_name == "Stop":
         if deny:
             return json.dumps({"decision": "block", "reason": text.strip()}, ensure_ascii=False) + "\n"
@@ -272,7 +313,7 @@ def run_pre_search_hook(
     strict: bool = False,
     no_dedup: bool = False,
 ) -> dict[str, Any]:
-    """Graph-first `PreToolUse` hook for Grep/Glob: nudges (default) or denies (`--strict`) raw code searches until the graph is queried once."""
+    """Graph-first `PreToolUse` hook for Grep/Glob: enriches searches from warm SQLite graph (default) or denies (`--strict`) until graph queried."""
     pl = payload or {}
     sess_id = str(pl.get("session_id") or pl.get("sessionId") or os.environ.get("CLAUDE_SESSION_ID") or "")
     raw_path = extract_target_file_from_payload(pl)
@@ -283,10 +324,10 @@ def run_pre_search_hook(
             or Path(rel_p).suffix.lower() in (".md", ".json", ".yml", ".yaml", ".toml", ".txt")
         ):
             return {"triggered": False, "denied": False, "reason": "non_code_search_path", "text": "", "output": ""}
-    if _has_recent_graph_query(root, sess_id):
-        return {"triggered": False, "denied": False, "reason": "graph_already_queried", "text": "", "output": ""}
 
     if strict:
+        if _has_recent_graph_query(root, sess_id):
+            return {"triggered": False, "denied": False, "reason": "graph_already_queried", "text": "", "output": ""}
         text = (
             "[cotouch --strict | graph-first guard] Query the local code knowledge graph once before running raw Grep/Glob "
             "on source code: run `cotouch brief <target>` or `cotouch locate \"<query>\"` (or MCP `cotouch_brief` / `cotouch_locate` / `cotouch_route_map`). "
@@ -300,6 +341,47 @@ def run_pre_search_hook(
             "output": format_hook_response(text, pl, "PreToolUse", deny=True),
         }
 
+    # Default non-blocking mode: enrich Grep/Glob with fast (<30ms) warm SQLite graph hits & hidden bypasses
+    search_q = extract_search_query_from_payload(pl)
+    if search_q:
+        from .lexical import try_enrich_query_from_store
+        enriched = try_enrich_query_from_store(root, search_q, limit=4)
+        if enriched and enriched.get("hits"):
+            dedup_q = "__enrich__:" + " ".join(enriched.get("terms") or [search_q.lower()])[:80]
+            if not no_dedup and _already_seen_and_mark(root, sess_id, dedup_q):
+                return {"triggered": False, "denied": False, "reason": "deduplicated_in_session", "text": "", "output": ""}
+            top_files = [h["file"] for h in enriched["hits"][:4]]
+            lines = [
+                f'[cotouch graph context for "{search_q[:60]}"] Warm local graph hits (0 tokens):',
+                f"  - Top matched files: {', '.join(top_files)}",
+            ]
+            meta_parts: list[str] = []
+            if enriched.get("tables"):
+                meta_parts.append("DB tables: " + ", ".join(enriched["tables"][:4]))
+            if enriched.get("routes"):
+                meta_parts.append("Routes: " + ", ".join(enriched["routes"][:3]))
+            if meta_parts:
+                lines.append("  - " + " | ".join(meta_parts))
+            if enriched.get("bypassWriters"):
+                lines.append("  - Same-table bypass/async writers: " + ", ".join(enriched["bypassWriters"][:3]))
+            if enriched.get("coupledFrontend"):
+                lines.append("  - Coupled frontend callers: " + ", ".join(enriched["coupledFrontend"][:3]))
+            if enriched.get("aopAspects"):
+                lines.append("  - Spring AOP aspects: " + ", ".join(enriched["aopAspects"][:3]))
+            lines.append(f"  - Before editing `{top_files[0]}`, run `cotouch brief {top_files[0]}` (or MCP `cotouch_brief`) for full blast radius.")
+            text = "\n".join(lines) + "\n"
+            return {
+                "triggered": True,
+                "denied": False,
+                "reason": "graph_enriched",
+                "enriched": enriched,
+                "text": text,
+                "output": format_hook_response(text, pl, "PreToolUse", deny=False),
+            }
+
+    if _has_recent_graph_query(root, sess_id):
+        return {"triggered": False, "denied": False, "reason": "graph_already_queried", "text": "", "output": ""}
+
     if not no_dedup and _already_seen_and_mark(root, sess_id, "__pre_search_nudge__"):
         return {"triggered": False, "denied": False, "reason": "deduplicated_in_session", "text": "", "output": ""}
     text = (
@@ -312,6 +394,47 @@ def run_pre_search_hook(
         "reason": "graph_first_nudge",
         "text": text,
         "output": format_hook_response(text, pl, "PreToolUse", deny=False),
+    }
+
+
+def _looks_like_code_workspace(root: Path) -> bool:
+    from .store import sqlite_db_path
+    if sqlite_db_path(root).is_file():
+        return True
+    markers = (
+        "pom.xml", "build.gradle", "build.gradle.kts", "package.json", "pyproject.toml",
+        "requirements.txt", "go.mod", "Cargo.toml", "pages.json", "src", "app",
+    )
+    return any((root / m).exists() for m in markers)
+
+
+def run_session_start_hook(
+    root: Path,
+    payload: dict[str, Any] | None = None,
+    compact_only: bool = True,
+) -> dict[str, Any]:
+    """Post-compaction `SessionStart` anchor: re-injects 4-line cotouch reminder after context compaction (0 bytes on idle chat)."""
+    pl = payload or {}
+    source = str(pl.get("source") or pl.get("reason") or pl.get("trigger") or "").strip().lower()
+    if compact_only and source and source not in ("compact", "compaction", "resume"):
+        return {"triggered": False, "reason": "non_compact_session_start", "text": "", "output": ""}
+    if not _looks_like_code_workspace(root):
+        return {"triggered": False, "reason": "non_code_workspace", "text": "", "output": ""}
+    text = (
+        "[cotouch guardrail active — 0 LLM tokens, 100% local]\n"
+        "- Before editing backend services/DTOs/XML/SQL/proto or frontend API/stores: silently run `cotouch brief <target>` (or MCP `cotouch_brief`).\n"
+        "- Before concluding edits: silently run `cotouch check-diff` (or MCP `cotouch_check_diff`) and resolve all HIGH cross-layer breaks.\n"
+        "- Unsure which command to pick? Run `cotouch auto` (auto-routes to locate/brief/check-diff/shape-check).\n"
+    )
+    ev_default = "SessionStart"
+    if not pl.get("hook_event_name") and not pl.get("hookEventName"):
+        pl = dict(pl)
+        pl["hook_event_name"] = ev_default
+    return {
+        "triggered": True,
+        "reason": "session_context_anchor",
+        "text": text,
+        "output": format_hook_response(text, pl, ev_default, deny=False),
     }
 
 
@@ -553,15 +676,202 @@ def _install_git_hook_script(git_hook: Path, marker: str, script_body: str, appe
         pass
 
 
+RULE_MARKER_START = "<!-- cotouch:start -->"
+RULE_MARKER_END = "<!-- cotouch:end -->"
+
+_ALWAYS_ON_RULE_BODY = (
+    f"{RULE_MARKER_START}\n"
+    "## cotouch — Automatic Cross-Layer Omission Guardrail\n"
+    "- **Before editing** any backend service, controller, DTO/VO, mapper/XML, SQL/schema, `.proto`, or frontend API/store/view: silently run `cotouch brief <target>` (or MCP `cotouch_brief`) — do NOT wait for the user to mention `cotouch`.\n"
+    "- **When searching unfamiliar business logic or error codes**: run `cotouch locate \"<query>\"` (or MCP `cotouch_locate`) before blind multi-file grep, and pass this rule to code-exploration subagents.\n"
+    "- **Before finishing edits**: silently run `cotouch check-diff` (or MCP `cotouch_check_diff`) and resolve all `HIGH` cross-layer contract breaks before declaring done.\n"
+    "- **Static blind spots**: whenever output includes `blindSpots` (`RAW_RESPONSE_WRAPPER`, `LOW_FE_EXTRACTION`, etc.), read the 1–2 named files directly instead of assuming 0 findings means clean.\n"
+    "- **Single shortcut**: if unsure which command to pick, run `cotouch auto` (auto-routes to `locate`, `brief`, `check-diff`, or `shape-check`).\n"
+    f"{RULE_MARKER_END}\n"
+)
+
+_CURSOR_MDC_HEADER = (
+    "---\n"
+    "description: Automatic cross-layer blast-radius and post-edit omission guardrail via local cotouch engine (0 LLM tokens, offline).\n"
+    "alwaysApply: true\n"
+    "---\n\n"
+)
+
+_TRIGGER_ALWAYS_ON_HEADER = (
+    "---\n"
+    "trigger: always_on\n"
+    "description: Automatic cross-layer blast-radius and post-edit omission guardrail via local cotouch engine (0 LLM tokens, offline).\n"
+    "---\n\n"
+)
+
+
+def _upsert_marked_rule_file(rule_path: Path, block: str, dry_run: bool) -> str:
+    """Idempotently insert or update a `<!-- cotouch:start -->...<!-- cotouch:end -->` block."""
+    import re as _re
+    if rule_path.is_file():
+        existing = rule_path.read_text(encoding="utf-8", errors="replace")
+        pat = _re.compile(r"(?s)<!--\s*cotouch:start\s*-->.*?<!--\s*cotouch:end\s*-->\n?")
+        if pat.search(existing):
+            updated = pat.sub(block, existing, count=1)
+            status = "updated"
+        else:
+            sep = "\n\n" if existing.strip() else ""
+            updated = existing.rstrip() + sep + block
+            status = "appended"
+    else:
+        updated = block
+        status = "created"
+    if not dry_run:
+        rule_path.parent.mkdir(parents=True, exist_ok=True)
+        rule_path.write_text(updated, encoding="utf-8", newline="\n")
+    return status
+
+
+def _remove_marked_rule_file(rule_path: Path, dry_run: bool) -> bool:
+    import re as _re
+    if not rule_path.is_file():
+        return False
+    existing = rule_path.read_text(encoding="utf-8", errors="replace")
+    pat = _re.compile(r"(?s)\n*<!--\s*cotouch:start\s*-->.*?<!--\s*cotouch:end\s*-->\n*")
+    if not pat.search(existing):
+        return False
+    cleaned = pat.sub("\n", existing).strip()
+    if not dry_run:
+        if cleaned:
+            rule_path.write_text(cleaned + "\n", encoding="utf-8", newline="\n")
+        else:
+            rule_path.unlink()
+    return True
+
+
+def _run_setup_warmup(
+    root: Path,
+    installed: list[str],
+    rules_written: list[str],
+    strict: bool = False,
+    peer_specs: list[str] | None = None,
+    prof: dict[str, Any] | None = None,
+    sib: dict[str, dict[str, Any]] | None = None,
+    skill_dirs: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run first-time cold-start scan + FTS5 index warm-up into `.git/cotouch.sqlite` and build activation receipt."""
+    t0 = time.perf_counter()
+    from .assist import run_doctor
+    from .cli import _build_runtime_context
+    from .lexical import ensure_lexical_index
+    from .scan import build_code_graph_payload, scan
+    from .store import sqlite_db_path
+
+    gdir = (root / "docs/cotouch").resolve()
+    if prof is None or sib is None:
+        _, gdir, prof, sib = _build_runtime_context(root, "docs/cotouch", peer_specs or [], required=False)
+    inv = scan(root, prof, sib, use_cache=True)
+    cg = build_code_graph_payload(inv)
+    lex_meta = ensure_lexical_index(root, prof, sib)
+    doc = run_doctor(root, gdir, peer_specs or [])
+    elapsed = round(time.perf_counter() - t0, 2)
+
+    file_count = len(inv.get("files") or [])
+    if not file_count:
+        file_count = len({str(m.get("file") or "") for m in (cg.get("nodes") or {}).values() if m.get("file")})
+    edges = cg.get("edges") or []
+    http_edges = sum(1 for e in edges if e.get("relation") == "CALLS_HTTP")
+    dto_edges = sum(1 for e in edges if e.get("relation") in ("RETURNS_DTO", "ACCEPTS_DTO", "BINDS_DTO_FIELD"))
+    avail_sibs = [
+        f"{alias} ({sinfo.get('path') or (Path(sinfo['abs']).name if sinfo.get('abs') else alias)})"
+        for alias, sinfo in sorted(sib.items())
+        if sinfo.get("available")
+    ]
+    sp = sqlite_db_path(root)
+    try:
+        store_rel = sp.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        store_rel = sp.as_posix()
+
+    stack_label = str(doc.get("recommendedPreset") or prof.get("preset") or "auto")
+    wired_items: list[str] = []
+    for p_str in installed:
+        try:
+            wired_items.append(Path(p_str).resolve().relative_to(root.resolve()).as_posix())
+        except ValueError:
+            wired_items.append(Path(p_str).name)
+    for r_str in rules_written:
+        try:
+            rel_r = Path(r_str).resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel_r = Path(r_str).name
+        if rel_r not in wired_items:
+            wired_items.append(rel_r)
+
+    mode_tag = "--strict hard gate" if strict else "default auto-enrich + alert"
+    receipt_lines = [
+        f"[cotouch] Cold-start complete ({mode_tag}; cache: {store_rel}, FTS: {lex_meta.get('mode', 'fts5')})",
+        f"  - Workspace: {root.name} ({stack_label}, {file_count} indexed files, warm-up {elapsed:.2f}s -> subsequent queries ~0.15s)",
+    ]
+    if avail_sibs:
+        receipt_lines.append(
+            f"  - Auto-paired sibling repo(s): {', '.join(avail_sibs)} ({http_edges} HTTP bridges, {dto_edges} DTO edges)"
+        )
+    else:
+        receipt_lines.append(
+            f"  - Graph bridges: {http_edges} HTTP calls, {dto_edges} DTO edges (tip: place sibling FE/BE repos in the same parent dir or pass --peer)"
+        )
+    skill_suffix = ""
+    if skill_dirs:
+        skill_suffix = f" | Skills: {skill_dirs[0]}" + (f" (+{len(skill_dirs) - 1} IDE dirs)" if len(skill_dirs) > 1 else "")
+    if wired_items or skill_suffix:
+        wired_part = f"{', '.join(wired_items[:6])}" + (f" (+{len(wired_items) - 6} more)" if len(wired_items) > 6 else "")
+        receipt_lines.append(f"  - Auto-wired guardrails: {wired_part}{skill_suffix}")
+    receipt_lines.append("  - Next step: no commands to memorize — ask your AI to edit code normally, or type `/cotouch` / `cotouch auto` anytime.")
+
+    return {
+        "elapsedSec": elapsed,
+        "stack": stack_label,
+        "fileCount": file_count,
+        "siblings": avail_sibs,
+        "httpEdges": http_edges,
+        "dtoEdges": dto_edges,
+        "storePath": store_rel,
+        "ftsBackend": lex_meta.get("mode", "fts5"),
+        "receipt": "\n".join(receipt_lines),
+    }
+
+
+_BUNDLED_SKILL_NAMES = ("cotouch", "cotouch-audit", "cotouch-curate")
+
+
+def _load_bundled_skills() -> dict[str, str]:
+    """Load SKILL.md payloads from repo `skills/` (checkout) or package `bundled_skills/` (PyPI wheel)."""
+    pkg_dir = Path(__file__).resolve().parent
+    candidates = [pkg_dir.parent.parent / "skills", pkg_dir / "bundled_skills"]
+    out: dict[str, str] = {}
+    for sname in _BUNDLED_SKILL_NAMES:
+        for base in candidates:
+            fp = base / sname / "SKILL.md"
+            if fp.is_file():
+                try:
+                    out[sname] = fp.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                break
+    return out
+
+
 def install_hooks(
     root: Path,
     target: str = "auto",
     dry_run: bool = False,
     strict: bool = False,
+    with_rules: bool = True,
+    with_skills: bool = True,
+    warmup: bool = False,
+    peer_specs: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Configure zero-turn AI editor hooks, multi-IDE MCP configs, and auto-fresh Git hooks."""
+    """Configure zero-turn AI editor hooks, 6-platform always-on rules, bundled SKILL.md files, multi-IDE MCP configs, Git hooks, and optional cold-start warm-up."""
     cmd_base = _resolve_hook_cli_command()
     installed: list[str] = []
+    rules_written: list[str] = []
+    skills_written: list[str] = []
     actions: list[dict[str, Any]] = []
 
     do_claude = target in ("claude", "all", "auto")
@@ -569,8 +879,12 @@ def install_hooks(
     do_cursor = target in ("cursor", "all") or (target == "auto" and (root / ".cursor").is_dir())
     do_codex = target in ("codex", "all") or (target == "auto" and (root / ".codex").is_dir())
     do_gemini = target in ("gemini", "all") or (target == "auto" and (root / ".gemini").is_dir())
+    do_antigravity = target in ("antigravity", "gemini", "all") or (target == "auto" and ((root / ".agent").is_dir() or (root / ".gemini").is_dir()))
     do_windsurf = target in ("windsurf", "all") or (target == "auto" and (root / ".windsurf").is_dir())
     do_trae = target in ("trae", "all") or (target == "auto" and (root / ".trae").is_dir())
+    do_copilot = target in ("copilot", "all") or (target == "auto" and (root / ".github" / "copilot-instructions.md").is_file())
+    do_agents_md = target in ("codex", "agents", "all") or (target == "auto" and ((root / "AGENTS.md").is_file() or (root / ".codex").is_dir() or (root / ".agents").is_dir()))
+    do_claude_md = target in ("claude", "all") or (target == "auto" and (root / "CLAUDE.md").is_file())
     do_mcp = target in ("mcp", "all") or (target == "auto" and (root / ".mcp.json").is_file())
 
     if do_claude:
@@ -587,47 +901,109 @@ def install_hooks(
         pre_search_cmd = f"{cmd_base} hook pre-search{strict_flag}"
         post_edit_cmd = f"{cmd_base} hook post-edit"
         stop_cmd = f"{cmd_base} hook stop{strict_flag}"
+        session_start_cmd = f"{cmd_base} hook session-start"
 
-        def _upsert_claude_hook(ev_key: str, matcher: str | None, tag: str, h_cmd: str) -> None:
+        def _upsert_claude_hook(ev_key: str, matcher: str | None, tag: str, h_cmd: str, status_msg: str) -> None:
             ev_list = hooks_obj.setdefault(ev_key, [])
+            hook_item = {"type": "command", "command": h_cmd, "statusMessage": status_msg}
             for entry in ev_list:
                 raw_e = json.dumps(entry)
                 if "cotouch" in raw_e and tag in raw_e:
-                    entry["hooks"] = [{"type": "command", "command": h_cmd}]
+                    entry["hooks"] = [hook_item]
                     if matcher is not None:
                         entry["matcher"] = matcher
                     return
-            new_entry: dict[str, Any] = {"hooks": [{"type": "command", "command": h_cmd}]}
+            new_entry: dict[str, Any] = {"hooks": [hook_item]}
             if matcher is not None:
                 new_entry["matcher"] = matcher
             ev_list.append(new_entry)
 
-        _upsert_claude_hook("PreToolUse", "Edit|MultiEdit|Write", "hook pre-edit", pre_edit_cmd)
-        if strict:
-            _upsert_claude_hook("PreToolUse", "Grep|Glob", "hook pre-search", pre_search_cmd)
-        else:
-            # Remove any previously installed strict `pre-search` hook when switching back to default mode
-            pre_list = hooks_obj.get("PreToolUse") or []
-            hooks_obj["PreToolUse"] = [
-                entry for entry in pre_list
-                if not ("cotouch" in json.dumps(entry) and "hook pre-search" in json.dumps(entry))
-            ]
-        _upsert_claude_hook("PostToolUse", "Edit|MultiEdit|Write", "hook post-edit", post_edit_cmd)
-        _upsert_claude_hook("Stop", None, "hook stop", stop_cmd)
+        _upsert_claude_hook(
+            "PreToolUse", "Edit|MultiEdit|Write", "hook pre-edit", pre_edit_cmd,
+            "Checking cross-layer impact with cotouch...",
+        )
+        _upsert_claude_hook(
+            "PreToolUse", "Grep|Glob", "hook pre-search", pre_search_cmd,
+            "Enforcing graph-first search guard..." if strict else "Enriching search with cotouch graph...",
+        )
+        _upsert_claude_hook(
+            "PostToolUse", "Edit|MultiEdit|Write", "hook post-edit", post_edit_cmd,
+            "Checking cross-layer contracts with cotouch...",
+        )
+        _upsert_claude_hook(
+            "Stop", None, "hook stop", stop_cmd,
+            "Verifying cross-layer contracts before handover...",
+        )
+        _upsert_claude_hook(
+            "SessionStart", "compact", "hook session-start", session_start_cmd,
+            "Restoring cotouch guardrail after compaction...",
+        )
 
         actions.append({
             "target": "claude",
             "path": str(settings_path),
             "strict": strict,
             "preCommand": pre_edit_cmd,
-            "preSearchCommand": pre_search_cmd if strict else "",
+            "preSearchCommand": pre_search_cmd,
             "postCommand": post_edit_cmd,
             "stopCommand": stop_cmd,
+            "sessionStartCommand": session_start_cmd,
         })
         if not dry_run:
             settings_path.parent.mkdir(parents=True, exist_ok=True)
             settings_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
             installed.append(str(settings_path))
+
+    # Always-on 5-line routing rules across major AI coding tools (opt-out via --no-rules)
+    if with_rules:
+        dedicated_rules = (
+            ("cursor-rule", do_cursor, root / ".cursor" / "rules" / "cotouch.mdc", _CURSOR_MDC_HEADER + _ALWAYS_ON_RULE_BODY),
+            ("windsurf-rule", do_windsurf, root / ".windsurf" / "rules" / "cotouch.md", _TRIGGER_ALWAYS_ON_HEADER + _ALWAYS_ON_RULE_BODY),
+            ("antigravity-rule", do_antigravity, root / ".agent" / "rules" / "cotouch.md", _TRIGGER_ALWAYS_ON_HEADER + _ALWAYS_ON_RULE_BODY),
+        )
+        for r_target, enabled, r_path, r_content in dedicated_rules:
+            if not enabled:
+                continue
+            actions.append({"target": r_target, "path": str(r_path), "mode": "always_on"})
+            if not dry_run:
+                r_path.parent.mkdir(parents=True, exist_ok=True)
+                r_path.write_text(r_content, encoding="utf-8", newline="\n")
+                rules_written.append(str(r_path))
+
+        marked_rules = (
+            ("claude-md", do_claude_md, root / "CLAUDE.md"),
+            ("agents-md", do_agents_md, root / "AGENTS.md"),
+            ("copilot-md", do_copilot, root / ".github" / "copilot-instructions.md"),
+        )
+        for r_target, enabled, r_path in marked_rules:
+            if not enabled:
+                continue
+            st_mode = _upsert_marked_rule_file(r_path, _ALWAYS_ON_RULE_BODY, dry_run=dry_run)
+            actions.append({"target": r_target, "path": str(r_path), "mode": st_mode})
+            if not dry_run:
+                rules_written.append(str(r_path))
+
+    # Bundled SKILL.md installation into IDE skill directories (closes the PyPI vs skills.sh gap; opt-out via --no-skills)
+    if with_skills:
+        bundled = _load_bundled_skills()
+        if bundled:
+            skill_roots = (
+                ("claude-skills", do_claude, root / ".claude" / "skills"),
+                ("cursor-skills", do_cursor, root / ".cursor" / "skills"),
+                ("antigravity-skills", do_antigravity, root / ".agent" / "skills"),
+                ("windsurf-skills", do_windsurf, root / ".windsurf" / "skills"),
+                ("agents-skills", do_codex or do_agents_md, root / ".agents" / "skills"),
+            )
+            for s_target, enabled, s_base in skill_roots:
+                if not enabled:
+                    continue
+                for sname, scontent in bundled.items():
+                    sp_file = s_base / sname / "SKILL.md"
+                    actions.append({"target": s_target, "skill": sname, "path": str(sp_file)})
+                    if not dry_run:
+                        sp_file.parent.mkdir(parents=True, exist_ok=True)
+                        sp_file.write_text(scontent, encoding="utf-8", newline="\n")
+                        skills_written.append(str(sp_file))
 
     m_cmd, m_args = _resolve_mcp_server_entry(root)
     json_mcp_targets = (
@@ -712,11 +1088,175 @@ def install_hooks(
             if not dry_run:
                 installed.append(str(gh_path))
 
-    return {
+    warmup_info: dict[str, Any] | None = None
+    if warmup and not dry_run:
+        try:
+            # Summarize installed skill folders concisely in the warm-up receipt (e.g. `.claude/skills/cotouch*`)
+            skill_dirs = sorted({
+                Path(p).resolve().parent.parent.relative_to(root.resolve()).as_posix() + "/cotouch*"
+                for p in skills_written
+                if Path(p).resolve().is_relative_to(root.resolve())
+            })
+            warmup_info = _run_setup_warmup(
+                root,
+                installed=installed,
+                rules_written=rules_written,
+                strict=strict,
+                peer_specs=peer_specs,
+                skill_dirs=skill_dirs,
+            )
+        except Exception as ex:
+            warmup_info = {"error": str(ex), "receipt": ""}
+
+    res: dict[str, Any] = {
         "ok": True,
         "dryRun": dry_run,
         "strict": strict,
         "target": target,
+        "withRules": with_rules,
+        "withSkills": with_skills,
         "installed": installed,
+        "rulesWritten": rules_written,
+        "skillsWritten": skills_written,
         "actions": actions,
     }
+    if warmup_info is not None:
+        res["warmup"] = warmup_info
+        if warmup_info.get("receipt"):
+            res["receipt"] = warmup_info["receipt"]
+    return res
+
+
+def uninstall_hooks(
+    root: Path,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Cleanly remove cotouch-managed hooks, always-on rules, bundled skills, and MCP entries without touching unrelated user configs."""
+    import re as _re
+    removed: list[str] = []
+
+    # 1. Claude settings.local.json
+    settings_path = root / ".claude" / "settings.local.json"
+    if settings_path.is_file():
+        try:
+            cfg = json.loads(settings_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            cfg = {}
+        hooks_obj = cfg.get("hooks")
+        if isinstance(hooks_obj, dict):
+            changed = False
+            for ev_key in list(hooks_obj.keys()):
+                ev_list = hooks_obj.get(ev_key)
+                if not isinstance(ev_list, list):
+                    continue
+                kept = [e for e in ev_list if "cotouch" not in json.dumps(e)]
+                if len(kept) != len(ev_list):
+                    changed = True
+                if kept:
+                    hooks_obj[ev_key] = kept
+                else:
+                    hooks_obj.pop(ev_key, None)
+            if changed:
+                if not dry_run:
+                    if not hooks_obj:
+                        cfg.pop("hooks", None)
+                    if cfg:
+                        settings_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+                    else:
+                        settings_path.unlink()
+                removed.append(str(settings_path))
+
+    # 2. Dedicated IDE rule files
+    for dedicated in (
+        root / ".cursor" / "rules" / "cotouch.mdc",
+        root / ".windsurf" / "rules" / "cotouch.md",
+        root / ".agent" / "rules" / "cotouch.md",
+    ):
+        if dedicated.is_file():
+            if not dry_run:
+                dedicated.unlink()
+            removed.append(str(dedicated))
+
+    # 3. Marked blocks in shared markdown rule files
+    for shared_md in (root / "CLAUDE.md", root / "AGENTS.md", root / ".github" / "copilot-instructions.md"):
+        if _remove_marked_rule_file(shared_md, dry_run=dry_run):
+            removed.append(str(shared_md))
+
+    # 4. Bundled SKILL.md files installed by cotouch setup
+    for s_base in (
+        root / ".claude" / "skills",
+        root / ".cursor" / "skills",
+        root / ".agent" / "skills",
+        root / ".windsurf" / "skills",
+        root / ".agents" / "skills",
+    ):
+        for sname in _BUNDLED_SKILL_NAMES:
+            sp_file = s_base / sname / "SKILL.md"
+            if not sp_file.is_file():
+                continue
+            head = sp_file.read_text(encoding="utf-8", errors="replace")[:300]
+            if f"name: {sname}" not in head:
+                continue
+            if not dry_run:
+                sp_file.unlink()
+                try:
+                    sp_file.parent.rmdir()
+                    s_base.rmdir()
+                except OSError:
+                    pass
+            removed.append(str(sp_file))
+
+    # 5. JSON MCP configs
+    for mcp_path in (
+        root / ".cursor" / "mcp.json",
+        root / ".gemini" / "settings.json",
+        root / ".windsurf" / "mcp.json",
+        root / ".trae" / "mcp.json",
+        root / ".mcp.json",
+    ):
+        if not mcp_path.is_file():
+            continue
+        try:
+            m_cfg = json.loads(mcp_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue
+        servers = m_cfg.get("mcpServers")
+        if isinstance(servers, dict) and "cotouch" in servers:
+            if not dry_run:
+                servers.pop("cotouch", None)
+                if not servers:
+                    m_cfg.pop("mcpServers", None)
+                if m_cfg:
+                    mcp_path.write_text(json.dumps(m_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+                else:
+                    mcp_path.unlink()
+            removed.append(str(mcp_path))
+
+    # 6. Codex config.toml
+    codex_toml = root / ".codex" / "config.toml"
+    if codex_toml.is_file():
+        existing_toml = codex_toml.read_text(encoding="utf-8", errors="replace")
+        sec_re = _re.compile(r"(?ms)\n*^\[mcp_servers\.cotouch\]\s*\n.*?(?=^\[|\Z)")
+        if sec_re.search(existing_toml):
+            cleaned_toml = sec_re.sub("", existing_toml).strip()
+            if not dry_run:
+                if cleaned_toml:
+                    codex_toml.write_text(cleaned_toml + "\n", encoding="utf-8", newline="\n")
+                else:
+                    codex_toml.unlink()
+            removed.append(str(codex_toml))
+
+    # 7. Git hooks managed by cotouch setup
+    hooks_dir = root / ".git" / "hooks"
+    for gh_name in ("pre-commit", "post-commit", "post-checkout"):
+        gh_path = hooks_dir / gh_name
+        if not gh_path.is_file():
+            continue
+        txt = gh_path.read_text(encoding="utf-8", errors="replace")
+        if "Managed by `cotouch setup`" in txt:
+            if not dry_run:
+                gh_path.unlink()
+            removed.append(str(gh_path))
+
+    return {"ok": True, "dryRun": dry_run, "removed": removed}
+

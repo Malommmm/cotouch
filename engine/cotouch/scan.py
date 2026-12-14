@@ -2410,8 +2410,13 @@ def scan(
         if pinfo["tables"]:
             pmeta["table"] = pinfo["tables"][0]
             py_entity_tables[pnid] = pinfo["tables"]
-            for cls_nm in pinfo.get("classes", []):
-                py_class_tables[cls_nm] = pinfo["tables"]
+            cls_tbl_map = pinfo.get("classTables") or {}
+            if cls_tbl_map:
+                for cls_nm, c_tbl in cls_tbl_map.items():
+                    py_class_tables[cls_nm] = [c_tbl]
+            elif len(pinfo["tables"]) == 1:
+                for cls_nm in pinfo.get("classes", []):
+                    py_class_tables[cls_nm] = pinfo["tables"]
         entity_nodes[pnid] = pmeta
         for t in pinfo["tables"]:
             if not known_tables or t in known_tables:
@@ -2423,6 +2428,7 @@ def scan(
     for rel, pinfo in py_items:
         pnid = f"be:py:{rel}"
         imported_nids: set[str] = set()
+        imported_syms_by_dst: dict[str, set[str]] = collections.defaultdict(set)
         used_set = set(pinfo.get("usedNames") or ())
         bindings = pinfo.get("importedBindings")
         if bindings:
@@ -2454,6 +2460,7 @@ def scan(
             for dst_nid, syms in sorted(by_dst.items()):
                 imported_nids.add(dst_nid)
                 uniq_syms = sorted(set(syms))
+                imported_syms_by_dst[dst_nid].update(uniq_syms)
                 ev = f"symbols: {', '.join(uniq_syms[:8])}"
                 add(pnid, dst_nid, "DEPENDS_ON", "EXTRACTED", ev, uniq_syms)
         else:
@@ -2475,7 +2482,17 @@ def scan(
         if pinfo.get("hasWrites") and not wired_write_tables:
             for dst_nid in imported_nids:
                 if dst_nid in py_entity_tables:
-                    for t in py_entity_tables[dst_nid]:
+                    imp_syms = imported_syms_by_dst.get(dst_nid) or set()
+                    # If file explicitly imported specific symbols from a multi-model `models.py`, ONLY map those symbols' tables!
+                    if imp_syms and "*" not in imp_syms and len(py_entity_tables[dst_nid]) > 1:
+                        cand_tbls: list[str] = []
+                        for s_nm in sorted(imp_syms):
+                            for t in py_class_tables.get(s_nm, ()):
+                                if t not in cand_tbls:
+                                    cand_tbls.append(t)
+                    else:
+                        cand_tbls = list(py_entity_tables[dst_nid])
+                    for t in cand_tbls:
                         if not known_tables or t in known_tables:
                             add(pnid, f"db:table:{t}", "WRITES_TABLE", "INFERRED", f"ORM write in {rel}")
     if ts_parsed:
@@ -2796,7 +2813,14 @@ def scan(
         c_dtos = [d for d in (call.get("dtoTypes") or ()) if d]
         c_resp_dtos = [d for d in (call.get("responseDtoTypes") or ()) if d]
         raw_u = call["raw"]
-        rich_cands = rewrite_url_candidates_rich(raw_u, gateway_rewrites, strip, normalize_url)
+        rich_cands = rewrite_url_candidates_rich(
+            raw_u,
+            gateway_rewrites,
+            strip,
+            normalize_url,
+            caller_repo=str(call.get("repo") or ""),
+            caller_file=str(call.get("file") or ""),
+        )
         exact_cands = [(u, lbl, hts) for u, lbl, hts, is_s in rich_cands if not is_s]
         stripped_cands = [(u, lbl, hts) for u, lbl, hts, is_s in rich_cands if is_s]
         matched_via: str | None = None

@@ -1,0 +1,66 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'if command -v cotouch >/dev/null 2>&1; then exec cotouch hook pre-search; elif command -v python3 >/dev/null 2>&1 && python3 -c \"import sys\" >/dev/null 2>&1; then exec python3 \"$1\" pre-search; else exec python \"$1\" pre-search; fi' _ \"${CLAUDE_PLUGIN_ROOT}/scripts/cotouch_hook.py\"",
+            "timeout": 10,
+            "statusMessage": "Enriching search with cotouch graph..."
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'if command -v cotouch >/dev/null 2>&1; then exec cotouch hook pre-edit; elif command -v python3 >/dev/null 2>&1 && python3 -c \"import sys\" >/dev/null 2>&1; then exec python3 \"$1\" pre-edit; else exec python \"$1\" pre-edit; fi' _ \"${CLAUDE_PLUGIN_ROOT}/scripts/cotouch_hook.py\"",
+            "timeout": 15,
+            "statusMessage": "Checking cross-layer impact with cotouch..."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'if command -v cotouch >/dev/null 2>&1; then exec cotouch hook post-edit; elif command -v python3 >/dev/null 2>&1 && python3 -c \"import sys\" >/dev/null 2>&1; then exec python3 \"$1\" post-edit; else exec python \"$1\" post-edit; fi' _ \"${CLAUDE_PLUGIN_ROOT}/scripts/cotouch_hook.py\"",
+            "timeout": 15,
+            "statusMessage": "Checking cross-layer contracts with cotouch..."
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'if command -v cotouch >/dev/null 2>&1; then exec cotouch hook stop; elif command -v python3 >/dev/null 2>&1 && python3 -c \"import sys\" >/dev/null 2>&1; then exec python3 \"$1\" stop; else exec python \"$1\" stop; fi' _ \"${CLAUDE_PLUGIN_ROOT}/scripts/cotouch_hook.py\"",
+            "timeout": 20,
+            "statusMessage": "Verifying cross-layer contracts before handover..."
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'if command -v cotouch >/dev/null 2>&1; then exec cotouch hook session-start; elif command -v python3 >/dev/null 2>&1 && python3 -c \"import sys\" >/dev/null 2>&1; then exec python3 \"$1\" session-start; else exec python \"$1\" session-start; fi' _ \"${CLAUDE_PLUGIN_ROOT}/scripts/cotouch_hook.py\"",
+            "timeout": 10,
+            "statusMessage": "Restoring cotouch guardrail after compaction..."
+          }
+        ]
+      }
+    ]
+  }
+}

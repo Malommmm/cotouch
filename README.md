@@ -27,11 +27,12 @@
 </p>
 
 ```bash
-# 1-line install (0 third-party packages · pure Python 3.10+ stdlib · MIT · 100% offline)
-uv tool install cotouch && cotouch setup --strict   # or: npx skills add Malommmm/cotouch
+# Install once (0 third-party deps · Python 3.10+ stdlib · MIT · 100% offline), then activate inside your repo:
+uv tool install cotouch          # or: pip install cotouch
+cd <your-project> && cotouch setup   # wires hooks + 5-line IDE rules + bundled SKILL.md + MCP + SQLite warm-up (add --strict for hard blocking)
 ```
 
-> **Verified on real open-source repos (100% reproducible, 0 indexing tokens):** **`0 / 80 (0.0%)` `--strict` false blocks** on real merged commits (`macrozheng/mall` + `RuoYi-Vue-Plus`) · **`10 / 10` cross-layer faults caught (`0 / 6` false alarms)** · **`-78.4%` context tokens saved** (`100%` recall) · **`71 / 71` tests passing across Linux / macOS / Windows**.
+> **Verified on real open-source repos (100% reproducible, 0 indexing tokens):** **`0 / 80 (0.0%)` `--strict` false blocks** on real merged commits (`macrozheng/mall` + `RuoYi-Vue-Plus`) · **`10 / 10` cross-layer faults caught (`0 / 6` false alarms)** · **`-78.4%` context tokens saved** (`100%` recall) · **`74 / 74` tests passing across Linux / macOS / Windows**.
 
 ```text
 # 10-second example: AI edits OmsOrder.java & cancelOrder(), passes javac & tsc, and tries to finish —
@@ -71,7 +72,8 @@ In real-world frontend–backend separated and microservice architectures, AI co
 | **`cotouch brief <target>`** | **Before editing** | Accepts files, `Class#method`, `file:line`, **HTTP routes (`POST /api/...`)**, DB tables, or stores · **`ALLOW`/`WARN`/`HOLD` Decision Gate** · `[EXACT]`/`[INFERRED]`/`[HEURISTIC]` touchpoints · method-precise Spring AOP (real total count) · `@Scheduled`/`@Async`/`afterCommit`/MQ/Pinia bypass writers · affected tests · rare bridge terms &amp; **`blindSpots` handoff** |
 | **`cotouch check-diff [--strict]`** | **After editing / PR** | Auto-inherits cluster gateway rewrites &amp; coupled peers from `.cotouch/contract-registry.json` · **`HIGH` deterministic breaks** (DTO/route drift, Lombok fields, `.proto` breaks, deleted store members, removed AOP annotations, MapStruct / XML / DDL / RBAC omissions — see [error codes](references/error-codes.md)) · non-blocking **`MEDIUM`** reminders (`// cotouch-ack`) |
 | **`cotouch shape-check`** | **Day-1 audit (0 diff)** | Whole-repo &amp; multi-repo contract audit across **3-hop Vite / Nginx / Spring Cloud Gateway rewrites + `context-path`** · catches up to **6-level nested DTO &amp; TS `Omit`/`Pick`/`&` drift**, **404 orphan calls**, RBAC gaps, and honest **`blindSpots`** telemetry (`LOW_FE_EXTRACTION`, `RAW_RESPONSE_WRAPPER` + `[HEURISTIC]` FE candidate leads) |
-| **`cotouch setup [--strict]`** | **Once per repo** | Auto-wires **Claude Code** (`PreToolUse` / `PostToolUse` / `Stop` + optional `--strict` guard), **Cursor**, **Codex**, **Gemini CLI**, **Windsurf**, **Trae**, plus **Git `pre-commit` + non-blocking `post-commit` / `post-checkout` cache refresh** |
+| **`cotouch setup [--strict]`** | **Once per repo (cold start)** | Cold-starts `.git/cotouch.sqlite` (~1–5s once, 0 tracked docs), prints a 4-line activation receipt, auto-wires **Claude Code** (`pre-search` graph enrich / `pre-edit` / `post-edit` / `Stop` / `SessionStart(compact)`), **6-platform 5-line `always_on` rules** (Cursor `.cursor/rules`, `AGENTS.md`, Antigravity `.agent/rules`, `CLAUDE.md`, Windsurf, Copilot), MCP, &amp; **Git hooks** (`--uninstall` cleanly reverts) |
+| **`cotouch auto [anything]`** | **Single fallback shortcut** | Zero-memorization router (`/cotouch` in chat): uncommitted changes → `check-diff`, clean tree → `shape-check`, file/route/symbol → `brief`, natural language/error code → `locate` |
 
 ### Why It Also Saves Context Tokens (Even on a Single Repo)
 
@@ -119,51 +121,81 @@ Unlike generic single-repo symbol indexers, `cotouch` focuses on the **10 cross-
 
 ---
 
-## Quickstart (2 Steps — It's Just a Skill)
+## Quickstart (Install Once → Cold-Start in 2s → Forget the Commands)
 
-Zero third-party dependencies, no external database, no API keys, and **no CLI flags to memorize**—just Python 3.10+ (stdlib incl. `sqlite3` FTS5) and `git`.
+Zero third-party packages, no external database, no API keys, and **no CLI commands to memorize** — just Python 3.10+ (stdlib incl. `sqlite3` FTS5) and `git`.
 
-### 1. Add the `cotouch` Skill to your AI coding agent
-
-Pick the tool you use:
+### Step 1. Install once per machine
 
 ```bash
-# Option A: Official PyPI CLI + 1-command multi-IDE/Git auto-wiring (zero third-party deps)
-uv tool install cotouch && cotouch setup          # or: pip install cotouch   |   uvx cotouch mcp
+# Recommended (All-in-One: Engine + Auto-Hooks + Always-On IDE Rules + Bundled SKILL.md + MCP):
+uv tool install cotouch                            # or: pip install cotouch
+```
 
-# Option B: Universal Agent Skill via skills.sh (Claude Code, Codex, Cursor, Windsurf, Antigravity, Gemini CLI)
+<details>
+<summary>Alternative installation paths (skills.sh / Copilot / Gemini / Antigravity / Claude native plugins)</summary>
+
+```bash
+# Universal Agent Skill via skills.sh (auto-runs via `cotouch` or falls back to `uvx cotouch`):
 npx skills add Malommmm/cotouch
 
-# Option C: Native plugin / Git install (no Node.js required):
+# Native Client Plugins / Git Clone (zero Node.js, bundles engine + hooks/hooks.json + skills):
 copilot plugin install Malommmm/cotouch                                              # GitHub Copilot CLI
 gemini extensions install https://github.com/Malommmm/cotouch.git                    # Gemini CLI
 git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch   # Google Antigravity
 git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch          # Claude Code plugin
 ```
+</details>
 
-### 2. Talk to your agent in plain language
+### Step 2. Cold-start once per repository (~2 seconds — verify it is alive)
 
-Once installed, your agent automatically runs the underlying engine whenever you ask:
+Inside your business repository root, run **`cotouch setup`** once:
 
-| What you want | What to say to your agent |
+```bash
+cd <your-project>
+cotouch setup          # default: non-blocking Grep graph-enrich + alerts + 5-line IDE rules + bundled SKILL.md + MCP + Git hooks
+# cotouch setup --strict      # opt-in: hard pre-handover Stop block + pre-search/HOLD guard
+# cotouch setup --no-skills   # skip writing .claude/skills/ / .cursor/skills/ SKILL.md files
+# cotouch setup --uninstall   # cleanly removes every cotouch hook, rule block, MCP entry, and bundled skill
+```
+
+What happens on cold start (answering the 3 first-minute questions upfront):
+- **Zero docs &amp; zero Git pollution**: writes **no** tracked `docs/` files — the warm index lives solely in single-file `.git/cotouch.sqlite`.
+- **First cold scan (~1–5s) → warm queries (~0.11s–0.76s)**: `setup` silently pre-warms `.git/cotouch.sqlite` once, and non-blocking Git `post-commit` / `post-checkout` hooks keep it fresh in the background.
+- **Separated frontend/backend repos**: sibling repos in the same parent folder **auto-pair automatically** (if located elsewhere, pass `--peer ../frontend` once).
+
+Seeing this 4-line **activation receipt** confirms `cotouch` is live:
+
+```text
+[cotouch] Cold-start complete (default auto-enrich + alert; cache: .git/cotouch.sqlite, FTS: fts5)
+  - Workspace: mall (spring-mybatis, 625 indexed files, warm-up 1.12s -> subsequent queries ~0.15s)
+  - Auto-paired sibling repo(s): web (../mall-admin-web) (145 HTTP bridges, 154 DTO edges)
+  - Auto-wired guardrails: .claude/settings.local.json, .claude/skills/cotouch*, .cursor/rules/cotouch.mdc, .git/hooks/pre-commit
+  - Next step: no commands to memorize — ask your AI to edit code normally, or type `/cotouch` / `cotouch auto` anytime.
+```
+
+### Step 3. Forget `cotouch` — talk to your AI normally
+
+With hooks and 5-line `always_on` rules wired, **you never need to remember a single `cotouch xxx` subcommand**:
+
+| What you normally say to your AI *(zero `cotouch` commands)* | What `cotouch` silently does behind the scenes |
 | --- | --- |
-| **Cold-start locate from intent/error code** *(no filename needed)* | *"Use `cotouch locate` to find where order timeout cancellation &amp; coupons are handled, or `cotouch search --terms ERR_ORDER_4001 --expand-bridges` to trace hidden references."* |
-| **Day-1 contract audit &amp; route map** *(0 `git diff` needed)* | *"Use `cotouch route-map` and `shape-check` to map our frontend pages to backend handlers/DB tables and flag any 404 orphan calls or DTO-to-Vue mismatches."* |
-| **Pre-change API dossier &amp; path trace** | *"Run `cotouch api-impact` on `POST /order/update/close`, or `cotouch trace orderDetail.vue oms_order` to see every hop across gateway rewrites and bypass jobs."* |
-| **Pre-edit blast radius** *(supports `Class#method` / `file:line`)* | *"Use `cotouch brief` to check what tables, async jobs, MQ/cache channels, or frontend pages are coupled to `OrderService#cancelOrder` before editing."* |
-| **Post-edit omission check** *(0 LLM tokens)* | *"Run `cotouch check-diff` on my uncommitted changes to verify no DTO-to-Vue field, Mapper XML, bypass job, or cache evictor was missed."* |
-| **Multi-repo microservice mesh** | *"Run `cotouch mesh sync --repos gw=../gateway,svc=../order-svc,web=../admin-web` and check cross-repo HTTP, gRPC, and shared-table impact."* |
-| **Interactive 5-lane visual graph** *(zero-CDN single HTML)* | *"Run `cotouch export-html` to generate a standalone interactive blast-radius HTML explorer I can open locally in the browser."* |
+| *"Order timeout cancellation isn't refunding coupons — find where that logic lives."* | Enriches `Grep` via SQLite FTS5 (`pre-search`) or auto-runs `locate` → pins entrypoints, XMLs &amp; cron tasks while cutting ~78% blind-search tokens |
+| *"Rename `OmsOrder.payType` to `payChannel` and update the cancel order flow."* | Feeds `pre-edit` impact (sibling `.vue`, MyBatis XML, `@Scheduled` / MQ bypass writers); `Stop` / `check-diff` catches any missed layer before handover |
+| *"Audit our frontend and backend repos for 404 orphan API calls or DTO field mismatches."* | Auto-runs Day-1 `route-map` + `shape-check` across 3-hop gateway rewrites and flags static `blindSpots` honestly |
+| *"Double-check my uncommitted edits before I commit."* | Auto-runs `check-diff` (and `git pre-commit` guards deterministic `HIGH` breaks on commit) |
+| **Want a single manual shortcut anytime?** Just type **`/cotouch`** *(or `cotouch auto`)* | Auto-routes dirty tree → `check-diff`, clean tree → `shape-check`, file/route/symbol → `brief`, prose → `locate` |
 
 ### Supported AI Coding Tools &amp; CI Environments
 
-| Environment | Skills (`3`) | MCP (`10` Tools) | Auto-Hooks / Gate | One-Command Setup |
-| --- | :---: | :---: | :---: | --- |
-| **Claude Code** | ✅ | ✅ | ✅ `PreToolUse` (`--strict` search/edit) + `PostToolUse` + `Stop` | `npx skills add Malommmm/cotouch` + `cotouch setup [--strict]` |
-| **Cursor / Windsurf / Trae** | ✅ | ✅ `.cursor` / `.windsurf` / `.trae` | — | `cotouch setup --target cursor\|windsurf\|trae` |
-| **Google Antigravity / Gemini CLI** | ✅ | ✅ `.gemini/settings.json` | — | `gemini extensions install https://github.com/Malommmm/cotouch.git` |
-| **GitHub Copilot CLI** | ✅ | ✅ `mcp.json` | — | `copilot plugin install Malommmm/cotouch` |
-| **Codex / OpenCode / CodeBuddy / Qoder** | ✅ | ✅ `.codex/config.toml` / `.mcp.json` | — | `cotouch setup --target codex\|mcp` |
+| Environment | Skills (`3`) | MCP (`10` Tools) | Zero-Memory Auto-Hooks / Always-On Rules | One-Command Cold Start |
+| --- | :---: | :---: | --- | --- |
+| **Claude Code** | ✅ | ✅ | ✅ `PreToolUse` (`Grep` enrich + `Edit`), `PostToolUse`, `Stop`, `SessionStart(compact)` + `CLAUDE.md` | `cotouch setup [--strict]` *(or plugin `hooks/hooks.json`)* |
+| **Cursor** | ✅ | ✅ `.cursor/mcp.json` | ✅ `.cursor/rules/cotouch.mdc` (`alwaysApply: true`) | `cotouch setup --target cursor` |
+| **Codex / Universal Agents** | ✅ | ✅ `.codex/config.toml` | ✅ `AGENTS.md` (marked 5-line block) | `cotouch setup --target codex` |
+| **Google Antigravity / Gemini CLI** | ✅ | ✅ `.gemini/settings.json` | ✅ `.agent/rules/cotouch.md` (`trigger: always_on`) | `cotouch setup --target antigravity` |
+| **Windsurf / Trae** | ✅ | ✅ `.windsurf` / `.trae` | ✅ `.windsurf/rules/cotouch.md` (`trigger: always_on`) | `cotouch setup --target windsurf\|trae` |
+| **GitHub Copilot CLI** | ✅ | ✅ `mcp.json` | ✅ `.github/copilot-instructions.md` (marked 5-line block) | `cotouch setup --target copilot` |
 | **Git Hooks &amp; Self-Hosted GitLab CI** | — | — | ✅ `pre-commit` (`HIGH` only) + `post-commit`/`post-checkout` auto-fresh | `cotouch setup --target git` or `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
 
 > **95% of teams never need `docs/cotouch/`**: By default (`Level-0`), `locate`, `brief`, `check-diff`, `shape-check`, `route-map`, `api-impact`, `trace`, `mesh`, and `query --writers` work on any bare repo with **zero tracked files written** (ephemeral `.git/cotouch.sqlite`). Only turn on the optional **`Level-1/2` Contract Vault** below for the 5% of core payment, ledger, or state-machine modules where you want PR-safe CI watermarks, TLA+ invariants, and zero-Python-process native gates.

@@ -27,11 +27,12 @@
 </p>
 
 ```bash
-# 一行快速安装（0 第三方依赖包 · 纯 Python 3.10+ 标准库 · MIT · 100% 本地离线）
-uv tool install cotouch && cotouch setup --strict   # 或: npx skills add Malommmm/cotouch
+# 安装一次（0 第三方依赖 · 纯 Python 3.10+ 标准库 · MIT · 100% 本地离线），进项目激活一次：
+uv tool install cotouch              # 或: pip install cotouch
+cd <你的项目目录> && cotouch setup   # 一条龙装齐 钩子 + 5 行常驻规则 + 内置 SKILL.md + MCP + 首次预热（加 --strict 开启硬拦截）
 ```
 
-> **真实开源大仓硬数据背书（100% 可复现 · 0 索引 Token）：** 80 笔真实已合入提交回放 **`0 / 80 (0.0%)` `--strict` 误拦**（`macrozheng/mall` + `RuoYi-Vue-Plus`）· **`10 / 10` 跨层漏改全捕获（`0 / 6` 误报）** · 改前探索平均 **省 `78.4%` 上下文 Token**（召回 `100%`）· Linux / macOS / Windows **`71 / 71` 全平台通过**。
+> **真实开源大仓硬数据背书（100% 可复现 · 0 索引 Token）：** 80 笔真实已合入提交回放 **`0 / 80 (0.0%)` `--strict` 误拦**（`macrozheng/mall` + `RuoYi-Vue-Plus`）· **`10 / 10` 跨层漏改全捕获（`0 / 6` 误报）** · 改前探索平均 **省 `78.4%` 上下文 Token**（召回 `100%`）· Linux / macOS / Windows **`74 / 74` 全平台通过**。
 
 ```text
 # 10 秒看懂真实拦截：AI 改完后端 OmsOrder.java 和 cancelOrder()，javac/tsc 编译全过正准备交差 ——
@@ -71,7 +72,8 @@ uv tool install cotouch && cotouch setup --strict   # 或: npx skills add Malomm
 | **`cotouch brief <target>`** | **改代码前** | 支持文件、`Class#method`、`file:line`、**HTTP 路由（`POST /api/...`）**、表或 Store · **`ALLOW`/`WARN`/`HOLD` 决策门禁** · `[EXACT]`/`[INFERRED]`/`[HEURISTIC]` 触点 · Spring AOP（真实切中总数）· `@Scheduled`/`@Async`/`afterCommit`/MQ/Pinia 旁路写手 · 受影响测试 · 稀有桥接词与 **`blindSpots` 盲区交接** |
 | **`cotouch check-diff [--strict]`** | **改完代码 / MR** | 自动发现并继承集群 `.cotouch/contract-registry.json` 中的网关重写与耦合仓 · **`HIGH` 确定性断链**（路由/DTO 漂移、Lombok 字段、`.proto` 破坏性变更、Store 删成员、AOP 注解被删、MapStruct/XML/DDL/权限码漏改，详见[错误码手册](references/error-codes.md)）· 非阻断 **`MEDIUM`** 提醒（支持 `// cotouch-ack`） |
 | **`cotouch shape-check`** | **Day-1 存量体检** | 无需 `git diff`，穿透 **3 跳 Vite / Nginx / Spring Cloud Gateway 路径重写与 `context-path`** · 揪出**最高 6 层嵌套 DTO 与 TS `Omit`/`Pick`/`&` 字段错位**、**404 孤儿请求**、权限缺口，并诚实输出 **`blindSpots`** 盲区交接（`LOW_FE_EXTRACTION`、`RAW_RESPONSE_WRAPPER` + `[HEURISTIC]` 前端候选线索） |
-| **`cotouch setup [--strict]`** | **单仓一次接入** | 自动接线 **Claude Code**（`PreToolUse`/`PostToolUse`/`Stop` + 可选 `--strict` 硬拦截）、**Cursor**、**Codex**、**Gemini CLI**、**Windsurf**、**Trae**，并安装 **Git `pre-commit` + 非阻塞 `post-commit`/`post-checkout` 缓存保鲜钩子** |
+| **`cotouch setup [--strict]`** | **进项目冷启动（每仓 1 次）** | 静默预热 `.git/cotouch.sqlite`（首次 1–5s，0 仓库污染）并输出 4 行验活回执；自动接线 **Claude Code**（`pre-search` 无感图谱增广 / `pre-edit` / `post-edit` / `Stop` / `SessionStart(compact)`）、**6 端极简 5 行 `always_on` 常驻规则**（Cursor / Codex `AGENTS.md` / Antigravity / `CLAUDE.md` / Windsurf / Copilot）、MCP 与 **Git 钩子**（`--uninstall` 一键撤销） |
+| **`cotouch auto [任意输入]`** | **唯一兜底口令** | 零记忆智能单入口（对话里直接敲 `/cotouch`）：有未提交改动 → `check-diff`；工作区干净 → `shape-check`；文件/路由/符号 → `brief`；大白话/错误码 → `locate` |
 
 ### 不止防漏改：单仓也能帮 AI 少走弯路、省下 70%+ 探索 Token
 
@@ -119,51 +121,81 @@ uv tool install cotouch && cotouch setup --strict   # 或: npx skills add Malomm
 
 ---
 
-## 快速开始（2 步搞定 —— 本质就是一个 Skill）
+## 快速开始（装一次 → 2 秒冷启动验活 → 彻底忘掉命令）
 
-无需 `pip install` 第三方包、无需外部数据库、无需 API Key，**更不需要背任何命令行参数**（仅需系统自带的 Python 3.10+ 标准库含 `sqlite3` FTS5 与 `git`）。
+无需安装任何第三方依赖包、无需外部数据库、无需 API Key，**更不需要在几十个 Skill 里背 `cotouch xxx` 指令**（仅需系统自带的 Python 3.10+ 标准库含 `sqlite3` FTS5 与 `git`）。
 
-### 1. 一行命令把 `cotouch` 装进你的 AI 编程工具
-
-任选你正在使用的工具：
+### 第 1 步：每台电脑装一次
 
 ```bash
-# 方式 A：PyPI 官方一行安装 CLI + 自动接线全端 IDE/Git 钩子（零第三方依赖）
-uv tool install cotouch && cotouch setup          # 或 pip install cotouch   |   uvx cotouch mcp
+# 推荐（一条龙闭环：装引擎 + 自动接线全端常驻规则 + 钩子 + 内置 SKILL.md + MCP）：
+uv tool install cotouch                            # 或: pip install cotouch
+```
 
-# 方式 B：通用 Skill 一行安装（通过 skills.sh 支持 Claude Code / Codex / Cursor / Antigravity / Gemini CLI）
+<details>
+<summary>其他安装方式（skills.sh / Copilot / Gemini / Antigravity / Claude 原生插件）</summary>
+
+```bash
+# 通过 skills.sh 安装通用 Skill（自动优先调 `cotouch`，未装时无缝回退 `uvx cotouch`）：
 npx skills add Malommmm/cotouch
 
-# 方式 C：通过各客户端原生插件 / Git 克隆安装（无需 Node.js）：
+# 各客户端原生插件 / Git 克隆（无需 Node.js，自带引擎 + hooks/hooks.json + Skill）：
 copilot plugin install Malommmm/cotouch                                              # GitHub Copilot CLI
 gemini extensions install https://github.com/Malommmm/cotouch.git                    # Gemini CLI
 git clone https://github.com/Malommmm/cotouch.git ~/.gemini/config/plugins/cotouch   # Google Antigravity
 git clone https://github.com/Malommmm/cotouch.git ~/.claude/plugins/cotouch          # Claude Code 插件
 ```
+</details>
 
-### 2. 直接用自然语言对 AI 说话即可
+### 第 2 步：进业务项目冷启动一次（约 2 秒 —— 10 秒验活）
 
-安装完成后，AI 会按需在后台调用引擎，零常驻 MCP Token 损耗：
+进入你的业务仓库根目录，跑一次 **`cotouch setup`**：
 
-| 你的场景 | 直接对 AI 说的话 |
+```bash
+cd <你的项目目录>
+cotouch setup          # 默认：非阻断 Grep 图谱增广 + 提醒 + 5 行常驻规则 + 内置 SKILL.md + MCP + Git 钩子
+# cotouch setup --strict      # 进阶：开启 Stop 交卷硬拦停 + pre-search/HOLD 硬护栏
+# cotouch setup --no-skills   # 跳过向 IDE 目录写入 SKILL.md
+# cotouch setup --uninstall   # 洁癖退出：一键清理全部 cotouch 钩子、规则块、MCP 与内置 Skill，不伤原有配置
+```
+
+冷启动一次性解答新人最关心的 3 个问题：
+- **零文档、零仓库污染**：不往仓库里写任何业务 Markdown 文档，所有索引和缓存只落在单个 `.git/cotouch.sqlite` 文件里（不进 Git）。
+- **首次冷扫（1–5 秒）→ 后续亚秒（0.11s–0.76s）**：`setup` 会顺手把首次冷扫预热完，后续由非阻塞 Git `post-commit` / `post-checkout` 后台自动增量保鲜。
+- **前后端分离双仓**：只要前后端两个仓库平级放在同一父目录，首次冷扫**自动认亲**（异目录传一次 `--peer ../frontend` 即可）。
+
+终端或对话框出现下面这张 **4 行激活回执单**，就说明 100% 装活了：
+
+```text
+[cotouch] Cold-start complete (default auto-enrich + alert; cache: .git/cotouch.sqlite, FTS: fts5)
+  - Workspace: mall (spring-mybatis, 625 indexed files, warm-up 1.12s -> subsequent queries ~0.15s)
+  - Auto-paired sibling repo(s): web (../mall-admin-web) (145 HTTP bridges, 154 DTO edges)
+  - Auto-wired guardrails: .claude/settings.local.json, .claude/skills/cotouch*, .cursor/rules/cotouch.mdc, .git/hooks/pre-commit
+  - Next step: no commands to memorize — ask your AI to edit code normally, or type `/cotouch` / `cotouch auto` anytime.
+```
+
+### 第 3 步：彻底忘掉 `cotouch`，像平时一样跟 AI 说话
+
+钩子和 5 行 `always_on` 常驻规则接好后，**你一个 `cotouch` 子命令都不用背**——它就像汽车 ABS 一样在后台静默护航：
+
+| 你平时正常怎么对 AI 说话 *（完全不用提 `cotouch`）* | `cotouch` 在后台自动替你干了什么 |
 | --- | --- |
-| **不知文件名时的冷启动定位** *（中英文自然语言 / 错误码）* | *“用 `cotouch locate "订单超时取消 优惠券"` 找到核心入口和定时任务，或用 `cotouch search --terms ERR_ORDER_4001 --expand-bridges` 顺藤摸瓜排查隐藏引用。”* |
-| **存量全库接口体检与路线图** *（无需 `git diff`）* | *“用 `cotouch route-map` 和 `shape-check` 扫一下前后端接口映射表，揪出 404 孤儿请求和存量 DTO↔Vue 字段错位。”* |
-| **改接口前风险单 &amp; 跨栈最短路径** | *“对 `POST /order/update/close` 跑一次 `cotouch api-impact`，或跑 `cotouch trace orderDetail.vue oms_order` 看完整调用链。”* |
-| **日常改代码前防漏改** *（支持 `Class#method` / `file:line`）* | *“改 `OrderService#cancelOrder`（或 `useCartStore`）之前，先用 `cotouch brief` 查清关联表、旁路任务、MQ/缓存 Key 和前端页面。”* |
-| **改完代码后一键查漏** *（0 模型 Token）* | *“跑一下 `cotouch check-diff`，检查刚改的代码有没有漏同步 DTO 字段、Mapper XML、旁路任务或缓存清理。”* |
-| **多仓微服务契约网格** | *“运行 `cotouch mesh sync --repos gw=../gateway,svc=../order-svc,web=../admin-web`，排查跨仓 HTTP/gRPC 与共享表影响面。”* |
-| **交互式五泳道图谱导出** *（零 CDN 单文件 HTML）* | *“跑一下 `cotouch export-html`，生成一份可直接在浏览器打开的本地交互式全栈爆炸半径图谱。”* |
+| *“订单超时取消后优惠券没退，帮我找下相关代码在哪。”* | AI 调 `Grep` 时自动经 SQLite FTS5 注入图谱触点（`pre-search` 增广）或自动走 `locate`，少烧 78% 瞎搜 Token |
+| *“把 `OmsOrder` 里的 `payType` 改成 `payChannel`，顺便改下取消订单逻辑。”* | 改前自动浮出隔壁前端仓 `.vue`、MyBatis XML 和 `@Scheduled`/MQ 旁路；改完想交卷时 `Stop` / `check-diff` 自动卡住漏改 |
+| *“帮我排查下我们前后端有哪些 404 死接口，或者字段对不上的地方。”* | 无需 `git diff`，自动穿透 3 跳网关跑全库 `route-map` + `shape-check`，并诚实标出 `blindSpots` 盲区 |
+| *“提交前帮我复核一遍，刚才改的有没漏同步的地方。”* | 自动跑跨层契约终检（同时本地 Git `pre-commit` 在提交时死守确定性 `HIGH` 断链） |
+| **真想手动喊它一下？全宇宙只需记 1 个词：`/cotouch`** *（或 `cotouch auto`）* | 自动路由：有未提交改动 → `check-diff`；工作区干净 → `shape-check`；传文件/路由/符号 → `brief`；传大白话 → `locate` |
 
 ### 支持的 AI 编程工具与内网 CI 矩阵
 
-| 工具 / 环境 | Skills（`3` 个） | MCP（`10` 工具） | 零轮次自动钩子 / 门禁 | 一键接入命令 |
-| --- | :---: | :---: | :---: | --- |
-| **Claude Code** | ✅ | ✅ | ✅ `PreToolUse`（支持 `--strict` 防盲搜/防高危直改）+ `PostToolUse` + `Stop` | `npx skills add Malommmm/cotouch` + `cotouch setup [--strict]` |
-| **Cursor / Windsurf / Trae** | ✅ | ✅ `.cursor` / `.windsurf` / `.trae` | — | `cotouch setup --target cursor\|windsurf\|trae` |
-| **Google Antigravity / Gemini CLI** | ✅ | ✅ `.gemini/settings.json` | — | `gemini extensions install https://github.com/Malommmm/cotouch.git` |
-| **GitHub Copilot CLI** | ✅ | ✅ `mcp.json` | — | `copilot plugin install Malommmm/cotouch` |
-| **Codex / OpenCode / CodeBuddy（腾讯）/ Qoder（阿里）** | ✅ | ✅ `.codex/config.toml` / `.mcp.json` | — | `cotouch setup --target codex\|mcp` |
+| 工具 / 环境 | Skills（`3` 个） | MCP（`10` 工具） | 零记忆自动钩子 / 常驻 5 行规则 | 一键冷启动接入 |
+| --- | :---: | :---: | --- | --- |
+| **Claude Code** | ✅ | ✅ | ✅ `PreToolUse`（`Grep` 增广 + `Edit`）、`PostToolUse`、`Stop`、`SessionStart(compact)` + `CLAUDE.md` | `cotouch setup [--strict]` *（插件自带 `hooks/hooks.json`）* |
+| **Cursor** | ✅ | ✅ `.cursor/mcp.json` | ✅ `.cursor/rules/cotouch.mdc`（`alwaysApply: true`） | `cotouch setup --target cursor` |
+| **Codex / 通用 Agent** | ✅ | ✅ `.codex/config.toml` | ✅ `AGENTS.md`（带标记幂等 5 行规则块） | `cotouch setup --target codex` |
+| **Google Antigravity / Gemini CLI** | ✅ | ✅ `.gemini/settings.json` | ✅ `.agent/rules/cotouch.md`（`trigger: always_on`） | `cotouch setup --target antigravity` |
+| **Windsurf / Trae** | ✅ | ✅ `.windsurf` / `.trae` | ✅ `.windsurf/rules/cotouch.md`（`trigger: always_on`） | `cotouch setup --target windsurf\|trae` |
+| **GitHub Copilot CLI** | ✅ | ✅ `mcp.json` | ✅ `.github/copilot-instructions.md`（带标记幂等 5 行规则块） | `cotouch setup --target copilot` |
 | **本地 Git 钩子 &amp; 公司内网自建 GitLab CI** | — | — | ✅ `pre-commit`（仅拦 `HIGH`）+ `post-commit`/`post-checkout` 自动保鲜 | `cotouch setup --target git` 或 `cotouch check-diff --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --strict` |
 
 > **95% 的日常场景根本不需要 `docs/cotouch/`**：默认 **`Level-0` 零文档护栏**在任意裸仓库直接跑通 `locate` / `brief` / `check-diff` / `shape-check` / `route-map` / `api-impact` / `trace` / `mesh`，不生成任何受 Git 跟踪的文件（仅在 `.git/cotouch.sqlite` 落单文件缓存）。只有支付结算、账务、核心状态机这类 5% 的高危模块需要防劣化锁死时，才按需开启下方的 **`Level-1/2` 契约保险箱**。

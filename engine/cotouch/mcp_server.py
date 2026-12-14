@@ -871,7 +871,7 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
             mesh_registry=str(targs.get("meshRegistry") or ""),
         )
         try:
-            if name in ("cotouch_brief", "deep_graph_brief"):
+            if name == "cotouch_brief":
                 from .agent_hooks import record_session_query
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
                 t_list = list(targs.get("targets") or [])
@@ -1021,7 +1021,7 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                     "structuredContent": res,
                     "isError": False,
                 })
-            if name in ("cotouch_writers", "deep_graph_writers"):
+            if name == "cotouch_writers":
                 from .agent_hooks import record_session_query
                 tgt = str(targs.get("target") or "").strip()
                 if not tgt:
@@ -1036,7 +1036,7 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                     "structuredContent": structured,
                     "isError": False,
                 })
-            if name in ("cotouch_check_diff", "deep_graph_check_diff"):
+            if name == "cotouch_check_diff":
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
                 cg = _get_code_graph(r_p, g_p, prof, sib)
                 dres = run_check_diff(r_p, prof, g_p, cg, base_ref=str(targs.get("base") or ""), staged_only=bool(targs.get("staged", False)))
@@ -1045,7 +1045,7 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
                     "structuredContent": _check_diff_structured(dres),
                     "isError": False,
                 })
-            if name in ("cotouch_verify", "deep_graph_verify"):
+            if name == "cotouch_verify":
                 try:
                     r_p, g_p, prof, sib = _ctx(ns, required=True)
                 except ProfileError as pex:

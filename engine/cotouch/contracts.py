@@ -1059,7 +1059,7 @@ def _analyze_python_regex_fallback(txt: str, rel: str, has_routes: bool = False)
     imports = [m.group(1) for m in _PY_FROM_IMPORT_RE.finditer(txt)]
     has_writes = bool(_PY_WRITE_RE.search(txt))
     return {
-        "file": rel, "role": role, "tables": tables, "fields": fields[:60], "imports": imports,
+        "file": rel, "role": role, "tables": tables, "classTables": {}, "fields": fields[:60], "imports": imports,
         "importedBindings": [], "functions": [], "methodSpans": [], "functionCalls": {}, "usedNames": [],
         "classes": [c[0] for c in classes], "hasWrites": has_writes, "hasReads": False,
         "writeSymbols": [], "readSymbols": [], "rawSqlWriteTables": [], "rawSqlReadTables": [],
@@ -1144,6 +1144,7 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                             default_prefix = pref
 
     # Pass 2: classes (ORM entities + DTO/Pydantic/dataclass schemas) & route decorators
+    class_tables: dict[str, str] = {}
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
             classes.append(node.name)
@@ -1246,8 +1247,10 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
             if is_entity:
                 has_entity_cls = True
                 tname = explicit_tbl or meta_tbl or camel_to_snake(re.sub(r"(?:Model|Entity|DO|PO)$", "", node.name) or node.name)
-                if tname and tname not in tables:
-                    tables.append(tname)
+                if tname:
+                    class_tables[node.name] = tname
+                    if tname not in tables:
+                        tables.append(tname)
             elif is_vo:
                 has_vo_cls = True
 
@@ -1260,6 +1263,43 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
     py_ch = extract_python_channels_and_spans(tree, rel)
     functions = [s["qualName"] for s in py_ch["methodSpans"]]
     function_calls = py_ch["functionCalls"]
+
+    # Track local variable -> ModelClass bindings so `session.add(db_item)` / `session.delete(item)` resolve exact writeSymbols
+    var_model_types: dict[str, set[str]] = collections.defaultdict(set)
+
+    def _record_py_var_type(vname: str, expr: ast.AST | None) -> None:
+        if not vname or expr is None:
+            return
+        if isinstance(expr, ast.Call):
+            fn_s = _ast_name(expr.func)
+            parts = fn_s.split(".")
+            if parts and parts[0][:1].isupper():
+                var_model_types[vname].add(parts[0])
+            elif len(parts) >= 2 and parts[-2][:1].isupper():
+                var_model_types[vname].add(parts[-2])
+            elif parts and parts[-1] in ("get", "scalar", "scalars", "first", "one", "one_or_none") and expr.args:
+                for a0 in expr.args[:1]:
+                    for sub_a in ast.walk(a0):
+                        if isinstance(sub_a, ast.Name) and sub_a.id[:1].isupper():
+                            var_model_types[vname].add(sub_a.id)
+
+    for vnode in ast.walk(tree):
+        if isinstance(vnode, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for arg_n in list(vnode.args.args) + list(vnode.args.kwonlyargs):
+                if arg_n.annotation is not None and hasattr(ast, "unparse"):
+                    for dt in unwrap_dto_type_names(ast.unparse(arg_n.annotation)):
+                        if dt[:1].isupper():
+                            var_model_types[arg_n.arg].add(dt)
+        elif isinstance(vnode, ast.Assign):
+            for tgt in vnode.targets:
+                if isinstance(tgt, ast.Name):
+                    _record_py_var_type(tgt.id, vnode.value)
+        elif isinstance(vnode, ast.AnnAssign) and isinstance(vnode.target, ast.Name):
+            if vnode.annotation is not None and hasattr(ast, "unparse"):
+                for dt in unwrap_dto_type_names(ast.unparse(vnode.annotation)):
+                    if dt[:1].isupper():
+                        var_model_types[vnode.target.id].add(dt)
+            _record_py_var_type(vnode.target.id, vnode.value)
 
     # Pass 3: route decorators (FastAPI / Flask / Ninja) & Django path(...) + ORM & raw SQL read/write calls
     for node in ast.walk(tree):
@@ -1337,11 +1377,15 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
                 if raw_u is not None and not second_name.endswith("include"):
                     norm_u = "/" + _PY_DJANGO_PATH_PARAM_RE.sub(r"{\1}", raw_u).strip("/")
                     endpoints.append({"method": "ANY", "path": norm_u, "controller": stem, "file": rel, "parser": "ast"})
-            # ORM writes & reads
-            arg_caps = {
-                n.id for a in node.args for n in ast.walk(a)
-                if isinstance(n, ast.Name) and n.id[:1].isupper()
-            }
+            # ORM writes & reads (resolve direct Model symbols and local typed variables like `session.add(db_item)`)
+            arg_caps: set[str] = set()
+            for a in node.args:
+                for n in ast.walk(a):
+                    if isinstance(n, ast.Name):
+                        if n.id[:1].isupper():
+                            arg_caps.add(n.id)
+                        elif n.id in var_model_types:
+                            arg_caps |= var_model_types[n.id]
             if csimple in ("add", "add_all", "merge", "bulk_save_objects") and "." in cname:
                 has_writes = True
                 write_symbols |= arg_caps
@@ -1391,6 +1435,7 @@ def analyze_python_file(txt: str, rel: str, has_routes: bool = False) -> dict[st
         "file": rel,
         "role": role,
         "tables": tables,
+        "classTables": class_tables,
         "fields": fields[:60],
         "imports": sorted(imports),
         "importedBindings": imported_bindings,

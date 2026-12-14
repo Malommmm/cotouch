@@ -8,6 +8,7 @@ automatic graceful fallback to `lex_fallback` if SQLite FTS5 is unavailable on a
 from __future__ import annotations
 
 import collections
+import contextlib
 import hashlib
 import math
 import re
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import is_git_repo, read_text, walk_source
-from .store import fts5_available, open_store
+from .store import fts5_available, open_store, sqlite_db_path
 
 LEX_FORMAT_VERSION = 1
 
@@ -124,14 +125,94 @@ _GENERIC_ROUTE_SEGS = frozenset({
 })
 
 
+_STDLIB_AND_PKG_PREFIXES = (
+    # Java / JVM
+    "java.", "javax.", "jakarta.", "lombok.", "sun.", "jdk.",
+    "org.springframework.", "org.apache.", "org.slf4j.", "org.hibernate.",
+    "org.mybatis.", "org.junit.", "org.mockito.", "org.aspectj.",
+    "org.redisson.", "org.quartz.", "org.json.", "org.yaml.",
+    "com.baomidou.", "com.fasterxml.", "com.google.", "com.alibaba.",
+    "com.github.", "com.zaxxer.", "com.mysql.", "com.sun.",
+    "io.swagger.", "io.netty.", "io.jsonwebtoken.", "io.micrometer.",
+    "cn.hutool.", "ch.qos.",
+    # Python stdlib & major frameworks
+    "os.", "sys.", "re.", "json.", "math.", "time.", "datetime.", "typing.",
+    "pathlib.", "collections.", "functools.", "itertools.", "logging.",
+    "asyncio.", "uuid.", "enum.", "dataclasses.", "subprocess.", "shutil.",
+    "tempfile.", "io.", "hashlib.", "base64.", "urllib.", "http.",
+    "pydantic.", "fastapi.", "starlette.", "sqlalchemy.", "sqlmodel.",
+    "alembic.", "django.", "flask.", "pytest.", "unittest.", "httpx.", "requests.",
+    # Go stdlib & major modules
+    "github.com/", "golang.org/", "gopkg.in/", "google.golang.org/",
+    "gorm.io/", "go.uber.org/", "go.opentelemetry.io/",
+    "net/", "encoding/", "database/", "crypto/", "runtime/", "reflect/",
+    "fmt.", "errors.", "strings.", "strconv.", "bytes.", "context.",
+    "sync.", "filepath.", "gin.", "gorm.", "zap.",
+    # JS / TS / Vue / React runtime & UI kits
+    "console.", "window.", "document.", "process.", "object.", "array.",
+    "string.", "number.", "date.", "promise.", "symbol.",
+    "this.", "self.", "cls.", "super.", "props.", "emit.", "router.",
+    "route.", "store.", "vue.", "react.", "axios.", "lodash.", "dayjs.",
+    "moment.", "element-ui", "element-plus", "ant-design", "node_modules/",
+    "@vue/", "@element-plus/", "@vitejs/", "@types/", "@tanstack/", "@pinia/",
+    # Relative module imports
+    "./", "../", "@/", "~/",
+)
+_NOISE_MEMBER_SUFFIXES = frozenset({
+    "length", "size", "tostring", "valueof", "isempty", "isblank", "equals",
+    "hashcode", "getclass", "foreach", "map", "filter", "reduce", "push",
+    "pop", "shift", "unshift", "trim", "split", "join", "slice", "replace",
+    "includes", "startswith", "endswith", "append", "extend", "items", "keys",
+    "values", "get", "set", "put", "add", "remove", "delete", "clear", "close",
+    "flush", "format", "info", "warn", "warning", "error", "debug", "trace",
+    "log", "print", "println", "printf", "sprintf", "errorf", "value", "data",
+    "code", "msg", "message", "status", "ok", "id", "name", "type", "index",
+})
+_IMPORT_PKG_LINE_RE = re.compile(
+    r"(?m)^\s*(?:package\s+[A-Za-z0-9_.*]+;?|import\s+(?:static\s+)?[^\n]+|from\s+[A-Za-z0-9_.']+\s+import\s+[^\n]+|#include\s+[^\n]+)\s*$"
+)
+_GO_IMPORT_BLOCK_RE = re.compile(r"(?ms)^\s*import\s*\([^)]*\)")
+
+
+def _strip_import_package_lines(text: str) -> str:
+    """Remove import/package declarations before bridge-term extraction so dependency/package paths never leak as unmodeled bridges."""
+    cleaned = _GO_IMPORT_BLOCK_RE.sub("", text)
+    cleaned = _IMPORT_PKG_LINE_RE.sub("", cleaned)
+    return cleaned
+
+
+def _is_bridge_noise_term(tok: str) -> bool:
+    """Return True if `tok` looks like a stdlib/framework/package path or generic member access rather than a domain bridge literal."""
+    low = (tok or "").strip().lower()
+    if not low or low in _BRIDGE_STOPWORDS:
+        return True
+    if low.startswith(_STDLIB_AND_PKG_PREFIXES):
+        return True
+    # Go single-segment stdlib imports or relative asset paths
+    if low.startswith(("http://", "https://", "www.", "file://", "data:")):
+        return True
+    # Dotted member calls like `req.get`, `user.tostring`, `ctx.json`, `list.size`
+    if "." in low and ":" not in low and "/" not in low:
+        parts = low.split(".")
+        if parts[0] in _BRIDGE_STOPWORDS or parts[-1] in _NOISE_MEMBER_SUFFIXES:
+            return True
+        # Deep Java/Python package-like FQNs with >=3 lowercase alpha segments (e.g. `org.foo.bar.baz`)
+        if len(parts) >= 3 and parts[0] in ("com", "org", "net", "io", "cn", "edu", "gov", "app", "pkg", "src", "internal", "cmd"):
+            return True
+    # CSS/MIME/generic content-type or file extension strings
+    if low in ("application/json", "application/octet-stream", "multipart/form-data", "text/plain", "text/html", "utf-8"):
+        return True
+    return False
+
+
 def _is_valid_compound(tok: str) -> bool:
     if len(tok) < 4 or len(tok) > 80:
         return False
     if tok.startswith(("http://", "https://", "www.")):
         return False
-    if tok.endswith((".java", ".kt", ".py", ".ts", ".tsx", ".js", ".jsx", ".vue", ".go", ".xml", ".md", ".json")):
+    if tok.endswith((".java", ".kt", ".py", ".ts", ".tsx", ".js", ".jsx", ".vue", ".go", ".xml", ".md", ".json", ".css", ".scss", ".less", ".svg", ".png", ".jpg")):
         return False
-    if tok.startswith(("java.", "javax.", "jakarta.", "org.springframework.", "com.baomidou.", "org.apache.", "org.slf4j.")):
+    if tok.startswith(_STDLIB_AND_PKG_PREFIXES):
         return False
     if tok.replace(".", "").replace("-", "").replace("_", "").replace("/", "").replace(":", "").isdigit():
         return False
@@ -150,7 +231,7 @@ def tokenize_code_and_text(text: str, *, for_bridge: bool = False) -> list[str]:
         raw = m.group(0).strip(".:/-_").lower()
         if m.group(0).startswith("/"):
             raw = "/" + raw.lstrip("/")
-        if _is_valid_compound(raw) and raw not in stops:
+        if _is_valid_compound(raw) and raw not in stops and (not for_bridge or not _is_bridge_noise_term(raw)):
             tokens.append(raw)
 
     # 2. ASCII identifiers + CamelCase/snake_case sub-tokens
@@ -186,12 +267,12 @@ def _extract_special_bridge_set(text: str) -> set[str]:
     for m in _QUOTED_LIT_RE.finditer(text):
         val = m.group(1).strip()
         low = val.lower()
-        if _is_valid_compound(low) and low not in _BRIDGE_STOPWORDS:
+        if _is_valid_compound(low) and not _is_bridge_noise_term(low):
             if any(ch in val for ch in (":", "_", ".", "/", "-")) or val.isupper():
                 specials.add(low)
     for m in _UPPER_CONST_RE.finditer(text):
         low = m.group(1).lower()
-        if len(low) >= 5 and low not in _BRIDGE_STOPWORDS:
+        if len(low) >= 5 and not _is_bridge_noise_term(low):
             specials.add(low)
     return specials
 
@@ -868,18 +949,19 @@ def extract_bridge_terms(
                 lines = raw.splitlines()
                 s_idx = max(0, sp[0] - 1)
                 e_idx = min(len(lines), sp[1])
-                active_txt = "\n".join(lines[s_idx:e_idx])
+                active_txt = _strip_import_package_lines("\n".join(lines[s_idx:e_idx]))
                 tf_ctr = collections.Counter(tokenize_code_and_text(active_txt, for_bridge=True))
                 specials = _extract_special_bridge_set(active_txt)
                 span_terms = set(tf_ctr.keys())
             else:
-                tf_ctr = collections.Counter(tokenize_code_and_text(raw, for_bridge=True))
-                specials = _extract_special_bridge_set(raw)
+                clean_raw = _strip_import_package_lines(raw)
+                tf_ctr = collections.Counter(tokenize_code_and_text(clean_raw, for_bridge=True))
+                specials = _extract_special_bridge_set(clean_raw)
                 span_terms = set()
             wr = float((seed_weights or {}).get(sf, 1.0))
             per_seed_tf.append((sf, tf_ctr, specials, span_terms, wr))
             for t in tf_ctr:
-                if t in _BRIDGE_STOPWORDS or t in seed_stems:
+                if t in _BRIDGE_STOPWORDS or t in seed_stems or _is_bridge_noise_term(t):
                     continue
                 is_comp = any(c in t for c in (":", ".", "/", "_", "-"))
                 if (is_comp and len(t) >= 5) or (not is_comp and len(t) >= 4):
@@ -909,7 +991,7 @@ def extract_bridge_terms(
                     continue
                 idf = math.log(1.0 + (n_total - df + 0.5) / (df + 0.5))
                 gq = 1.0 if t in span_terms else 0.0
-                is_spec = t in specials or any(c in t for c in (":", ".", "/")) or ("_" in t and len(t) >= 6)
+                is_spec = (t in specials or ":" in t or t.startswith("/")) and not _is_bridge_noise_term(t)
                 beta = 1.30 if is_spec else 1.0
                 score = (1.0 + math.log(max(1, tf))) * idf * (1.0 + gq) * wr * beta
                 prev = best_by_term.get(t)
@@ -1517,3 +1599,184 @@ def run_locate(
         "recommendedCommand": rec_cmd,
         "markdown": "\n".join(md),
     }
+
+
+def _strip_regex_escapes_for_query(raw: str) -> str:
+    # Strip regex escape sequences like \b, \s+, \d+, \w before tokenizing Grep patterns
+    cleaned = re.sub(r"\\[bBdDsSwW]", " ", raw or "")
+    cleaned = re.sub(r"[\\^$*+?()\[\]{}|]", " ", cleaned)
+    return cleaned.strip()
+
+
+def try_enrich_query_from_store(
+    root: Path,
+    query: str,
+    limit: int = 5,
+) -> dict[str, Any] | None:
+    """Fast read-only SQLite lookup for `PreToolUse` (Grep/Glob) enrichment.
+
+    Never triggers a cold scan; returns None immediately if `.git/cotouch.sqlite` does not exist
+    or has no useful matches for `query`.
+    """
+    q_clean = _strip_regex_escapes_for_query(query)
+    if not q_clean or len(q_clean) < 2:
+        return None
+    sp = sqlite_db_path(root)
+    if not sp.is_file():
+        return None
+
+    terms = [
+        t for t in tokenize_code_and_text(q_clean)
+        if len(t) >= 2 and t not in _FTS_STOPWORDS
+    ]
+    if not terms:
+        return None
+
+    try:
+        try:
+            conn = sqlite3.connect(f"file:{sp.as_posix()}?mode=ro", uri=True, timeout=0.5)
+        except sqlite3.Error:
+            conn = sqlite3.connect(str(sp), timeout=0.5)
+    except sqlite3.Error:
+        return None
+
+    try:
+        with contextlib.closing(conn):
+            hits: list[dict[str, Any]] = []
+            # 1. Primary path: SQLite FTS5 / fallback BM25 over lex_docs
+            try:
+                cnt_row = conn.execute("SELECT COUNT(*) FROM lex_docs").fetchone()
+                has_lex = bool(cnt_row and int(cnt_row[0]) > 0)
+            except sqlite3.Error:
+                has_lex = False
+
+            if has_lex:
+                raw_hits = _search_lex_conn(conn, terms, kinds=["code", "sql", "config"], limit=limit)
+                seen_files: set[str] = set()
+                for h in raw_hits:
+                    f = h.get("file") or ""
+                    if f and f not in seen_files:
+                        seen_files.add(f)
+                        hits.append({"file": f, "kind": h.get("kind", "code"), "score": h.get("score", 0.0)})
+
+            # 2. Fallback path: match directly against indexed graph `nodes` when lex_docs isn't populated yet
+            if not hits:
+                try:
+                    t_lows = [t.lower() for t in terms[:8] if len(t) >= 3]
+                    if t_lows:
+                        ph = ",".join("?" for _ in t_lows)
+                        rows = conn.execute(
+                            f"SELECT DISTINCT file, role FROM nodes WHERE file != '' AND short_name IN ({ph}) LIMIT ?",
+                            t_lows + [limit],
+                        ).fetchall()
+                        for f, role in rows:
+                            hits.append({"file": str(f), "kind": str(role or "code"), "score": 1.0})
+                        if not hits:
+                            like_tok = t_lows[0]
+                            rows2 = conn.execute(
+                                "SELECT DISTINCT file, role FROM nodes WHERE file != '' AND (short_name LIKE ? OR lower(file) LIKE ?) LIMIT ?",
+                                (f"%{like_tok}%", f"%{like_tok}%", limit),
+                            ).fetchall()
+                            for f, role in rows2:
+                                hits.append({"file": str(f), "kind": str(role or "code"), "score": 0.5})
+                except sqlite3.Error:
+                    pass
+
+            if not hits:
+                return None
+
+            # 3. Enrich top 3 matched files with coupled tables, HTTP routes, AOP aspects, and same-table bypass writers
+            top_files = [h["file"] for h in hits[:3]]
+            tables: list[str] = []
+            routes: list[str] = []
+            aop_aspects: list[str] = []
+            bypass_writers: list[str] = []
+            coupled_fe: list[str] = []
+            try:
+                ph_f = ",".join("?" for _ in top_files)
+                node_rows = conn.execute(
+                    f"SELECT node_id, file, role FROM nodes WHERE file IN ({ph_f})",
+                    top_files,
+                ).fetchall()
+                seed_nids = [str(r[0]) for r in node_rows]
+                if seed_nids:
+                    ph_n = ",".join("?" for _ in seed_nids)
+                    out_edges = conn.execute(
+                        f"SELECT source, target, relation FROM edges WHERE source IN ({ph_n}) LIMIT 200",
+                        seed_nids,
+                    ).fetchall()
+                    in_edges = conn.execute(
+                        f"SELECT source, target, relation FROM edges WHERE target IN ({ph_n}) LIMIT 200",
+                        seed_nids,
+                    ).fetchall()
+                    table_nids: set[str] = {n for n in seed_nids if n.startswith("db:table:")}
+                    api_nids: set[str] = {n for n in seed_nids if n.startswith("api:")}
+                    for src, tgt, rel in out_edges:
+                        tgt_s = str(tgt)
+                        if rel in ("WRITES_TABLE", "READS_TABLE", "LOCKS_TABLE") and tgt_s.startswith("db:table:"):
+                            table_nids.add(tgt_s)
+                        elif rel in ("CALLS_HTTP", "EXPOSES_ENDPOINT") and tgt_s.startswith("api:"):
+                            api_nids.add(tgt_s)
+                    for src, tgt, rel in in_edges:
+                        src_s = str(src)
+                        if rel == "ADVISES":
+                            aop_aspects.append(src_s.rsplit(":", 1)[-1])
+                        elif rel in ("HANDLED_BY", "CALLS_HTTP", "EXPOSES_ENDPOINT") and src_s.startswith("api:"):
+                            api_nids.add(src_s)
+                    tables = sorted(t[9:] for t in table_nids)[:6]
+                    routes = sorted(a[4:] for a in api_nids)[:5]
+
+                    # Same-table bypass/async writers
+                    if table_nids:
+                        tn_list = sorted(table_nids)[:6]
+                        ph_t = ",".join("?" for _ in tn_list)
+                        wr_rows = conn.execute(
+                            f"SELECT DISTINCT n.file, n.role, e.target FROM edges e "
+                            f"JOIN nodes n ON n.node_id = e.source "
+                            f"WHERE e.relation IN ('WRITES_TABLE', 'LOCKS_TABLE') AND e.target IN ({ph_t}) LIMIT 60",
+                            tn_list,
+                        ).fetchall()
+                        top_set = set(top_files)
+                        for wf, wrole, wtgt in wr_rows:
+                            wf_s = str(wf)
+                            wr_s = str(wrole or "")
+                            if not wf_s or wf_s in top_set:
+                                continue
+                            if wr_s in ("job", "listener", "mq_consumer", "scheduled", "async") or any(
+                                kw in Path(wf_s).stem for kw in ("Job", "Task", "Consumer", "Receiver", "Listener", "Cron", "Worker")
+                            ):
+                                entry = f"{wf_s} ({str(wtgt)[9:]})"
+                                if entry not in bypass_writers:
+                                    bypass_writers.append(entry)
+
+                    # Cross-repo / frontend callers of matched API endpoints
+                    if api_nids:
+                        an_list = sorted(api_nids)[:6]
+                        ph_a = ",".join("?" for _ in an_list)
+                        fe_rows = conn.execute(
+                            f"SELECT DISTINCT n.file FROM edges e "
+                            f"JOIN nodes n ON n.node_id = e.source "
+                            f"WHERE e.relation = 'CALLS_HTTP' AND e.target IN ({ph_a}) LIMIT 20",
+                            an_list,
+                        ).fetchall()
+                        top_set = set(top_files)
+                        for (ff,) in fe_rows:
+                            ff_s = str(ff)
+                            if ff_s and ff_s not in top_set and ff_s not in coupled_fe:
+                                coupled_fe.append(ff_s)
+            except sqlite3.Error:
+                pass
+
+            return {
+                "query": q_clean,
+                "terms": terms[:8],
+                "hits": hits[:limit],
+                "tables": tables,
+                "routes": routes,
+                "aopAspects": sorted(set(aop_aspects))[:4],
+                "bypassWriters": bypass_writers[:4],
+                "coupledFrontend": coupled_fe[:4],
+            }
+    except sqlite3.Error:
+        return None
+

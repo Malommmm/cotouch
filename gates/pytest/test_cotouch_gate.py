@@ -93,24 +93,14 @@ class CotouchNativeGateTest(unittest.TestCase):
                 return
 
     def test_live_workspace_watermarks_if_configured(self) -> None:
-        explicit_dir = os.environ.get("COTOUCH_DIR") or os.environ.get("DEEP_GRAPH_DIR") or os.environ.get("DOMAIN_GRAPH_DIR")
-        graph_rel = (explicit_dir or "docs/cotouch").strip("/")
-        root_env = os.environ.get("COTOUCH_ROOT") or os.environ.get("DEEP_GRAPH_ROOT") or os.environ.get("DOMAIN_GRAPH_ROOT") or ""
+        graph_rel = (os.environ.get("COTOUCH_DIR") or "docs/cotouch").strip("/")
+        root_env = os.environ.get("COTOUCH_ROOT") or ""
         root = Path(root_env).resolve() if root_env else None
         if root is None:
             cur = Path.cwd().resolve()
             for p in [cur] + list(cur.parents):
-                for cand_rel in ([graph_rel] if explicit_dir else ["docs/cotouch", "docs/deep-graph", "docs/domain-graph"]):
-                    if (p / cand_rel / "_meta/project-profile.json").is_file():
-                        root = p
-                        graph_rel = cand_rel
-                        break
-                if root is not None:
-                    break
-        elif not explicit_dir and not (root / graph_rel / "_meta/graph-state.json").is_file():
-            for cand_rel in ("docs/deep-graph", "docs/domain-graph"):
-                if (root / cand_rel / "_meta/graph-state.json").is_file():
-                    graph_rel = cand_rel
+                if (p / graph_rel / "_meta/project-profile.json").is_file():
+                    root = p
                     break
         if root is None or not (root / graph_rel / "_meta/graph-state.json").is_file():
             return

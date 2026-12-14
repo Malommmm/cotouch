@@ -1,17 +1,22 @@
 ---
 name: cotouch-audit
 description: >-
-  Day-1 deterministic full-stack API contract audit, route-map, DTO-to-Vue response
+  Whole-repo Day-1 full-stack API contract audit, route-map, DTO-to-Vue response
   shape-check, cross-stack path trace, and multi-repo microservice mesh (0 LLM tokens,
-  no git diff required). Use when asked to trace an API flow from frontend UI/hooks
-  through Vite/Nginx/Spring-Cloud-Gateway rewrites to backend handlers and DB tables,
-  find 404 orphan frontend calls or existing DTO/UI field mismatches, or map a
-  multi-repo cluster (Gateway + N Microservices + M Frontends).
+  no git diff required). Use ONLY when asked to audit an entire codebase for 404 orphan
+  frontend calls or existing DTO/UI field mismatches ("排查全库404接口", "检查前后端字段对不上的地方"),
+  trace a full path from UI through Vite/Nginx/Gateway to DB tables, or map a multi-repo
+  microservice cluster. Do NOT trigger for routine single-file/feature edits — use `cotouch` instead.
 ---
 
 # cotouch-audit
 
 Zero-token, read-only full-stack contract audit and API-flow tracing powered by the local `cotouch` deterministic graph engine (no grep guesswork, no LLM indexing tokens, works on bare repositories without any git diff).
+
+```bash
+# Resolve <cotouch> launcher in priority order:
+# 1. cotouch   |   2. python <plugin-root>/scripts/cotouch_cli.py   |   3. uvx cotouch
+```
 
 ## When to Run This Skill
 
@@ -26,33 +31,33 @@ Run against any single repo, monorepo, or separated dual/multi-repo workspace (g
 
 1. **Full-stack API route map & 404 orphan frontend call detector (`route-map`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py route-map --root <repo> [--peer <sibling-repo>] [--only-repo <alias>] [--exclude <prefix>] [--filter <path-or-module>] [--format json --limit 0] [--openapi openapi.json] [--actuator actuator-mappings.json]
+   <cotouch> route-map --root <repo> [--peer <sibling-repo>] [--only-repo <alias>] [--exclude <prefix>] [--filter <path-or-module>] [--format json --limit 0] [--openapi openapi.json] [--actuator actuator-mappings.json]
    ```
    Outputs `Frontend UI Component -> API Client/Hook -> Gateway Rewrite -> Backend Controller#method -> Services -> DB Tables & @Scheduled/MQ Bypass Writers`, `Orphan Frontend HTTP Calls (404 Candidates)`, and honest `coverage` telemetry (`frontendApiExtractionRate`, `unresolvedHttpCalls`, `customApiFactoryCalls`, and `LOW_FE_EXTRACTION` warnings).
 
 2. **Day-1 whole-repo DTO/Schema <-> Frontend response-shape check (`shape-check`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py shape-check --root <repo> [--peer <sibling-repo>] [--only-repo <alias>] [--exclude <prefix>] [--include-ui-heuristics] [--limit 100] [--strict]
+   <cotouch> shape-check --root <repo> [--peer <sibling-repo>] [--only-repo <alias>] [--exclude <prefix>] [--include-ui-heuristics] [--limit 100] [--strict]
    ```
    Defaults to high-signal TypeScript interface checks (`TS_INTERFACE_FIELD_MISMATCH`), `ORPHAN_FRONTEND_CALL`, and inline `PERMISSION_CODE_MISMATCH` without needing uncommitted `git diff` changes. Pass `--include-ui-heuristics` only when intentionally auditing Vue/React template receivers (`UI_TEMPLATE_FIELD_MISMATCH`). Respects `project-profile.json` sibling `monitoredPrefixes` automatically (override via `--all-unmonitored`).
 
 3. **Pre-change API endpoint risk dossier (`api-impact`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py api-impact --root <repo> "<METHOD /path | /path | Controller>"
+   <cotouch> api-impact --root <repo> "<METHOD /path | /path | Controller>"
    ```
    Reports deterministic `HIGH`/`MEDIUM`/`LOW` risk, downstream UI consumers, query keys/stores, permissions, gateway rewrites, DB tables, bypass jobs, and active shape mismatches.
 
 4. **Shortest cross-stack path trace (`trace`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py trace --root <repo> <source-file-or-symbol> <target-table-or-job-or-route>
+   <cotouch> trace --root <repo> <source-file-or-symbol> <target-table-or-job-or-route>
    ```
    Prints exact hop-by-hop typed edges connecting any two nodes across frontend views, HTTP rewrites, backend services, gRPC `.proto` stubs, DB tables, and bypass writers.
 
 5. **Multi-repo microservice contract mesh (`mesh`)**:
    ```bash
-   python <plugin-root>/scripts/cotouch_cli.py mesh sync --repos gw=../gateway,order=../order-svc,pay=../pay-svc,web=../admin-web
-   python <plugin-root>/scripts/cotouch_cli.py mesh impact --target "<route-or-table-or-service>"
-   python <plugin-root>/scripts/cotouch_cli.py mesh status
+   <cotouch> mesh sync --repos gw=../gateway,order=../order-svc,pay=../pay-svc,web=../admin-web
+   <cotouch> mesh impact --target "<route-or-table-or-service>"
+   <cotouch> mesh status
    ```
 
 ## Hybrid Two-Stage Audit Protocol (Engine Catalog + Project-Tailored Verification)

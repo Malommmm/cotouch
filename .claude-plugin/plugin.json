@@ -1,7 +1,8 @@
 {
   "name": "cotouch",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "description": "Zero-token code knowledge graph, full-stack blast radius & cross-repo contract guard (Spring/MyBatis, FastAPI, Vue/Pinia). Catches DTO-to-Vue field drift, MyBatis XML omissions, and @Scheduled/MQ/store bypass writers before & after AI edits.",
   "license": "MIT",
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json"
 }

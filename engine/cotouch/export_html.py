@@ -151,15 +151,14 @@ def _export_zero_doc_code_graph(
             return False
         return any(x in nid.lower() for x in ("task", "job", "receiver", "listener", "consumer", "guard"))
 
-    # Keep swimlanes balanced so one lane (e.g. 150 api:* endpoints) never crowds out FE/DB/bypass lanes
-    cap = 150
-    lane_caps = {
-        "frontend": 32,
-        "contract": 38,
-        "service": 32,
-        "persistence": 32,
-        "data_bypass": 24,
-    }
+    # Keep swimlanes balanced; when focusing on a diff or target, avoid flooding the view with unrelated nodes
+    has_focus_or_diff = bool(focus_seed_ids or alert_ids)
+    cap = 75 if has_focus_or_diff else 150
+    lane_caps = (
+        {"frontend": 18, "contract": 20, "service": 18, "persistence": 18, "data_bypass": 14}
+        if has_focus_or_diff
+        else {"frontend": 32, "contract": 38, "service": 32, "persistence": 32, "data_bypass": 24}
+    )
     lane_counts: collections.Counter[str] = collections.Counter()
     ranked_ids: list[str] = []
     chosen: set[str] = set()
@@ -193,31 +192,34 @@ def _export_zero_doc_code_graph(
         _try_add(nid)
 
     # Tier 3: round-robin balanced fill across lanes from remaining graph
-    rest_by_lane: dict[str, list[str]] = collections.defaultdict(list)
-    for n in all_ids:
-        if n not in chosen:
-            rest_by_lane[_lane_of_id(n)].append(n)
-    for ln, arr in rest_by_lane.items():
-        arr.sort(
-            key=lambda n: (
-                0 if _is_bypass_id(n) else (1 if n in api_has_fe or n.startswith("fe:") else 2),
-                -(in_deg.get(n, 0) * 2 + out_deg.get(n, 0)),
-                n,
+    # When focusing on a diff/symbol with an already informative blast neighborhood (>=18 nodes), keep it crisp!
+    fill_target = min(cap, 32) if has_focus_or_diff else cap
+    if len(ranked_ids) < fill_target:
+        rest_by_lane: dict[str, list[str]] = collections.defaultdict(list)
+        for n in all_ids:
+            if n not in chosen:
+                rest_by_lane[_lane_of_id(n)].append(n)
+        for ln, arr in rest_by_lane.items():
+            arr.sort(
+                key=lambda n: (
+                    0 if _is_bypass_id(n) else (1 if n in api_has_fe or n.startswith("fe:") else 2),
+                    -(in_deg.get(n, 0) * 2 + out_deg.get(n, 0)),
+                    n,
+                )
             )
-        )
-    lane_order = ["frontend", "data_bypass", "service", "persistence", "contract"]
-    while len(ranked_ids) < cap:
-        progressed = False
-        for ln in lane_order:
-            arr = rest_by_lane.get(ln)
-            while arr and len(ranked_ids) < cap and lane_counts[ln] < lane_caps[ln]:
-                cand = arr.pop(0)
-                if cand not in chosen:
-                    _try_add(cand)
-                    progressed = True
-                    break
-        if not progressed:
-            break
+        lane_order = ["frontend", "data_bypass", "service", "persistence", "contract"]
+        while len(ranked_ids) < fill_target:
+            progressed = False
+            for ln in lane_order:
+                arr = rest_by_lane.get(ln)
+                while arr and len(ranked_ids) < fill_target and lane_counts[ln] < lane_caps[ln]:
+                    cand = arr.pop(0)
+                    if cand not in chosen:
+                        _try_add(cand)
+                        progressed = True
+                        break
+            if not progressed:
+                break
 
     keep = set(ranked_ids)
 
@@ -340,10 +342,20 @@ def _export_zero_doc_code_graph(
     if fe_cands and tbl_cands:
         trace_pair = [fe_cands[0]["id"], tbl_cands[0]["id"]]
 
+    diff_meta: dict[str, Any] | None = None
+    if diff_report is not None:
+        diff_meta = {
+            "enabled": True,
+            "changedFileCount": int(diff_report.get("changedFileCount") or len(diff_report.get("changedFiles") or [])),
+            "highCount": int(diff_report.get("highCount") or 0),
+            "mediumCount": int(diff_report.get("mediumCount") or 0),
+        }
+
     payload = {
         "mode": "swimlane",
         "focusIds": sorted(focus_seed_ids),
         "findings": raw_findings[:20],
+        "diffMeta": diff_meta,
         "presets": presets,
         "tracePair": trace_pair,
         "summary": {
@@ -360,7 +372,7 @@ def _export_zero_doc_code_graph(
     doc = (
         tpl.replace("__DATA_JSON__", json.dumps(payload, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__TITLE__", html.escape(f"{name} — CoTouch Full-Stack Blast Radius Lens ({len(nodes)} Entities)"))
-        .replace("__HEADING__", html.escape(f"{name} · CoTouch 5-Lane Blast Radius Lens"))
+        .replace("__HEADING__", html.escape(f"{name} · CoTouch Lens"))
         .replace("__NODE_COUNT__", str(len(nodes)))
     )
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -389,10 +401,13 @@ def export_html(
         for rel, i in g["nodes"].items():
             if rel == "README.md":
                 continue
+            layer = rel.split("/", 1)[0] if "/" in rel else "flows"
+            if layer not in ("capabilities", "flows", "lineage", "infra", "ledgers"):
+                layer = "flows"
             nodes.append({
                 "id": rel, "label": Path(rel).stem, "title": i["title"],
-                "layer": rel.split("/", 1)[0] if "/" in rel else "root",
-                "lane": rel.split("/", 1)[0] if "/" in rel else "service",
+                "layer": layer,
+                "lane": layer,
                 "status": i["status"], "driftTags": i["driftTags"],
                 "degree": len(g["in"][rel]) + len(g["out"][rel]),
                 "inDegree": len(g["in"][rel]), "outDegree": len(g["out"][rel]),
@@ -413,13 +428,51 @@ def export_html(
     th = degs[min(7, len(degs) - 1)] if degs else 999
     for n in nodes:
         n["isGodNode"] = (n["inDegree"] * 2 + n["outDegree"]) >= th and n["degree"] >= 3
+
+    # Build quick-jump presets & summary for doc mode (drifts, ledgers, top hubs across layers)
+    doc_presets: list[dict[str, str]] = []
+    seen_p: set[str] = set()
+
+    def _add_doc_preset(nid: str, tag: str, label: str) -> None:
+        if nid in ids and nid not in seen_p and len(doc_presets) < 6:
+            seen_p.add(nid)
+            doc_presets.append({"id": nid, "tag": tag, "label": label})
+
+    for n in sorted(nodes, key=lambda x: -x["degree"]):
+        if n["driftTags"] or n["status"] != "ACTIVE":
+            _add_doc_preset(n["id"], "DRIFT", n["label"])
+    for n in sorted(nodes, key=lambda x: -x["degree"]):
+        if n["layer"] == "ledgers":
+            _add_doc_preset(n["id"], "LEDGER", n["label"])
+    for n in sorted(nodes, key=lambda x: -x["degree"]):
+        if n["isGodNode"]:
+            _add_doc_preset(n["id"], n["layer"].upper()[:6], n["label"])
+
+    cap_cands = sorted([n for n in nodes if n["layer"] == "capabilities" and n["degree"] > 0], key=lambda x: -x["degree"])
+    lin_cands = sorted([n for n in nodes if n["layer"] in ("lineage", "infra") and n["degree"] > 0], key=lambda x: -x["degree"])
+    doc_trace = [cap_cands[0]["id"], lin_cands[0]["id"]] if (cap_cands and lin_cands) else []
+
+    doc_payload = {
+        "mode": "doc",
+        "presets": doc_presets,
+        "tracePair": doc_trace,
+        "summary": {
+            "totalNodes": len(nodes),
+            "totalEdges": len(edges),
+            "bypassCount": 0,
+            "alertCount": sum(1 for n in nodes if n["status"] != "ACTIVE" or bool(n["driftTags"])),
+            "laneCounts": dict(collections.Counter(n["layer"] for n in nodes)),
+        },
+        "nodes": nodes,
+        "edges": edges,
+    }
     tpl = (Path(__file__).parent / "graph_template.html").read_text(encoding="utf-8")
     doc = (
-        tpl.replace("__DATA_JSON__", json.dumps({"mode": "doc", "nodes": nodes, "edges": edges}, ensure_ascii=False).replace("</", "<\\/"))
+        tpl.replace("__DATA_JSON__", json.dumps(doc_payload, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__TITLE__", html.escape(f"{name} Domain Graph ({len(nodes)} Nodes)"))
-        .replace("__HEADING__", html.escape(f"{name} Domain Graph"))
+        .replace("__HEADING__", html.escape(f"{name} · CoTouch Domain Graph"))
         .replace("__NODE_COUNT__", str(len(nodes)))
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(doc, encoding="utf-8", newline="\n")
-    return {"exportedHtml": str(out), "nodeCount": len(nodes), "edgeCount": len(edges)}
+    return {"exportedHtml": str(out), "mode": "doc", "nodeCount": len(nodes), "edgeCount": len(edges)}

@@ -18,13 +18,9 @@ from .verify import stage_from_batch, verify
 GITIGNORE_LINES = [".obsidian/", "{g}/_meta/graph.html", "{g}/_meta/code-graph.json", "**/cotouch/__pycache__/"]
 
 
-def _resolve_graph_dir(root: Path, raw_graph_dir: str, allow_legacy_fallback: bool = True) -> Path:
+def _resolve_graph_dir(root: Path, raw_graph_dir: str) -> Path:
     gdir_arg = Path(raw_graph_dir)
     gdir = gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)
-    if allow_legacy_fallback and raw_graph_dir == "docs/cotouch" and not gdir.exists():
-        for legacy in ("docs/deep-graph", "docs/domain-graph"):
-            if (root / legacy).is_dir():
-                return (root / legacy).resolve()
     return gdir.resolve()
 
 
@@ -86,12 +82,20 @@ def _merged_repo_specs(args: argparse.Namespace) -> list[str]:
     return specs
 
 
-def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
-    root = Path(args.root).resolve()
-    gdir = _resolve_graph_dir(root, args.graph_dir, allow_legacy_fallback=True)
+def _build_runtime_context(
+    root: Path,
+    raw_graph_dir: str = "docs/cotouch",
+    repo_specs: list[str] | None = None,
+    required: bool = True,
+    cli_oa: list[str] | None = None,
+    cli_act: list[str] | None = None,
+    explicit_reg: str = "",
+) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
+    root = root.resolve()
+    gdir = _resolve_graph_dir(root, raw_graph_dir)
     has_prof = (gdir / "_meta/project-profile.json").is_file()
-    repo_specs = _merged_repo_specs(args)
-    prof = load_profile(root, gdir, repo_specs, required=required)
+    specs = list(repo_specs or [])
+    prof = load_profile(root, gdir, specs, required=required)
     if not required and not has_prof:
         if not prof.get("projectName"):
             prof["projectName"] = root.name
@@ -111,25 +115,35 @@ def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, d
                 if c.is_dir() and not c.name.startswith(".") and (c / "src/main/resources/db/migration").is_dir():
                     migs.append(f"{c.name}/src/main/resources/db/migration")
             prof["database"]["migrationDirs"] = sorted(set(migs))
-    cli_oa = list(getattr(args, "openapi", None) or [])
-    cli_act = list(getattr(args, "actuator", None) or [])
     if cli_oa or cli_act:
         snaps = dict(prof.get("snapshots") or {})
         if cli_oa:
-            snaps["openapi"] = list(snaps.get("openapi") or []) + cli_oa
+            snaps["openapi"] = list(snaps.get("openapi") or []) + list(cli_oa)
         if cli_act:
-            snaps["actuator"] = list(snaps.get("actuator") or []) + cli_act
+            snaps["actuator"] = list(snaps.get("actuator") or []) + list(cli_act)
         prof["snapshots"] = snaps
-    explicit_reg = str(getattr(args, "mesh_registry", "") or os.environ.get("COTOUCH_MESH_REGISTRY", "")).strip()
-    if explicit_reg or not required:
+    reg_path = explicit_reg.strip() or os.environ.get("COTOUCH_MESH_REGISTRY", "").strip()
+    if reg_path or not required:
         from .audit import discover_and_apply_mesh_registry
         discover_and_apply_mesh_registry(
             root,
             prof,
-            explicit_registry=explicit_reg,
-            has_explicit_peers=bool(repo_specs or (has_prof and prof.get("siblingRepos"))),
+            explicit_registry=reg_path,
+            has_explicit_peers=bool(specs or (has_prof and prof.get("siblingRepos"))),
         )
     return root, gdir, prof, siblings(root, prof)
+
+
+def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
+    return _build_runtime_context(
+        Path(args.root),
+        raw_graph_dir=args.graph_dir,
+        repo_specs=_merged_repo_specs(args),
+        required=required,
+        cli_oa=list(getattr(args, "openapi", None) or []),
+        cli_act=list(getattr(args, "actuator", None) or []),
+        explicit_reg=str(getattr(args, "mesh_registry", "") or ""),
+    )
 
 
 def _get_code_graph(
@@ -404,6 +418,7 @@ def cmd_hook(a: argparse.Namespace) -> int:
         run_post_edit_hook,
         run_pre_edit_hook,
         run_pre_search_hook,
+        run_session_start_hook,
         run_stop_hook,
     )
     raw_in = ""
@@ -418,6 +433,8 @@ def cmd_hook(a: argparse.Namespace) -> int:
     root = Path(a.root).resolve()
     if a.phase == "pre-search":
         res = run_pre_search_hook(root, payload=pl, strict=a.strict, no_dedup=a.no_dedup)
+    elif a.phase == "session-start":
+        res = run_session_start_hook(root, payload=pl, compact_only=not a.no_dedup)
     else:
         root, gdir, prof, sib = _ctx(a, required=False)
         hook_hints: list[str] | None = None
@@ -441,9 +458,176 @@ def cmd_hook(a: argparse.Namespace) -> int:
 
 
 def cmd_install_hooks(a: argparse.Namespace) -> int:
-    from .agent_hooks import install_hooks
+    from .agent_hooks import install_hooks, uninstall_hooks
     root = Path(a.root).resolve()
-    _dump(install_hooks(root, target=a.target, dry_run=a.dry_run, strict=a.strict))
+    if getattr(a, "uninstall", False):
+        res = uninstall_hooks(root, dry_run=a.dry_run)
+        if getattr(a, "format", "text") == "json":
+            _dump(res)
+        else:
+            rem = res.get("removed") or []
+            if rem:
+                print(f"[cotouch] Removed {len(rem)} cotouch-managed config/hook file(s): " + ", ".join(Path(x).name for x in rem))
+            else:
+                print("[cotouch] No cotouch-managed hooks or rules found to remove.")
+        return 0
+    res = install_hooks(
+        root,
+        target=a.target,
+        dry_run=a.dry_run,
+        strict=a.strict,
+        with_rules=not getattr(a, "no_rules", False),
+        with_skills=not getattr(a, "no_skills", False),
+        warmup=not getattr(a, "no_warmup", False),
+        peer_specs=_merged_repo_specs(a),
+    )
+    if getattr(a, "format", "text") == "json" or not res.get("receipt"):
+        _dump(res)
+    else:
+        print(res["receipt"])
+    return 0
+
+
+def _git_has_dirty_code_changes(root: Path, sib: dict[str, dict[str, Any]]) -> bool:
+    """Return True if root or any available sibling repo has uncommitted source-code changes."""
+    import subprocess
+    roots_to_check = [root] + [
+        Path(sinfo["abs"]) for sinfo in (sib or {}).values() if sinfo.get("available") and sinfo.get("abs")
+    ]
+    code_exts = {
+        ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx",
+        ".vue", ".nvue", ".uvue", ".xml", ".sql", ".prisma", ".proto",
+        ".yml", ".yaml", ".properties", ".conf",
+    }
+    for r in roots_to_check:
+        if not (r / ".git").exists():
+            continue
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(r), "status", "--porcelain", "--untracked-files=normal"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if proc.returncode != 0:
+                continue
+            for line in proc.stdout.splitlines():
+                if len(line) < 4:
+                    continue
+                rel = line[3:].strip().strip('"')
+                if " -> " in rel:
+                    rel = rel.split(" -> ", 1)[1].strip().strip('"')
+                if not rel or rel.startswith(".") or rel.startswith("docs/"):
+                    continue
+                if Path(rel).suffix.lower() not in code_exts:
+                    continue
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+def _looks_like_brief_target(root: Path, targets: list[str]) -> bool:
+    """Decide whether `cotouch auto <targets...>` points to a concrete code/route target (`brief`) vs natural language (`locate`)."""
+    import re as _re
+    if not targets:
+        return False
+    joined = " ".join(targets).strip()
+    # Explicit HTTP method + route (e.g. "POST /api/orders/cancel") or raw route ("/order/close")
+    if _re.match(r"^(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+/\S+$", joined, _re.I):
+        return True
+    if len(targets) == 1 and joined.startswith("/") and " " not in joined:
+        return True
+    # Any non-ASCII / CJK query is natural language -> `locate`
+    if any(ord(ch) > 127 for ch in joined):
+        return False
+    if len(targets) > 1:
+        # Multiple explicit existing file paths or Class#method slices -> `brief`; prose sentence -> `locate`
+        return all(
+            ("#" in t)
+            or (":" in t and t.rsplit(":", 1)[-1].isdigit())
+            or (root / t).exists()
+            or ("/" in t and "." in Path(t).name)
+            for t in targets
+        )
+    tok = targets[0].strip()
+    # Screaming constant / error code (e.g. ERR_ORDER_4001) -> `locate`
+    if _re.match(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$", tok):
+        return False
+    if "#" in tok or (":" in tok and tok.rsplit(":", 1)[-1].isdigit()):
+        return True
+    if (root / tok).exists():
+        return True
+    if "/" in tok or Path(tok).suffix.lower() in (
+        ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue", ".xml", ".sql", ".prisma", ".proto",
+    ):
+        return True
+    # CamelCase class name (e.g. OrderService, OmsOrder) or snake_case table name (e.g. oms_order)
+    if _re.match(r"^[A-Z][A-Za-z0-9]{2,}$", tok) or _re.match(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$", tok):
+        return True
+    return False
+
+
+def cmd_auto(a: argparse.Namespace) -> int:
+    """Single zero-memorization smart entry: routes automatically to `check-diff`, `shape-check`, `brief`, or `locate`."""
+    from .agent_hooks import record_session_query
+    from .audit import run_shape_check, scan_for_audit
+    from .brief import build_brief
+    from .check_diff import run_check_diff
+    from .lexical import run_locate
+
+    root, gdir, prof, sib = _ctx(a, required=False)
+    targets = [t for t in (a.targets or []) if t and t.strip()]
+
+    # 1. Zero-argument mode: dirty tree -> `check-diff`; clean tree -> `shape-check`
+    if not targets:
+        if _git_has_dirty_code_changes(root, sib):
+            cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
+            res = run_check_diff(root, prof, gdir, cg)
+            record_session_query(root, kind="check-diff", targets=res.get("changedFiles") or [])
+            if a.format == "json":
+                _dump({"routedTo": "check-diff", **res})
+            else:
+                print("> **[cotouch auto → `check-diff`]** Detected uncommitted changes; verifying cross-layer contracts.\n")
+                print(res["markdown"])
+            return 1 if (a.strict and not res.get("ok")) else 0
+
+        inv = scan_for_audit(root, prof, sib, use_cache=not a.refresh_code_graph)
+        res = run_shape_check(inv, max_mismatches=a.limit or 100, root=root, prof=prof, sib=sib)
+        record_session_query(root, kind="shape-check", targets=[])
+        if a.format == "json":
+            _dump({"routedTo": "shape-check", **res})
+        else:
+            print("> **[cotouch auto → `shape-check`]** Working tree is clean; running Day-1 full-stack contract audit.\n")
+            print(res["markdown"])
+        if a.strict:
+            high_issues = (res.get("summary") or {}).get("highMismatches", 0) + (res.get("summary") or {}).get("orphanFrontendCalls", 0)
+            return 1 if high_issues > 0 else 0
+        return 0
+
+    # 2. Concrete file / Class#method / route / table / symbol -> `brief` (falling back to `locate` if unresolved)
+    if _looks_like_brief_target(root, targets):
+        cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph, target_hints=targets)
+        res = build_brief(root, prof, gdir, sib, targets=targets, cg=cg)
+        if res.get("matchedNodes") or res.get("resolvedFiles") or res.get("mustCheckTouchpoints"):
+            record_session_query(root, kind="brief", targets=targets + list(res.get("resolvedFiles") or []))
+            if a.format == "json":
+                _dump({"routedTo": "brief", **res})
+            else:
+                print(f"> **[cotouch auto → `brief`]** Pre-edit blast radius for `{', '.join(targets)}`.\n")
+                print(res["markdown"])
+            return 0
+        # Unresolved single token -> fall through cleanly to `locate`!
+
+    # 3. Natural language, Chinese concepts, error codes, or unresolved query -> `locate`
+    q_text = " ".join(targets).strip()
+    cg = _get_code_graph(root, gdir, prof, sib, refresh=a.refresh_code_graph)
+    res = run_locate(root, prof, gdir, sib, q_text, cg=cg, limit=a.limit or 8)
+    seed_files = [m["file"] for m in (res.get("seedMatches") or []) if m.get("file")]
+    record_session_query(root, kind="locate", targets=seed_files)
+    if a.format == "json":
+        _dump({"routedTo": "locate", **res})
+    else:
+        print(f'> **[cotouch auto → `locate`]** Locating entrypoints & graph impact for `"{q_text}"`.\n')
+        print(res["markdown"])
     return 0
 
 
@@ -465,7 +649,7 @@ def cmd_eval(a: argparse.Namespace) -> int:
 def cmd_doctor(a: argparse.Namespace) -> int:
     from .assist import run_doctor
     root = Path(a.root).resolve()
-    gdir = _resolve_graph_dir(root, a.graph_dir, allow_legacy_fallback=True)
+    gdir = _resolve_graph_dir(root, a.graph_dir)
     _dump(run_doctor(root, gdir, _merged_repo_specs(a)))
     return 0
 
@@ -493,7 +677,12 @@ def cmd_export(a: argparse.Namespace) -> int:
     focus_list = list(getattr(a, "focus", None) or [])
     use_diff = bool(getattr(a, "diff", False))
     has_md = gdir.is_dir() and any(p.name != "README.md" for p in gdir.rglob("*.md")) and not focus_list and not use_diff
-    cg = None if has_md else _get_code_graph(root, gdir, prof, sib)
+    if has_md:
+        cg = None
+    elif use_diff:
+        cg = build_code_graph_payload(scan(root, prof, sib))
+    else:
+        cg = _get_code_graph(root, gdir, prof, sib)
     diff_rep = run_check_diff(root, prof, gdir, cg) if (use_diff and cg is not None) else None
     if a.out:
         out_p = Path(a.out)
@@ -518,8 +707,6 @@ def cmd_fingerprint(a: argparse.Namespace) -> int:
 def cmd_vendor(a: argparse.Namespace) -> int:
     src = Path(__file__).resolve().parent
     dest = Path(a.dest).resolve()
-    shutil.rmtree(dest / "domain_graph", ignore_errors=True)
-    shutil.rmtree(dest / "deep_graph", ignore_errors=True)
     pkg = dest / "cotouch"
     pkg.mkdir(parents=True, exist_ok=True)
     keep = {p.name for p in src.iterdir() if p.suffix in (".py", ".html", ".json")}
@@ -718,18 +905,18 @@ def cmd_mcp(a: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     epilog = (
         "Recommended Workflow (Zero-Setup — works on any repo, 0 LLM tokens):\n"
-        "  Daily Core 3:\n"
+        "  Start Once per Repo (Cold-Start Warm-Up + Auto-Hooks + Always-On IDE Rules):\n"
+        "    setup          1-command activation for Claude/Cursor/Codex/Antigravity/Windsurf/Copilot + Git\n\n"
+        "  Zero-Memorization Shortcut (Auto-Routes Anything):\n"
+        "    auto [target]  Dirty tree -> check-diff | Clean tree -> shape-check | Symbol/Route -> brief | Prose -> locate\n\n"
+        "  Daily Core 3 (Called Automatically by AI Agents & Hooks):\n"
         "    1. locate      Find code seeds + impact from natural language / error codes\n"
         "    2. brief       Pre-edit blast radius (files, Class#method, POST /api/..., tables, stores)\n"
         "    3. check-diff  Post-edit omission detector on git diff (--strict for CI)\n\n"
-        "  Day-1 Onboarding & Full-Stack Audit:\n"
-        "    setup          1-command integration for Claude Code / Cursor / Codex / Gemini / OpenClaw\n"
-        "    shape-check    Day-1 whole-repo DTO <-> frontend field & RBAC audit (no git diff needed)\n"
-        "    route-map      Full-stack FE <-> BE route catalog & 404 orphan call detector\n\n"
-        "  Specialist & Multi-Repo Tools:\n"
-        "    search | api-impact | trace | query | mesh | export | doctor | mcp | hooks\n\n"
-        "  Optional docs/cotouch/ Governance (only if you maintain explicit domain docs):\n"
-        "    init | draft | verify | sync | fix-anchors | prune | triage | scan | vendor"
+        "  Day-1 Audit & Multi-Repo Tools:\n"
+        "    shape-check | route-map | api-impact | trace | search | query | mesh | export | doctor | mcp | hook\n\n"
+        "  Optional Level-1/2 Contract Vault (only if you maintain docs/cotouch/):\n"
+        "    init | draft | verify | sync | fix-anchors | flag | flags | prune | triage | scan | vendor"
     )
     p = argparse.ArgumentParser(
         prog="cotouch",
@@ -841,19 +1028,39 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--refresh-code-graph", action="store_true")
     s.set_defaults(fn=cmd_check_diff)
 
-    s = sub.add_parser("hook", help="zero-turn PreToolUse / PostToolUse / Stop agent hook adapter (0 output when clean)")
+    s = sub.add_parser("auto", help="single zero-memorization entry: auto-routes to check-diff (dirty tree), shape-check (clean tree), brief (file/symbol/route), or locate (natural language)")
     common(s)
-    s.add_argument("phase", choices=["pre-search", "pre-edit", "post-edit", "stop"])
+    s.add_argument("targets", nargs="*", help="optional file, Class#method, HTTP route, table, error code, or natural-language query")
+    s.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    s.add_argument("--strict", action="store_true", help="exit 1 on deterministic HIGH breaks when routing to check-diff or shape-check")
+    s.add_argument("--limit", type=int, default=0, help="optional result limit override")
+    s.add_argument("--refresh-code-graph", action="store_true")
+    s.set_defaults(fn=cmd_auto)
+
+    s = sub.add_parser("hook", help="zero-turn PreToolUse / PostToolUse / Stop / SessionStart agent hook adapter (0 output when clean)")
+    common(s)
+    s.add_argument("phase", choices=["pre-search", "pre-edit", "post-edit", "stop", "session-start"])
     s.add_argument("--file", default="", help="explicit file path (otherwise parsed from hook JSON on stdin)")
-    s.add_argument("--no-dedup", action="store_true", help="bypass per-session file deduplication")
+    s.add_argument("--no-dedup", action="store_true", help="bypass per-session file deduplication (or compact-only filter on session-start)")
     s.add_argument("--include-medium", action="store_true", help="also surface medium checkpoints in post-edit")
     s.add_argument("--strict", action="store_true", help="enforce hard PreToolUse deny (pre-search / HOLD pre-edit) or Stop block on HIGH breaks")
     s.set_defaults(fn=cmd_hook)
 
-    s = sub.add_parser("install-hooks", aliases=["setup"], help="one-command setup for Claude Code/Cursor/Codex/Gemini/Windsurf/Trae hooks, MCP, and auto-fresh Git hooks")
+    s = sub.add_parser("install-hooks", aliases=["setup"], help="one-command cold-start activation: hooks, 6-platform always-on rules, MCP, Git hooks & cache warm-up receipt")
     s.add_argument("--root", default=".")
-    s.add_argument("--target", choices=["auto", "all", "claude", "cursor", "codex", "gemini", "windsurf", "trae", "mcp", "git"], default="auto")
+    s.add_argument(
+        "--target",
+        choices=["auto", "all", "claude", "cursor", "codex", "agents", "antigravity", "gemini", "windsurf", "trae", "copilot", "mcp", "git"],
+        default="auto",
+    )
+    s.add_argument("--peer", action="append", default=[], help="optional sibling frontend/backend repo path for warm-up pairing")
+    s.add_argument("--repo", action="append", default=[], help="optional sibling alias=path spec for warm-up pairing")
     s.add_argument("--strict", action="store_true", help="enable graph-first pre-search deny, HOLD pre-edit deny, and strict Stop gate in Claude hooks")
+    s.add_argument("--no-rules", action="store_true", help="skip writing always-on IDE rule files (.cursor/rules, AGENTS.md, CLAUDE.md, etc.)")
+    s.add_argument("--no-skills", action="store_true", help="skip installing bundled SKILL.md files into IDE skills directories (.claude/skills, .cursor/skills, etc.)")
+    s.add_argument("--no-warmup", action="store_true", help="skip initial cold-start scan & SQLite FTS5 cache warm-up")
+    s.add_argument("--uninstall", action="store_true", help="cleanly remove cotouch-managed hooks, always-on rules, and MCP entries")
+    s.add_argument("--format", choices=["text", "json"], default="text", help="output activation receipt text (default) or full JSON")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_install_hooks)
 
