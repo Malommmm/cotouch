@@ -342,6 +342,7 @@ def _iter_gateway_config_files(repo_root: Path) -> list[Path]:
     skip_dirs = {
         ".git", "node_modules", "dist", "build", "target", ".venv", "venv",
         "__pycache__", ".idea", ".vscode", ".next", ".nuxt", "coverage",
+        "unpackage", "uni_modules", "nativeplugins",
         "examples", "fixtures", "samples", "benchmarks", "tests", "test",
     }
     found: list[Path] = []

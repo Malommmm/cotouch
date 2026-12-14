@@ -79,6 +79,7 @@ _FORWARD_TRACE_RELS = {
     "IMPLEMENTS_GRPC", "PUBLISHES_EVENT", "HANDLES_EVENT", "SUBSCRIBES_EVENT",
     "CACHES_KEY", "EVICTS_KEY", "WRITES_CACHE", "READS_CACHE", "EVICTS_CACHE",
     "LOCKS_KEY", "CHECKS_PERMISSION", "GUARDS_UI_PERMISSION", "GUARDS_PERM", "CHECKS_PERM", "ADVISES",
+    "DEFERS_AFTER_COMMIT", "NAVIGATES_TO",
 }
 
 
@@ -309,10 +310,16 @@ def _collect_frontend_consumers(
     }
 
 
-def _is_bypass_entity(nodes: dict[str, Any], nid: str) -> bool:
-    role = str((nodes.get(nid) or {}).get("role") or "")
+def _is_bypass_entity(nodes: dict[str, Any], nid: str, tbl: str = "") -> bool:
+    meta = nodes.get(nid) or {}
+    role = str(meta.get("role") or "")
     name = _node_short(nodes, nid)
-    return role in _BYPASS_ROLES or bool(re.search(r"(?:Job|Task|Scheduler|Consumer|Receiver|Listener)$", name))
+    if role in _BYPASS_ROLES or bool(re.search(r"(?:Job|Task|Scheduler|Consumer|Receiver|Listener)$", name)):
+        return True
+    if tbl:
+        if tbl in (meta.get("asyncWriteTables") or ()) or tbl in (meta.get("afterCommitWriteTables") or ()):
+            return True
+    return False
 
 
 def _bypass_writers_for_table(
@@ -321,7 +328,7 @@ def _bypass_writers_for_table(
     out_by: dict[str, list[dict[str, Any]]],
     in_by: dict[str, list[dict[str, Any]]],
 ) -> list[str]:
-    """O(local-neighborhood) lookup of @Scheduled / MQ / Listener bypass writers mutating `tbl`."""
+    """O(local-neighborhood) lookup of @Scheduled / @Async / afterCommit / MQ / Listener bypass writers mutating `tbl`."""
     tnid = f"db:table:{tbl}"
     q: collections.deque[tuple[str, int]] = collections.deque([(tnid, 0)])
     visited: set[str] = {tnid}
@@ -330,7 +337,7 @@ def _bypass_writers_for_table(
         cur, d = q.popleft()
         if d >= 5:
             continue
-        # Bridge ServiceImpl -> Service interface (`out_by` IMPLEMENTS/IMPL_OF) so jobs calling the interface are reached
+        # Bridge ServiceImpl -> Service interface (`out_by` IMPLEMENTS/IMPL_OF) so jobs/afterCommit calling the interface are reached
         if d > 0 and cur.startswith("be:class:"):
             for oe in out_by.get(cur, ()):
                 if oe["relation"] in ("IMPLEMENTS", "IMPL_OF") and oe["target"] not in visited:
@@ -343,16 +350,26 @@ def _bypass_writers_for_table(
                 if erel not in ("WRITES_TABLE", "LOCKS_TABLE"):
                     continue
             else:
-                if erel not in ("BINDS_XML", "CALLS_REPO_WRITE", "CALLS_WRITE_SERVICE", "CALLS", "IMPLEMENTS", "IMPL_OF"):
+                if erel not in ("BINDS_XML", "CALLS_REPO_WRITE", "CALLS_WRITE_SERVICE", "CALLS", "IMPLEMENTS", "IMPL_OF", "DEFERS_AFTER_COMMIT"):
                     # Allow DEPENDS_ON specifically when the caller is itself a Job/Task/Receiver/Listener calling a write service
-                    if not (erel == "DEPENDS_ON" and _is_bypass_entity(nodes, src)):
+                    if not (erel == "DEPENDS_ON" and _is_bypass_entity(nodes, src, tbl)):
                         continue
             if src in visited:
                 continue
             visited.add(src)
-            if _is_bypass_entity(nodes, src):
-                role_b = str((nodes.get(src) or {}).get("role") or "bypass")
+            src_meta = nodes.get(src) or {}
+            if erel == "DEFERS_AFTER_COMMIT":
+                found[src] = f"{src}||{_node_short(nodes, src)} (afterCommit -> {tbl})"
+                q.append((src, d + 1))
+            elif _is_bypass_entity(nodes, src, tbl):
+                if tbl in (src_meta.get("asyncWriteTables") or ()):
+                    role_b = "@Async"
+                elif tbl in (src_meta.get("afterCommitWriteTables") or ()):
+                    role_b = "afterCommit"
+                else:
+                    role_b = str(src_meta.get("role") or "bypass")
                 found[src] = f"{src}||{_node_short(nodes, src)} ({role_b} -> {tbl})"
+                q.append((src, d + 1))
             else:
                 q.append((src, d + 1))
     return sorted(found.values())
@@ -364,8 +381,9 @@ def _collect_backend_downstream(
     out_by: dict[str, list[dict[str, Any]]],
     in_by: dict[str, list[dict[str, Any]]],
     writers_cache: dict[str, list[str]] | None = None,
+    handler_fn: str = "",
 ) -> dict[str, Any]:
-    """Trace Controller -> Service -> Mapper/XML -> DB Tables & pinned bypass writers."""
+    """Trace Controller(#handler_fn) -> Service -> Mapper/XML -> DB Tables & pinned bypass writers with method-level scoping."""
     services: set[str] = set()
     xmls: set[str] = set()
     write_tables: set[str] = set()
@@ -374,24 +392,69 @@ def _collect_backend_downstream(
     events: set[str] = set()
     caches: set[str] = set()
 
-    q: collections.deque[tuple[str, int]] = collections.deque([(ctrl_nid, 0)])
+    # Queue carries `(node_id, depth, scoped_methods_or_None, is_deferred)` so controller handler methods don't bleed unrelated services/tables
+    init_methods: frozenset[str] | None = frozenset({handler_fn}) if handler_fn else None
+    q: collections.deque[tuple[str, int, frozenset[str] | None, bool]] = collections.deque([(ctrl_nid, 0, init_methods, False)])
     seen: set[str] = {ctrl_nid}
+    sync_seen: set[str] = {ctrl_nid}
+    seen_scoped: set[tuple[str, frozenset[str] | None, bool]] = {(ctrl_nid, init_methods, False)}
+
+    def _allowed_for_scoped_methods(meta: dict[str, Any], scoped_ms: frozenset[str]) -> tuple[set[str], dict[str, set[str]], set[str]]:
+        """Expand `scoped_ms` by 1 intra-class hop and return (allowed_target_names, target_name -> called_methods, direct_write_tables)."""
+        fn_calls = meta.get("functionCalls") or {}
+        m_collabs = meta.get("methodCollabCalls") or {}
+        m_wtables = meta.get("methodWriteTables") or {}
+        known_fns = set(meta.get("functions") or ()) | set(fn_calls.keys()) | set(m_collabs.keys()) | set(m_wtables.keys())
+        matched_ms = {m for m in scoped_ms if m in known_fns}
+        if not matched_ms:
+            return set(), {}, set()
+        expanded_ms = set(matched_ms)
+        for m in list(matched_ms):
+            for sym in fn_calls.get(m, ()):
+                if sym in known_fns:
+                    expanded_ms.add(sym)
+        allowed_syms: set[str] = set()
+        collab_methods: dict[str, set[str]] = collections.defaultdict(set)
+        direct_wt: set[str] = set()
+        for m in expanded_ms:
+            allowed_syms.update(fn_calls.get(m, ()))
+            for ctype, cms in (m_collabs.get(m) or {}).items():
+                allowed_syms.add(ctype)
+                collab_methods[ctype].update(cms)
+            direct_wt.update(m_wtables.get(m, ()))
+        return allowed_syms, collab_methods, direct_wt
+
     while q:
-        cur, d = q.popleft()
+        cur, d, scoped_ms, cur_deferred = q.popleft()
         c_meta = nodes.get(cur) or {}
         if c_meta.get("role") == "service" and cur != ctrl_nid:
             services.add(cur)
         elif cur.startswith("be:xml:"):
             xmls.add(_node_file(nodes, cur))
+
+        allowed_syms: set[str] = set()
+        collab_methods: dict[str, set[str]] = {}
+        scoped_wt: set[str] = set()
+        is_scoped = False
+        if scoped_ms and cur.startswith("be:class:"):
+            allowed_syms, collab_methods, scoped_wt = _allowed_for_scoped_methods(c_meta, scoped_ms)
+            if allowed_syms or scoped_wt:
+                is_scoped = True
+                write_tables.update(scoped_wt)
+
         for e in out_by.get(cur, ()):
             rel = e["relation"]
             tgt = e["target"]
             if rel == "WRITES_TABLE" or rel == "LOCKS_TABLE":
                 if tgt.startswith("db:table:"):
-                    write_tables.add(tgt[len("db:table:"):])
+                    tname = tgt[len("db:table:"):]
+                    if not is_scoped or tname in scoped_wt or f"table:{tname}" in allowed_syms:
+                        write_tables.add(tname)
             elif rel == "READS_TABLE":
                 if tgt.startswith("db:table:"):
-                    read_tables.add(tgt[len("db:table:"):])
+                    tname = tgt[len("db:table:"):]
+                    if not is_scoped or f"table:{tname}" in allowed_syms:
+                        read_tables.add(tname)
             elif rel in _ALL_PERM_RELS and tgt.startswith("perm:"):
                 be_perms.add(tgt[len("perm:"):])
             elif rel in _ALL_EVENT_RELS and tgt.startswith("event:"):
@@ -399,18 +462,47 @@ def _collect_backend_downstream(
             elif rel in _CACHE_RELS and tgt.startswith("cache:"):
                 caches.add(tgt[len("cache:"):])
             elif d < 4 and rel in (
-                "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO_WRITE", "CALLS_REPO_READ",
-                "IMPL_OF", "IMPLEMENTS", "BINDS_XML", "DEPENDS_ON",
+                "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO_WRITE", "CALLS_REPO_READ", "CALLS_REPO",
+                "IMPL_OF", "IMPLEMENTS", "BINDS_XML", "DEPENDS_ON", "DEFERS_AFTER_COMMIT",
             ):
-                if tgt not in seen and not tgt.startswith(("db:table:", "api:", "state:")):
+                if tgt.startswith(("db:table:", "api:", "state:")):
+                    continue
+                tgt_short = _node_short(nodes, tgt)
+                tgt_tail = tgt_short.rsplit(".", 1)[-1]
+                # Enforce method-level filter when we have resolved the active method's symbol/call footprint
+                if is_scoped and rel in ("DEPENDS_ON", "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO_WRITE", "CALLS_REPO_READ", "CALLS_REPO", "DEFERS_AFTER_COMMIT"):
+                    if tgt_short not in allowed_syms and tgt_tail not in allowed_syms:
+                        continue
+                # Determine next-hop method scope if we know which exact method(s) were called on `tgt`
+                next_scope: frozenset[str] | None = None
+                if is_scoped:
+                    next_cms = collab_methods.get(tgt_short) or collab_methods.get(tgt_tail)
+                    if next_cms:
+                        next_scope = frozenset(next_cms)
+                    elif rel == "DEFERS_AFTER_COMMIT" and e.get("symbols"):
+                        next_scope = frozenset(e["symbols"])
+                elif rel == "DEFERS_AFTER_COMMIT" and e.get("symbols"):
+                    next_scope = frozenset(e["symbols"])
+
+                next_deferred = cur_deferred or (rel == "DEFERS_AFTER_COMMIT")
+                state_k = (tgt, next_scope, next_deferred)
+                if state_k not in seen_scoped:
+                    seen_scoped.add(state_k)
                     seen.add(tgt)
-                    q.append((tgt, d + 1))
-                # Also hop from interface -> implementing ServiceImpl
+                    if not next_deferred:
+                        sync_seen.add(tgt)
+                    q.append((tgt, d + 1, next_scope, next_deferred))
+                # Also hop from interface -> implementing ServiceImpl (inheriting `next_scope`!)
                 if tgt.startswith("be:class:"):
                     for ie in in_by.get(tgt, ()):
-                        if ie["relation"] in ("IMPLEMENTS", "IMPL_OF") and ie["source"] not in seen:
-                            seen.add(ie["source"])
-                            q.append((ie["source"], d + 1))
+                        if ie["relation"] in ("IMPLEMENTS", "IMPL_OF"):
+                            impl_k = (ie["source"], next_scope, next_deferred)
+                            if impl_k not in seen_scoped:
+                                seen_scoped.add(impl_k)
+                                seen.add(ie["source"])
+                                if not next_deferred:
+                                    sync_seen.add(ie["source"])
+                                q.append((ie["source"], d + 1, next_scope, next_deferred))
 
     bypass_writers: set[str] = set()
     wcache = writers_cache if writers_cache is not None else {}
@@ -419,7 +511,9 @@ def _collect_backend_downstream(
             wcache[tbl] = _bypass_writers_for_table(tbl, nodes, out_by, in_by)
         for entry in wcache[tbl]:
             ent_id, _, disp = entry.partition("||")
-            if ent_id not in seen:
+            ent_meta = nodes.get(ent_id) or {}
+            is_async_on_tbl = tbl in (ent_meta.get("asyncWriteTables") or ())
+            if ent_id not in sync_seen or is_async_on_tbl:
                 bypass_writers.add(disp)
 
     return {
@@ -798,7 +892,7 @@ def build_route_map(
         pre_matched = (not fq) or (fq in pre_hay)
 
         be_down = (
-            _collect_backend_downstream(handler_nid, nodes, out_by, in_by, writers_cache=writers_cache)
+            _collect_backend_downstream(handler_nid, nodes, out_by, in_by, writers_cache=writers_cache, handler_fn=handler_fn)
             if (handler_nid and (pre_matched or "_" in fq))
             else {"services": [], "mapperXmls": [], "writeTables": [], "readTables": [], "bypassWriters": [], "bePerms": [], "events": [], "caches": []}
         )
@@ -1836,7 +1930,7 @@ def _zero_doc_mesh_profile(m_root: Path, shared_rewrites: list[dict[str, Any]]) 
         "siblingRepos": {},
         "frontendUrlStripPrefixes": ["/admin-api", "/app-api", "/dev-api", "/prod-api", "/stage-api", "/api/v1", "/api"],
         "gatewayRewrites": shared_rewrites,
-        "endpointScan": {"include": ["**/*"], "exclude": ["**/test/**", "**/tests/**", "**/node_modules/**", "**/target/**", "**/dist/**"]},
+        "endpointScan": {"include": ["**/*"], "exclude": ["**/test/**", "**/tests/**", "**/node_modules/**", "**/target/**", "**/dist/**", "**/unpackage/**", "**/uni_modules/**"]},
         "database": {"migrationDirs": []},
     }
 
@@ -1894,7 +1988,13 @@ def run_mesh_sync(
                 if e["relation"] == "HANDLED_BY":
                     handler_nid = e["target"]
                     break
-            be_down = _collect_backend_downstream(handler_nid, nodes, out_by, in_by, writers_cache=m_wcache) if handler_nid else {}
+            be_down = (
+                _collect_backend_downstream(
+                    handler_nid, nodes, out_by, in_by, writers_cache=m_wcache, handler_fn=str(ep.get("handler") or ""),
+                )
+                if handler_nid
+                else {}
+            )
             resp_dtos = [_node_short(nodes, e["target"]) for e in out_by.get(api_nid, ()) if e["relation"] == "RETURNS_DTO"]
             rec = {
                 "repo": al,

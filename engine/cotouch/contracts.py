@@ -28,11 +28,12 @@ _JVM_DECL_RE = re.compile(
     r"(?:\s+implements\s+([^{;]+?))?\s*\{"
 )
 _TABLE_NAME_RE = re.compile(
-    r'@TableName\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"'
-    r'|@Table\s*\([^)]*\bname\s*=\s*"([A-Za-z0-9_]+)"'
+    r'@TableName\s*\(\s*"`?([A-Za-z0-9_]+)`?"'
+    r'|@TableName\s*\([^)]*\bvalue\s*=\s*"`?([A-Za-z0-9_]+)`?"'
+    r'|@Table\s*\([^)]*\bname\s*=\s*"`?([A-Za-z0-9_]+)`?"'
 )
 _TABLE_FIELD_EXIST_FALSE_RE = re.compile(r"@(?:[\w.]+\.)?TableField\s*\([^)]*\bexist\s*=\s*false\b")
-_TABLE_FIELD_NAME_RE = re.compile(r'@(?:[\w.]+\.)?TableField\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_]+)"')
+_TABLE_FIELD_NAME_RE = re.compile(r'@(?:[\w.]+\.)?TableField\s*\(\s*(?:value\s*=\s*)?"`?([A-Za-z0-9_]+)`?"')
 _JSON_PROP_NAME_RE = re.compile(r'@(?:[\w.]+\.)?(?:JsonProperty|SerializedName)\s*\(\s*(?:value\s*=\s*)?"([A-Za-z0-9_.-]+)"')
 _JVM_REQUIRED_ANNOT_RE = re.compile(r"@(?:[\w.]+\.)?(?:NotNull|NotBlank|NotEmpty|NonNull)\b")
 _DTO_WRAPPER_TYPES = {
@@ -76,6 +77,20 @@ _MANAGED_ENTITY_RE = re.compile(
     r"\b(?:BaseMapperX?|MPJBaseMapper|MpjBaseMapper|JpaRepository|CrudRepository|PagingAndSortingRepository|MongoRepository)"
     r"\s*<\s*([A-Za-z_]\w*)"
 )
+_MP_SERVICE_GENERIC_BASES: dict[str, int] = {
+    "IService": 0,
+    "MPJBaseService": 0,
+    "MpjBaseService": 0,
+    "ServiceImpl": 1,
+    "MPJBaseServiceImpl": 1,
+    "MpjBaseServiceImpl": 1,
+}
+_MP_SERVICE_WRITE_METHODS = {
+    "save", "saveBatch", "saveOrUpdate", "saveOrUpdateBatch",
+    "update", "updateById", "updateBatchById",
+    "remove", "removeById", "removeByIds", "removeByMap", "removeBatchByIds",
+    "lambdaUpdate", "ktUpdate",
+}
 _MAPPER_VAR_RE = re.compile(
     r"\b([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\s+([a-zA-Z_]\w*)\b"
     r"|\b(?:val|var)\s+([a-zA-Z_]\w*)\s*:\s*([A-Z]\w*(?:Mapper|Repository|Dao|Repo))\b"
@@ -92,7 +107,7 @@ _JAVA_IGNORE_COLLAB_TYPES = {
 }
 _MP_ISERVICE_WRITE_CALL_RE = re.compile(
     r"(?:(?:\bthis|\bsuper)\s*\.\s*|(?:^|[;{}()\n]|return|&&|\|\||!)\s*)"
-    r"(save|saveBatch|saveOrUpdate|saveOrUpdateBatch|updateById|updateBatchById|removeById|removeByIds|removeByMap)\s*\("
+    r"(save|saveBatch|saveOrUpdate|saveOrUpdateBatch|update|updateById|updateBatchById|remove|removeById|removeByIds|removeByMap|removeBatchByIds)\s*\("
 )
 _MP_LAMBDA_WRITE_RE = re.compile(r"\b(?:lambdaUpdate|ktUpdate)\s*\([^;{}]*?\.\s*(update|remove)\s*\(")
 _JVM_SQL_SINK_VAR_RE = re.compile(
@@ -121,9 +136,10 @@ _XML_RESULT_MAP_PROP_FIRST_RE = re.compile(
     r'<(?:id|result)\b[^>]*\bproperty\s*=\s*["\']([A-Za-z0-9_]+)["\'][^>]*\bcolumn\s*=\s*["\']([A-Za-z0-9_]+)["\']', re.I
 )
 _XML_PARAM_RE = re.compile(r"[#$]\{\s*([A-Za-z_][\w.]*)")
-_SQL_READ_TABLE_RE = re.compile(r'\b(?:FROM|JOIN)\s+(?:"?[A-Za-z_]\w*"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?', re.I)
+_SQL_QUAL_TABLE_PAT = r'(?:[`"\[]?[A-Za-z_]\w*[`"\]]?\s*\.\s*)?[`"\[]?([A-Za-z_][A-Za-z0-9_]*)[`"\]]?'
+_SQL_READ_TABLE_RE = re.compile(rf"\b(?:FROM|JOIN)\s+{_SQL_QUAL_TABLE_PAT}", re.I)
 _SQL_WRITE_TABLE_RE = re.compile(
-    r'\b(?:INSERT\s+INTO|REPLACE\s+INTO|MERGE\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:"?[A-Za-z_]\w*"?\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?',
+    rf"\b(?:INSERT(?:\s+IGNORE)?\s+INTO|REPLACE\s+INTO|MERGE\s+INTO|UPDATE(?:\s+IGNORE)?|DELETE(?:\s+[`\"\[]?[A-Za-z_]\w*[`\"\]]?)?\s+FROM)\s+{_SQL_QUAL_TABLE_PAT}",
     re.I,
 )
 
@@ -206,8 +222,8 @@ _TS_CONST_EXPR_RE = re.compile(r"""^\s*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\
 _TS_ENUM_OR_OBJ_BLOCK_RE = re.compile(r"""\b(?:export\s+)?(?:const\s+enum|enum|const)\s+([A-Za-z_$][\w$]*)\s*(?:=\s*)?\{([^}]{1,3500})\}""", re.S)
 _TS_ENUM_ENTRY_RE = re.compile(r"""\b([A-Za-z_$][\w$]*)\s*[:=]\s*['"`](/[A-Za-z0-9_${}./:-]+)['"`]""")
 _TS_HTTP_CALL_HEAD_RE = re.compile(
-    r"""(?:\b(request|service|http|httpClient|apiClient|requestClient|defHttp|otherHttp|axios|api|client|alova|ajax|useFetch|fetch)|(\$http|\$fetch))"""
-    r"""(?:\s*\.\s*(get|post|put|delete|patch|download|upload|request|postOriginal|getOriginal))?\s*(?=<|\()"""
+    r"""(?:\b(request|service|http|httpClient|apiClient|requestClient|defHttp|otherHttp|axios|api|client|alova|ajax|useFetch|fetch|uni|wx|my|tt|Taro)|(\$http|\$fetch|\$request))"""
+    r"""(?:\s*\.\s*(get|post|put|delete|patch|download|upload|uploadFile|downloadFile|request|postOriginal|getOriginal))?\s*(?=<|\()"""
 )
 _TS_CUSTOM_API_FACTORY_RE = re.compile(
     r"""\b(?:create|define|make|build)[A-Z][A-Za-z0-9_]*(?:Api|API|Client|Endpoints|Routes|Crud|Service)\s*(?:<[^>]*>)?\s*\("""
@@ -625,19 +641,34 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
             managed_param_idx = type_params.index(raw_managed)
         else:
             managed_entity = raw_managed
+
+    mp_service_entity_param_idx: int | None = None
+    mp_service_entity: str | None = None
+    for sup_nm, p_idx in _MP_SERVICE_GENERIC_BASES.items():
+        g_args = super_generics.get(sup_nm)
+        if g_args and p_idx < len(g_args) and g_args[p_idx]:
+            cand_ent = g_args[p_idx]
+            if cand_ent in type_params:
+                mp_service_entity_param_idx = type_params.index(cand_ent)
+            else:
+                mp_service_entity = cand_ent
+            break
+
     super_types = {
         t for t in _UPPER_IDENT_RE.findall(super_clause)
         if t not in _IGNORE_SUPERTYPES and t != stem and t not in type_params
     }
     if managed_entity:
         super_types.discard(managed_entity)
+    if mp_service_entity:
+        super_types.discard(mp_service_entity)
     for g_args in super_generics.values():
         for ga in g_args:
             if ga:
                 super_types.discard(ga)
 
     tm = _TABLE_NAME_RE.search(clean)
-    explicit_table = (tm.group(1) or tm.group(2)).lower() if tm else None
+    explicit_table = (tm.group(1) or tm.group(2) or tm.group(3)).lower() if tm else None
 
     low_jvm_rel = f"/{rel.lower()}"
     is_data_model_path = any(
@@ -750,6 +781,8 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "staticImportClasses": sorted(static_import_classes),
         "superTypes": super_types,
         "managedEntity": managed_entity,
+        "mpServiceEntity": mp_service_entity,
+        "mpServiceEntityParamIdx": mp_service_entity_param_idx,
         "explicitTable": explicit_table,
         "fields": fields,
         "mappings": mappings,
@@ -767,6 +800,9 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "methodMapperCalls": m_data["methodMapperCalls"],
         "methodCollabCalls": m_data["methodCollabCalls"],
         "methodRawWriteTables": m_data["methodRawWriteTables"],
+        "asyncMethods": m_data["asyncMethods"],
+        "afterCommitMethods": m_data["afterCommitMethods"],
+        "afterCommitCalls": m_data["afterCommitCalls"],
         "eventsPub": ch_data["eventsPub"],
         "eventsSub": ch_data["eventsSub"],
         "cachesRead": ch_data["cachesRead"],
@@ -1502,8 +1538,8 @@ def _extract_ts_obj_prop_expr(obj_str: str, prop_name: str) -> str:
                                 break
                             j += 1
                         return obj_str[vstart:j].strip()
-                    if prop_name == "url" and (j >= n or obj_str[j] in (",", "}", ";")):
-                        return "url"
+                    if prop_name in ("url", "method") and (j >= n or obj_str[j] in (",", "}", ";")):
+                        return prop_name
         i += 1
     return ""
 
@@ -1599,6 +1635,8 @@ def _resolve_fe_url_expr(expr: str, url_consts: dict[str, str]) -> str:
         return ""
     joined = "".join(resolved_segs).split("?", 1)[0].strip()
     joined = re.sub(r"//+", "/", joined)
+    if joined.startswith("{param}/"):
+        joined = joined[len("{param}"):]
     if not joined.startswith("/") or len(joined) <= 2:
         return ""
     if any(ch in joined for ch in (" ", "\t", "\n", "\r", ";", "(", ")", "<", ">", "=")):
@@ -1740,7 +1778,7 @@ def extract_ts_http_calls_with_stats(
         prefix_win = clean_txt[max(0, hm.start() - 32) : hm.start()]
         if re.search(r"\b(?:function|class|new|interface|type)\s+$", prefix_win):
             continue
-        if prefix_win.rstrip().endswith(".") and not re.search(r"\b(?:this|window|globalThis)\s*\.\s*$", prefix_win):
+        if prefix_win.rstrip().endswith(".") and not re.search(r"\b(?:this|window|globalThis|uni(?:\s*\.\s*\$u)?)\s*\.\s*$", prefix_win):
             continue
         method_tok = (hm.group(3) or "").lower()
         pos = hm.end()
@@ -1761,7 +1799,7 @@ def extract_ts_http_calls_with_stats(
         if not arg_trim.startswith("{") and re.match(r"^[A-Za-z_$][\w$]*\s*\??\s*:", arg_trim):
             continue
         verb = method_tok.upper() if method_tok in ("get", "post", "put", "delete", "patch") else (
-            "POST" if method_tok in ("upload", "postoriginal") else ("GET" if method_tok in ("download", "getoriginal") else "")
+            "POST" if method_tok in ("upload", "uploadfile", "postoriginal") else ("GET" if method_tok in ("download", "downloadfile", "getoriginal") else "")
         )
         if not verb:
             if arg_trim.startswith("{"):
@@ -2296,11 +2334,705 @@ def extract_ui_field_groups(raw_txt: str, clean_txt: str, rel: str) -> dict[str,
     return {k: sorted(v)[:80] for k, v in sorted(groups.items()) if v}
 
 
+def _read_balanced_braces(s: str, pos: int, max_len: int = 12000) -> tuple[str, int]:
+    """If s[pos] == '{', read balanced {...} block and return (inner, next_pos)."""
+    n = min(len(s), pos + max_len)
+    if pos >= n or s[pos] != "{":
+        return "", pos
+    depth = 0
+    i = pos
+    while i < n:
+        ch = s[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return s[pos + 1 : i], i + 1
+        elif ch in ("'", '"', "`"):
+            q = ch
+            i += 1
+            while i < n and s[i] != q:
+                if s[i] == "\\":
+                    i += 1
+                i += 1
+        i += 1
+    return "", pos
+
+
+_HTTP_VERBS_SET = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
+_OBJ_PARAM_NAME_RE = re.compile(r"^(?:opt|opts|option|options|cfg|config|conf|req|request|param|params|settings|args)$", re.I)
+_URL_PARAM_NAME_RE = re.compile(r"(?:url|path|uri|endpoint|api)", re.I)
+_TS_FN_DECL_HEAD_RE = re.compile(
+    r"""(?P<exp>export\s+(?:default\s+)?)?(?:async\s+)?function\s+(?P<name>[A-Za-z_$][\w$]*)?\s*(?:<[^>]*>)?\s*\("""
+)
+_TS_ARROW_DECL_HEAD_RE = re.compile(
+    r"""(?P<exp>export\s+)?(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:async\s*)?(?:<[^>]*>\s*)?(?:\(|(?P<single>[A-Za-z_$][\w$]*)\s*=>)"""
+)
+_TS_CLASS_DECL_RE = re.compile(r"""\b(?:export\s+(?:default\s+)?)?class\s+([A-Za-z_$][\w$]*)\b[^{]*\{""")
+_TS_OBJ_METHOD_RE = re.compile(r"""(?:^|[,;{\n])\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(""")
+_TS_OBJ_METHOD_SKIP = {"if", "for", "while", "switch", "catch", "function", "return", "new", "constructor", "super"}
+_TS_EXPORT_LIST_RE = re.compile(r"""\bexport\s*\{([^}]+)\}(?!\s*from\b)""")
+_TS_CJS_EXPORT_PROP_RE = re.compile(r"""\b(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)""")
+_TS_EXPORT_DEFAULT_NEW_RE = re.compile(r"""\bexport\s+default\s+new\s+([A-Za-z_$][\w$]*)\s*\(""")
+_TS_EXPORT_DEFAULT_ID_RE = re.compile(r"""\bexport\s+default\s+([A-Za-z_$][\w$]*)\s*(?:;|$)""", re.M)
+_TS_CJS_REQ_DESTRUCT_RE = re.compile(
+    r"""\b(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)"""
+)
+_TS_CJS_REQ_DEFAULT_RE = re.compile(
+    r"""\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)"""
+)
+_TS_CJS_REQ_BARE_RE = re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+_UNI_NAV_CALL_RE = re.compile(
+    r"""\b(?:uni|wx|my|tt|Taro)\s*\.\s*(?:navigateTo|redirectTo|reLaunch|switchTab)\s*\(\s*\{"""
+)
+
+
+def _parse_js_param_names(params_raw: str) -> list[tuple[str, str]]:
+    """Parse JS/TS parameter list into `(param_name, default_expr)` pairs."""
+    out: list[tuple[str, str]] = []
+    for raw_p in _split_top_level_ts(params_raw, ","):
+        p = raw_p.strip().lstrip(".")
+        if not p:
+            continue
+        default_expr = ""
+        eq_parts = _split_top_level_ts(p, "=")
+        lhs = eq_parts[0].strip()
+        if len(eq_parts) > 1:
+            default_expr = "=".join(eq_parts[1:]).strip()
+        if lhs.startswith("{"):
+            out.append(("{obj}", default_expr))
+            continue
+        lhs = lhs.split(":", 1)[0].strip().rstrip("?")
+        if re.fullmatch(r"[A-Za-z_$][\w$]*", lhs):
+            out.append((lhs, default_expr))
+        else:
+            out.append(("", default_expr))
+    return out
+
+
+def _extract_literal_verb(expr: str) -> str:
+    m = re.search(r"""['"]([A-Za-z]+)['"]""", expr or "")
+    if m and m.group(1).upper() in _HTTP_VERBS_SET:
+        return m.group(1).upper()
+    return ""
+
+
+def _read_arrow_expr(s: str, pos: int, max_len: int = 1200) -> str:
+    n = min(len(s), pos + max_len)
+    depth = 0
+    in_q = ""
+    i = pos
+    while i < n:
+        ch = s[i]
+        if in_q:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+        else:
+            if ch in ("'", '"', "`"):
+                in_q = ch
+            elif ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and ch in (";", "\n"):
+                break
+        i += 1
+    return s[pos:i].strip()
+
+
+def _infer_direct_http_helper_spec(
+    fn_name: str,
+    params: list[tuple[str, str]],
+    body: str,
+    local_fn_names: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """Inspect a function body for direct `uni.request`/`axios`/`fetch`/etc. calls parameterized by its arguments."""
+    if not params or not body:
+        return None
+    pnames = [p[0] for p in params]
+    loc_fns = local_fn_names or set()
+    for hm in _TS_HTTP_CALL_HEAD_RE.finditer(body):
+        pre = body[max(0, hm.start() - 24) : hm.start()]
+        if re.search(r"\b(?:function|class|new|interface|type)\s+$", pre):
+            continue
+        recv = (hm.group(1) or hm.group(2) or "").strip()
+        meth_tok = (hm.group(3) or "").lower()
+        # Defer bare calls to a locally defined wrapper (e.g. `request(...)` in `common/request.js`) to the delegating pass
+        if not meth_tok and (recv == fn_name.rsplit(".", 1)[-1] or recv in loc_fns):
+            continue
+        pos = hm.end()
+        while pos < len(body) and body[pos].isspace():
+            pos += 1
+        if pos < len(body) and body[pos] == "<":
+            _, pos = _skip_balanced_angles(body, pos)
+            while pos < len(body) and body[pos].isspace():
+                pos += 1
+        if pos >= len(body) or body[pos] != "(":
+            continue
+        args_str, _ = _read_balanced_parens(body, pos)
+        if not args_str.strip():
+            continue
+        verb = meth_tok.upper() if meth_tok in ("get", "post", "put", "delete", "patch") else (
+            "POST" if meth_tok in ("upload", "uploadfile", "postoriginal") else ("GET" if meth_tok in ("download", "downloadfile", "getoriginal") else "")
+        )
+        arg_trim = args_str.lstrip()
+        url_param_idx: int | None = None
+        obj_param_idx: int | None = None
+        meth_param_idx: int | None = None
+        default_verb = ""
+
+        if arg_trim.startswith("{"):
+            u_expr = _extract_ts_obj_prop_expr(arg_trim, "url")
+            m_expr = _extract_ts_obj_prop_expr(arg_trim, "method")
+            if u_expr:
+                for idx_p, pn in enumerate(pnames):
+                    if not pn or pn == "{obj}":
+                        continue
+                    if re.search(rf"\b{re.escape(pn)}\s*\.\s*url\b", u_expr):
+                        obj_param_idx = idx_p
+                        break
+                    if re.search(rf"\b{re.escape(pn)}\b", u_expr):
+                        url_param_idx = idx_p
+                        break
+            if url_param_idx is None and obj_param_idx is None:
+                for idx_p, pn in enumerate(pnames):
+                    if pn and pn != "{obj}" and re.search(rf"\.\.\.\s*{re.escape(pn)}\b", arg_trim):
+                        obj_param_idx = idx_p
+                        break
+            if not verb and m_expr:
+                verb = _extract_literal_verb(m_expr)
+                if not verb:
+                    for idx_p, (pn, def_e) in enumerate(params):
+                        if pn and pn != "{obj}" and re.search(rf"\b{re.escape(pn)}\b", m_expr):
+                            if not re.search(rf"\b{re.escape(pn)}\s*\.\s*method\b", m_expr):
+                                meth_param_idx = idx_p
+                                default_verb = _extract_literal_verb(def_e)
+                            break
+        else:
+            cargs = [a.strip() for a in _split_top_level_ts(args_str, ",")]
+            if cargs:
+                a0 = cargs[0]
+                for idx_p, pn in enumerate(pnames):
+                    if not pn or pn == "{obj}":
+                        continue
+                    if a0 == pn:
+                        if not verb and _OBJ_PARAM_NAME_RE.match(pn) and not any(_URL_PARAM_NAME_RE.search(x) for x in pnames):
+                            obj_param_idx = idx_p
+                        else:
+                            url_param_idx = idx_p
+                        break
+                    if re.search(rf"\b{re.escape(pn)}\s*\.\s*url\b", a0):
+                        obj_param_idx = idx_p
+                        break
+                    if re.search(rf"\b{re.escape(pn)}\b", a0):
+                        url_param_idx = idx_p
+                        break
+            if not verb and len(cargs) >= 2:
+                rest_joined = ", ".join(cargs[1:])
+                m_lit = re.search(r"""\bmethod\s*:\s*['"]([A-Za-z]+)['"]""", rest_joined)
+                if m_lit and m_lit.group(1).upper() in _HTTP_VERBS_SET:
+                    verb = m_lit.group(1).upper()
+                else:
+                    for ca in cargs[1:]:
+                        if re.fullmatch(r"""['"][A-Za-z]+['"]""", ca):
+                            lv = _extract_literal_verb(ca)
+                            if lv:
+                                verb = lv
+                                break
+                if not verb:
+                    for idx_p, (pn, def_e) in enumerate(params):
+                        if pn and pn != "{obj}" and (
+                            pn in cargs[1:] or re.search(rf"\bmethod\s*:\s*{re.escape(pn)}\b", rest_joined)
+                        ) and ("method" in pn.lower() or "verb" in pn.lower() or "type" in pn.lower()):
+                            meth_param_idx = idx_p
+                            default_verb = _extract_literal_verb(def_e)
+                            break
+
+        if url_param_idx is not None or obj_param_idx is not None:
+            spec: dict[str, Any] = {"verb": verb or "ANY"}
+            if url_param_idx is not None:
+                spec["urlParamIdx"] = url_param_idx
+            if obj_param_idx is not None:
+                spec["objectParamIdx"] = obj_param_idx
+            if meth_param_idx is not None:
+                spec["methodParamIdx"] = meth_param_idx
+            if default_verb:
+                spec["defaultVerb"] = default_verb
+            return spec
+    return None
+
+
+def _infer_delegating_http_helper_spec(
+    params: list[tuple[str, str]], body: str, known_helpers: dict[str, dict[str, Any]], cls_prefix: str = "",
+) -> dict[str, Any] | None:
+    """Infer wrapper spec when a local function delegates to another known local HTTP helper (e.g. `postRequestForm -> request(url, data, 'POST')`)."""
+    if not params or not body or not known_helpers:
+        return None
+    pnames = [p[0] for p in params]
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    for k, sp in known_helpers.items():
+        if cls_prefix and k.startswith(cls_prefix):
+            candidates.append((k[len(cls_prefix):], sp))
+        elif "." not in k:
+            candidates.append((k, sp))
+    for callee_nm, h_spec in candidates:
+        for cm in re.finditer(rf"(?:\bthis\s*\.\s*)?\b{re.escape(callee_nm)}\s*(?:<[^>]*>)?\s*\(", body):
+            pre = body[max(0, cm.start() - 20) : cm.start()]
+            if re.search(r"\b(?:function|class|new)\s+$", pre):
+                continue
+            args_str, _ = _read_balanced_parens(body, cm.end() - 1)
+            if not args_str.strip():
+                continue
+            cargs = [a.strip() for a in _split_top_level_ts(args_str, ",")]
+            url_param_idx: int | None = None
+            obj_param_idx: int | None = None
+            meth_param_idx: int | None = None
+            verb = h_spec.get("verb", "ANY")
+            default_verb = h_spec.get("defaultVerb", "")
+
+            if h_spec.get("urlParamIdx") is not None and h_spec["urlParamIdx"] < len(cargs):
+                uarg = cargs[h_spec["urlParamIdx"]]
+                for idx_p, pn in enumerate(pnames):
+                    if not pn or pn == "{obj}":
+                        continue
+                    if re.search(rf"\b{re.escape(pn)}\s*\.\s*url\b", uarg):
+                        obj_param_idx = idx_p
+                        break
+                    if re.search(rf"\b{re.escape(pn)}\b", uarg):
+                        url_param_idx = idx_p
+                        break
+            elif h_spec.get("objectParamIdx") is not None and h_spec["objectParamIdx"] < len(cargs):
+                oarg = cargs[h_spec["objectParamIdx"]]
+                if oarg.startswith("{"):
+                    u_expr = _extract_ts_obj_prop_expr(oarg, "url")
+                    m_expr = _extract_ts_obj_prop_expr(oarg, "method")
+                    for idx_p, pn in enumerate(pnames):
+                        if not pn or pn == "{obj}":
+                            continue
+                        if u_expr and re.search(rf"\b{re.escape(pn)}\b", u_expr):
+                            url_param_idx = idx_p
+                            break
+                        if re.search(rf"\.\.\.\s*{re.escape(pn)}\b", oarg):
+                            obj_param_idx = idx_p
+                            break
+                    if verb == "ANY" and m_expr:
+                        lv = _extract_literal_verb(m_expr)
+                        if lv:
+                            verb = lv
+                        else:
+                            for idx_p, (pn, def_e) in enumerate(params):
+                                if pn and pn != "{obj}" and re.search(rf"\b{re.escape(pn)}\b", m_expr):
+                                    meth_param_idx = idx_p
+                                    default_verb = _extract_literal_verb(def_e) or default_verb
+                                    break
+                else:
+                    for idx_p, pn in enumerate(pnames):
+                        if pn and pn != "{obj}" and oarg == pn:
+                            obj_param_idx = idx_p
+                            break
+
+            if verb == "ANY" and h_spec.get("methodParamIdx") is not None and h_spec["methodParamIdx"] < len(cargs):
+                marg = cargs[h_spec["methodParamIdx"]]
+                lv = _extract_literal_verb(marg)
+                if lv:
+                    verb = lv
+                else:
+                    for idx_p, (pn, def_e) in enumerate(params):
+                        if pn and pn != "{obj}" and re.search(rf"\b{re.escape(pn)}\b", marg):
+                            meth_param_idx = idx_p
+                            default_verb = _extract_literal_verb(def_e) or default_verb
+                            break
+
+            if url_param_idx is not None or obj_param_idx is not None:
+                spec: dict[str, Any] = {"verb": verb or "ANY"}
+                if url_param_idx is not None:
+                    spec["urlParamIdx"] = url_param_idx
+                if obj_param_idx is not None:
+                    spec["objectParamIdx"] = obj_param_idx
+                if meth_param_idx is not None:
+                    spec["methodParamIdx"] = meth_param_idx
+                if default_verb:
+                    spec["defaultVerb"] = default_verb
+                return spec
+    return None
+
+
+def _extract_ts_http_helpers(clean_txt: str) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Extract local & exported JS/TS HTTP wrapper functions (e.g. `getRequest`/`postRequestForm` -> `request` -> `uni.request`)."""
+    # Fast bailout: only scan files that actually contain an HTTP sink call
+    if not _TS_HTTP_CALL_HEAD_RE.search(clean_txt):
+        return {}, {}
+
+    fn_defs: dict[str, tuple[list[tuple[str, str]], str]] = {}
+    export_map: dict[str, str] = {}  # exported_key -> local_fn_key
+
+    # 1. Standard `function foo(...) { ... }`
+    for m in _TS_FN_DECL_HEAD_RE.finditer(clean_txt):
+        nm = m.group("name") or ""
+        exp_kw = (m.group("exp") or "").strip()
+        params_raw, after_p = _read_balanced_parens(clean_txt, m.end() - 1)
+        pos = after_p
+        # Skip optional return type `: ReturnType` before `{`
+        while pos < len(clean_txt) and clean_txt[pos] != "{" and clean_txt[pos] != ";":
+            if clean_txt[pos] == "\n" and pos - after_p > 120:
+                break
+            pos += 1
+        if pos >= len(clean_txt) or clean_txt[pos] != "{":
+            continue
+        body, _ = _read_balanced_braces(clean_txt, pos)
+        if not body:
+            continue
+        key = nm or "__default_fn__"
+        fn_defs[key] = (_parse_js_param_names(params_raw), body)
+        if "default" in exp_kw:
+            export_map["default"] = key
+            if nm:
+                export_map[nm] = key
+        elif exp_kw.startswith("export") and nm:
+            export_map[nm] = key
+
+    # 2. Arrow functions `const foo = (url, data) => ...`
+    for m in _TS_ARROW_DECL_HEAD_RE.finditer(clean_txt):
+        nm = m.group("name")
+        exp_kw = (m.group("exp") or "").strip()
+        if m.group("single"):
+            params_raw = m.group("single")
+            pos = m.end()
+        else:
+            params_raw, after_p = _read_balanced_parens(clean_txt, m.end() - 1)
+            am = re.match(r"\s*(?::[^=\n]+)?=>", clean_txt[after_p : after_p + 120])
+            if not am:
+                continue
+            pos = after_p + am.end()
+        while pos < len(clean_txt) and clean_txt[pos].isspace():
+            pos += 1
+        if pos >= len(clean_txt):
+            continue
+        if clean_txt[pos] == "{":
+            body, _ = _read_balanced_braces(clean_txt, pos)
+        else:
+            body = _read_arrow_expr(clean_txt, pos)
+        if not body:
+            continue
+        fn_defs[nm] = (_parse_js_param_names(params_raw), body)
+        if exp_kw.startswith("export"):
+            export_map[nm] = nm
+
+    # 3. Class methods (e.g. `class Http { request(opts) { uni.request(opts) } post(url, data) { ... } } export default new Http()`)
+    class_methods: dict[str, list[str]] = collections.defaultdict(list)
+    for cm in _TS_CLASS_DECL_RE.finditer(clean_txt):
+        cls_nm = cm.group(1)
+        cls_body, _ = _read_balanced_braces(clean_txt, cm.end() - 1)
+        if not cls_body:
+            continue
+        for mm in _TS_OBJ_METHOD_RE.finditer(cls_body):
+            mnm = mm.group(1)
+            if mnm in _TS_OBJ_METHOD_SKIP:
+                continue
+            p_raw, ap = _read_balanced_parens(cls_body, mm.end() - 1)
+            bp = ap
+            while bp < len(cls_body) and cls_body[bp] not in "{;":
+                bp += 1
+            if bp >= len(cls_body) or cls_body[bp] != "{":
+                continue
+            mbody, _ = _read_balanced_braces(cls_body, bp)
+            if mbody:
+                fkey = f"{cls_nm}.{mnm}"
+                fn_defs[fkey] = (_parse_js_param_names(p_raw), mbody)
+                class_methods[cls_nm].append(mnm)
+
+    # 4. Object exports (`export default { ... }`, `module.exports = { ... }`)
+    for obj_m in re.finditer(r"""\b(?:(export\s+default)|(module\s*\.\s*exports\s*=))\s*\{""", clean_txt):
+        is_cjs = bool(obj_m.group(2))
+        obody, _ = _read_balanced_braces(clean_txt, obj_m.end() - 1)
+        if not obody:
+            continue
+        for mm in _TS_OBJ_METHOD_RE.finditer(obody):
+            mnm = mm.group(1)
+            if mnm in _TS_OBJ_METHOD_SKIP:
+                continue
+            p_raw, ap = _read_balanced_parens(obody, mm.end() - 1)
+            bp = ap
+            while bp < len(obody) and obody[bp].isspace():
+                bp += 1
+            if bp < len(obody) and obody[bp] == "{":
+                mbody, _ = _read_balanced_braces(obody, bp)
+                if mbody:
+                    fkey = f"__obj__.{mnm}"
+                    fn_defs[fkey] = (_parse_js_param_names(p_raw), mbody)
+                    export_map[f"default.{mnm}"] = fkey
+                    if is_cjs:
+                        export_map[mnm] = fkey
+        # Shorthand / key: localFn references inside export object literal
+        for entry in _split_top_level_ts(obody, ","):
+            e = entry.strip()
+            if not e or "(" in e.split(":", 1)[0]:
+                continue
+            if ":" in e:
+                k_raw, v_raw = [x.strip() for x in e.split(":", 1)]
+                if re.fullmatch(r"[A-Za-z_$][\w$]*", k_raw) and re.fullmatch(r"[A-Za-z_$][\w$]*", v_raw):
+                    export_map[f"default.{k_raw}"] = v_raw
+                    if is_cjs:
+                        export_map[k_raw] = v_raw
+            elif re.fullmatch(r"[A-Za-z_$][\w$]*", e):
+                export_map[f"default.{e}"] = e
+                if is_cjs:
+                    export_map[e] = e
+
+    # Named export lists `export { getRequest, postRequestForm as postForm }`
+    for em in _TS_EXPORT_LIST_RE.finditer(clean_txt):
+        for part in em.group(1).split(","):
+            p = part.strip()
+            if not p:
+                continue
+            if " as " in p:
+                orig, ex = [x.strip() for x in p.split(" as ", 1)]
+                if orig and ex:
+                    export_map[ex] = orig
+            elif re.fullmatch(r"[A-Za-z_$][\w$]*", p):
+                export_map[p] = p
+    for cm_ex in _TS_CJS_EXPORT_PROP_RE.finditer(clean_txt):
+        export_map[cm_ex.group(1)] = cm_ex.group(2)
+        export_map[f"default.{cm_ex.group(1)}"] = cm_ex.group(2)
+    for dm_new in _TS_EXPORT_DEFAULT_NEW_RE.finditer(clean_txt):
+        cls_nm = dm_new.group(1)
+        for mnm in class_methods.get(cls_nm, ()):
+            export_map[f"default.{mnm}"] = f"{cls_nm}.{mnm}"
+    for dm_id in _TS_EXPORT_DEFAULT_ID_RE.finditer(clean_txt):
+        ident = dm_id.group(1)
+        if ident in fn_defs:
+            export_map["default"] = ident
+        else:
+            # Handle `const http = new Http(); export default http;`
+            inst_m = re.search(rf"\b(?:const|let|var)\s+{re.escape(ident)}\s*=\s*new\s+([A-Za-z_$][\w$]*)\s*\(", clean_txt)
+            if inst_m:
+                cls_nm = inst_m.group(1)
+                for mnm in class_methods.get(cls_nm, ()):
+                    export_map[f"default.{mnm}"] = f"{cls_nm}.{mnm}"
+
+    # Base case: direct HTTP sink wrappers
+    local_helpers: dict[str, dict[str, Any]] = {}
+    local_fn_keys = set(fn_defs.keys())
+    for fkey, (params, body) in fn_defs.items():
+        spec = _infer_direct_http_helper_spec(fkey, params, body, local_fn_names=local_fn_keys)
+        if spec:
+            local_helpers[fkey] = spec
+
+    # Transitive delegation (up to 3 hops, e.g. `postRequestForm -> request -> uni.request`)
+    for _ in range(3):
+        progressed = False
+        for fkey, (params, body) in fn_defs.items():
+            if fkey in local_helpers:
+                continue
+            cls_pfx = (fkey.split(".", 1)[0] + ".") if "." in fkey else ""
+            spec = _infer_delegating_http_helper_spec(params, body, local_helpers, cls_prefix=cls_pfx)
+            if spec:
+                local_helpers[fkey] = spec
+                progressed = True
+        if not progressed:
+            break
+
+    exported_helpers: dict[str, dict[str, Any]] = {}
+    for exp_key, loc_key in export_map.items():
+        if loc_key in local_helpers:
+            exported_helpers[exp_key] = local_helpers[loc_key]
+    plain_local = {k: v for k, v in local_helpers.items() if "." not in k and not k.startswith("__")}
+    return plain_local, exported_helpers
+
+
+def _normalize_profile_http_helpers(raw_cfg: Any) -> dict[str, dict[str, Any]]:
+    """Normalize user-configured `frontendRequestHelpers` profile map into helper specs."""
+    if not isinstance(raw_cfg, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for k, v in raw_cfg.items():
+        name = str(k or "").strip()
+        if not name:
+            continue
+        if isinstance(v, str):
+            vb = v.strip().upper()
+            out[name] = {"verb": vb if vb in _HTTP_VERBS_SET else "ANY", "urlParamIdx": 0}
+        elif isinstance(v, dict):
+            vb = str(v.get("method") or v.get("verb") or "ANY").strip().upper()
+            spec: dict[str, Any] = {"verb": vb if vb in _HTTP_VERBS_SET else "ANY"}
+            if v.get("objectArg") is True:
+                spec["objectParamIdx"] = 0
+            elif isinstance(v.get("objectArg"), int):
+                spec["objectParamIdx"] = int(v["objectArg"])
+            elif isinstance(v.get("objectParamIdx"), int):
+                spec["objectParamIdx"] = int(v["objectParamIdx"])
+            else:
+                spec["urlParamIdx"] = int(v.get("urlArg", v.get("urlParamIdx", 0)))
+            if isinstance(v.get("methodArg"), int):
+                spec["methodParamIdx"] = int(v["methodArg"])
+            elif isinstance(v.get("methodParamIdx"), int):
+                spec["methodParamIdx"] = int(v["methodParamIdx"])
+            out[name] = spec
+    return out
+
+
+def _extract_ts_candidate_helper_calls(
+    clean_txt: str,
+    method_spans: list[dict[str, Any]],
+    candidate_names: set[str],
+    extra_helper_names: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Capture candidate calls to imported/local/configured HTTP helper functions for Pass-2 resolution."""
+    all_roots: set[str] = {n for n in candidate_names if n and re.fullmatch(r"[A-Za-z_$][\w$]*", n)}
+    extra_exact: set[str] = set()
+    for eh in (extra_helper_names or ()):
+        eh_s = eh.strip()
+        if not eh_s:
+            continue
+        extra_exact.add(eh_s)
+        root_tok = eh_s.split(".", 1)[0]
+        if root_tok and re.fullmatch(r"[A-Za-z_$][\w$]*", root_tok):
+            all_roots.add(root_tok)
+    if not all_roots:
+        return []
+
+    # Build enclosing function signature maps & line index
+    fn_sigs: dict[str, list[str]] = {}
+    fn_ret_sigs: dict[str, list[str]] = {}
+    for fm in _TS_EXPORT_FN_DECL_RE.finditer(clean_txt):
+        fname = fm.group(1) or fm.group(4)
+        fparams = fm.group(2) if fm.group(1) else (fm.group(6) or "")
+        fret = fm.group(3) if fm.group(1) else (fm.group(7) or fm.group(5) or "")
+        if fname:
+            fn_sigs[fname] = unwrap_dto_type_names(fparams) + unwrap_dto_type_names(fret)
+            fn_ret_sigs[fname] = unwrap_dto_type_names(fret)
+    line_starts = [0]
+    for idx_nl, ch_nl in enumerate(clean_txt):
+        if ch_nl == "\n":
+            line_starts.append(idx_nl + 1)
+
+    def _line_at(offset: int) -> int:
+        lo, hi = 0, len(line_starts) - 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if line_starts[mid] <= offset:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return hi + 1
+
+    alt = "|".join(re.escape(r) for r in sorted(all_roots, key=len, reverse=True))
+    call_re = re.compile(rf"(?:\bthis\s*\.\s*)?(?<![A-Za-z0-9_$])({alt})(?:\s*\.\s*([A-Za-z_$][\w$]*))?\s*(?=<|\()")
+    out: list[dict[str, Any]] = []
+    for cm in call_re.finditer(clean_txt):
+        pre = clean_txt[max(0, cm.start() - 28) : cm.start()]
+        if re.search(r"\b(?:function|class|new|interface|type|import|export)\s+$", pre):
+            continue
+        if pre.rstrip().endswith(".") and not re.search(r"\b(?:this|window|globalThis)\s*\.\s*$", pre):
+            continue
+        root_nm = cm.group(1)
+        prop_nm = cm.group(2) or ""
+        callee = f"{root_nm}.{prop_nm}" if prop_nm else root_nm
+        pos = cm.end()
+        while pos < len(clean_txt) and clean_txt[pos].isspace():
+            pos += 1
+        gen_str = ""
+        if pos < len(clean_txt) and clean_txt[pos] == "<":
+            gen_str, pos = _skip_balanced_angles(clean_txt, pos)
+            while pos < len(clean_txt) and clean_txt[pos].isspace():
+                pos += 1
+        if pos >= len(clean_txt) or clean_txt[pos] != "(":
+            continue
+        args_str, _ = _read_balanced_parens(clean_txt, pos)
+        if not args_str.strip():
+            continue
+        # Quick relevance gate: must carry a string/template/object/const capable of resolving to an API path
+        if not any(ch in args_str for ch in ("/", "{", "'", '"', "`")) and not _CONST_LIKE_REF_RE.search(args_str):
+            continue
+        cargs = [a.strip()[:260] for a in _split_top_level_ts(args_str, ",")[:4]]
+        if not cargs:
+            continue
+        # Keep only calls where arg0..1 has a `/` literal, object `{ url`, or identifier/const ref
+        if not any(
+            ("/" in a) or ("url" in a and a.startswith("{")) or re.fullmatch(r"[A-Za-z_$][\w$.]*", a)
+            for a in cargs[:2]
+        ):
+            continue
+        ln_no = _line_at(cm.start())
+        enclosing_fn = ""
+        for sp in method_spans:
+            if sp["startLine"] <= ln_no <= sp["endLine"]:
+                enclosing_fn = sp["name"]
+                break
+        gen_dtos = unwrap_dto_type_names(gen_str)
+        first_gen_arg = _split_top_level_ts(gen_str[1:-1], ",")[0] if (len(gen_str) >= 2 and gen_str.startswith("<") and gen_str.endswith(">")) else gen_str
+        resp_dtos = unwrap_dto_type_names(first_gen_arg)
+        if enclosing_fn and enclosing_fn in fn_ret_sigs:
+            for rdt in fn_ret_sigs[enclosing_fn]:
+                if rdt not in resp_dtos:
+                    resp_dtos.append(rdt)
+        dtos = list(gen_dtos)
+        if enclosing_fn and enclosing_fn in fn_sigs:
+            for dt in fn_sigs[enclosing_fn]:
+                if dt not in dtos:
+                    dtos.append(dt)
+        rec: dict[str, Any] = {"callee": callee, "args": cargs}
+        if enclosing_fn:
+            rec["fnName"] = enclosing_fn
+        if dtos:
+            rec["dtoTypes"] = dtos[:6]
+        if resp_dtos:
+            rec["responseDtoTypes"] = resp_dtos[:6]
+        out.append(rec)
+    return out
+
+
+def _extract_uni_navigations(clean_txt: str, rel: str, url_consts: dict[str, str]) -> list[str]:
+    """Extract normalized page routes navigated to via `uni.navigateTo` / `redirectTo` / `reLaunch` / `switchTab`."""
+    navs: list[str] = []
+    seen_nav: set[str] = set()
+    rel_parent = Path(rel).parent.as_posix()
+    for nm in _UNI_NAV_CALL_RE.finditer(clean_txt):
+        obody, _ = _read_balanced_braces(clean_txt, nm.end() - 1)
+        if not obody:
+            continue
+        u_expr = _extract_ts_obj_prop_expr("{" + obody + "}", "url")
+        if not u_expr:
+            continue
+        resolved = _resolve_fe_url_expr(u_expr, url_consts)
+        if not resolved:
+            # Handle relative navigation like `'./detail'` or `'../detail/detail?id=' + id`
+            m_rel = re.match(r"""^\s*['"`](\.\.?/[^'"`?$]+)""", u_expr)
+            if m_rel:
+                raw_rel = m_rel.group(1)
+                segs_raw = (f"{rel_parent}/{raw_rel}" if rel_parent != "." else raw_rel).split("/")
+                norm_s: list[str] = []
+                for seg in segs_raw:
+                    if seg in ("", "."):
+                        continue
+                    if seg == "..":
+                        if norm_s:
+                            norm_s.pop()
+                    else:
+                        norm_s.append(seg)
+                if norm_s:
+                    resolved = "/" + "/".join(norm_s)
+        if resolved:
+            clean_p = re.sub(r"\.(?:vue|nvue|uvue)$", "", resolved.split("?", 1)[0].rstrip("/"))
+            if clean_p.startswith("/src/"):
+                clean_p = clean_p[4:]
+            if clean_p and clean_p not in seen_nav:
+                seen_nav.add(clean_p)
+                navs.append(clean_p)
+    return navs
+
+
 def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> str | None:
     s = spec.strip()
     cand_bases: list[str] = []
-    if s.startswith("@/") or s.startswith("~/"):
-        tail = s[2:].lstrip("/")
+    if s.startswith("@/") or s.startswith("~/") or (s.startswith("/") and not s.startswith("//")):
+        tail = s[2:].lstrip("/") if s.startswith(("@/", "~/")) else s.lstrip("/")
         norm_imp = importer_rel.replace("\\", "/")
         if "/src/" in f"/{norm_imp}":
             prefix = norm_imp.split("/src/", 1)[0] if "/src/" in norm_imp else ""
@@ -2332,15 +3064,23 @@ def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> st
             continue
         seen_b.add(cand_base)
         for cand in (
-            cand_base, f"{cand_base}.ts", f"{cand_base}.tsx", f"{cand_base}.js", f"{cand_base}.jsx", f"{cand_base}.vue",
-            f"{cand_base}/index.ts", f"{cand_base}/index.tsx", f"{cand_base}/index.js", f"{cand_base}/index.jsx", f"{cand_base}/index.vue",
+            cand_base, f"{cand_base}.ts", f"{cand_base}.tsx", f"{cand_base}.js", f"{cand_base}.jsx",
+            f"{cand_base}.vue", f"{cand_base}.nvue", f"{cand_base}.uvue",
+            f"{cand_base}/index.ts", f"{cand_base}/index.tsx", f"{cand_base}/index.js", f"{cand_base}/index.jsx",
+            f"{cand_base}/index.vue", f"{cand_base}/index.nvue", f"{cand_base}/index.uvue",
         ):
             if cand in known_files:
                 return cand
     return None
 
 
-def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool = False) -> dict[str, Any]:
+def analyze_ts_file(
+    txt: str,
+    rel: str,
+    known_files: set[str],
+    has_routes: bool = False,
+    extra_http_helpers: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     clean = strip_comments_preserve_strings(txt)
     imports: list[str] = []
     imported_symbols: dict[str, set[str]] = collections.defaultdict(set)
@@ -2396,7 +3136,33 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
                         import_bindings.append({"target": target, "orig": p, "local": p, "kind": "named"})
                     else:
                         reexports.append({"target": target, "orig": p, "exported": p, "kind": "named"})
-    for rx in (_TS_SIDE_EFFECT_IMPORT_RE, _TS_DYN_IMPORT_RE):
+    for m in _TS_CJS_REQ_DESTRUCT_RE.finditer(clean):
+        target = resolve_ts_import(rel, m.group(2), known_files)
+        if not target or target == rel:
+            continue
+        imports.append(target)
+        for part in m.group(1).split(","):
+            p = part.strip()
+            if not p:
+                continue
+            if ":" in p:
+                orig, loc = [x.strip() for x in p.split(":", 1)]
+                if re.fullmatch(r"[A-Za-z_$][\w$]*", orig) and re.fullmatch(r"[A-Za-z_$][\w$]*", loc):
+                    imported_symbols[target].add(orig)
+                    imported_symbols[target].add(loc)
+                    import_bindings.append({"target": target, "orig": orig, "local": loc, "kind": "named"})
+            elif re.fullmatch(r"[A-Za-z_$][\w$]*", p):
+                imported_symbols[target].add(p)
+                import_bindings.append({"target": target, "orig": p, "local": p, "kind": "named"})
+    for m in _TS_CJS_REQ_DEFAULT_RE.finditer(clean):
+        loc, spec = m.group(1), m.group(2)
+        target = resolve_ts_import(rel, spec, known_files)
+        if not target or target == rel:
+            continue
+        imports.append(target)
+        imported_symbols[target].add(loc)
+        import_bindings.append({"target": target, "orig": "default", "local": loc, "kind": "default"})
+    for rx in (_TS_SIDE_EFFECT_IMPORT_RE, _TS_DYN_IMPORT_RE, _TS_CJS_REQ_BARE_RE):
         for m in rx.finditer(clean):
             target = resolve_ts_import(rel, m.group(1), known_files)
             if target and target != rel:
@@ -2511,8 +3277,8 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
 
     role = (
         "controller" if has_routes else
-        "fe_store" if (stores_defined or any(seg in low_rel for seg in ("/store/", "/stores/"))) and not rel.endswith((".vue",)) else
-        "fe_view" if rel.endswith((".vue", ".tsx", ".jsx")) else
+        "fe_store" if (stores_defined or any(seg in low_rel for seg in ("/store/", "/stores/"))) and not rel.endswith((".vue", ".nvue", ".uvue")) else
+        "fe_view" if rel.endswith((".vue", ".nvue", ".uvue", ".tsx", ".jsx")) else
         "entity" if (tables or rel.endswith(".entity.ts")) else
         "vo" if any(x in low_rel for x in (".dto.ts", "/dto/", "/vo/", ".schema.ts", "/schemas/")) else
         "fe_api" if "/api/" in low_rel else
@@ -2535,7 +3301,7 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         if sid not in seen_singleton_ids:
             seen_singleton_ids.add(sid)
             singleton_stores_defined.append({"id": sid, "hook": hook_nm, "framework": "composable"})
-    if not rel.endswith((".vue", ".tsx", ".jsx")) and _TS_MODULE_REACTIVE_STATE_RE.search(ts_ch["moduleTopLevelText"]):
+    if not rel.endswith((".vue", ".nvue", ".uvue", ".tsx", ".jsx")) and _TS_MODULE_REACTIVE_STATE_RE.search(ts_ch["moduleTopLevelText"]):
         for ecm in _TS_EXPORTED_COMPOSABLE_FN_RE.finditer(clean):
             hook_nm = ecm.group(1) or ecm.group(3) or ""
             core_raw = ecm.group(2) or ecm.group(4) or ""
@@ -2594,6 +3360,10 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         used_composable_hooks[atom_nm] = used_composable_hooks.get(atom_nm, False) or is_aw
 
     imp_local_names = {b["local"] for b in import_bindings if b.get("local")}
+    local_http_helpers: dict[str, dict[str, Any]] = {}
+    exported_http_helpers: dict[str, dict[str, Any]] = {}
+    pending_helper_calls: list[dict[str, Any]] = []
+    navigations: list[str] = []
     if has_routes:
         http_calls, http_stats = [], {
             "unresolvedHttpCalls": 0, "customFactoryCalls": 0,
@@ -2601,6 +3371,14 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         }
     else:
         http_calls, http_stats = extract_ts_http_calls_with_stats(clean, ts_ch["methodSpans"], imported_names=imp_local_names)
+        local_http_helpers, exported_http_helpers = _extract_ts_http_helpers(clean)
+        norm_extra_h = _normalize_profile_http_helpers(extra_http_helpers)
+        pending_helper_calls = _extract_ts_candidate_helper_calls(
+            clean, ts_ch["methodSpans"],
+            imp_local_names | set(local_http_helpers.keys()),
+            extra_helper_names=set(norm_extra_h.keys()),
+        )
+        navigations = _extract_uni_navigations(clean, rel, http_stats.get("localUrlConsts") or {})
     if not has_routes and http_calls and role == "ts_module":
         role = "fe_api"
     is_api_mod = _looks_like_ts_api_module(
@@ -2666,6 +3444,14 @@ def analyze_ts_file(txt: str, rel: str, known_files: set[str], has_routes: bool 
         out_ts["pendingConstExprs"] = http_stats["pendingConstExprs"]
     if http_stats.get("pendingHttpCalls"):
         out_ts["pendingHttpCalls"] = http_stats["pendingHttpCalls"]
+    if local_http_helpers:
+        out_ts["localHttpHelpers"] = local_http_helpers
+    if exported_http_helpers:
+        out_ts["exportedHttpHelpers"] = exported_http_helpers
+    if pending_helper_calls:
+        out_ts["pendingHelperCalls"] = pending_helper_calls
+    if navigations:
+        out_ts["navigations"] = navigations
     return out_ts
 
 
@@ -2673,8 +3459,9 @@ def resolve_ts_cross_file_consts_and_types(
     ts_entries: list[tuple[str, str, str, dict[str, Any]]],
     strip_pfxs: list[str],
     normalize_url_fn: Any,
+    extra_http_helpers: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Pass-2 cross-file resolver for one TS/Vue repo: resolves imported URL constants (including barrel re-exports) and TS utility types (`Omit`/`Pick`/`Partial`/`Required`/`Readonly`/`&`/`extends`)."""
+    """Pass-2 cross-file resolver for one TS/Vue repo: resolves imported URL constants, exported HTTP wrapper helpers (e.g. uni.request wrappers), and TS utility types (`Omit`/`Pick`/`Partial`/`Required`/`Readonly`/`&`/`extends`)."""
     if not ts_entries:
         return []
     by_rel: dict[str, tuple[str, str, dict[str, Any]]] = {
@@ -2772,33 +3559,39 @@ def resolve_ts_cross_file_consts_and_types(
         if not changed_c:
             break
 
-    # 3. Resolve previously unresolved HTTP calls using merged cross-file constants
+    # 3. Resolve previously unresolved HTTP calls using merged cross-file constants (and dynamic baseUrl folding)
     resolved_fe_calls: list[dict[str, Any]] = []
+    seen_calls_by_node: dict[str, set[tuple[str, str, str]]] = collections.defaultdict(set)
+    for nid, _, _, info in ts_entries:
+        for hc0 in (info.get("httpCalls") or ()):
+            seen_calls_by_node[nid].add((hc0.get("verb", "ANY"), hc0.get("raw", ""), hc0.get("fnName", "")))
+
     for nid, rel, repo_al, info in ts_entries:
         p_calls = info.get("pendingHttpCalls") or ()
         if not p_calls:
             continue
         merged = _imported_consts_for(info)
         merged.update(loc_consts[rel])
-        if not merged:
-            continue
         still_pending: list[dict[str, Any]] = []
         newly_ok = 0
         for pc in p_calls:
             raw_u = _resolve_fe_url_expr(pc["urlExpr"], merged)
             if raw_u:
-                newly_ok += 1
-                resolved_fe_calls.append({
-                    "srcNode": nid,
-                    "repo": repo_al,
-                    "file": rel,
-                    "verb": pc["verb"],
-                    "raw": raw_u,
-                    "norm": normalize_url_fn(raw_u, strip_pfxs),
-                    "fnName": pc.get("fnName", ""),
-                    "dtoTypes": pc.get("dtoTypes") or [],
-                    "responseDtoTypes": pc.get("responseDtoTypes") or [],
-                })
+                ckey = (pc["verb"], raw_u, pc.get("fnName", ""))
+                if ckey not in seen_calls_by_node[nid]:
+                    seen_calls_by_node[nid].add(ckey)
+                    newly_ok += 1
+                    resolved_fe_calls.append({
+                        "srcNode": nid,
+                        "repo": repo_al,
+                        "file": rel,
+                        "verb": pc["verb"],
+                        "raw": raw_u,
+                        "norm": normalize_url_fn(raw_u, strip_pfxs),
+                        "fnName": pc.get("fnName", ""),
+                        "dtoTypes": pc.get("dtoTypes") or [],
+                        "responseDtoTypes": pc.get("responseDtoTypes") or [],
+                    })
             else:
                 still_pending.append(pc)
         if newly_ok > 0:
@@ -2809,6 +3602,142 @@ def resolve_ts_cross_file_consts_and_types(
             tel["isApiModule"] = True
             tel["extractedCalls"] = int(tel.get("extractedCalls") or 0) + newly_ok
             tel["unresolvedCalls"] = max(0, int(tel.get("unresolvedCalls") or 0) - newly_ok)
+            info["apiTelemetry"] = tel
+
+    # --- Phase A2: Cross-file HTTP wrapper helper propagation & call resolution (e.g. common/request.js -> api/order.js)
+    norm_extra_helpers = _normalize_profile_http_helpers(extra_http_helpers)
+    exp_helpers: dict[str, dict[str, dict[str, Any]]] = {
+        rel: dict(info.get("exportedHttpHelpers") or {}) for _, rel, _, info in ts_entries
+    }
+    for _ in range(4):
+        changed_h = False
+        for _, rel, _, info in ts_entries:
+            cur_h = exp_helpers[rel]
+            for rx in (info.get("reexports") or ()):
+                tgt_h = exp_helpers.get(rx.get("target") or "")
+                if not tgt_h:
+                    continue
+                rk = rx.get("kind", "named")
+                if rk == "star":
+                    for k, v in tgt_h.items():
+                        if k not in cur_h:
+                            cur_h[k] = v
+                            changed_h = True
+                elif rk == "namespace":
+                    ns_n = rx.get("exported") or ""
+                    if ns_n:
+                        for k, v in tgt_h.items():
+                            nk = f"{ns_n}.{k}"
+                            if nk not in cur_h:
+                                cur_h[nk] = v
+                                changed_h = True
+                else:
+                    orig, ex_n = rx.get("orig") or "", rx.get("exported") or ""
+                    if orig in tgt_h and ex_n not in cur_h:
+                        cur_h[ex_n] = tgt_h[orig]
+                        changed_h = True
+                    pfx = f"{orig}."
+                    for k, v in tgt_h.items():
+                        if k.startswith(pfx):
+                            nk = f"{ex_n}.{k[len(pfx):]}"
+                            if nk not in cur_h:
+                                cur_h[nk] = v
+                                changed_h = True
+        if not changed_h:
+            break
+
+    for nid, rel, repo_al, info in ts_entries:
+        cand_calls = info.get("pendingHelperCalls") or ()
+        if not cand_calls:
+            continue
+        avail_h: dict[str, dict[str, Any]] = dict(norm_extra_helpers)
+        for b in (info.get("importBindings") or ()):
+            tgt = b.get("target") or ""
+            tgt_h = exp_helpers.get(tgt)
+            if not tgt_h:
+                continue
+            bkind, orig, loc = b.get("kind", "named"), b.get("orig", ""), b.get("local", "")
+            if bkind == "named" and orig and loc:
+                if orig in tgt_h:
+                    avail_h[loc] = tgt_h[orig]
+                pfx = f"{orig}."
+                for k, v in tgt_h.items():
+                    if k.startswith(pfx):
+                        avail_h[f"{loc}.{k[len(pfx):]}"] = v
+            elif bkind == "default" and loc:
+                if "default" in tgt_h:
+                    avail_h[loc] = tgt_h["default"]
+                for k, v in tgt_h.items():
+                    if k.startswith("default."):
+                        avail_h[f"{loc}.{k[8:]}"] = v
+                    elif k != "default":
+                        avail_h.setdefault(f"{loc}.{k}", v)
+            elif bkind == "namespace" and loc:
+                for k, v in tgt_h.items():
+                    if not k.startswith("default.") and k != "default":
+                        avail_h[f"{loc}.{k}"] = v
+        for lk, lv in (info.get("localHttpHelpers") or {}).items():
+            avail_h.setdefault(lk, lv)
+        if not avail_h:
+            continue
+        merged_c = _imported_consts_for(info)
+        merged_c.update(loc_consts[rel])
+        newly_h = 0
+        for hc in cand_calls:
+            callee = hc.get("callee") or ""
+            spec = avail_h.get(callee)
+            if spec is None and "." in callee:
+                spec = norm_extra_helpers.get(callee.rsplit(".", 1)[-1])
+            if not spec:
+                continue
+            cargs = hc.get("args") or []
+            url_expr = ""
+            verb = str(spec.get("verb") or "ANY").upper()
+            if spec.get("objectParamIdx") is not None:
+                oi = int(spec["objectParamIdx"])
+                if oi < len(cargs) and cargs[oi].startswith("{"):
+                    url_expr = _extract_ts_obj_prop_expr(cargs[oi], "url")
+                    if verb == "ANY":
+                        m_e = _extract_ts_obj_prop_expr(cargs[oi], "method")
+                        verb = _extract_literal_verb(m_e) or str(spec.get("defaultVerb") or "ANY")
+            else:
+                ui = int(spec.get("urlParamIdx", 0))
+                if ui < len(cargs):
+                    url_expr = cargs[ui]
+                if verb == "ANY" and spec.get("methodParamIdx") is not None:
+                    mi = int(spec["methodParamIdx"])
+                    if mi < len(cargs):
+                        verb = _extract_literal_verb(cargs[mi]) or str(spec.get("defaultVerb") or "ANY")
+                elif verb == "ANY" and spec.get("defaultVerb"):
+                    verb = str(spec["defaultVerb"]).upper()
+            if not url_expr:
+                continue
+            raw_u = _resolve_fe_url_expr(url_expr, merged_c)
+            if not raw_u:
+                continue
+            fn_nm = hc.get("fnName", "")
+            ckey = (verb, raw_u, fn_nm)
+            if ckey in seen_calls_by_node[nid]:
+                continue
+            seen_calls_by_node[nid].add(ckey)
+            newly_h += 1
+            resolved_fe_calls.append({
+                "srcNode": nid,
+                "repo": repo_al,
+                "file": rel,
+                "verb": verb,
+                "raw": raw_u,
+                "norm": normalize_url_fn(raw_u, strip_pfxs),
+                "fnName": fn_nm,
+                "dtoTypes": hc.get("dtoTypes") or [],
+                "responseDtoTypes": hc.get("responseDtoTypes") or [],
+            })
+        if newly_h > 0:
+            if info.get("role") in ("ts_module", "fe_module"):
+                info["role"] = "fe_api"
+            tel = dict(info.get("apiTelemetry") or {"isApiModule": True, "extractedCalls": 0, "unresolvedCalls": 0, "customFactoryCalls": 0})
+            tel["isApiModule"] = True
+            tel["extractedCalls"] = int(tel.get("extractedCalls") or 0) + newly_h
             info["apiTelemetry"] = tel
 
     # --- Phase B: Cross-file TS utility type (`Omit`/`Pick`/`Partial`/`Required`/`Readonly`/`&`) & `interface extends` expansion
@@ -3132,6 +4061,15 @@ def wire_jvm_and_xml_edges(
             node_info["methodSpans"] = it["methods"]
         if it.get("functionCalls"):
             node_info["functionCalls"] = {k: list(v) for k, v in it["functionCalls"].items()}
+        if it.get("methodCollabCalls"):
+            node_info["methodCollabCalls"] = {
+                mn: {ct: list(ms) for ct, ms in mp.items()}
+                for mn, mp in it["methodCollabCalls"].items()
+            }
+        if it.get("asyncMethods"):
+            node_info["asyncMethods"] = list(it["asyncMethods"])
+        if it.get("afterCommitMethods"):
+            node_info["afterCommitMethods"] = list(it["afterCommitMethods"])
         aop_anns = sorted({
             a["target"] for a in (it.get("aopAdvices") or ())
             if a.get("matchKind") in ("annotation", "within_annotation") and a.get("target")
@@ -3341,26 +4279,85 @@ def wire_jvm_and_xml_edges(
                     it["managedEntity"] = matched_ent
                     break
 
-    # Ensure entities managed by BaseMapper<T>/JpaRepository<T> without `@TableName` resolve via `table-prefix` or snake_case
+    # Propagate mpServiceEntity transitively across custom IService<E> / ServiceImpl<M, E> hierarchies
+    mp_svc_param_map: dict[str, int] = {
+        nid: it["mpServiceEntityParamIdx"]
+        for nid, it in meta_by_id.items()
+        if it.get("mpServiceEntityParamIdx") is not None
+    }
+    for _ in range(4):
+        prog_mp = False
+        for nid, it in meta_by_id.items():
+            if it.get("mpServiceEntity") or nid in mp_svc_param_map:
+                continue
+            vis = visible_by_nid.get(nid, {})
+            tparams = it.get("typeParams") or []
+            for sup_name, g_args in (it.get("superGenerics") or {}).items():
+                sup_nid = vis.get(sup_name) or by_simple_unique.get(sup_name)
+                p_idx = mp_svc_param_map.get(sup_nid or "")
+                if p_idx is not None and p_idx < len(g_args):
+                    arg_sym = g_args[p_idx]
+                    if arg_sym in tparams:
+                        mp_svc_param_map[nid] = tparams.index(arg_sym)
+                        prog_mp = True
+                    elif arg_sym:
+                        it["mpServiceEntity"] = arg_sym
+                        prog_mp = True
+                    break
+            if not it.get("mpServiceEntity"):
+                for sup_tok in sorted(it.get("superTypes") or ()):
+                    sup_nid = vis.get(sup_tok) or by_simple_unique.get(sup_tok)
+                    if sup_nid and meta_by_id.get(sup_nid, {}).get("mpServiceEntity"):
+                        it["mpServiceEntity"] = meta_by_id[sup_nid]["mpServiceEntity"]
+                        prog_mp = True
+                        break
+        # Also propagate from ServiceImpl<M, E> -> implemented XxxService interface
+        for nid, it in meta_by_id.items():
+            if not it.get("mpServiceEntity"):
+                continue
+            vis = visible_by_nid.get(nid, {})
+            for sup_tok in sorted(it.get("superTypes") or ()):
+                sup_nid = vis.get(sup_tok) or by_simple_unique.get(sup_tok)
+                if sup_nid and sup_nid in meta_by_id and not meta_by_id[sup_nid].get("mpServiceEntity"):
+                    if meta_by_id[sup_nid]["role"] == "service" and meta_by_id[sup_nid]["kind"] == "interface":
+                        meta_by_id[sup_nid]["mpServiceEntity"] = it["mpServiceEntity"]
+                        prog_mp = True
+        if not prog_mp:
+            break
+
+    # Ensure entities managed by BaseMapper<T>/JpaRepository<T>/IService<T>/ServiceImpl<M,T> without `@TableName` resolve via `table-prefix` or snake_case
     for nid, it in meta_by_id.items():
-        me_sym = it.get("managedEntity")
-        if not me_sym:
+        for me_key in ("managedEntity", "mpServiceEntity"):
+            me_sym = it.get(me_key)
+            if not me_sym:
+                continue
+            vis = visible_by_nid.get(nid, {})
+            ent_nid = vis.get(me_sym) or by_simple_unique.get(me_sym)
+            if not ent_nid or ent_nid not in meta_by_id or ent_nid in entity_table:
+                continue
+            ent_it = meta_by_id[ent_nid]
+            if ent_it["role"] in ("entity", "component", "vo"):
+                inferred_me = _infer_entity_table(ent_it, allow_unseen_base=True)
+                if inferred_me:
+                    tname_me, conf_me = inferred_me
+                    if ent_it["role"] == "component":
+                        ent_it["role"] = "entity"
+                        entity_Nodes[ent_nid]["role"] = "entity"
+                    entity_table[ent_nid] = tname_me
+                    entity_Nodes[ent_nid]["table"] = tname_me
+                    add_edge(ent_nid, f"db:table:{tname_me}", "MAPS_TABLE", conf_me, ent_it["file"])
+
+    # Precompute MP IService/ServiceImpl -> physical table map
+    mp_service_table: dict[str, str] = {}
+    for nid, it in meta_by_id.items():
+        mp_sym = it.get("mpServiceEntity")
+        if not mp_sym:
             continue
         vis = visible_by_nid.get(nid, {})
-        ent_nid = vis.get(me_sym) or by_simple_unique.get(me_sym)
-        if not ent_nid or ent_nid not in meta_by_id or ent_nid in entity_table:
-            continue
-        ent_it = meta_by_id[ent_nid]
-        if ent_it["role"] in ("entity", "component", "vo"):
-            inferred_me = _infer_entity_table(ent_it, allow_unseen_base=True)
-            if inferred_me:
-                tname_me, conf_me = inferred_me
-                if ent_it["role"] == "component":
-                    ent_it["role"] = "entity"
-                    entity_Nodes[ent_nid]["role"] = "entity"
-                entity_table[ent_nid] = tname_me
-                entity_Nodes[ent_nid]["table"] = tname_me
-                add_edge(ent_nid, f"db:table:{tname_me}", "MAPS_TABLE", conf_me, ent_it["file"])
+        ent_nid = vis.get(mp_sym) or by_simple_unique.get(mp_sym)
+        tbl_mp = entity_table.get(ent_nid or "")
+        if tbl_mp:
+            mp_service_table[nid] = tbl_mp
 
     # Inherit superclass fields across JVM model hierarchies (up to 6 levels, e.g. BaseSettlementVO<T> -> SubVO -> OrderRespVO)
     for _ in range(6):
@@ -3458,6 +4455,15 @@ def wire_jvm_and_xml_edges(
                 if called_c:
                     ev_str = f"calls:{','.join(called_c[:12])}"
                     edge_syms = called_c
+                    # MyBatis-Plus IService<E> / ServiceImpl<M,E> inherited write calls (save/updateById/saveBatch/remove/lambdaUpdate)
+                    mp_tbl = mp_service_table.get(dst_id)
+                    if mp_tbl:
+                        mp_w_hits = [m for m in called_c if m in _MP_SERVICE_WRITE_METHODS]
+                        if mp_w_hits:
+                            add_edge(
+                                nid, f"db:table:{mp_tbl}", "WRITES_TABLE", "EXTRACTED",
+                                f"IService write via {tok}.{','.join(mp_w_hits[:4])}", mp_w_hits,
+                            )
             elif rel_type == "IMPLEMENTS":
                 edge_syms = None
             add_edge(nid, dst_id, rel_type, "EXTRACTED", ev_str, edge_syms)
@@ -3485,7 +4491,69 @@ def wire_jvm_and_xml_edges(
                         mw_tables[mname].update(sql_t_map[sid])
                     elif managed_t and (sid.startswith(_ORM_WRITE_PREFIXES) or sid in w_sqls):
                         mw_tables[mname].add(managed_t)
+        for mname, cc_map in (it.get("methodCollabCalls") or {}).items():
+            for ctype, cmeths in cc_map.items():
+                c_nid = visible.get(ctype) or by_simple_unique.get(ctype)
+                mp_tbl = mp_service_table.get(c_nid or "")
+                if mp_tbl and any(cm in _MP_SERVICE_WRITE_METHODS for cm in cmeths):
+                    mw_tables[mname].add(mp_tbl)
+        # 1-hop intra-class call propagation (e.g. `@Async public void run()` -> `private void doInsert()`)
+        fn_calls_map = it.get("functionCalls") or {}
+        if mw_tables and fn_calls_map:
+            known_w_fns = set(mw_tables.keys())
+            for caller_m, syms in fn_calls_map.items():
+                for sym in syms:
+                    if sym in known_w_fns and sym != caller_m:
+                        mw_tables[caller_m].update(mw_tables[sym])
         if mw_tables:
             entity_Nodes[nid]["methodWriteTables"] = {mn: sorted(ts) for mn, ts in mw_tables.items() if ts}
+
+        # Per-method @Async write-table attribution
+        async_w_tables: set[str] = set()
+        for amn in (it.get("asyncMethods") or ()):
+            async_w_tables.update(mw_tables.get(amn, ()))
+        if async_w_tables:
+            entity_Nodes[nid]["asyncWriteTables"] = sorted(async_w_tables)
+
+        # TransactionSynchronization.afterCommit() / @TransactionalEventListener deferred write channels
+        ac_w_tables: set[str] = set()
+        for ac in (it.get("afterCommitCalls") or ()):
+            ac_m = ac.get("method") or ""
+            for rt in (ac.get("rawWriteTables") or ()):
+                if not known_tables or rt in known_tables:
+                    ac_w_tables.add(rt)
+                    add_edge(nid, f"db:table:{rt}", "WRITES_TABLE", "EXTRACTED", f"afterCommit({ac_m}) SQL write")
+            for mtype, sql_ids in (ac.get("mapperCalls") or {}).items():
+                m_nid = visible.get(mtype) or by_simple_unique.get(mtype)
+                if not m_nid or m_nid not in meta_by_id:
+                    continue
+                m_dst = meta_by_id[m_nid]
+                m_ent = (
+                    m_dst.get("managedEntityNode")
+                    or visible.get(m_dst.get("managedEntity") or "")
+                    or by_simple_unique.get(m_dst.get("managedEntity") or "")
+                )
+                managed_t = entity_table.get(m_ent or "")
+                sql_t_map = mapper_sql_write_tables.get(m_nid, {})
+                w_sqls = xml_write_methods.get(m_nid, set())
+                for sid in sql_ids:
+                    if sid in sql_t_map:
+                        ac_w_tables.update(sql_t_map[sid])
+                    elif managed_t and (sid.startswith(_ORM_WRITE_PREFIXES) or sid in w_sqls):
+                        ac_w_tables.add(managed_t)
+            for ctype, cmeths in (ac.get("collabCalls") or {}).items():
+                c_nid = visible.get(ctype) or by_simple_unique.get(ctype)
+                if not c_nid or c_nid == nid or c_nid not in meta_by_id:
+                    continue
+                add_edge(
+                    nid, c_nid, "DEFERS_AFTER_COMMIT", "EXTRACTED",
+                    f"afterCommit({ac_m}) -> {ctype}.{','.join(cmeths[:6])}",
+                    list(cmeths),
+                )
+                mp_tbl = mp_service_table.get(c_nid)
+                if mp_tbl and any(cm in _MP_SERVICE_WRITE_METHODS for cm in cmeths):
+                    ac_w_tables.add(mp_tbl)
+        if ac_w_tables:
+            entity_Nodes[nid]["afterCommitWriteTables"] = sorted(ac_w_tables)
 
     return entity_Nodes, table_xmls

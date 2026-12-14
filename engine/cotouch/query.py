@@ -32,6 +32,9 @@ _PURE_READ_CALL_PREFIXES = (
     "select", "get", "find", "query", "list", "page", "count", "exist", "has", "is",
     "load", "fetch", "search", "read", "peek", "convert", "to", "build", "parse",
     "format", "check", "validate", "verify",
+    "detail", "info", "summary", "summarize", "stat", "calc", "compute", "export",
+    "view", "show", "preview", "lookup", "resolve", "describe", "inspect",
+    "can", "should", "allow", "match", "assemble", "render",
 )
 _FE_BYPASS_OR_ASYNC_RE = re.compile(
     r"(?:^|[/._:-])(?:guard|guards|interceptor|interceptors|middleware|worker|workers|socket|websocket|persist|polling|sync|admin|recovery|backfill)(?:[/._:-]|[A-Z]|$)"
@@ -120,6 +123,8 @@ _EDGE_TIER = {
     "MAPS_STORE": 0, "<-MAPS_STORE": 0,
     "CALLS_REPO_WRITE": 0, "<-CALLS_REPO_WRITE": 0, "CALLS_REPO": 0, "<-CALLS_REPO": 0,
     "PUBLISHES_EVENT": 0, "<-PUBLISHES_EVENT": 0, "HANDLES_EVENT": 0, "<-HANDLES_EVENT": 0,
+    "DEFERS_AFTER_COMMIT": 0, "<-DEFERS_AFTER_COMMIT": 0,
+    "NAVIGATES_TO": 1, "<-NAVIGATES_TO": 1,
     "ADVISES": 0, "<-ADVISES": 0,
     "CHECKS_PERMISSION": 0, "<-CHECKS_PERMISSION": 0, "GUARDS_UI_PERMISSION": 0, "<-GUARDS_UI_PERMISSION": 0,
     "CONVERTS_TYPE": 1, "<-CONVERTS_TYPE": 1, "USES_CONVERT": 1, "<-USES_CONVERT": 1,
@@ -138,7 +143,8 @@ _PPR_EDGE_WEIGHT = {
     "IMPLEMENTS": 1.0, "BINDS_XML": 1.0, "RENDERS_VIEW": 0.95, "MAPS_STORE": 0.95,
     "MANAGES_ENTITY": 0.9, "MAPS_TABLE": 0.85,
     "CALLS_REPO_WRITE": 0.9, "CALLS_REPO": 0.8,
-    "PUBLISHES_EVENT": 0.9, "HANDLES_EVENT": 0.9,
+    "PUBLISHES_EVENT": 0.9, "HANDLES_EVENT": 0.9, "DEFERS_AFTER_COMMIT": 0.9,
+    "NAVIGATES_TO": 0.7,
     "ADVISES": 0.85,
     "CHECKS_PERMISSION": 0.85, "GUARDS_UI_PERMISSION": 0.85,
     "EVICTS_KEY": 0.85, "CACHES_KEY": 0.75, "LOCKS_KEY": 0.85,
@@ -208,6 +214,12 @@ def humanize_edge_reason(hop: int, via: str, role: str = "") -> str:
         return "async event / MQ subscriber"
     if via in ("HANDLES_EVENT", "<-PUBLISHES_EVENT"):
         return "async event / MQ publisher"
+    if via == "DEFERS_AFTER_COMMIT":
+        return "deferred afterCommit async callback target"
+    if via == "<-DEFERS_AFTER_COMMIT":
+        return "triggers deferred afterCommit callback"
+    if via in ("NAVIGATES_TO", "<-NAVIGATES_TO"):
+        return "uni-app / page route navigation"
     if via == "<-ADVISES":
         return "Spring AOP aspect advising this file"
     if via == "ADVISES":
@@ -259,6 +271,7 @@ def classify_touchpoint_confidence(via: str, hop: int, reasons: list[str] | None
         "RETURNS_DTO", "ACCEPTS_DTO", "HANDLED_BY", "CALLS_HTTP", "DEPENDS_ON",
         "FE_IMPORTS", "RENDERS_VIEW", "USES_CONTRACT", "USES_ENTITY", "USES_CONVERT",
         "CONVERTS_TYPE", "ADVISES", "IMPLEMENTS_GRPC", "CALLS_GRPC",
+        "DEFERS_AFTER_COMMIT", "NAVIGATES_TO",
     }
     if hop == 1 and base_via in exact_rels:
         return "EXACT"
@@ -1492,7 +1505,7 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
             # Conservative fallback when XML has write statements and caller calls repo
             direct_writers[e["source"]] = f"CALLS_REPO(xml-has-writes) -> {e['target']}"
 
-    # Include 1:1 interface counterparts & direct 1-hop service/job callers (filtering out read-only callers)
+    # Include 1:1 interface counterparts & direct 1-hop service/job callers (filtering out read-only callers via method-level write maps)
     impl_to_ifaces: dict[str, set[str]] = collections.defaultdict(set)
     for e in edges:
         if e["relation"] == "IMPLEMENTS":
@@ -1500,6 +1513,47 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
     base_direct_set = set(direct_writers)
     write_ports = {iface for w in base_direct_set for iface in impl_to_ifaces.get(w, ())}
     base_targets = base_direct_set | write_ports
+
+    # Map each write service / interface -> methods confirmed to write `matched_tables` & all parsed methods
+    target_write_methods: dict[str, set[str]] = collections.defaultdict(set)
+    target_all_methods: dict[str, set[str]] = collections.defaultdict(set)
+    for w in base_direct_set:
+        wmeta = nodes_meta.get(w) or {}
+        w_funcs = set(wmeta.get("functions") or ())
+        w_mwt = wmeta.get("methodWriteTables") or {}
+        w_hits = {mn for mn, tbls in w_mwt.items() if set(tbls) & matched_tables}
+        # 1-hop intra-class helper propagation
+        w_fc = wmeta.get("functionCalls") or {}
+        if w_hits and w_fc:
+            for cm, syms in w_fc.items():
+                if any(s in w_hits for s in syms):
+                    w_hits.add(cm)
+        target_write_methods[w].update(w_hits)
+        target_all_methods[w].update(w_funcs)
+        for iface in impl_to_ifaces.get(w, ()):
+            target_write_methods[iface].update(w_hits)
+            target_all_methods[iface].update(w_funcs)
+
+    writer_confidence: dict[str, str] = {w: "EXACT" for w in direct_writers}
+    writer_called_methods: dict[str, list[str]] = {}
+    after_commit_callers: set[str] = set()
+
+    # Capture deferred `TransactionSynchronization.afterCommit()` callers targeting write services
+    for e in edges:
+        if e["relation"] == "DEFERS_AFTER_COMMIT" and e["target"] in base_targets:
+            src = e["source"]
+            called_ac = [m for m in (e.get("symbols") or ()) if m]
+            tgt_wm = target_write_methods.get(e["target"], set())
+            tgt_am = target_all_methods.get(e["target"], set())
+            if called_ac and tgt_wm and tgt_am and not any(m in tgt_wm for m in called_ac) and all(m in tgt_am for m in called_ac):
+                continue
+            after_commit_callers.add(src)
+            if src not in direct_writers:
+                direct_writers[src] = f"AFTER_COMMIT -> {e['target']}"
+                writer_confidence[src] = "EXACT"
+                if called_ac:
+                    writer_called_methods[src] = sorted(set(called_ac))
+
     read_only_name_re = re.compile(
         r"(?:Query|Read|Screen|Overview|Export|Detail|Source|Profile|Translation|Translator|Convert|Converter|Validator)"
         r"(?:Service|ServiceImpl|Component|Impl)?$"
@@ -1511,11 +1565,36 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
             if src in direct_writers or srole not in ("service", "component", "job") or read_only_name_re.search(src):
                 continue
             ev = e.get("evidence", "")
+            tgt = e["target"]
+            tgt_wm = target_write_methods.get(tgt, set())
+            tgt_am = target_all_methods.get(tgt, set())
             if ev.startswith("calls:"):
                 called_ms = [m for m in ev[6:].split(",") if m]
                 if called_ms and all(m.startswith(_PURE_READ_CALL_PREFIXES) for m in called_ms):
                     continue
-            direct_writers[src] = f"CALLS_WRITE_SERVICE -> {e['target']}"
+                if called_ms and tgt_wm and tgt_am:
+                    matched_wm = [m for m in called_ms if m in tgt_wm]
+                    if matched_wm:
+                        direct_writers[src] = f"CALLS_WRITE_SERVICE -> {tgt}"
+                        writer_confidence[src] = "EXACT"
+                        writer_called_methods[src] = sorted(set(matched_wm))
+                    elif all(m in tgt_am for m in called_ms):
+                        # Every invoked method on target was parsed and confirmed NOT to write `matched_tables`
+                        continue
+                    else:
+                        direct_writers[src] = f"CALLS_WRITE_SERVICE -> {tgt}"
+                        writer_confidence[src] = "HEURISTIC"
+                        writer_called_methods[src] = sorted(set(called_ms))
+                else:
+                    direct_writers[src] = f"CALLS_WRITE_SERVICE -> {tgt}"
+                    writer_confidence[src] = "INFERRED"
+                    if called_ms:
+                        writer_called_methods[src] = sorted(set(called_ms))
+            else:
+                # No observed method call (class-level field/import reference only): keep conservatively only for async jobs
+                if srole == "job" or _ASYNC_OR_BYPASS_SYMBOL_RE.search(src.rsplit(":", 1)[-1].rsplit(".", 1)[-1]):
+                    direct_writers[src] = f"CALLS_WRITE_SERVICE -> {tgt}"
+                    writer_confidence[src] = "HEURISTIC"
 
     writer_and_ifaces = set(direct_writers) | {iface for w in direct_writers for iface in impl_to_ifaces.get(w, ())}
     entry_controllers = sorted({
@@ -1545,8 +1624,14 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
         sym_tail = w.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
         f_stem = Path(f_path).stem if f_path else ""
         is_direct_repo_or_sql = not chan.startswith("CALLS_WRITE_SERVICE")
+        async_wt = set(meta.get("asyncWriteTables") or ()) & matched_tables
+        ac_wt = set(meta.get("afterCommitWriteTables") or ()) & matched_tables
         bypass_kind = ""
-        if (
+        if w in after_commit_callers or ac_wt:
+            bypass_kind = "after_commit"
+        elif async_wt:
+            bypass_kind = "async_method"
+        elif (
             meta.get("role") == "job"
             or _ASYNC_OR_BYPASS_SYMBOL_RE.search(sym_tail)
             or _ASYNC_OR_BYPASS_SYMBOL_RE.search(f_stem)
@@ -1567,9 +1652,14 @@ def run_writers_query(graph_dir: Path, prof: dict[str, Any], target: str, cg: di
             "role": meta.get("role", "unknown"),
             "file": f_path,
             "channel": chan,
+            "confidence": writer_confidence.get(w, "INFERRED"),
             "implements": sorted(impl_to_ifaces.get(w, ())),
             "coveredBy": cov,
         }
+        if w in writer_called_methods:
+            item["calledMethods"] = writer_called_methods[w]
+        if async_wt and meta.get("asyncMethods"):
+            item["asyncMethods"] = list(meta["asyncMethods"])
         if bypass_kind:
             item["bypassKind"] = bypass_kind
             bypass_writers.append(item)

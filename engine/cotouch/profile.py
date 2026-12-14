@@ -129,7 +129,7 @@ def load_profile(root: Path, graph_dir: Path, repo_args: list[str] | None = None
             while alias in prof["siblingRepos"] and prof["siblingRepos"][alias].get("path") != path_plain:
                 alias = f"{base_al}{idx_a}"
                 idx_a += 1
-            src_b = "" if is_be_peer else ("src" if (bare_abs / "src").is_dir() else "")
+            src_b = "" if (is_be_peer or (bare_abs / "pages.json").is_file()) else ("src" if (bare_abs / "src").is_dir() else "")
             prof["siblingRepos"][alias] = {"path": path_plain, "readOnly": ro_plain, "srcBase": src_b, "explicit": True}
             continue
         alias, rhs = m_alias.group(1), m_alias.group(2)
@@ -140,7 +140,7 @@ def load_profile(root: Path, graph_dir: Path, repo_args: list[str] | None = None
         p_rhs = Path(rhs)
         abs_rhs = p_rhs if p_rhs.is_absolute() else (root / p_rhs).resolve()
         is_be_rhs = any((abs_rhs / f).is_file() for f in ("pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "pyproject.toml", "manage.py"))
-        default_sb = cur.get("srcBase", "" if is_be_rhs else ("src" if (abs_rhs / "src").is_dir() else ""))
+        default_sb = cur.get("srcBase", "" if (is_be_rhs or (abs_rhs / "pages.json").is_file()) else ("src" if (abs_rhs / "src").is_dir() else ""))
         eff_ro = True if ro else (False if is_rw else cur.get("readOnly", False))
         prof["siblingRepos"][alias.strip()] = {**cur, "path": rhs, "readOnly": eff_ro, "srcBase": default_sb, "explicit": True}
     return prof

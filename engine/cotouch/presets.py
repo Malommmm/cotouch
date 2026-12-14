@@ -121,6 +121,30 @@ PRESETS: dict[str, dict[str, Any]] = {
             "t2WhenSiblingChanged": True,
         },
     },
+    "uni-app": {
+        "monitoredExtensions": [".vue", ".nvue", ".uvue", ".ts", ".tsx", ".js", ".jsx", ".json", ".yaml", ".yml"],
+        "requireSiblings": False,
+        "frontendUrlStripPrefixes": ["/admin-api", "/app-api", "/api"],
+        "radar": FRONTEND_RADAR,
+        "coverage": [
+            {"id": "fe-routes", "code": "UNCOVERED_FE_ROUTE", "type": "feRoutes"},
+            {"id": "fe-stores", "code": "UNCOVERED_FE_STORE", "type": "feStores"},
+        ],
+        "triage": {
+            "t0Globs": [
+                "**/*.spec.ts", "**/*.test.ts", "**/__tests__/**", "**/i18n/**", "**/locales/**",
+                "**/unpackage/**", "**/uni_modules/**", "**/nativeplugins/**",
+            ],
+            "t0Except": [],
+            "t2Globs": [
+                "pages.json", "src/pages.json", "manifest.json", "src/manifest.json",
+                "**/stores/**", "**/store/**", "**/api/**", "**/common/request*", "docs/contracts/**",
+            ],
+            "t2WhenNodeHasTla": True,
+            "t2WhenStateHotspot": True,
+            "t2WhenSiblingChanged": True,
+        },
+    },
     "react": {
         "monitoredExtensions": [".tsx", ".ts", ".jsx", ".js", ".json", ".yaml", ".yml"],
         "requireSiblings": False,
@@ -214,10 +238,14 @@ def build_preset_profile(
         a: {
             "path": s["path"],
             "readOnly": s["readOnly"],
-            **({"srcBase": "src", "monitoredPrefixes": ["src/"]} if (s["abs"] / "src").is_dir() else {}),
+            **({"srcBase": "src", "monitoredPrefixes": ["src/"]} if (s["abs"] / "src").is_dir() and not (s["abs"] / "pages.json").is_file() else {}),
         }
         for a, s in sib.items()
     }
+    monitored_files = [
+        mf for mf in ("prisma/schema.prisma", "pages.json", "manifest.json", "src/pages.json", "src/manifest.json")
+        if (root / mf).is_file()
+    ]
     data: dict[str, Any] = {
         "schemaVersion": PROFILE_SCHEMA_VERSION,
         "projectName": root.name,
@@ -226,7 +254,7 @@ def build_preset_profile(
         "engineDir": None,
         "gateFiles": [],
         "monitoredDirs": monitored_dirs,
-        "monitoredFiles": ["prisma/schema.prisma"] if (root / "prisma/schema.prisma").is_file() else [],
+        "monitoredFiles": monitored_files,
         "exemptPrefixes": [f"{rel_graph}/"],
         "siblingRepos": sib_cfg,
         "radar": copy.deepcopy(UNIVERSAL_RADAR),

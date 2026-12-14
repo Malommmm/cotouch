@@ -23,10 +23,10 @@ BASE_ANCHOR_KINDS = [
 WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]")
 
 # Directories never descended into while scanning source trees.
-PRUNE_ALWAYS = {"node_modules", "target", "__pycache__", "venv"}
+PRUNE_ALWAYS = {"node_modules", "target", "__pycache__", "venv", "unpackage", "uni_modules"}
 # Build-output style names pruned only when no ancestor segment is `src`
 # (so a Java package called `build` or `out` is still scanned).
-PRUNE_OUTSIDE_SRC = {"dist", "build", "out", "vendor", "coverage"}
+PRUNE_OUTSIDE_SRC = {"dist", "build", "out", "vendor", "coverage", "nativeplugins"}
 
 # Fingerprint spec v1 file filter (mirrored byte-for-byte by Java gates).
 FP_PRUNE_DIRS = {"target", "node_modules", "__pycache__"}

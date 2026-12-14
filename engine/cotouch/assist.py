@@ -41,6 +41,13 @@ _REPO_IDENTITY_STOPWORDS = {
 }
 
 
+def _is_uniapp_repo(repo_dir: Path) -> bool:
+    return (
+        ((repo_dir / "pages.json").is_file() and (repo_dir / "manifest.json").is_file())
+        or ((repo_dir / "src/pages.json").is_file() and (repo_dir / "src/manifest.json").is_file())
+    )
+
+
 def _repo_stack_kind(repo_dir: Path) -> str:
     has_be = any(
         (repo_dir / f).is_file()
@@ -55,11 +62,13 @@ def _repo_stack_kind(repo_dir: Path) -> str:
                     break
         except OSError:
             pass
-    has_fe = (repo_dir / "package.json").is_file() and (
-        (repo_dir / "src").is_dir()
-        or any(
-            (repo_dir / f).is_file()
-            for f in ("vite.config.ts", "vite.config.js", "vue.config.js", "next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts")
+    has_fe = _is_uniapp_repo(repo_dir) or (
+        (repo_dir / "package.json").is_file() and (
+            (repo_dir / "src").is_dir()
+            or any(
+                (repo_dir / f).is_file()
+                for f in ("vite.config.ts", "vite.config.js", "vue.config.js", "next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts")
+            )
         )
     )
     if has_be and has_fe:
@@ -148,7 +157,7 @@ def _discover_candidate_siblings(root: Path) -> dict[str, dict[str, Any]]:
             src_base = ""
         else:
             base_alias = "admin" if "admin" in nl else ("web" if any(x in nl for x in ("web", "fe", "frontend", "ui")) else re.sub(r"[^a-z0-9_]", "_", nl)[:16])
-            src_base = "src" if (p / "src").is_dir() else ""
+            src_base = "src" if (p / "src").is_dir() and not (p / "pages.json").is_file() else ""
         alias = base_alias
         idx = 2
         while alias in out:
@@ -166,15 +175,16 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
     sib = siblings(root, prof)
     inv = scan(root, prof, sib, use_cache=True)
 
-    code_exts = {".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql"}
+    code_exts = {".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue", ".xml", ".sql"}
     prod_files = 0
     approx_loc = 0
-    ext_counts: collections.Counter[str] = collections.Counter()
+    primary_ext_counts: collections.Counter[str] = collections.Counter()
+    sib_ext_counts: collections.Counter[str] = collections.Counter()
     for r in inv["primaryRels"]:
         ext = "." + r.rsplit(".", 1)[-1].lower() if "." in r else ""
         if ext in code_exts and is_production_source(r):
             prod_files += 1
-            ext_counts[ext] += 1
+            primary_ext_counts[ext] += 1
             fp = root / r
             if fp.is_file():
                 approx_loc += read_text(fp).count("\n") + 1
@@ -188,8 +198,9 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
             ext = "." + r.rsplit(".", 1)[-1].lower() if "." in r else ""
             if ext in code_exts and not r.endswith((".spec.ts", ".test.ts")):
                 sib_prod_files += 1
-                ext_counts[ext] += 1
+                sib_ext_counts[ext] += 1
 
+    is_uniapp = _is_uniapp_repo(root)
     stacks: list[str] = []
     has_next_or_nuxt = any(
         (root / cfg).is_file()
@@ -199,19 +210,23 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
         r.endswith(".ts") and (root / r).is_file() and "@Controller" in read_text(root / r)
         for r in inv["primaryRels"][:400]
     )
-    if ext_counts[".java"] or ext_counts[".kt"]:
+    primary_has_jvm = bool(primary_ext_counts[".java"] or primary_ext_counts[".kt"])
+    primary_has_vue = bool(primary_ext_counts[".vue"] or primary_ext_counts[".nvue"] or primary_ext_counts[".uvue"])
+    if is_uniapp:
+        stacks.append("uni-app")
+    if primary_has_jvm:
         stacks.append("spring-mybatis" if inv["mapperXmls"] else "jvm-spring")
-    if ext_counts[".py"]:
+    if primary_ext_counts[".py"]:
         stacks.append("python")
     if has_next_or_nuxt:
         stacks.append("nextjs")
-    if ext_counts[".ts"] or ext_counts[".tsx"]:
+    if primary_ext_counts[".ts"] or primary_ext_counts[".tsx"] or (primary_has_jvm and (sib_ext_counts[".ts"] or sib_ext_counts[".tsx"])):
         stacks.append("typescript")
-    if (ext_counts[".tsx"] or ext_counts[".jsx"]) and not ext_counts[".vue"]:
+    if (primary_ext_counts[".tsx"] or primary_ext_counts[".jsx"]) and not primary_has_vue and not is_uniapp:
         stacks.append("react")
-    if ext_counts[".vue"]:
+    if primary_has_vue or (primary_has_jvm and (sib_ext_counts[".vue"] or sib_ext_counts[".nvue"] or sib_ext_counts[".uvue"])):
         stacks.append("vue")
-    if ext_counts[".go"]:
+    if primary_ext_counts[".go"]:
         stacks.append("go")
     if inv["tables"]:
         stacks.append("sql-schema")
@@ -277,6 +292,7 @@ def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) 
     preset = (
         "spring-mybatis-vue" if ("spring-mybatis" in stacks and "vue" in stacks) else
         "spring-mybatis" if "spring-mybatis" in stacks else
+        "uni-app" if ("uni-app" in stacks and not primary_has_jvm) else
         "fastapi" if ("python" in stacks and inv["endpoints"]) else
         "go" if "go" in stacks else
         "nextjs" if ("nextjs" in stacks or (fe_route_cnt and inv["endpoints"] and not has_nest_ctrl)) else

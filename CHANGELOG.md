@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.5.0 — 2026-12-14
+
+响应社区实测反馈（修复 [#4](https://github.com/Malommmm/cotouch/issues/4) 与 [#5](https://github.com/Malommmm/cotouch/issues/5)），全面补齐 **Spring / MyBatis-Plus 隐式写点与方法级收敛** 及 **uni-app 生态预设与全栈扫描支持**（64 项单测全绿，保持纯 Python 3.10+ 标准库零依赖）：
+
+- **Spring / MyBatis-Plus 扫描精度升级与假阳性收敛（[#4](https://github.com/Malommmm/cotouch/issues/4)，`channels.py` + `contracts.py` + `query.py` + `audit.py` + `brief.py` + `scan.py`）**：
+  - **MyBatis-Plus `IService<E>` / `ServiceImpl<M, E>` / `BaseMapper<E>` 泛型写入补全**：跨接口/继承链传播 `mpServiceEntity` 并解析 `@TableName`（含反引号表名与多参数注解顺序），即使 `Mapper.xml` 仅含 `<select>` 或无 XML，调用 `save`/`saveBatch`/`saveOrUpdate*`/`update`/`updateById`/`remove*`/`lambdaUpdate` 及 `BaseMapper.update(Wrapper)` 均精确产出 `WRITES_TABLE` 与 `methodWriteTables`。
+  - **MyBatis XML 与原生 SQL 引号表名兼容**：SQL 读写表提取剥离可选反引号（`` `orders` ``）、双引号（`"orders"`）、方括号（`[orders]`）及库名前缀（`` `shop`.`order_item` ``），消除带反引号 SQL 漏报。
+  - **Spring `@Async` 与 `TransactionSynchronization.afterCommit()` 异步/延迟写通道识别**：新增方法级 `@Async` 写表归因（`asyncWriteTables`）与 `afterCommit()` / `afterCompletion()` / `@TransactionalEventListener` 回调块解析，产出 `DEFERS_AFTER_COMMIT` 边并在 `query --writers`、`brief` 与 `api-impact` 中按 `async_method` / `after_commit` 纳入异步/旁路写手。
+  - **方法级收敛 `CALLS_WRITE_SERVICE` 与 `api-impact`**：`query --writers` 按目标 Service 实际调用的方法与 `methodWriteTables` 过滤只读消费方（如仅调用 `getOrderSummary` 的只读工具不再误报），并对每条写手输出 `confidence`（`EXACT` / `INFERRED` / `HEURISTIC`）与 `calledMethods`；`api-impact` / `route-map` 的下游追踪收敛至端点对应的 Controller `handler_fn` 及其 1 跳调用方法，多接口 Controller 不再将无关 Service 与无关表扩散到当前端点。
+- **新增 `uni-app` 预设与全栈扫描支持（[#5](https://github.com/Malommmm/cotouch/issues/5)，`presets.py` + `assist.py` + `common.py` + `contracts.py` + `scan.py` + `channels.py` + `cache.py` + `cli.py` + `profile.py`）**：
+  - **`uni-app` 技术栈识别与 `doctor` 误报修复**：通过根目录或 `src/` 下的 `pages.json` + `manifest.json` 识别 `uni-app` 栈与内置 `"uni-app"` 预设；`doctor` 拆分主仓与兄弟仓后缀统计，根除纯 uni-app/前端仓因兄弟仓或 `uni_modules` 原生插件而误报 `jvm-spring` 的问题。
+  - **默认忽略 `unpackage/` 与 `uni_modules/`**：在 `PRUNE_ALWAYS`（不触碰 Fingerprint Spec v1 `FP_PRUNE_DIRS`）、网关配置扫描、网格扫描与缓存遍历中默认跳过 `unpackage/`、`uni_modules/` 与 `nativeplugins/`，避免编译产物与第三方插件污染耗时、LOC、`stateHotspots` 与 `godNodes`。
+  - **完整 `pages.json` 分包路由与页面跳转提取**：支持 JSONC 注释（含 `#ifdef` 条件编译注释）与尾逗号，解析 `pages[]`、`subPackages[]`/`subpackages[]`（`root + "/" + path`）、`tabBar.list[]`、`preloadRule` 及 `.vue`/`.nvue`/`.uvue` 视图（同时支持主仓与 `--peer` 兄弟仓）；新增 `uni.navigateTo`/`redirectTo`/`reLaunch`/`switchTab` 页面跳转边（`NAVIGATES_TO`）及 `uni.$emit`/`uni.$on`/`uni.setStorage`/`uni.getStorage` 通道识别。
+  - **`uni.request` / `uni.uploadFile` 与跨文件二次封装自动追踪**：原生提取 `uni.request`/`uni.uploadFile`/`wx.request`/`Taro.request` 及 `baseUrl + '/...'` 动态前缀拼接；新增 2-Pass 跨文件 HTTP 包装函数追踪（支持多跳委托如 `postRequestForm -> request -> uni.request`、ES `import`/`export`、CommonJS `require`/`module.exports`、桶重导出及 `class` 封装），同时支持在 `project-profile.json` 中通过 `frontendRequestHelpers` 配置自定义全局请求封装函数。
+- **缓存与生态升级（`cache.py`）**：
+  - 缓存格式升级至 `CACHE_FORMAT_VERSION = 27` / `FILE_RECORDS_FORMAT_VERSION = 19`，纳入 `.nvue`/`.uvue`、`pages.json`/`manifest.json` 与 `frontendRequestHelpers` 变更失效。
+
 ## 3.4.0 — 2026-12-11
 
 面向真实企业级双仓与多语言微服务集群的全面闭环升级（两轮共 21 项极限盲区对抗回归全线通关，62 项单元测试全绿，继续保持纯 Python 3.10+ 标准库零依赖）：

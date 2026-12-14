@@ -12,19 +12,24 @@ from typing import Any
 from . import __version__
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 26
-FILE_RECORDS_FORMAT_VERSION = 18
+CACHE_FORMAT_VERSION = 27
+FILE_RECORDS_FORMAT_VERSION = 19
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
-    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue",
+    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".nvue", ".uvue",
     ".xml", ".sql", ".prisma", ".bpmn", ".docx", ".tla", ".md",
     ".proto", ".conf", ".yml", ".yaml", ".properties",
 }
 _ENV_CFG_NAMES = (".env", ".env.local", ".env.development", ".env.development.local", ".env.production")
+_UNIAPP_CFG_NAMES = ("pages.json", "manifest.json")
 
 
 def _is_env_cfg_name(name: str) -> bool:
     return name in _ENV_CFG_NAMES or name.startswith(".env.")
+
+
+def _is_special_cfg_name(name: str) -> bool:
+    return _is_env_cfg_name(name) or name in _UNIAPP_CFG_NAMES
 
 
 def _iter_env_cfg_files(base: Path) -> list[Path]:
@@ -35,7 +40,9 @@ def _iter_env_cfg_files(base: Path) -> list[Path]:
             found.append(fp)
     try:
         for child in sorted(base.iterdir()):
-            if child.is_dir() and not child.name.startswith(".") and child.name not in ("node_modules", "target", "dist", "build", ".git"):
+            if child.is_dir() and not child.name.startswith(".") and child.name not in (
+                "node_modules", "target", "dist", "build", ".git", "unpackage", "uni_modules", "nativeplugins",
+            ):
                 for en in _ENV_CFG_NAMES:
                     fp = child / en
                     if fp.is_file():
@@ -98,7 +105,7 @@ def compute_git_fast_stamp(root: Path) -> str | None:
             idx += 1  # skip orig_path in -z rename output
         fp = root / rel
         ext = fp.suffix.lower()
-        if ext not in _SCAN_EXTS and not rel.endswith(".bpmn20.xml") and not _is_env_cfg_name(fp.name):
+        if ext not in _SCAN_EXTS and not rel.endswith(".bpmn20.xml") and not _is_special_cfg_name(fp.name):
             continue
         if fp.is_file():
             try:
@@ -130,8 +137,8 @@ def _profile_scan_digest(prof: dict[str, Any]) -> str:
             k: prof.get(k)
             for k in (
                 "endpointScan", "database", "docxBases", "tla", "siblingRepos",
-                "frontendUrlStripPrefixes", "frontendRoutes", "hotspotExclude", "stateArchetypes",
-                "gatewayRewrites", "snapshots",
+                "frontendUrlStripPrefixes", "frontendRoutes", "frontendRequestHelpers",
+                "hotspotExclude", "stateArchetypes", "gatewayRewrites", "snapshots",
             )
         },
     }
@@ -157,7 +164,7 @@ def compute_tree_manifest(
 
     def feed(prefix: str, base: Path, files: list[Path], env_base: Path | None = None) -> None:
         for fp in files:
-            if fp.suffix.lower() not in _SCAN_EXTS and not fp.name.endswith(".bpmn20.xml") and not _is_env_cfg_name(fp.name):
+            if fp.suffix.lower() not in _SCAN_EXTS and not fp.name.endswith(".bpmn20.xml") and not _is_special_cfg_name(fp.name):
                 continue
             rel = f"{prefix}:{fp.relative_to(base).as_posix()}"
             st = fp.stat()

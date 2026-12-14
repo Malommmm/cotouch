@@ -166,9 +166,9 @@ def compose_delivered_brief_tiers(
             bkind = bw.get("bypassKind", "async_or_job")
             calls_seed = chan.startswith("CALLS_WRITE_SERVICE -> ") and chan.split("->", 1)[1].strip() in seed_family
             is_direct_table = not chan.startswith("CALLS_WRITE_SERVICE")
-            # Confidence order: 1 = @Scheduled/MQ/Listener (direct SQL/repo OR calling seed directly),
+            # Confidence order: 1 = @Scheduled/@Async/afterCommit/MQ/Listener (direct SQL/repo OR calling seed directly),
             # 2 = Back-office direct bypass writer, 3 = Indirect @Scheduled/Listener via another peer service.
-            if bkind == "async_or_job" and (is_direct_table or calls_seed):
+            if bkind in ("async_or_job", "async_method", "after_commit") and (is_direct_table or calls_seed):
                 conf_tier = 1
             elif bkind == "backoffice_direct":
                 conf_tier = 2

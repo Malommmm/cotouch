@@ -78,11 +78,11 @@ uv tool install cotouch && cotouch setup   # 或: npx skills add Malommmm/cotouc
 
 | 核心能力 | `cotouch` 开箱即用的本地闭环能力（纯 Python 3.10+ 标准库 · 0 索引 Token） |
 | --- | --- |
-| **1. 二次封装 HTTP 请求与跨文件常量** | 原生识别 Axios / Alova 对象传参封装（`request.post<VO>({ url })`）、跨文件 URL 前缀常量、`index.ts` 桶重导出及自定义路由工厂。 |
+| **1. 二次封装 HTTP 请求与跨文件常量** | 原生识别 Axios / Alova 对象传参封装（`request.post<VO>({ url })`）、**`uni.request`/`uni.uploadFile` 与跨文件二次封装函数追踪**、跨文件 URL 前缀常量、`index.ts` 桶重导出及自定义路由工厂。 |
 | **2. 3 跳网关代理重写与 `context-path`** | 串联 **Vite**（转义正则 + `.env` 动态键）→ **Nginx**（`location`/`proxy_pass`）→ **Spring Cloud Gateway**（`StripPrefix`/`RewritePath`）+ `context-path`，支持服务亲和与互斥前缀族隔离（`/api/v1` vs `/app-api`）。 |
 | **3. 深层跨仓 DTO / VO / TS / Vue 守卫** | 自动解包 `CommonResult<PageResult<VO>>`、穿透泛型父类与 MapStruct `@Mapping`，核对 **6 层嵌套 DTO**、TS/Zod（`Omit`/`Pick`/`Partial`/`&`）及 ES6 解构重命名。 |
 | **4. 方法级精确 Spring AOP 切面追踪** | 覆盖 `@annotation`、`@within`、`execution(...)`、`bean(*Service)`、跨类 `@Pointcut` 与 `IService+` 子树；精确到方法维度，未挂注解的只读方法保持 `ALLOW`，误删受切注解直接阻断。 |
-| **5. 跨语言共享物理表与 MyBatis XML** | 将 MyBatis / MyBatis-Plus（`@TableName`、`table-prefix`、跨 XML `<include>`、`<resultMap>`、原生 SQL）、SQLAlchemy、Go SQL 与 Prisma/Drizzle 汇聚到统一 `db:table:*` 节点，分离常规写点与 `@Scheduled`/MQ 旁路。 |
+| **5. 跨语言共享物理表与 MyBatis XML** | 将 MyBatis / MyBatis-Plus（`IService<E>`/`BaseMapper<E>` 泛型写入、`@TableName`、`table-prefix`、反引号 SQL、跨 XML `<include>`、`<resultMap>`）、SQLAlchemy、Go SQL 与 Prisma/Drizzle 汇聚到统一 `db:table:*` 节点，分离常规写点与 `@Scheduled`/`@Async`/`afterCommit`/MQ 旁路。 |
 | **6. Tag 隔离的跨仓消息队列与事件** | 打通 Kafka、RabbitMQ 死信队列（DLX）、Spring Events、Celery 与 **RocketMQ `Topic:Tag` 严格隔离**（支持 `TAG_A \|\| TAG_B`、常量 Tag 与 `*` 通配符，不同业务 Tag 零误连）。 |
 | **7. 多语言跨文件路由前缀组装** | 打通 FastAPI / Flask 多跳 `include_router(prefix=...)`、Go Gin / Echo / Fiber / Chi 跨文件 `*RouterGroup` 挂载，以及 Spring 自定义组合元注解（`@AdminRestController`）。 |
 | **8. 跨仓 gRPC 服务与 `.proto` 破坏性守卫** | 跨独立仓库自动连通 Go / Java（`newBlockingStub` / `newBlockingV2Stub`）/ Python / TS 客户端与服务端；删改 `.proto` 服务、RPC 或消息字段直接触发 `HIGH` 阻断。 |
@@ -215,7 +215,7 @@ docs/cotouch/
 | 项目类型 | 支持的主流技术栈（`auto` 预设） | 实证与成熟度分级 | 核心帮你防住哪些漏改与隐性 Bug |
 | --- | --- | :---: | --- |
 | **Java / Kotlin 企业级后端** | **Spring MVC + MyBatis / MyBatis-Plus / JPA**<br/>*(XML、自定义 `BaseMapperPlus`、`JdbcTemplate`、Flyway/DDL)* | **生产级（Production）**<br/>*(4 套公开大仓实测)* | 接口拓扑、`.xml` + ORM + 原生 SQL `READS` / `WRITES` / `LOCKS` 分离、`@Scheduled` / 事件监听器 / 管理端旁路写点、`表列 ↔ Entity ↔ Convert ↔ DTO` 字段血缘 |
-| **Python 后端与纯 Vue 3 前端** | **Python** *(FastAPI / Flask / Django + SQLAlchemy 标准库 AST)*<br/>**Vue 3 + Vite** *(Vue Router、Pinia、TypeScript)* | **已验证 Beta**<br/>*(`Netflix/dispatch` 与 `vue-pure-admin` 公开仓实测)* | FastAPI 路由与 SQLAlchemy 表写通道分离；Vue Router 嵌套路由 → 视图渲染链、全局 Pinia Store **常规组件写点 vs 路由守卫/拦截器异步写点分离** |
+| **Python 后端、Vue 3 与 uni-app 前端** | **Python** *(FastAPI / Flask / Django + SQLAlchemy 标准库 AST)*<br/>**Vue 3 + Vite** *(Vue Router、Pinia、TypeScript)* · **uni-app** *(`pages.json` 分包、`uni.request` 封装、自动忽略 `unpackage`/`uni_modules`)* | **已验证 Beta**<br/>*(`Netflix/dispatch` 与 `vue-pure-admin` 公开仓实测)* | FastAPI 路由与 SQLAlchemy 表写通道分离；Vue Router 与 uni-app `pages.json` 分包 / `uni.navigateTo` 页面跳转链、`uni.request` 跨文件二次封装追踪，以及 Pinia Store **常规写点 vs 守卫/拦截器写点分离** |
 | **其他全栈与微服务框架** | **Go** *(Gin / Echo / Fiber / Chi 跨文件 `*RouterGroup`、gRPC `.proto`)* · **Next.js / Nuxt** *(Route Handlers、Prisma、Drizzle、Zod)* · **React** *(Zustand/Redux)* · **NestJS** | **早期 Beta**<br/>*(多仓集群与 E2E 测试套件已验证)* | 跨文件 Go 路由组挂载、`.proto` 破坏性变更拦截、文件系统与控制器路由、Prisma/Drizzle 表读写识别、Zustand/Redux 删成员阻断及同仓 `@/` 别名解析 |
 | **同仓 Monorepo、双独立仓与 N 仓微服务集群** | **同仓多包** *(`JeecgBoot`、`apps/*`)* · **双独立 Git 仓** *(`ruoyi-vue-pro` + Vue 3 前端、`mall` &harr; `mall-admin-web`)* · **N 仓微服务集群** *(网关 + Java/Go/Python 微服务 + 多前端)* | **生产级** *(Java+Vue3/TS)* / **Beta** *(多语言集群)* | 零参数双向认亲与 `cotouch mesh sync --auto`、3 跳网关重写、**3,155+ 条跨仓 HTTP 桥接**、`RespVO/ReqVO` 与 `.proto` 断链拦截、共享表与 RocketMQ Tag 隔离，以及多仓联合 `check-diff` |
 

@@ -540,7 +540,7 @@ _PRISMA_MODEL_RE = re.compile(r"\bmodel\s+([A-Za-z_]\w*)\s*\{([^}]*)\}", re.S)
 _PRISMA_MAP_RE = re.compile(r'@@map\(\s*"([A-Za-z0-9_]+)"\s*\)')
 _PRISMA_FIELD_RE = re.compile(r'^\s*([a-zA-Z_]\w*)\s+[A-Za-z_]\w*(?:\?|\[\])?(?:[^\n]*?@map\("([A-Za-z0-9_]+)"\))?', re.M)
 _FE_API_CALL_RE = re.compile(
-    r"""(?:request|http|axios|api|client|fetch)\s*(?:\.\s*(get|post|put|delete|patch|download|upload))?\s*\(\s*(?:<[^>]+>\s*\(\s*)?(?:\{[^}]*?url\s*:\s*)?[`"'](/[A-Za-z0-9_${}\-./]+)[`"']""",
+    r"""(?:request|http|axios|api|client|fetch|uni|wx|my|tt|Taro)\s*(?:\.\s*(get|post|put|delete|patch|download|upload|uploadFile|downloadFile|request))?\s*\(\s*(?:<[^>]+>\s*\(\s*)?(?:\{[^}]*?url\s*:\s*)?[`"'](/[A-Za-z0-9_${}\-./]+)[`"']""",
     re.S,
 )
 _EXPRESS_ROUTE_RE = re.compile(
@@ -564,7 +564,10 @@ _STATIC_COMP_IMPORT_RE = re.compile(
 _TS_IMPORT_RE = re.compile(r"""from\s+["']([^"']+)["']""")
 _XML_NS_RE = re.compile(r'<mapper\s+namespace=["\']([^"\']+)["\']')
 _XML_ID_RE = re.compile(r'<(?:select|insert|update|delete)\s+[^>]*?\bid=["\']([^"\']+)["\']')
-_SQL_TABLE_REF_RE = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE)\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.I)
+_SQL_TABLE_REF_RE = re.compile(
+    r"""\b(?:FROM|JOIN|INTO|UPDATE(?:\s+IGNORE)?)\s+(?:[`"\[]?[A-Za-z_]\w*[`"\]]?\s*\.\s*)?[`"\[]?([A-Za-z_][A-Za-z0-9_]*)[`"\]]?""",
+    re.I,
+)
 
 DEFAULT_STATE_ARCHETYPES = {
     "status_transition": r"\b(?:\w*StatusEnum|\w*StageEnum|\w*StateEnum|canTransit\w*|transitTo\w*|moveToNextStage)\b|\bstatus\s*(?:==|!=)|\.setStatus\(",
@@ -708,6 +711,107 @@ def parse_declarative_fe_routes(
             "kind": "jsx-route",
         })
     return routes
+
+
+_JSONC_STRING_OR_TRAIL_COMMA_RE = re.compile(r'"(?:\\.|[^"\\])*"|(,)(?=\s*[}\]])')
+
+
+def _parse_jsonc(txt: str) -> Any:
+    """Parse JSONC (with `//`, `/* */` comments, uni-app `#ifdef` comments, and trailing commas) using stdlib json."""
+    no_comments = strip_comments_preserve_strings(txt)
+    cleaned = _JSONC_STRING_OR_TRAIL_COMMA_RE.sub(
+        lambda m: "" if m.group(1) else m.group(0),
+        no_comments,
+    )
+    return json.loads(cleaned)
+
+
+def parse_uniapp_pages_json(txt: str, rel: str, known_files: set[str]) -> list[dict[str, Any]]:
+    """Parse uni-app `pages.json` (`pages`, `subPackages`/`subpackages`, `tabBar`, `preloadRule`) into FE route entries."""
+    try:
+        data = _parse_jsonc(txt)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+
+    is_src_cfg = rel.replace("\\", "/").startswith("src/")
+
+    def _resolve_view(raw_page_path: str) -> str:
+        clean_p = raw_page_path.strip().strip("/")
+        if not clean_p:
+            return ""
+        bases = [f"src/{clean_p}", clean_p] if is_src_cfg else [clean_p, f"src/{clean_p}"]
+        for b in bases:
+            for cand in (
+                f"{b}.vue", f"{b}.nvue", f"{b}.uvue",
+                f"{b}/index.vue", f"{b}/index.nvue", f"{b}/index.uvue",
+            ):
+                if cand in known_files:
+                    return cand
+        return ""
+
+    by_path: dict[str, dict[str, Any]] = {}
+
+    def _add_page(page_path: str, title: str = "", kind: str = "uni-page", sub_root: str = "", is_tab: bool = False) -> None:
+        cp = page_path.strip().strip("/")
+        if not cp:
+            return
+        rpath = "/" + cp
+        if rpath in by_path:
+            if title and not by_path[rpath].get("name"):
+                by_path[rpath]["name"] = title
+            if is_tab:
+                by_path[rpath]["isTabBar"] = True
+            return
+        rec: dict[str, Any] = {
+            "path": rpath,
+            "rawPath": cp,
+            "name": title,
+            "file": rel,
+            "viewFile": _resolve_view(cp),
+            "kind": kind,
+            "overwrite": True,
+        }
+        if sub_root:
+            rec["subPackage"] = sub_root
+        if is_tab:
+            rec["isTabBar"] = True
+        by_path[rpath] = rec
+
+    for item in (data.get("pages") or ()):
+        if isinstance(item, dict) and isinstance(item.get("path"), str):
+            style = item.get("style") if isinstance(item.get("style"), dict) else {}
+            title = str(style.get("navigationBarTitleText") or "").strip()
+            _add_page(item["path"], title=title, kind="uni-page")
+
+    for sub_key in ("subPackages", "subpackages"):
+        for pkg in (data.get(sub_key) or ()):
+            if not isinstance(pkg, dict):
+                continue
+            sub_root = str(pkg.get("root") or "").strip().strip("/")
+            for item in (pkg.get("pages") or ()):
+                if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                    continue
+                sub_p = item["path"].strip().strip("/")
+                full_p = f"{sub_root}/{sub_p}" if sub_root else sub_p
+                style = item.get("style") if isinstance(item.get("style"), dict) else {}
+                title = str(style.get("navigationBarTitleText") or "").strip()
+                _add_page(full_p, title=title, kind="uni-subpackage", sub_root=sub_root)
+
+    tab_bar = data.get("tabBar")
+    if isinstance(tab_bar, dict):
+        for tb in (tab_bar.get("list") or ()):
+            if isinstance(tb, dict) and isinstance(tb.get("pagePath"), str):
+                _add_page(tb["pagePath"], title=str(tb.get("text") or "").strip(), kind="uni-page", is_tab=True)
+
+    preload = data.get("preloadRule")
+    if isinstance(preload, dict):
+        for p_key in preload:
+            if isinstance(p_key, str) and p_key.strip():
+                _add_page(p_key, kind="uni-page")
+
+    return list(by_path.values())
 
 
 def compile_archetypes(prof: dict[str, Any]) -> dict[str, re.Pattern[str]]:
@@ -1104,10 +1208,12 @@ def scan(
         (root / cfg).is_file()
         for cfg in ("next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts", "nuxt.config.js")
     )
+    has_uniapp_pages_json = (root / "pages.json").is_file() or (root / "src/pages.json").is_file()
+    extra_http_helpers = prof.get("frontendRequestHelpers") if isinstance(prof.get("frontendRequestHelpers"), dict) else None
 
     ts_known: set[str] = {
         r for fp, r in zip(files, rels)
-        if fp.suffix.lower() in (".ts", ".tsx", ".js", ".jsx", ".vue")
+        if fp.suffix.lower() in (".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue")
         and is_production_source(r)
         and not fp.name.endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".spec.jsx", ".test.jsx", ".d.ts"))
     }
@@ -1151,7 +1257,8 @@ def scan(
         if ext == ".docx":
             docx_files.append(rel)
             continue
-        if ext not in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".proto"):
+        is_uni_pages = name == "pages.json" and rel in ("pages.json", "src/pages.json")
+        if ext not in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue", ".xml", ".proto") and not is_uni_pages:
             continue
         if ext in (".java", ".kt") and "/src/test/resources/" not in rel and not rel.startswith(("examples/", "example/", "fixtures/", "fixture/", "samples/", "benchmarks/", "gates/")):
             java_by_name[fp.stem].append(rel)
@@ -1162,7 +1269,7 @@ def scan(
         if use_cache:
             try:
                 st = fp.stat()
-                ts_sfx = f":TS:{ts_known_digest}" if ext in (".ts", ".tsx", ".js", ".jsx", ".vue") else ""
+                ts_sfx = f":TS:{ts_known_digest}" if (ext in (".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue") or is_uni_pages) else ""
                 prev_entry = prev_records.get(rel)
                 prev_was_racy = bool(prev_entry and ":H:" in prev_entry.get("sig", ""))
                 if st.st_mtime_ns >= racy_cutoff_ns or prev_was_racy:
@@ -1182,7 +1289,7 @@ def scan(
             txt = read_text(fp)
             rec_warnings: list[str] = []
             rec_hotspot: dict[str, Any] | None = None
-            if ext in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and not glob_match(rel, hotspot_exc):
+            if ext in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue") and is_production_source(rel) and not glob_match(rel, hotspot_exc):
                 hit = state_archetypes_of(txt, arch)
                 if len(hit) >= 2:
                     rec_hotspot = {"file": rel, "symbol": fp.stem, "archetypeCount": len(hit), "archetypes": hit}
@@ -1267,7 +1374,10 @@ def scan(
                 sql_refs = sorted({t.lower() for t in _SQL_TABLE_REF_RE.findall(txt)})
                 sql_writes = sorted(
                     t for t in sql_refs
-                    if re.search(rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{re.escape(t)}\b", txt, re.I)
+                    if re.search(
+                        rf"""\b(?:INSERT(?:\s+IGNORE)?\s+INTO|UPDATE(?:\s+IGNORE)?|DELETE(?:\s+[A-Za-z_]\w*)?\s+FROM)\s+(?:[`"\[]?[A-Za-z_]\w*[`"\]]?\s*\.\s*)?[`"\[]?{re.escape(t)}\b[`"\]]?""",
+                        txt, re.I,
+                    )
                 )
                 ginfo = analyze_go_file(txt, rel, has_routes=bool(eps_go))
                 rec = {
@@ -1283,7 +1393,7 @@ def scan(
                     "goRouteMeta": go_rmeta,
                     "grpcRefs": extract_grpc_refs(txt, ext),
                 }
-            elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue") and is_production_source(rel) and rel in ts_known:
+            elif ext in (".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue") and is_production_source(rel) and rel in ts_known:
                 eps_ts: list[dict[str, Any]] = []
                 if in_ep_scope:
                     if ext == ".ts" and "@Controller" in txt:
@@ -1333,7 +1443,7 @@ def scan(
                             eps_ts.append({"method": em.group(1).upper(), "path": em.group(2), "controller": fp.stem, "file": rel, "parser": "heuristic"})
                 has_r = bool(eps_ts)
                 tnid = f"be:ts:{rel}"
-                tinfo = analyze_ts_file(txt, rel, ts_known, has_routes=has_r)
+                tinfo = analyze_ts_file(txt, rel, ts_known, has_routes=has_r, extra_http_helpers=extra_http_helpers)
                 rec_fe_calls: list[dict[str, Any]] = []
                 if not has_r:
                     ts_hcalls = tinfo.get("httpCalls") or ()
@@ -1350,8 +1460,12 @@ def scan(
                             raw_u = m.group(2)
                             if len(raw_u) > 3:
                                 verb = (m.group(1) or "ANY").upper()
-                                if verb in ("DOWNLOAD", "UPLOAD"):
-                                    verb = "POST" if verb == "UPLOAD" else "GET"
+                                if verb in ("UPLOAD", "UPLOADFILE"):
+                                    verb = "POST"
+                                elif verb in ("DOWNLOAD", "DOWNLOADFILE"):
+                                    verb = "GET"
+                                elif verb == "REQUEST":
+                                    verb = "ANY"
                                 rec_fe_calls.append({"srcNode": tnid, "repo": "primary", "file": rel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
                     if rec_fe_calls:
                         tel = dict(tinfo.get("apiTelemetry") or {"isApiModule": True, "unresolvedCalls": 0, "customFactoryCalls": 0})
@@ -1362,7 +1476,7 @@ def scan(
                 if m_app_page:
                     rpath = _fs_segments_to_route(m_app_page.group(1))
                     rec_routes.append({"path": rpath, "rawPath": rpath, "name": "", "file": rel, "viewFile": rel, "kind": "file-route", "overwrite": True})
-                else:
+                elif not has_uniapp_pages_json:
                     m_pages_view = _PAGES_VIEW_RE.search(rel)
                     if m_pages_view:
                         sub_p = m_pages_view.group(1)
@@ -1384,6 +1498,14 @@ def scan(
                     "feCalls": rec_fe_calls,
                     "feRoutes": rec_routes,
                     "grpcRefs": extract_grpc_refs(txt, ext),
+                }
+            elif is_uni_pages:
+                rec = {
+                    "kind": "uniapp_pages",
+                    "hotspot": None,
+                    "warnings": [],
+                    "endpoints": [],
+                    "feRoutes": parse_uniapp_pages_json(txt, rel, ts_known),
                 }
             elif ext == ".proto" and is_production_source(rel):
                 rec = {
@@ -1454,6 +1576,10 @@ def scan(
                     primary_fe_routes[r_clean["path"]] = r_clean
                 else:
                     primary_fe_routes.setdefault(r_clean["path"], r_clean)
+        elif rkind == "uniapp_pages":
+            for rr in (rec.get("feRoutes") or ()):
+                r_clean = {k: v for k, v in rr.items() if k != "overwrite"}
+                primary_fe_routes[r_clean["path"]] = r_clean
         elif rkind == "proto":
             proto_defs.append(dict(rec["proto"]))
         elif rkind == "xml":
@@ -1532,7 +1658,7 @@ def scan(
         frels = {p.relative_to(src_root).as_posix() for p in sfiles}
         ts_sib_known = {
             r for r in frels
-            if r.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".vue"))
+            if r.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue"))
             and is_production_source(r)
             and not r.lower().endswith((".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx", ".spec.js", ".test.js", ".spec.jsx", ".test.jsx", ".d.ts"))
         }
@@ -1557,7 +1683,7 @@ def scan(
             if s_ext == ".sql" and not frel.startswith(("examples/", "example/", "fixtures/", "tests/", "test/")):
                 sib_sql_files.append(p)
                 continue
-            if s_ext not in (".java", ".kt", ".xml", ".py", ".go", ".proto", ".ts", ".js", ".vue", ".tsx", ".jsx"):
+            if s_ext not in (".java", ".kt", ".xml", ".py", ".go", ".proto", ".ts", ".js", ".vue", ".nvue", ".uvue", ".tsx", ".jsx"):
                 continue
             sib_ckey = f"__sib__:{alias}:{frel}"
             s_sig = ""
@@ -1565,7 +1691,7 @@ def scan(
             if use_cache:
                 try:
                     st_s = p.stat()
-                    ts_sfx_s = f":TS:{ts_sib_digest}" if s_ext in (".ts", ".tsx", ".js", ".jsx", ".vue") else ""
+                    ts_sfx_s = f":TS:{ts_sib_digest}" if s_ext in (".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue") else ""
                     prev_s = prev_records.get(sib_ckey)
                     prev_racy_s = bool(prev_s and ":H:" in prev_s.get("sig", ""))
                     if st_s.st_mtime_ns >= racy_cutoff_ns or prev_racy_s:
@@ -1631,7 +1757,10 @@ def scan(
                     s_sql_refs = sorted({t.lower() for t in _SQL_TABLE_REF_RE.findall(ftxt)})
                     s_sql_writes = sorted(
                         t for t in s_sql_refs
-                        if re.search(rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+{re.escape(t)}\b", ftxt, re.I)
+                        if re.search(
+                            rf"""\b(?:INSERT(?:\s+IGNORE)?\s+INTO|UPDATE(?:\s+IGNORE)?|DELETE(?:\s+[A-Za-z_]\w*)?\s+FROM)\s+(?:[`"\[]?[A-Za-z_]\w*[`"\]]?\s*\.\s*)?[`"\[]?{re.escape(t)}\b[`"\]]?""",
+                            ftxt, re.I,
+                        )
                     )
                     sginfo = analyze_go_file(ftxt, qual_rel, has_routes=bool(seps_go))
                     s_rec = {
@@ -1648,10 +1777,10 @@ def scan(
                 elif s_ext == ".proto" and is_production_source(frel):
                     ftxt = read_text(p)
                     s_rec = {"kind": "proto", "proto": parse_proto_file(ftxt, qual_rel)}
-                elif s_ext in (".ts", ".js", ".vue", ".tsx", ".jsx") and frel in ts_sib_known:
+                elif s_ext in (".ts", ".js", ".vue", ".nvue", ".uvue", ".tsx", ".jsx") and frel in ts_sib_known:
                     ftxt = read_text(p)
                     fnode = f"fe:{alias}:{frel}"
-                    ts_info = analyze_ts_file(ftxt, frel, ts_sib_known)
+                    ts_info = analyze_ts_file(ftxt, frel, ts_sib_known, extra_http_helpers=extra_http_helpers)
                     rec_sib_calls: list[dict[str, Any]] = []
                     sib_hcalls = ts_info.get("httpCalls") or ()
                     if sib_hcalls:
@@ -1667,8 +1796,12 @@ def scan(
                             raw_u = m.group(2)
                             if len(raw_u) > 3:
                                 verb = (m.group(1) or "ANY").upper()
-                                if verb in ("DOWNLOAD", "UPLOAD"):
-                                    verb = "POST" if verb == "UPLOAD" else "GET"
+                                if verb in ("UPLOAD", "UPLOADFILE"):
+                                    verb = "POST"
+                                elif verb in ("DOWNLOAD", "DOWNLOADFILE"):
+                                    verb = "GET"
+                                elif verb == "REQUEST":
+                                    verb = "ANY"
                                 rec_sib_calls.append({"srcNode": fnode, "repo": alias, "file": frel, "verb": verb, "raw": raw_u, "norm": normalize_url(raw_u, strip)})
                     if rec_sib_calls:
                         tel_s = dict(ts_info.get("apiTelemetry") or {"isApiModule": True, "unresolvedCalls": 0, "customFactoryCalls": 0})
@@ -1766,6 +1899,28 @@ def scan(
                         }
             elif sk == "test" and s_rec.get("test"):
                 test_index.append(dict(s_rec["test"]))
+        # Parse uni-app `pages.json` (root or `src/pages.json`) in sibling repo
+        seen_sib_pages: set[Path] = set()
+        for sib_pages_fp in (src_root / "pages.json", s["abs"] / "pages.json", s["abs"] / "src/pages.json"):
+            if sib_pages_fp.is_file():
+                rp_p = sib_pages_fp.resolve()
+                if rp_p in seen_sib_pages:
+                    continue
+                seen_sib_pages.add(rp_p)
+                try:
+                    p_rel_s = sib_pages_fp.relative_to(src_root).as_posix()
+                except ValueError:
+                    p_rel_s = sib_pages_fp.relative_to(s["abs"]).as_posix()
+                for ur in parse_uniapp_pages_json(read_text(sib_pages_fp), p_rel_s, ts_sib_known):
+                    r_path = ur["path"]
+                    paths.add(r_path)
+                    r_clean = {k: v for k, v in ur.items() if k != "overwrite"}
+                    primary_fe_routes[r_path] = {
+                        **r_clean,
+                        "file": f"{alias}:{p_rel_s}",
+                        "viewFile": f"{alias}:{ur['viewFile']}" if ur.get("viewFile") else "",
+                        "viewNode": f"fe:{alias}:{ur['viewFile']}" if ur.get("viewFile") else "",
+                    }
         if sib_sql_files:
             sib_mig_t: dict[str, set[str]] = {}
             sib_views_t: dict[str, set[str]] = {}
@@ -1773,10 +1928,12 @@ def scan(
                 apply_sql(read_text(sp), sib_mig_t, sib_views_t)
             for t, cols in itertools.chain(sib_mig_t.items(), sib_views_t.items()):
                 tables.setdefault(t.lower(), set()).update(c.lower() for c in cols)
-        # Pass-2 cross-file TS URL const & utility-type resolution for this sibling repo
+        # Pass-2 cross-file TS URL const, HTTP wrapper helper & utility-type resolution for this sibling repo
         sib_repo_ts = [(fn, ti["file"], alias, ti) for fn, ti in sib_ts_parsed if fn.startswith(f"fe:{alias}:")]
         if sib_repo_ts:
-            extra_sib_calls = resolve_ts_cross_file_consts_and_types(sib_repo_ts, strip, normalize_url)
+            extra_sib_calls = resolve_ts_cross_file_consts_and_types(
+                sib_repo_ts, strip, normalize_url, extra_http_helpers=extra_http_helpers,
+            )
             if extra_sib_calls:
                 fe_calls.extend(extra_sib_calls)
             for fn, _, _, ti in sib_repo_ts:
@@ -1847,10 +2004,12 @@ def scan(
                 cand_jinfo["role"] = "controller"
                 services.pop(cand_jinfo.get("stem") or "", None)
 
-    # Pass-2 cross-file TS URL const & utility-type resolution for primary repo
+    # Pass-2 cross-file TS URL const, HTTP wrapper helper & utility-type resolution for primary repo
     if ts_parsed:
         prim_ts_entries = [(tnid, tinfo["file"], "primary", tinfo) for tnid, tinfo in ts_parsed]
-        extra_prim_calls = resolve_ts_cross_file_consts_and_types(prim_ts_entries, strip, normalize_url)
+        extra_prim_calls = resolve_ts_cross_file_consts_and_types(
+            prim_ts_entries, strip, normalize_url, extra_http_helpers=extra_http_helpers,
+        )
         if extra_prim_calls:
             primary_fe_calls.extend(extra_prim_calls)
 
@@ -2250,16 +2409,30 @@ def scan(
                 if tinfo["hasRepoWrites"] and dst_nid in ts_entity_tables:
                     for t in ts_entity_tables[dst_nid]:
                         add(tnid, f"db:table:{t}", "WRITES_TABLE", "INFERRED", f"repo write in {tinfo['file']}")
-    # Wire frontend page routes -> rendered views
+    # Wire frontend page routes -> rendered views & uni-app page navigations
     for rpath, rinfo in sorted(fe_routes.items()):
         rnid = f"route:{rpath}"
-        entity_nodes[rnid] = {"file": rinfo["file"], "role": "fe_route", "path": rpath, "name": rinfo.get("name", "")}
+        rmeta: dict[str, Any] = {"file": rinfo["file"], "role": "fe_route", "path": rpath, "name": rinfo.get("name", "")}
+        if rinfo.get("subPackage"):
+            rmeta["subPackage"] = rinfo["subPackage"]
+        if rinfo.get("isTabBar"):
+            rmeta["isTabBar"] = True
+        entity_nodes[rnid] = rmeta
         vnode = rinfo.get("viewNode") or ""
         vf = rinfo.get("viewFile") or ""
         if vnode and vnode in entity_nodes:
             add(rnid, vnode, "RENDERS_VIEW", "EXTRACTED", rinfo["file"])
         elif vf and f"be:ts:{vf}" in entity_nodes:
             add(rnid, f"be:ts:{vf}", "RENDERS_VIEW", "EXTRACTED", rinfo["file"])
+    for caller_nid, tinfo in itertools.chain(ts_parsed, sib_ts_parsed):
+        for nav_p in (tinfo.get("navigations") or ()):
+            target_rnid = ""
+            for cand_p in (nav_p, f"{nav_p}/index", nav_p[:-6] if nav_p.endswith("/index") else ""):
+                if cand_p and f"route:{cand_p}" in entity_nodes:
+                    target_rnid = f"route:{cand_p}"
+                    break
+            if target_rnid:
+                add(caller_nid, target_rnid, "NAVIGATES_TO", "EXTRACTED", f"uni nav -> {nav_p}")
     # Wire frontend global stores (Pinia / Zustand / Redux) + singleton stateful composables & atomic stores
     all_virtual_stores: dict[str, dict[str, Any]] = dict(fe_stores)
     for owner_nid, tinfo in itertools.chain(ts_parsed, sib_ts_parsed):

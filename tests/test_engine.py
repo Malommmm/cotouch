@@ -5985,6 +5985,536 @@ export const useCartStore = create<CartState>()(
         self.assertTrue(prefix_families_compatible("/dev-api/plain/health", "/plain/health", via_rewrite=None))
         self.assertTrue(prefix_families_compatible("/api/v1/list", "/app-api/list", via_rewrite="gateway(pay)"))
 
+    def test_v350_issue4_mp_iservice_backticks_async_aftercommit_and_method_scoping(self) -> None:
+        """Issue #4 regression: MP IService/BaseMapper XML-less writes, backtick XML tables, @Async/afterCommit bypass, and method-level CALLS_WRITE_SERVICE + api-impact scoping."""
+        from cotouch.audit import build_route_map
+        from cotouch.brief import build_brief
+        from cotouch.query import run_query, run_writers_query
+        from cotouch.scan import build_code_graph_payload
+
+        ws = Path(self._tmp.name) / "issue4_spring"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>issue4-demo</artifactId></project>\n")
+        _w(ws / "src/main/resources/db/migration/V1__init.sql", (
+            "CREATE TABLE orders (id BIGINT PRIMARY KEY, status INT);\n"
+            "CREATE TABLE order_item (id BIGINT PRIMARY KEY, category_id BIGINT, status INT);\n"
+            "CREATE TABLE order_daily_stats (id BIGINT PRIMARY KEY, order_id BIGINT);\n"
+            "CREATE TABLE report_audit (id BIGINT PRIMARY KEY, summary VARCHAR(64));\n"
+        ))
+
+        # Entities
+        _w(ws / "src/main/java/com/acme/entity/Order.java", (
+            "package com.acme.entity;\n"
+            "@TableName(\"`orders`\")\n"
+            "public class Order { private Long id; private Integer status; }\n"
+        ))
+        _w(ws / "src/main/java/com/acme/entity/OrderItem.java", (
+            "package com.acme.entity;\n"
+            "@TableName(\"order_item\")\n"
+            "public class OrderItem { private Long id; private Long categoryId; private Integer status; }\n"
+        ))
+        _w(ws / "src/main/java/com/acme/entity/OrderDailyStats.java", (
+            "package com.acme.entity;\n"
+            "@TableName(\"order_daily_stats\")\n"
+            "public class OrderDailyStats { private Long id; private Long orderId; }\n"
+        ))
+        _w(ws / "src/main/java/com/acme/entity/ReportAudit.java", (
+            "package com.acme.entity;\n"
+            "@TableName(\"report_audit\")\n"
+            "public class ReportAudit { private Long id; private String summary; }\n"
+        ))
+
+        # Mappers (OrderItemMapper.xml intentionally has ONLY <select>, zero <insert>/<update>/<delete>)
+        _w(ws / "src/main/java/com/acme/mapper/OrderMapper.java", (
+            "package com.acme.mapper;\n"
+            "import com.acme.entity.Order;\n"
+            "public interface OrderMapper extends BaseMapper<Order> { Order selectSummary(Long id); }\n"
+        ))
+        _w(ws / "src/main/java/com/acme/mapper/OrderItemMapper.java", (
+            "package com.acme.mapper;\n"
+            "import com.acme.entity.OrderItem;\n"
+            "public interface OrderItemMapper extends BaseMapper<OrderItem> { java.util.List<OrderItem> selectByCat(Long categoryId); }\n"
+        ))
+        _w(ws / "src/main/resources/mapper/OrderItemMapper.xml", (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<mapper namespace="com.acme.mapper.OrderItemMapper">\n'
+            '  <select id="selectByCat" resultType="com.acme.entity.OrderItem">SELECT * FROM order_item WHERE category_id = #{categoryId}</select>\n'
+            '</mapper>\n'
+        ))
+        _w(ws / "src/main/java/com/acme/mapper/OrderDailyStatsMapper.java", (
+            "package com.acme.mapper;\n"
+            "import com.acme.entity.OrderDailyStats;\n"
+            "public interface OrderDailyStatsMapper extends BaseMapper<OrderDailyStats> {}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/mapper/ReportAuditMapper.java", (
+            "package com.acme.mapper;\n"
+            "import com.acme.entity.ReportAudit;\n"
+            "public interface ReportAuditMapper extends BaseMapper<ReportAudit> {}\n"
+        ))
+        # Scenario 2: Backtick-quoted MySQL table names in Mapper XML
+        _w(ws / "src/main/java/com/acme/mapper/ProductMapper.java", (
+            "package com.acme.mapper;\n"
+            "public interface ProductMapper { int countUsedOrders(); int closeBacktickOrders(Long id); int countShopItems(); }\n"
+        ))
+        _w(ws / "src/main/resources/mapper/ProductMapper.xml", (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<mapper namespace="com.acme.mapper.ProductMapper">\n'
+            '  <select id="countUsedOrders" resultType="int">\n'
+            '    SELECT COUNT(1)\n'
+            '    FROM `orders` `o`\n'
+            '    WHERE `o`.`status` = 2\n'
+            '  </select>\n'
+            '  <update id="closeBacktickOrders">\n'
+            '    UPDATE `orders` SET `status` = 3 WHERE `id` = #{id}\n'
+            '  </update>\n'
+            '  <select id="countShopItems" resultType="int">\n'
+            '    SELECT COUNT(1) FROM `shop`.`order_item` `oi`\n'
+            '  </select>\n'
+            '</mapper>\n'
+        ))
+        _w(ws / "src/main/java/com/acme/mapper/BacktickSelectOnlyMapper.java", (
+            "package com.acme.mapper;\n"
+            "public interface BacktickSelectOnlyMapper { int countUsedOrders(); }\n"
+        ))
+        _w(ws / "src/main/resources/mapper/BacktickSelectOnlyMapper.xml", (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<mapper namespace="com.acme.mapper.BacktickSelectOnlyMapper">\n'
+            '  <select id="countUsedOrders" resultType="int">\n'
+            '    SELECT COUNT(1)\n'
+            '    FROM `orders` `o`\n'
+            '    WHERE `o`.`status` = 2\n'
+            '  </select>\n'
+            '</mapper>\n'
+        ))
+
+        # Scenario 1 + 3 + 4 Services
+        _w(ws / "src/main/java/com/acme/service/OrderItemService.java", (
+            "package com.acme.service;\n"
+            "import com.acme.entity.OrderItem;\n"
+            "public interface OrderItemService extends IService<OrderItem> {}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/service/impl/OrderItemServiceImpl.java", (
+            "package com.acme.service.impl;\n"
+            "import com.acme.entity.OrderItem;\n"
+            "import com.acme.mapper.OrderItemMapper;\n"
+            "import com.acme.service.OrderItemService;\n"
+            "@Service\n"
+            "public class OrderItemServiceImpl\n"
+            "    extends ServiceImpl<OrderItemMapper, OrderItem>\n"
+            "    implements OrderItemService {}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/service/OrderItemBatchService.java", (
+            "package com.acme.service;\n"
+            "import com.acme.entity.OrderItem;\n"
+            "@Service\n"
+            "public class OrderItemBatchService {\n"
+            "  @Resource private OrderItemService orderItemService;\n"
+            "  public void saveOnlyViaIService(OrderItem item) {\n"
+            "    orderItemService.save(item);\n"
+            "    orderItemService.saveBatch(java.util.List.of(item));\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/service/OrderDailyStatsService.java", (
+            "package com.acme.service;\n"
+            "import com.acme.entity.Order;\n"
+            "public interface OrderDailyStatsService { void buildDailyStatsAsync(Order order); }\n"
+        ))
+        _w(ws / "src/main/java/com/acme/service/impl/OrderDailyStatsServiceImpl.java", (
+            "package com.acme.service.impl;\n"
+            "import com.acme.entity.Order;\n"
+            "import com.acme.entity.OrderDailyStats;\n"
+            "import com.acme.mapper.OrderDailyStatsMapper;\n"
+            "import com.acme.service.OrderDailyStatsService;\n"
+            "@Service\n"
+            "public class OrderDailyStatsServiceImpl implements OrderDailyStatsService {\n"
+            "  @Resource private OrderDailyStatsMapper dailyStatsMapper;\n"
+            "  @Async\n"
+            "  public void buildDailyStatsAsync(Order order) {\n"
+            "    OrderDailyStats stats = new OrderDailyStats();\n"
+            "    dailyStatsMapper.insert(stats);\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/service/OrderService.java", (
+            "package com.acme.service;\n"
+            "import com.acme.entity.Order;\n"
+            "import com.acme.entity.OrderItem;\n"
+            "public interface OrderService {\n"
+            "  void create(OrderItem item);\n"
+            "  void cleanup(Long categoryId);\n"
+            "  void finishOrder(Long id);\n"
+            "  void fixOrder();\n"
+            "  Order getOrderSummary(Long id);\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/service/impl/OrderServiceImpl.java", (
+            "package com.acme.service.impl;\n"
+            "import com.acme.entity.Order;\n"
+            "import com.acme.entity.OrderItem;\n"
+            "import com.acme.mapper.OrderMapper;\n"
+            "import com.acme.mapper.OrderItemMapper;\n"
+            "import com.acme.service.OrderService;\n"
+            "import com.acme.service.OrderItemService;\n"
+            "import com.acme.service.OrderDailyStatsService;\n"
+            "@Service\n"
+            "public class OrderServiceImpl implements OrderService {\n"
+            "  @Resource private OrderMapper orderMapper;\n"
+            "  @Resource private OrderItemService orderItemService;\n"
+            "  @Resource private OrderItemMapper orderItemMapper;\n"
+            "  @Resource private OrderDailyStatsService dailyStatsService;\n"
+            "  public void create(OrderItem item) {\n"
+            "    orderItemService.save(item);\n"
+            "    orderItemService.updateById(item);\n"
+            "    orderItemService.saveBatch(java.util.List.of(item));\n"
+            "  }\n"
+            "  public void cleanup(Long categoryId) {\n"
+            "    LambdaUpdateWrapper<OrderItem> uw = new LambdaUpdateWrapper<>();\n"
+            "    orderItemMapper.update(uw);\n"
+            "  }\n"
+            "  @Transactional\n"
+            "  public void finishOrder(Long id) {\n"
+            "    Order order = new Order();\n"
+            "    orderMapper.updateById(order);\n"
+            "    TransactionSynchronizationManager.registerSynchronization(\n"
+            "      new TransactionSynchronization() {\n"
+            "        @Override\n"
+            "        public void afterCommit() {\n"
+            "          dailyStatsService.buildDailyStatsAsync(order);\n"
+            "        }\n"
+            "      }\n"
+            "    );\n"
+            "  }\n"
+            "  public void fixOrder() {\n"
+            "    orderMapper.updateById(new Order());\n"
+            "  }\n"
+            "  public Order getOrderSummary(Long id) {\n"
+            "    return orderMapper.selectSummary(id);\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/service/UnrelatedReportService.java", (
+            "package com.acme.service;\n"
+            "import com.acme.entity.ReportAudit;\n"
+            "import com.acme.mapper.ReportAuditMapper;\n"
+            "@Service\n"
+            "public class UnrelatedReportService {\n"
+            "  @Resource private ReportAuditMapper reportAuditMapper;\n"
+            "  public void fixReport() {\n"
+            "    reportAuditMapper.insert(new ReportAudit());\n"
+            "  }\n"
+            "}\n"
+        ))
+        # Scenario 4: Read-only consumer & exact write consumer & multi-endpoint DevOpsController
+        _w(ws / "src/main/java/com/acme/tool/OrderReadOnlyTool.java", (
+            "package com.acme.tool;\n"
+            "import com.acme.entity.Order;\n"
+            "import com.acme.service.OrderService;\n"
+            "@Component\n"
+            "public class OrderReadOnlyTool {\n"
+            "  @Resource private OrderService orderService;\n"
+            "  public Order fetch(Long id) {\n"
+            "    return orderService.getOrderSummary(id);\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/tool/OrderExactWriteCaller.java", (
+            "package com.acme.tool;\n"
+            "import com.acme.service.OrderService;\n"
+            "@Component\n"
+            "public class OrderExactWriteCaller {\n"
+            "  @Resource private OrderService orderService;\n"
+            "  public void trigger(Long id) {\n"
+            "    orderService.finishOrder(id);\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/com/acme/controller/DevOpsController.java", (
+            "package com.acme.controller;\n"
+            "import com.acme.service.OrderService;\n"
+            "import com.acme.service.UnrelatedReportService;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/dev/opt\")\n"
+            "public class DevOpsController {\n"
+            "  @Resource private OrderService orderService;\n"
+            "  @Resource private UnrelatedReportService reportService;\n"
+            "  @GetMapping(\"/fixOrders\")\n"
+            "  public void fixOrders() { orderService.fixOrder(); }\n"
+            "  @GetMapping(\"/fixReports\")\n"
+            "  public void fixReports() { reportService.fixReport(); }\n"
+            "  @PostMapping(\"/finishOrder\")\n"
+            "  public void finishOrder(Long id) { orderService.finishOrder(id); }\n"
+            "}\n"
+        ))
+
+        gdir = ws / "docs/cotouch"
+        prof = load_profile(ws, gdir, required=False)
+        inv = scan(ws, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. XML-less IService / BaseMapper generic writes
+        w_item = run_writers_query(gdir, prof, "order_item", cg=cg)
+        item_writer_syms = {x["entity"] for x in w_item["normalWriters"] + w_item["bypassAndAsyncWriters"]}
+        self.assertIn("be:class:OrderServiceImpl", item_writer_syms, w_item)
+        self.assertIn("be:class:OrderItemBatchService", item_writer_syms, w_item)
+
+        # 2. Backtick-quoted SQL table names in MyBatis XML (`orders`, `shop`.`order_item`)
+        xml_edges = [(e["source"], e["relation"], e["target"]) for e in inv["edges"] if e["source"].startswith("be:xml:")]
+        self.assertTrue(
+            any("ProductMapper" in s and r == "WRITES_TABLE" and t == "db:table:orders" for s, r, t in xml_edges),
+            xml_edges,
+        )
+        self.assertTrue(
+            any("ProductMapper" in s and r == "READS_TABLE" and t == "db:table:order_item" for s, r, t in xml_edges),
+            xml_edges,
+        )
+        self.assertTrue(
+            any("BacktickSelectOnlyMapper" in s and r == "READS_TABLE" and t == "db:table:orders" for s, r, t in xml_edges),
+            xml_edges,
+        )
+        imp_orders = run_query(gdir, prof, impact="orders", code_graph=cg)
+        imp_files = {x.get("file", "") for x in imp_orders.get("codeGraph", {}).get("neighbors", [])}
+        self.assertTrue(any("ProductMapper.xml" in f for f in imp_files), imp_orders)
+        self.assertTrue(any("BacktickSelectOnlyMapper.xml" in f for f in imp_files), imp_orders)
+
+        # 3. @Async & TransactionSynchronization.afterCommit() deferred write channels
+        w_stats = run_writers_query(gdir, prof, "order_daily_stats", cg=cg)
+        bypass_by_sym = {x["entity"]: x for x in w_stats["bypassAndAsyncWriters"]}
+        self.assertIn("be:class:OrderDailyStatsServiceImpl", bypass_by_sym, w_stats)
+        self.assertEqual(bypass_by_sym["be:class:OrderDailyStatsServiceImpl"]["bypassKind"], "async_method")
+        self.assertIn("be:class:OrderServiceImpl", bypass_by_sym, w_stats)
+        self.assertEqual(bypass_by_sym["be:class:OrderServiceImpl"]["bypassKind"], "after_commit")
+
+        brief_res = build_brief(ws, prof, gdir, {}, ["OrderServiceImpl"], cg=cg)
+        brief_all_files = {
+            tp.get("file", "")
+            for tp in (brief_res.get("mustCheckTouchpoints") or []) + (brief_res.get("extendedTouchpoints") or [])
+        }
+        self.assertTrue(any("OrderDailyStatsService" in f for f in brief_all_files), brief_all_files)
+
+        # 4a. Method-level CALLS_WRITE_SERVICE filtering (OrderReadOnlyTool excluded; OrderExactWriteCaller kept as EXACT)
+        w_orders = run_writers_query(gdir, prof, "orders", cg=cg)
+        all_order_writers = {x["entity"]: x for x in w_orders["normalWriters"] + w_orders["bypassAndAsyncWriters"]}
+        self.assertNotIn("be:class:OrderReadOnlyTool", all_order_writers, w_orders)
+        self.assertIn("be:class:OrderExactWriteCaller", all_order_writers, w_orders)
+        self.assertEqual(all_order_writers["be:class:OrderExactWriteCaller"]["confidence"], "EXACT")
+        self.assertIn("finishOrder", all_order_writers["be:class:OrderExactWriteCaller"].get("calledMethods", []))
+
+        # 4b. Method-level api-impact scoping on multi-endpoint DevOpsController
+        rm = build_route_map(inv, include_unused=True)
+        by_path = {r["path"]: r for r in rm["routes"]}
+        fix_orders = by_path["/dev/opt/fixOrders"]
+        fix_reports = by_path["/dev/opt/fixReports"]
+        finish_ep = by_path["/dev/opt/finishOrder"]
+
+        self.assertIn("orders", fix_orders["writeTables"], fix_orders)
+        self.assertNotIn("report_audit", fix_orders["writeTables"], fix_orders)
+        self.assertNotIn("UnrelatedReportService", fix_orders["services"], fix_orders)
+
+        self.assertIn("report_audit", fix_reports["writeTables"], fix_reports)
+        self.assertNotIn("orders", fix_reports["writeTables"], fix_reports)
+        self.assertNotIn("OrderServiceImpl", fix_reports["services"], fix_reports)
+
+        self.assertIn("orders", finish_ep["writeTables"], finish_ep)
+        self.assertIn("order_daily_stats", finish_ep["writeTables"], finish_ep)
+        self.assertTrue(any("OrderDailyStatsServiceImpl" in b for b in finish_ep["bypassWriters"]), finish_ep)
+
+    def test_v350_issue5_uniapp_preset_pages_json_ignores_and_request_wrappers(self) -> None:
+        """Issue #5 regression: uni-app preset/doctor (no jvm-spring FP), default ignore unpackage/uni_modules, pages.json subPackages + uni.navigateTo, and uni.request wrapper tracing."""
+        from cotouch.assist import run_doctor
+        from cotouch.audit import build_route_map
+        from cotouch.cli import main as cli_main
+
+        ws = Path(self._tmp.name) / "issue5_uniapp_ws"
+        be = ws / "acme-backend"
+        uni = ws / "acme-uniapp"
+        be.mkdir(parents=True)
+        uni.mkdir(parents=True)
+
+        # Spring Boot backend sibling
+        _w(be / "pom.xml", "<project><artifactId>acme-backend</artifactId></project>\n")
+        _w(be / "src/main/java/com/acme/controller/OrderController.java", (
+            "package com.acme.controller;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/order\")\n"
+            "public class OrderController {\n"
+            "  @PostMapping(\"/endOrder\")\n"
+            "  public String endOrder() { return \"ok\"; }\n"
+            "  @GetMapping(\"/endOrderTip\")\n"
+            "  public String getOrderTip() { return \"ok\"; }\n"
+            "  @PostMapping(\"/uploadProof\")\n"
+            "  public String uploadProof() { return \"ok\"; }\n"
+            "  @PostMapping(\"/customHook\")\n"
+            "  public String customHook() { return \"ok\"; }\n"
+            "}\n"
+        ))
+
+        # uni-app frontend (HBuilderX root layout with JSONC pages.json, subPackages, tabBar, unpackage/, uni_modules/)
+        _w(uni / "manifest.json", '{"name": "acme-uniapp", "appid": "__UNI__ACME001"}\n')
+        _w(uni / "pages.json", (
+            "// uni-app pages config with JSONC comments & trailing comma\n"
+            "{\n"
+            "  \"pages\": [\n"
+            "    { \"path\": \"pages/login/login\", \"style\": { \"navigationBarTitleText\": \"Login\" } },\n"
+            "    { \"path\": \"pages/home/home\", \"style\": { \"navigationBarTitleText\": \"Home\" } },\n"
+            "  ],\n"
+            "  \"subPackages\": [\n"
+            "    {\n"
+            "      \"root\": \"pages-order\",\n"
+            "      \"pages\": [\n"
+            "        // #ifdef MP-WEIXIN\n"
+            "        { \"path\": \"detail/detail\", \"style\": { \"navigationBarTitleText\": \"Order Detail\" } },\n"
+            "        { \"path\": \"map/map\", \"style\": { \"navigationBarTitleText\": \"Order Map\" } },\n"
+            "        // #endif\n"
+            "      ]\n"
+            "    }\n"
+            "  ],\n"
+            "  \"tabBar\": {\n"
+            "    \"list\": [\n"
+            "      { \"pagePath\": \"pages/home/home\", \"text\": \"Home\" }\n"
+            "    ]\n"
+            "  }\n"
+            "}\n"
+        ))
+        # Build artifacts & third-party plugins (including Android Kotlin UTS code that previously triggered jvm-spring FP)
+        _w(uni / "unpackage/cache/wgt/__UNI__ACME001/app-service.js", (
+            "const status = 1; if (status == 2) { tryLock(); defineStore('fake'); }\n"
+        ))
+        _w(uni / "unpackage/resources/__UNI__ACME001/www/view.umd.min.js", "function bundled(){}\n")
+        _w(uni / "uni_modules/uview-ui/utssdk/app-android/NativeBridge.kt", (
+            "package uts.sdk.modules.uview\nclass NativeBridge { fun ping() = 1 }\n"
+        ))
+
+        # Common Promise wrapper around uni.request (Hipple's exact pattern)
+        _w(uni / "common/request.js", (
+            "const baseUrl = 'https://api.example.com'\n"
+            "function getRequest(url, data) { return request(url, data, 'GET') }\n"
+            "function postRequest(url, data) { return request(url, JSON.stringify(data), 'POST') }\n"
+            "function postRequestForm(url, data) { return request(url, data, 'POST', true) }\n"
+            "function putRequest(url, data) { return request(url, data, 'PUT') }\n"
+            "function deleteRequest(url, data) { return request(url, data, 'DELETE') }\n"
+            "function request(url, data, method, isForm) {\n"
+            "  return new Promise((resolve, reject) => {\n"
+            "    uni.request({\n"
+            "      url: baseUrl + url,\n"
+            "      data,\n"
+            "      method,\n"
+            "      success: (res) => resolve(res.data),\n"
+            "      fail: reject\n"
+            "    })\n"
+            "  })\n"
+            "}\n"
+            "export { getRequest, postRequest, postRequestForm, putRequest, deleteRequest, request }\n"
+        ))
+        _w(uni / "api/order.js", (
+            "import { getRequest, postRequestForm } from '@/common/request.js'\n"
+            "export function endOrder(data) {\n"
+            "  return postRequestForm('/order/endOrder', data)\n"
+            "}\n"
+            "export function getOrderTip(data) {\n"
+            "  return getRequest('/order/endOrderTip', data)\n"
+            "}\n"
+        ))
+        _w(uni / "api/file.js", (
+            "export function uploadProof(filePath) {\n"
+            "  return uni.uploadFile({ url: baseUrl + '/order/uploadProof', filePath, name: 'file' })\n"
+            "}\n"
+            "export function sendCustomHook(data) {\n"
+            "  return this.$postCustom('/order/customHook', data)\n"
+            "}\n"
+        ))
+        _w(uni / "pages/login/login.vue", "<template><view>Login</view></template>\n<script>export default {}</script>\n")
+        _w(uni / "pages/home/home.vue", (
+            "<template><view>Home</view></template>\n"
+            "<script>\n"
+            "export default {\n"
+            "  methods: {\n"
+            "    openDetail(id) {\n"
+            "      uni.$emit('order:selected', id)\n"
+            "      uni.setStorage({ key: 'last_order_id', data: id })\n"
+            "      uni.navigateTo({ url: `/pages-order/detail/detail?id=${id}` })\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+            "</script>\n"
+        ))
+        _w(uni / "pages-order/detail/detail.vue", (
+            "<template><view>Detail</view></template>\n"
+            "<script>\n"
+            "import { endOrder, getOrderTip } from '@/api/order.js'\n"
+            "export default {\n"
+            "  onLoad() {\n"
+            "    uni.$on('order:selected', () => getOrderTip({}))\n"
+            "    uni.getStorage({ key: 'last_order_id' })\n"
+            "  },\n"
+            "  methods: { submit() { return endOrder({ id: 1 }) } }\n"
+            "}\n"
+            "</script>\n"
+        ))
+        _w(uni / "pages-order/map/map.nvue", "<template><view>Map</view></template>\n<script>export default {}</script>\n")
+
+        # 1. Doctor must identify uni-app (NOT jvm-spring even with sibling Spring repo & uni_modules/*.kt)
+        doc = run_doctor(uni, uni / "docs/cotouch")
+        self.assertIn("uni-app", doc["detectedStacks"], doc)
+        self.assertNotIn("jvm-spring", doc["detectedStacks"], doc)
+        self.assertNotIn("spring-mybatis", doc["detectedStacks"], doc)
+        self.assertEqual(doc["recommendedPreset"], "uni-app", doc)
+
+        # 2. Standalone uni-app scan: ignores unpackage/uni_modules, parses pages.json + subPackages + NAVIGATES_TO + uni.$emit/setStorage
+        prof_uni = load_profile(uni, uni / "docs/cotouch", required=False)
+        inv_uni = scan(uni, prof_uni, {}, use_cache=False)
+        self.assertFalse(any("unpackage/" in r or "uni_modules/" in r for r in inv_uni["primaryRels"]), inv_uni["primaryRels"])
+        self.assertEqual(
+            set(inv_uni["feRoutes"].keys()),
+            {"/pages/login/login", "/pages/home/home", "/pages-order/detail/detail", "/pages-order/map/map"},
+            inv_uni["feRoutes"],
+        )
+        self.assertEqual(inv_uni["feRoutes"]["/pages-order/detail/detail"]["viewFile"], "pages-order/detail/detail.vue")
+        self.assertEqual(inv_uni["feRoutes"]["/pages-order/map/map"]["viewFile"], "pages-order/map/map.nvue")
+        self.assertTrue(inv_uni["feRoutes"]["/pages/home/home"].get("isTabBar"))
+
+        edge_triples = {(e["source"], e["relation"], e["target"]) for e in inv_uni["edges"]}
+        self.assertIn(("route:/pages-order/detail/detail", "RENDERS_VIEW", "be:ts:pages-order/detail/detail.vue"), edge_triples)
+        self.assertIn(("be:ts:pages/home/home.vue", "NAVIGATES_TO", "route:/pages-order/detail/detail"), edge_triples)
+        self.assertIn(("be:ts:api/order.js", "CALLS_HTTP", "api:POST /order/endOrder"), edge_triples)
+        self.assertIn(("be:ts:api/order.js", "CALLS_HTTP", "api:GET /order/endOrderTip"), edge_triples)
+        self.assertTrue(any(r == "PUBLISHES_EVENT" and "order:selected" in t for _, r, t in edge_triples), edge_triples)
+        self.assertTrue(any(r == "HANDLES_EVENT" and "order:selected" in t for _, r, t in edge_triples), edge_triples)
+        self.assertTrue(any(r == "EVICTS_KEY" and "last_order_id" in t for _, r, t in edge_triples), edge_triples)
+        self.assertTrue(any(r == "CACHES_KEY" and "last_order_id" in t for _, r, t in edge_triples), edge_triples)
+
+        # 3. Cross-repo route-map (`--root <spring-backend> --peer <uni-app>`) + custom profile frontendRequestHelpers
+        prof_be = load_profile(be, be / "docs/cotouch", [str(uni)], required=False)
+        prof_be["frontendRequestHelpers"] = {"$postCustom": {"method": "POST", "urlArg": 0}}
+        sib_be = siblings(be, prof_be)
+        inv_be = scan(be, prof_be, sib_be, use_cache=False)
+        rm = build_route_map(inv_be, include_unused=True)
+        by_ep = {f"{r['method']} {r['path']}": r for r in rm["routes"]}
+        self.assertEqual(by_ep["POST /order/endOrder"]["status"], "MATCHED", by_ep)
+        self.assertEqual(by_ep["GET /order/endOrderTip"]["status"], "MATCHED", by_ep)
+        self.assertEqual(by_ep["POST /order/uploadProof"]["status"], "MATCHED", by_ep)
+        self.assertEqual(by_ep["POST /order/customHook"]["status"], "MATCHED", by_ep)
+        self.assertTrue(
+            any("pages-order/detail/detail.vue" in u for u in by_ep["POST /order/endOrder"]["frontendUiConsumers"]),
+            by_ep["POST /order/endOrder"],
+        )
+        # Sibling pages.json routes should also be populated in cross-repo scan
+        self.assertIn("/pages-order/detail/detail", inv_be["feRoutes"], inv_be["feRoutes"])
+        self.assertEqual(
+            rm["coverage"]["frontendApiFilesWithCalls"],
+            rm["coverage"]["frontendApiFilesScanned"],
+            rm["coverage"],
+        )
+        self.assertGreaterEqual(rm["coverage"]["frontendApiFilesScanned"], 2, rm["coverage"])
+
+        # 4. `init --preset auto` selects `uni-app` and writes pages.json/manifest.json into monitoredFiles
+        rc_init = cli_main(["init", "--root", str(uni), "--preset", "auto"])
+        self.assertEqual(rc_init, 0)
+        created_prof = json.loads((uni / "docs/cotouch/_meta/project-profile.json").read_text(encoding="utf-8"))
+        self.assertEqual(created_prof["preset"], "uni-app")
+        self.assertIn("pages.json", created_prof["monitoredFiles"])
+        self.assertIn("pages-order", created_prof["monitoredDirs"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

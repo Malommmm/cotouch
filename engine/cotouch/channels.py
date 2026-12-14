@@ -94,11 +94,11 @@ _TS_FUNC_HDR_RE = re.compile(
     r"|(?:public\s+|private\s+|protected\s+|static\s+|async\s+)+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*[^{=]+)?$"
 )
 _TS_EVENT_EMIT_RE = re.compile(
-    r"""\b(?:emitter|bus|eventBus|mitt\w*|\$bus)\s*\.\s*emit\s*\(\s*['"]([^'"]{2,80})['"]"""
+    r"""\b(?:emitter|bus|eventBus|mitt\w*|\$bus|uni|wx)\s*\.\s*\$?emit\s*\(\s*['"]([^'"]{2,80})['"]"""
     r"""|\bdispatchEvent\s*\(\s*new\s+CustomEvent\s*\(\s*['"]([^'"]{2,80})['"]"""
 )
 _TS_EVENT_ON_RE = re.compile(
-    r"""\b(?:emitter|bus|eventBus|mitt\w*|\$bus)\s*\.\s*(?:on|once)\s*\(\s*['"]([^'"]{2,80})['"]"""
+    r"""\b(?:emitter|bus|eventBus|mitt\w*|\$bus|uni|wx)\s*\.\s*\$?(?:on|once)\s*\(\s*['"]([^'"]{2,80})['"]"""
     r"""|\baddEventListener\s*\(\s*['"]([A-Za-z0-9_.:-]{4,80})['"]"""
 )
 _TS_DOM_NATIVE_EVENTS = {
@@ -110,10 +110,12 @@ _TS_DOM_NATIVE_EVENTS = {
 _TS_STORAGE_WRITE_RE = re.compile(
     r"""\b(?:localStorage|sessionStorage|uni|wx)\s*\.\s*(?:setItem|removeItem|setStorageSync|removeStorageSync)\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
     r"""|\bCookies\s*\.\s*(?:set|remove)\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
+    r"""|\b(?:uni|wx)\s*\.\s*(?:setStorage|removeStorage)\s*\(\s*\{[^}]{0,240}?\bkey\s*:\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
 )
 _TS_STORAGE_READ_RE = re.compile(
     r"""\b(?:localStorage|sessionStorage|uni|wx)\s*\.\s*(?:getItem|getStorageSync)\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
     r"""|\bCookies\s*\.\s*get\s*\(\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
+    r"""|\b(?:uni|wx)\s*\.\s*getStorage\s*\(\s*\{[^}]{0,240}?\bkey\s*:\s*['"]([A-Za-z0-9_.:-]{3,80})['"]"""
 )
 
 # TanStack Query / SWR / RTK Query / Nuxt Server-State Cache Channels
@@ -535,14 +537,51 @@ def extract_jvm_methods(
     method_mapper_calls: dict[str, dict[str, list[str]]] = {}
     method_collab_calls: dict[str, dict[str, list[str]]] = {}
     method_raw_writes: dict[str, list[str]] = {}
+    async_methods: list[str] = []
+    after_commit_methods: list[str] = []
+    after_commit_calls: list[dict[str, Any]] = []
 
     mvar_patterns = [(mvar, mtype, re.compile(rf"\b{re.escape(mvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(")) for mvar, mtype in mapper_vars.items()]
     cvar_patterns = [(cvar, ctype, re.compile(rf"\b{re.escape(cvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(")) for cvar, ctype in collab_vars.items()]
+    async_annot_re = re.compile(r"@(?:[\w.]+\.)?Async\b")
+    tx_listener_re = re.compile(r"@(?:[\w.]+\.)?TransactionalEventListener\b")
+    after_commit_re = re.compile(r"\b(?:afterCommit|afterCompletion)\s*\([^)]*\)\s*\{")
+
+    first_brace = clean.find("{")
+    class_is_async = bool(first_brace > 0 and async_annot_re.search(clean[:first_brace]))
+
+    def _extract_after_commit_bodies(chunk_txt: str) -> list[str]:
+        bodies: list[str] = []
+        for acm in after_commit_re.finditer(chunk_txt):
+            i = acm.end() - 1
+            depth = 0
+            in_q = ""
+            n_ch = len(chunk_txt)
+            while i < n_ch:
+                ch = chunk_txt[i]
+                if in_q:
+                    if ch == "\\" and i + 1 < n_ch:
+                        i += 2
+                        continue
+                    if ch == in_q:
+                        in_q = ""
+                else:
+                    if ch in ('"', "'"):
+                        in_q = ch
+                    elif ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            bodies.append(chunk_txt[acm.end() : i])
+                            break
+                i += 1
+        return bodies
 
     brace_depth = 0
     paren_depth = 0
     stmt_start = 0
-    active_method: tuple[str, int, int] | None = None  # (name, stmt_start_off, body_open_off)
+    active_method: tuple[str, int, int, bool, bool] | None = None  # (name, stmt_start_off, body_open_off, is_async, is_tx_listener)
 
     for m in _SCAN_TOKENS_RE.finditer(clean):
         tok = m.group()
@@ -578,13 +617,15 @@ def extract_jvm_methods(
                         mname = sm.group(1)
                         if mname not in _JVM_CONTROL_KEYWORDS:
                             lead_ws = len(raw_hdr) - len(raw_hdr.lstrip())
-                            active_method = (mname, stmt_start + lead_ws, m.start())
+                            is_async_m = class_is_async or bool(async_annot_re.search(hdr))
+                            is_tx_l = bool(tx_listener_re.search(hdr))
+                            active_method = (mname, stmt_start + lead_ws, m.start(), is_async_m, is_tx_l)
             brace_depth += 1
         elif tok == "}" and paren_depth == 0:
             brace_depth = max(0, brace_depth - 1)
             if brace_depth == 1:
                 if active_method is not None:
-                    mname, h_off, _ = active_method
+                    mname, h_off, _, is_async_m, is_tx_l = active_method
                     active_method = None
                     sl = lidx.line_of(h_off)
                     el = lidx.line_of(m.end())
@@ -620,6 +661,41 @@ def extract_jvm_methods(
                     for tbl in (rw | rr | rl):
                         used_set.add(f"table:{tbl}")
 
+                    if is_async_m and mname not in async_methods:
+                        async_methods.append(mname)
+
+                    ac_bodies = _extract_after_commit_bodies(chunk) if ("afterCommit" in chunk or "afterCompletion" in chunk) else []
+                    if is_tx_l:
+                        ac_bodies.append(chunk)
+                    if ac_bodies:
+                        if mname not in after_commit_methods:
+                            after_commit_methods.append(mname)
+                        ac_blob = "\n".join(ac_bodies)
+                        ac_collab: dict[str, set[str]] = collections.defaultdict(set)
+                        for _, ctype, rx in cvar_patterns:
+                            fc = rx.findall(ac_blob)
+                            if fc:
+                                ac_collab[ctype].update(fc)
+                        ac_mapper: dict[str, set[str]] = collections.defaultdict(set)
+                        for _, mtype, rx in mvar_patterns:
+                            fm = rx.findall(ac_blob)
+                            if fm:
+                                ac_mapper[mtype].update(fm)
+                        if inherited_mappers:
+                            ac_inh = set(mp_write_re.findall(ac_blob))
+                            if mp_lambda_re.search(ac_blob):
+                                ac_inh.add("update")
+                            if ac_inh:
+                                for im in inherited_mappers:
+                                    ac_mapper[im].update(ac_inh)
+                        ac_rw, _, ac_rl, _ = extract_sql_fn(ac_blob)
+                        after_commit_calls.append({
+                            "method": mname,
+                            "collabCalls": {k: sorted(v) for k, v in ac_collab.items()},
+                            "mapperCalls": {k: sorted(v) for k, v in ac_mapper.items()},
+                            "rawWriteTables": sorted(ac_rw | ac_rl),
+                        })
+
                     methods.append({"name": mname, "startLine": sl, "endLine": el})
                     fn_calls[mname] = sorted(set(fn_calls.get(mname, ())) | used_set)
                     if m_calls:
@@ -641,6 +717,9 @@ def extract_jvm_methods(
         "methodMapperCalls": method_mapper_calls,
         "methodCollabCalls": method_collab_calls,
         "methodRawWriteTables": method_raw_writes,
+        "asyncMethods": async_methods[:60],
+        "afterCommitMethods": after_commit_methods[:60],
+        "afterCommitCalls": after_commit_calls[:60],
     }
 
 
@@ -1176,12 +1255,12 @@ def extract_ts_methods_and_channels(clean: str, is_backend_controller: bool = Fa
             meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
             events_sub.append({"kind": "fe_bus", "token": f"lit:{ev_k}", "method": meth})
     for m in _TS_STORAGE_WRITE_RE.finditer(clean):
-        sk = (m.group(1) or m.group(2) or "").strip()
+        sk = next((g for g in m.groups() if g), "").strip()
         if sk:
             meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
             caches_evict.append({"token": f"fe_storage:{sk}", "method": meth})
     for m in _TS_STORAGE_READ_RE.finditer(clean):
-        sk = (m.group(1) or m.group(2) or "").strip()
+        sk = next((g for g in m.groups() if g), "").strip()
         if sk:
             meth = _enclosing_method_at(lidx.line_of(m.start()), spans)
             caches_read.append({"token": f"fe_storage:{sk}", "method": meth})

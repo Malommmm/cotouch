@@ -40,13 +40,20 @@ def _discover_monitored_dirs(root: Path) -> list[str]:
         )
         if (root / d).is_dir()
     ]
+    is_uniapp_root = (root / "pages.json").is_file() and (root / "manifest.json").is_file()
+    if is_uniapp_root:
+        for ud in ("api", "common", "components", "utils"):
+            if (root / ud).is_dir():
+                mon.append(ud)
     for c in sorted(root.iterdir()) if root.is_dir() else []:
         if not c.is_dir() or c.name.startswith(".") or c.name in (
             "node_modules", "target", "dist", "build", "docs", "examples", "example",
             "fixtures", "fixture", "samples", "benchmarks", "gates", "tests", "test",
-            "script", "scripts", "sql",
+            "script", "scripts", "sql", "unpackage", "uni_modules", "nativeplugins",
         ):
             continue
+        if is_uniapp_root and c.name.startswith(("pages-", "pages_", "subpkg", "package")):
+            mon.append(c.name)
         if (c / "__init__.py").is_file():
             mon.append(c.name)
         for leaf1 in ("src", "app", "pages", "server"):
@@ -55,6 +62,7 @@ def _discover_monitored_dirs(root: Path) -> list[str]:
         for sub in sorted(c.iterdir()):
             if not sub.is_dir() or sub.name.startswith(".") or sub.name in (
                 "node_modules", "target", "dist", "build", "src", "app", "pages", "server", "test", "tests",
+                "unpackage", "uni_modules", "nativeplugins",
             ):
                 continue
             if c.name in ("backend", "server", "api", "apps", "packages") and (sub / "__init__.py").is_file():
