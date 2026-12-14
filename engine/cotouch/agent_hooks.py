@@ -1264,5 +1264,21 @@ def uninstall_hooks(
                 gh_path.unlink()
             removed.append(str(gh_path))
 
+    # 8. Prune empty IDE config directories touched by this uninstall (never deletes non-empty or unrelated dirs)
+    if not dry_run and removed:
+        root_res = root.resolve()
+        managed_top = {".claude", ".cursor", ".agent", ".agents", ".windsurf", ".trae", ".gemini", ".codex", ".github"}
+        for rem_str in removed:
+            cur = Path(rem_str).resolve().parent
+            while cur != root_res and cur.is_relative_to(root_res):
+                rel_parts = cur.relative_to(root_res).parts
+                if not rel_parts or rel_parts[0] not in managed_top:
+                    break
+                try:
+                    cur.rmdir()
+                except OSError:
+                    break
+                cur = cur.parent
+
     return {"ok": True, "dryRun": dry_run, "removed": removed}
 

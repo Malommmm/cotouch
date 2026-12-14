@@ -80,19 +80,19 @@ References: [profile-reference.md](https://github.com/Malommmm/cotouch/blob/main
 
 ---
 
-## 1. Mode Routing (Only When `docs/cotouch/` Exists or User Asks for Persistent Governance)
+## 2. Mode Routing (Only When `docs/cotouch/` Exists or User Asks for Persistent Governance)
 
 | Condition | Action |
 | --- | --- |
-| Normal coding, bug fixing, refactoring, or repo has **no** `docs/cotouch/` | Stay in **Section 0 (Zero-Setup `brief` / `query`)** — do NOT scaffold `docs/cotouch/` unless asked |
-| Repo has no `docs/cotouch/` and user explicitly asks to build a domain graph / CI gate | Run `doctor` first (`SKIP_OR_README_ONLY` / `LITE` / `FULL`), confirm with user, then **Mode A** |
+| Normal coding, bug fixing, refactoring, or repo has **no** `docs/cotouch/` | Stay in **Section 1 (Zero-Setup `locate` / `brief` / `check-diff`)** — do NOT scaffold `docs/cotouch/` unless asked |
+| Repo has no `docs/cotouch/` and user explicitly asks to build a domain graph / CI gate | Run `doctor` first (`LEVEL_0_ZERO_DOC` / `LITE` / `FULL`), confirm with user, then **Mode A** |
 | Repo has `docs/cotouch/` AND a project-specific skill under `.agents/skills/` | Follow the project-specific skill; use this skill only for `vendor` upgrades |
 | Repo has `docs/cotouch/` with version mismatch or missing `project-profile.json` | **Mode C** (migration / repair) |
 | Repo has active `docs/cotouch/` and no project-specific skill | **Mode B** (living contract & watermark maintenance) |
 
 When a repo vendors the engine (`python scripts/docs/sync_cotouch.py ...`), **never edit the vendored engine by hand**; upgrade only via `vendor --dest <engineDir>` + `sync --advance-watermark --repin-gate "<approver + reason>"`.
 
-## 1. Mode A：新建
+## 3. Mode A：新建
 
 1. `doctor` → `init [--preset auto|spring-mybatis-vue|spring-mybatis|fastapi|nestjs|nextjs|vue|react|go] [--dry-run]`：生成目录、技术栈预设 profile（纯前端自动装配 8 项 `FRONTEND_RADAR` 与 `feRoutes`/`feStores` 分母）、账本、`.gitignore`。多人并行提 PR 的团队可在 profile 中设置 `"watermarkMode": "structural"`（仅锁定路由/表/DTO/Store/TLA+ 契约表面，避免普通内部逻辑改动冲突 `graph-state.json`）。
 2. `scan --out <scratch>/seed.json --write-code-graph` + `draft --out-dir <scratch>/drafts`：自动按代码图聚类起草能力域与跨模块共享表血缘骨架（预填真实端点、前端页面路由、Store、服务、表、XML 与前端调用），大幅减少手敲锚点开销。
@@ -104,7 +104,7 @@ When a repo vendors the engine (`python scripts/docs/sync_cotouch.py ...`), **ne
 6. 首次 `sync --advance-watermark --repin-gate "<用户批准>"`，再接入原生门禁（Java/Pytest/Vitest，按 profile 复算三指纹，并跑 `fingerprint_vectors.json`），
    在 `AGENTS.md` 写 5 行路由规则。大型遗留项目达不到 100% 时，用带 `owner/expires/reason` 的 `suppressions` 建基线，逐步清零，**不许放宽引擎**。
 
-## 2. Mode B：日常守护
+## 4. Mode B：日常守护
 
 1. **编码前**：`triage`（默认取水位以来的改动，或 `--files`）。
    - **T0**（测试/文档/样式、或不在监控树）：不走雷达。
@@ -121,14 +121,14 @@ When a repo vendors the engine (`python scripts/docs/sync_cotouch.py ...`), **ne
 4. **门禁/引擎变更**：`advance` 会报 `GATE_CHANGED_REQUIRES_REPIN`。只有在用户明确批准后才能 `--repin-gate`，理由写清谁批准、为什么。
    **永远不要为了让门禁通过而修改引擎、profile 规则或加 suppression**——先报告用户。
 
-## 3. Mode C：迁移 / 修复
+## 5. Mode C：迁移 / 修复
 
 1. 备份旧引擎脚本；写 `project-profile.json`，把旧脚本里的所有硬编码（必需类、门禁测试、分母目录、slug、豁免）逐项搬进 profile。
 2. `vendor --dest <engineDir>`；旧脚本改成薄封装（保留历史命令行）；原生门禁改成读 profile 复算三指纹 + 跑共享测试向量。
 3. **对账**：新旧引擎在同一仓库的分母数量逐项相等（端点、表、XML、模板、TLA 不变量、前端文件）后，才允许
    `sync --advance-watermark --repin-gate "<迁移批准>"`。
 
-## 4. 真相层级（两条轴，分开记）
+## 6. 真相层级（两条轴，分开记）
 
 - **应然**（业务应该怎样）：用户确认（必须落盘到需求修订/决策记录并带编号）> 现行契约 > 派生文档。
 - **实然**（系统现在怎样）：只有代码与库结构。
@@ -136,7 +136,7 @@ When a repo vendors the engine (`python scripts/docs/sync_cotouch.py ...`), **ne
 - `PROVISIONAL_RULE` / `DEFERRED` / `PENDING_DEPLOY` 属于短生命周期交付状态，禁止无限期赖在长期节点正文里：必须带 `review_by: YYYY-MM-DD`（`verify` 会检出 `TRANSIENT_STATUS_IN_LONG_TERM_NODE`、`REVIEW_DATE_MISSING`、`REVIEW_OVERDUE`、`NODE_SIZE_BLOAT`；设 `enforceReviewDates: true` 可升级为强阻断）。
 - **施工与整理分离（轻量知识工厂闭环）**：平时干活遇到规则过时、自定义封装盲区、误报或臃肿节点，不要硬塞临时补丁，直接 `cotouch flag --kind <gap|stale-rule|false-positive|custom-factory|bypass|bloat> --target <target> --note "..."` 插旗；定期或发版前运行 `cotouch prune` / `cotouch flags`（或 `cotouch-curate` 技能）集中做减法、合并与安全退役（`cotouch prune --retire <node>`）。
 
-## 5. 输出纪律
+## 7. 输出纪律
 
 - `verify` 只打印前 30 条错误；需要全量时加 `--report <scratch>/verify.json`，不要反复重跑。
 - `ANCHOR_DENSITY` 警告说明节点在堆清单刷覆盖率：可跑 `fix-anchors --advise-density` 查看可剥离的冗余标量列锚点，改为语义表格（步骤/规则/雷达行），不要再加锚点。

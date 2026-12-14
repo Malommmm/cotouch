@@ -8287,6 +8287,8 @@ export const useCartStore = create<CartState>()(
         self.assertTrue(un_res["ok"])
         self.assertFalse((ws / ".claude/skills/cotouch/SKILL.md").exists())
         self.assertFalse((ws / ".cursor/skills/cotouch-audit/SKILL.md").exists())
+        self.assertFalse((ws / ".cursor").exists(), "Empty .cursor dir should be pruned on uninstall")
+        self.assertFalse((ws / ".agent").exists(), "Empty .agent dir should be pruned on uninstall")
 
         # 2. `run_doctor` defaults to Level-0 Zero-Doc (never pushes a normal repo to Mode A)
         doc_res = run_doctor(ws, ws / "docs/cotouch")
