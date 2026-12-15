@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.9.0 — 2026-12-15
+
+聚焦**新手 10 秒零准备体验**与**用户全局 git 配置导致 `check-diff` 静默漏报的修复**（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`；90 项单元测试 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：
+
+- **新手一键体验（`cotouch demo`）与 README 首屏重写**：新增零准备、100% 离线的交互演示命令 `cotouch demo`（在一次性临时前后端项目中真实触发跨层漏改拦截并自动清理，支持 `--keep` 保留目录试用，不碰用户文件与全局 git 配置，按系统语言自动输出中文或英文），配套中英文终端演示 GIF（`assets/demo.gif` / `assets/demo-en.gif`，可用 `scripts/record_demo_gif.sh [zh|en]` 重录）并重写中英文 `README` 首屏，将“代码不出本机”与 10 秒体验前置。
+- **修复：全局 `diff.noprefix` / `diff.mnemonicPrefix` 导致 `check-diff` 静默漏报（`check_diff.py` + `evo.py`）**：所有解析补丁文本的 `git diff` / `git log -p` 调用显式固定 `--src-prefix=a/ --dst-prefix=b/`（并补齐 `--no-color --no-ext-diff`），新增永久守卫测试禁止遗漏这些参数。
+
 ## 3.8.0 — 2026-12-14
 
 聚焦**严格 `root-only` 默认安全边界与显式 `--peer` 持久化**、**大型 Spring Boot 项目长返回语句/Lambda 控制器防漏扫（P0）**、**全仓 Windows 中文代码页（CP936/GBK）UTF-8 免疫**及**门面文档物理分家瘦身**（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`；76 项单元测试含全仓 AST/文档/版本一致性守卫 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：

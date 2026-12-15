@@ -1,100 +1,104 @@
 <p align="center">
-  <img src="assets/logo.svg" width="88" height="88" alt="cotouch logo"/>
+  <img src="assets/logo.svg" width="80" height="80" alt="cotouch logo"/>
 </p>
 
 <h1 align="center">cotouch</h1>
 
 <p align="center">
-  <b>在 AI 改完代码刚想交卷那一秒，零成本卡住跨层漏改的烂摊子。</b><br/>
-  纯 Python 3.10+ 标准库零依赖 · 0 大模型 Token · 100% 本地离线的全栈爆炸半径引擎与防漏改执行门禁
+  <b>AI 说改完了、编译也全绿，结果一测前端页面显示 <code>undefined</code> —— <code>cotouch</code> 在 AI 交卷前帮你拦住这类跨层漏改。</b><br/>
+  <b>代码不出本机</b> · 100% 纯本地离线运行 · 不调任何大模型 · 不上传一行代码 · 零第三方依赖
 </p>
 
 <p align="center">
   <a href="README.md">English</a> &nbsp;&middot;&nbsp; <b>简体中文</b> &nbsp;&middot;&nbsp;
-  <a href="https://malommmm.github.io/cotouch/">在线五泳道交互 Demo</a> &nbsp;&middot;&nbsp;
+  <a href="https://malommmm.github.io/cotouch/">在线交互图谱</a> &nbsp;&middot;&nbsp;
   <a href="docs/guide-zero-config.md">零配置使用指南</a> &nbsp;&middot;&nbsp;
   <a href="references/error-codes.md">错误码速查</a> &nbsp;&middot;&nbsp;
-  <a href="benchmarks/README.md">开源大仓基准数据</a>
+  <a href="benchmarks/README.md">基准数据</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
   <a href="https://pypi.org/project/cotouch/"><img src="https://img.shields.io/pypi/v/cotouch?color=3776AB&logo=pypi&logoColor=white" alt="PyPI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"/></a>
-  <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
-  <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
-  <img src="https://img.shields.io/badge/Indexing%20Tokens-0%20(100%25%20Local)-8B5CF6" alt="Zero LLM Tokens"/>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <a href="https://skills.sh/malommmm/cotouch"><img src="https://img.shields.io/badge/skills.sh-Malommmm%2Fcotouch-0f172a" alt="Agent Skill on skills.sh"/></a>
   <a href="https://glama.ai/mcp/servers/Malommmm/cotouch"><img src="https://glama.ai/mcp/servers/Malommmm/cotouch/badges/score.svg" alt="Malommmm/cotouch MCP server"/></a>
 </p>
 
 ---
 
-## 为什么需要它？
-
-前后端分离与微服务项目里，AI 改代码最容易闯祸的地方，都在 **`javac` / `tsc` 单语言编译全过、静态 `import` 引用链却自然断开**的跨层暗道：
-
-- **❌ 没有 `cotouch` 时**：AI 改了后端 `OmsOrder` 字段或关单状态，单文件语法与类型全绿，自信宣布“修改完成”——上线后前端 `.vue` 页面字段变 `undefined`、MyBatis `Mapper.xml` 漏改 `<resultMap>`、半夜跑的 `@Scheduled` 超时关单定时任务写脏数据库。
-- **✅ 装上 `cotouch` 后**：改前 `0.17s` 给 AI 拍出精准跨层底图（立省 **78.4%** 盲搜 Token）；改完准备交卷那一秒，本地确定性门禁一把按住漏改文件：
-
-```text
-[HIGH]   FRONTEND_DTO_FIELD_UNSYNCED -> mall-admin-web:src/views/oms/order/orderDetail.vue
-         后端删改了 OmsOrder.payType，但前端页面仍直接引用该字段！
-[HIGH]   ENTITY_FIELD_UNSYNCED       -> mall-mbg/.../OmsOrderMapper.xml (<resultMap> 未同步)
-[MEDIUM] BYPASS_WRITER_UNTOUCHED     -> @Scheduled OrderTimeOutCancelTask & MQ CancelOrderReceiver
-         也在写 oms_order 表（确认无需联动时，加 // cotouch-ack: OrderTimeOutCancelTask 即可静默）
-```
-
-- **零依赖、零算力税、零越界**：不装向量库、不调 Embedding、不外发一行代码；单文件 `.git/cotouch.sqlite`（内置 FTS5 双语检索）落在 `.git/` 内（**0 仓库污染**），默认严格遵守 `root-only` 最小权限作用域。
-- **绝不“狼来了”**：只有 100% 确定性的跨层断链才报 `HIGH` 阻断（80 笔真实开源提交回放 **`0.0%` 误拦**）；遇到静态规则看不穿的动态包装或自研请求工厂，通过 **`blindSpots`** 诚实点名 1–2 个文件交给宿主 AI 读源码，绝不瞎猜。
+## 10 秒先试一下（不碰你的任何文件）
 
 <p align="center">
-  <a href="https://malommmm.github.io/cotouch/">
-    <img src="assets/live-demo-preview.png" width="920" alt="cotouch 五泳道交互式跨栈爆炸半径图谱 — 点击在线体验"/>
-  </a>
+  <img src="assets/demo.gif" width="920" alt="cotouch demo 演示：10 秒内拦住一次 AI 只改后端、漏改前端页面的漏改"/>
 </p>
+
+```bash
+pip install cotouch        # 或: uv tool install cotouch
+cotouch demo               # 在临时目录跑一次真实的跨层漏改拦截，结束自动清理（加 --keep 可保留目录自己试）
+```
+
+> **为什么编译器拦不住？** AI 改了 Java 实体或接口字段、顺手改了 XML，单仓 `javac` / `tsc` 编译全绿；但隔壁 Vue 页面、MyBatis 映射或定时任务不会跟着报错——`cotouch` 在本地把前后端、XML、数据库表与定时任务连成一张图，AI 准备交卷时一把按住漏改。
 
 ---
 
-## 30 秒上手（装一次 → 冷启动一次 → 不用背任何命令）
+## 在自己的项目里用（两步，之后不用背任何命令）
 
 ### 1. 安装（每台电脑 1 次）
 
 ```bash
-uv tool install cotouch        # 或: pip install cotouch
+pip install cotouch        # 或: uv tool install cotouch
 ```
 
-### 2. 进项目激活（每个仓库 1 次，约 2 秒）
+### 2. 进入项目激活（每个仓库 1 次，约 2 秒）
 
 ```bash
 cd <你的项目目录>
-cotouch setup                  # 单仓 / Monorepo（自动装齐：无感图谱增广 + 5 行常驻规则 + 内置 Skill + MCP + Git 钩子）
-# cotouch setup --peer ../mall-admin-web   # 前后端分离双仓：显式绑定隔壁仓库路径，一次配好永久写入本地钩子与 MCP
-# cotouch setup --strict                   # 进阶：开启 AI 交卷 Stop 硬拦停
+cotouch setup                              # 单仓 / Monorepo：自动接入编辑器 AI 规则、钩子与 Git 检查
+# cotouch setup --peer ../mall-admin-web   # 前后端分离双仓：指定隔壁仓库路径，一次配好永久生效
+# cotouch setup --strict                   # 进阶：发现确定的跨层断链时直接拦停 AI 交卷
 ```
 
-看到 **4 行激活回执单**（显示索引文件数、跨栈桥接边数与已接线的 IDE 规则/钩子）即代表全部就绪；随时可跑 `cotouch setup --uninstall` 干净卸载。
+配置完后**照常和 Cursor / Trae / Claude Code / Copilot / Windsurf / Codex 里的 AI 说话即可**，无需记任何命令；随时可用 `cotouch setup --uninstall` 干净卸载。
 
 <details>
-<summary>使用 Cursor / Windsurf / Antigravity / Codex / Copilot 或 skills.sh？点此查看一行接入</summary>
+<summary>按特定编辑器接入（Cursor / Trae / Windsurf / Antigravity / Codex / Copilot）或 skills.sh</summary>
 
 ```bash
-cotouch setup --target cursor        # 可选: cursor | windsurf | antigravity | trae | codex | copilot | all
-npx skills add Malommmm/cotouch      # skills.sh 用户（自动优先调本地 cotouch，未装时回退 uvx cotouch）
+cotouch setup --target cursor        # 可选: cursor | trae | windsurf | antigravity | codex | copilot | all
+npx skills add Malommmm/cotouch      # skills.sh 用户（优先调本地 cotouch，未装时回退 uvx cotouch）
 copilot plugin install Malommmm/cotouch
 ```
 </details>
 
-### 3. 日常怎么用？像平时一样跟 AI 说话
+### 平时怎么用？像以前一样对 AI 说话
 
-接好钩子与常驻规则后，它像汽车 ABS 一样在后台静默工作，**你不需要记任何子命令**：
-
-| 你平时对 AI 说的大白话 | `cotouch` 在后台自动替 AI 做了什么 |
+| 你平时对 AI 说的话 | `cotouch` 在后台自动帮 AI 做了什么 |
 | --- | --- |
-| *“订单超时取消后优惠券没退，帮我找下代码在哪”* | 经本地 SQLite FTS5 双语检索 + 图谱定位入口（`locate` / `pre-search` 增广），少烧 78% 瞎搜 Token |
-| *“把 `OmsOrder.payType` 改成 `payChannel`”* | 改前透出前端 `.vue`、MyBatis XML、Spring AOP 与定时任务/MQ 旁路（`brief`）；改后自动验漏（`check-diff`） |
-| *“排查下项目里有哪些前后端 404 死接口或字段错位”* | 无需 `git diff`，自动穿透 Axios `baseURL` 与 Vite/Nginx/Gateway 3 跳重写跑存量体检（`shape-check`） |
-| **想手动唤起？只需记 1 个词：`/cotouch`** *（或终端 `cotouch auto`）* | 智能分流：有未提交改动 → `check-diff`；干净工作区 → `shape-check`；传文件/路由/表 → `brief`；传大白话 → `locate` |
+| *“订单超时取消后优惠券没退，帮我找下代码在哪”* | 本地索引秒定位相关入口文件，减少 AI 盲目翻代码（少烧 78% Token） |
+| *“把 `MallOrder.payChannel` 改成 `paymentMethod`”* | 改前先提醒关联的前端 `.vue`、MyBatis XML、定时任务与 MQ；改完自动查漏 |
+| *“查一下项目里有哪些前后端 404 接口或字段对不上”* | 无需改代码，直接扫描全仓前后端接口与字段错位（`cotouch shape-check`） |
+| **想手动触发？只记 1 个入口：`/cotouch`** *（或 `cotouch auto`）* | 有未提交改动 → 查漏改；干净工作区 → 存量体检；传文件/接口/表 → 查关联；传问题 → 找入口 |
+
+---
+
+## 为什么放心在公司项目里用？
+
+<details>
+<summary>展开查看底层机制（本地索引、权限边界、零误拦设计与五泳道交互图谱）</summary>
+
+- **零依赖、零算力税、零仓库污染**：纯 Python 3.10+ 标准库实现，不装向量库、不调 Embedding、不发任何网络请求；索引落在单文件 `.git/cotouch.sqlite`（内置 FTS5 双语检索），不污染工作区 Git 状态。
+- **最小权限边界（`root-only`）**：默认严格只读写当前项目目录，绝不自动越界扫描上级或隔壁目录；前后端分离双仓仅通过显式 `--peer` 授权关联，且兄弟仓严格只读。
+- **绝不“狼来了”**：只有 100% 确定性的跨层断链才报 `HIGH` 阻断（80 笔真实开源提交回放 **`0.0%` 误拦**）；遇到静态规则看不穿的动态包装或自研请求工厂，通过 **`blindSpots`** 诚实点名 1–2 个文件交给宿主 AI 读源码，绝不瞎猜。
+- **在线五泳道交互图谱**：点击预览 [`cotouch export`](https://malommmm.github.io/cotouch/) 离线生成的跨栈影响图谱（本地单文件 HTML，无外网 CDN）：
+
+<p align="center">
+  <a href="https://malommmm.github.io/cotouch/">
+    <img src="assets/live-demo-preview.png" width="880" alt="cotouch 五泳道交互式跨栈爆炸半径图谱 — 点击在线体验"/>
+  </a>
+</p>
+</details>
 
 ---
 
@@ -109,7 +113,7 @@ copilot plugin install Malommmm/cotouch
 
 ## 真实开源大仓实测硬数据（100% 脚本可复现）
 
-| 评测基准（0 索引 Token · 纯本地标准库 · `76` 项跨平台单测全绿） | 实测结果 | 复现脚本 |
+| 评测基准（0 索引 Token · 纯本地标准库 · `90` 项跨平台单测全绿） | 实测结果 | 复现脚本 |
 | --- | --- | --- |
 | **80 笔真实已合入提交历史回放**（`macrozheng/mall` + `RuoYi-Vue-Plus`） | **`0 / 80 (0.0%)`** `--strict` 误拦（注释/纯日志/只读改动自动消音） | [`run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) |
 | **跨层漏改故障注入基准**（10 类真实跨层断链 + 6 类日常干净改动） | **`10 / 10 (100%)`** 精准捕获 · **`0 / 6 (0.0%)`** 误报（同期单语言编译器捕获 `0/10`） | [`run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py) |

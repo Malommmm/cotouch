@@ -912,8 +912,14 @@ def cmd_mcp(a: argparse.Namespace) -> int:
     )
 
 
+def cmd_demo(a: argparse.Namespace) -> int:
+    from .demo import run_demo
+    return run_demo(keep=a.keep)
+
+
 def build_parser() -> argparse.ArgumentParser:
     epilog = (
+        "New here? Run `cotouch demo` first (10 s, touches none of your files).\n\n"
         "Recommended Workflow (Zero-Setup — works on any repo, 0 LLM tokens):\n"
         "  Start Once per Repo (Cold-Start Warm-Up + Auto-Hooks + Always-On IDE Rules):\n"
         "    setup          1-command activation for Claude/Cursor/Codex/Antigravity/Windsurf/Copilot + Git\n\n"
@@ -946,6 +952,13 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--openapi", action="append", default=[], help="optional OpenAPI/Swagger JSON snapshot to enrich routes & response schemas")
         sp.add_argument("--actuator", action="append", default=[], help="optional Spring Boot Actuator /actuator/mappings JSON snapshot")
         sp.add_argument("--mesh-registry", default="", help="optional path to contract-registry.json from `cotouch mesh sync`")
+
+    s = sub.add_parser(
+        "demo",
+        help="10-second guided demo: watch cotouch catch an AI omission in a throwaway project (touches none of your files)",
+    )
+    s.add_argument("--keep", action="store_true", help="keep the generated temporary demo project so you can try editing it in your IDE")
+    s.set_defaults(fn=cmd_demo)
 
     s = sub.add_parser("scan", help="inventory + code graph + hotspots (summary to stdout)")
     common(s)

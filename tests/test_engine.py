@@ -8846,7 +8846,353 @@ public class PlanWorkflowController {
             jdata = json.loads((repo_root / jpath).read_text(encoding="utf-8"))
             self.assertEqual(jdata["version"], expected_ver, f"Version drift in {jpath}: {jdata['version']} != {expected_ver}")
 
+    def test_demo_catches_frontend_omission_and_cleans_up(self) -> None:
+        import io
+        import os
+        from cotouch.demo import run_demo
+
+        base = Path(self._tmp.name) / "demo_base"
+        base.mkdir()
+        repo_root = Path(__file__).resolve().parent.parent
+        before_ls = sorted(os.listdir(Path.cwd()))
+        before_st = subprocess.run(
+            ["git", "-C", str(repo_root), "status", "--porcelain"],
+            capture_output=True, text=True, encoding="utf-8",
+        ).stdout
+        buf = io.StringIO()
+        rc = run_demo(lang="zh", out=buf, base_dir=base)
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("orderDetail.vue", out)
+        self.assertIn("拦住", out)
+        self.assertIn("cotouch setup", out)
+        self.assertEqual(list(base.iterdir()), [], "demo temp dir not cleaned")
+        self.assertEqual(sorted(os.listdir(Path.cwd())), before_ls)
+        self.assertEqual(
+            subprocess.run(
+                ["git", "-C", str(repo_root), "status", "--porcelain"],
+                capture_output=True, text=True, encoding="utf-8",
+            ).stdout,
+            before_st,
+        )
+
+    def test_demo_keep_leaves_project(self) -> None:
+        import io
+        import shutil
+        from cotouch.demo import run_demo
+
+        base = Path(self._tmp.name) / "demo_keep_base"
+        base.mkdir()
+        buf = io.StringIO()
+        rc = run_demo(keep=True, lang="en", out=buf, base_dir=base)
+        out = buf.getvalue()
+        try:
+            self.assertEqual(rc, 0, out)
+            children = list(base.iterdir())
+            self.assertEqual(len(children), 1, children)
+            kept = children[0]
+            self.assertTrue((kept / "mall-server" / ".git").exists())
+            self.assertTrue((kept / "mall-admin-web").is_dir())
+            self.assertIn(str(kept), out)
+        finally:
+            if base.exists():
+                shutil.rmtree(base, ignore_errors=True)
+
+    def test_demo_without_git_exits_2(self) -> None:
+        import io
+        import unittest.mock
+        from cotouch.demo import run_demo
+
+        base = Path(self._tmp.name) / "demo_nogit_base"
+        base.mkdir()
+        buf = io.StringIO()
+        with unittest.mock.patch("cotouch.demo.shutil.which", return_value=None):
+            rc = run_demo(lang="zh", out=buf, base_dir=base)
+        out = buf.getvalue()
+        self.assertEqual(rc, 2, out)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(list(base.iterdir()), [])
+
+    def test_demo_detect_lang(self) -> None:
+        import io
+        import os
+        import unittest.mock
+        from cotouch.demo import detect_lang, run_demo
+
+        with unittest.mock.patch.dict(os.environ, {"LANG": "zh_CN.UTF-8"}, clear=True):
+            self.assertEqual(detect_lang(), "zh")
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
+            with unittest.mock.patch("cotouch.demo.locale.getlocale", return_value=("Chinese (Simplified)_China", "936")):
+                self.assertEqual(detect_lang(), "zh")
+            with unittest.mock.patch("cotouch.demo.locale.getlocale", return_value=("English_United States", "1252")):
+                self.assertEqual(detect_lang(), "en")
+
+        base = Path(self._tmp.name) / "demo_en_base"
+        base.mkdir()
+        buf = io.StringIO()
+        rc = run_demo(lang="en", out=buf, base_dir=base)
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("caught", out)
+        self.assertNotIn("拦住", out)
+
+    def test_demo_isolated_from_user_git_config(self) -> None:
+        import io
+        import os
+        import stat
+        import unittest.mock
+        from cotouch.demo import run_demo
+
+        hooks_dir = Path(self._tmp.name) / "hostile_hooks"
+        hooks_dir.mkdir()
+        pre_commit = hooks_dir / "pre-commit"
+        pre_commit.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+        pre_commit.chmod(pre_commit.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+        cfg = Path(self._tmp.name) / "hostile.gitconfig"
+        cfg.write_text(
+            f"[commit]\n\tgpgsign = true\n[core]\n\thooksPath = {hooks_dir.as_posix()}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        base = Path(self._tmp.name) / "demo_gitcfg_base"
+        base.mkdir()
+        buf = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(cfg)}):
+            rc = run_demo(lang="en", out=buf, base_dir=base)
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertEqual(list(base.iterdir()), [])
+
+    def test_demo_handles_unicode_space_path(self) -> None:
+        import io
+        from cotouch.demo import run_demo
+
+        base = Path(self._tmp.name) / "用户 目录"
+        base.mkdir()
+        buf = io.StringIO()
+        rc = run_demo(lang="zh", out=buf, base_dir=base)
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertEqual(list(base.iterdir()), [])
+
+    def test_demo_cleans_up_on_interrupt(self) -> None:
+        import io
+        import unittest.mock
+        from cotouch.demo import run_demo
+
+        base = Path(self._tmp.name) / "demo_interrupt_base"
+        base.mkdir()
+        buf = io.StringIO()
+        with unittest.mock.patch("cotouch.check_diff.run_check_diff", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                run_demo(lang="zh", out=buf, base_dir=base)
+        self.assertEqual(list(base.iterdir()), [])
+
+    def test_demo_cli_survives_non_utf8_stdout(self) -> None:
+        import os
+
+        repo_root = Path(__file__).resolve().parent.parent
+        tmp_cwd = Path(self._tmp.name) / "demo_cp1252_cwd"
+        tmp_cwd.mkdir()
+        env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("LC_ALL", "LC_MESSAGES", "LANGUAGE")
+        }
+        env.update({
+            "PYTHONPATH": str(repo_root / "engine"),
+            "PYTHONIOENCODING": "cp1252",
+            "LANG": "zh_CN.UTF-8",
+        })
+        proc = subprocess.run(
+            [sys.executable, "-m", "cotouch", "demo"],
+            cwd=str(tmp_cwd),
+            env=env,
+            capture_output=True,
+        )
+        stderr_txt = proc.stderr.decode("utf-8", errors="replace")
+        stdout_txt = proc.stdout.decode("utf-8", errors="replace")
+        self.assertEqual(proc.returncode, 0, stderr_txt)
+        self.assertNotIn("UnicodeEncodeError", stderr_txt)
+        self.assertIn("拦住", stdout_txt)
+
+    def test_demo_cli_parser(self) -> None:
+        args = cli.build_parser().parse_args(["demo", "--keep"])
+        self.assertTrue(args.keep)
+        self.assertIs(args.fn, cli.cmd_demo)
+
+    def test_readme_hero_targets_newcomers(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        for name, trust, gif in (
+            ("README.zh-CN.md", "代码不出本机", "assets/demo.gif"),
+            ("README.md", "never leaves your machine", "assets/demo-en.gif"),
+        ):
+            lines = (repo_root / name).read_text(encoding="utf-8").splitlines()
+            head = "\n".join(lines[:60])
+            self.assertIn("cotouch demo", head, name)
+            self.assertIn(gif, head, name)
+            self.assertIn(trust, "\n".join(lines[:30]), name)
+            self.assertLess(len(lines), 160, name)
+
+    def test_check_diff_and_demo_survive_diff_prefix_gitconfig(self) -> None:
+        import argparse
+        import ast
+        import io
+        import os
+        import unittest.mock
+        from cotouch.check_diff import collect_diff_deltas, run_check_diff
+        from cotouch.cli import _ctx, _get_code_graph
+        from cotouch.demo import DEMO_BACKEND_FILES, DEMO_FRONTEND_FILES, run_demo
+
+        # Build a standard dual-repo fixture with an uncommitted backend DTO field rename
+        ws = Path(self._tmp.name) / "diff_prefix_ws"
+        be = ws / "mall-server"
+        fe = ws / "mall-admin-web"
+        for rel, content in DEMO_BACKEND_FILES.items():
+            _w(be / rel, content)
+        for rel, content in DEMO_FRONTEND_FILES.items():
+            _w(fe / rel, content)
+        for r_dir in (be, fe):
+            git(r_dir, "init", "-q")
+            git(r_dir, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+            git(r_dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+        order_fp = be / "src/main/java/com/acme/mall/model/MallOrder.java"
+        xml_fp = be / "src/main/resources/mapper/MallOrderMapper.xml"
+        _w(order_fp, order_fp.read_text(encoding="utf-8").replace("payChannel", "paymentMethod"))
+        _w(xml_fp, xml_fp.read_text(encoding="utf-8").replace('property="payChannel"', 'property="paymentMethod"'))
+
+        # Also build an unborn repo (staged without HEAD) to exercise the --cached fallback path
+        unborn = ws / "unborn-repo"
+        _w(unborn / "src/App.java", "public class App { int x = 1; }\n")
+        git(unborn, "init", "-q")
+        git(unborn, "add", "-A")
+
+        configs = (
+            ("noprefix", "[diff]\n\tnoprefix = true\n"),
+            ("mnemonic", "[diff]\n\tmnemonicPrefix = true\n"),
+            ("both", "[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n"),
+        )
+        for label, cfg_body in configs:
+            cfg = Path(self._tmp.name) / f"diff_{label}.gitconfig"
+            cfg.write_text(cfg_body, encoding="utf-8", newline="\n")
+            base = Path(self._tmp.name) / f"demo_diff_{label}"
+            base.mkdir()
+            buf = io.StringIO()
+            with unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(cfg)}):
+                rc = run_demo(lang="en", out=buf, base_dir=base)
+                self.assertEqual(rc, 0, f"{label}: {buf.getvalue()}")
+
+                ns = argparse.Namespace(root=str(be), graph_dir="docs/cotouch", repo=[], peer=[str(fe)], discover_peers=False)
+                root, gdir, prof, sib = _ctx(ns, required=False)
+                cg = _get_code_graph(root, gdir, prof, sib, refresh=True)
+                cd = run_check_diff(root, prof, gdir, cg)
+                high_codes = [f["code"] for f in cd["findings"] if f["severity"] == "HIGH"]
+                self.assertIn("FRONTEND_DTO_FIELD_UNSYNCED", high_codes, f"{label}: {cd}")
+
+                unborn_deltas = collect_diff_deltas(unborn)
+                self.assertIn("src/App.java", unborn_deltas, f"{label}: {unborn_deltas}")
+
+        # Permanent AST guard: every unified-patch git command in engine/cotouch/ must pin a/ b/ prefixes, --no-color, and --no-ext-diff
+        repo_root = Path(__file__).resolve().parent.parent
+        offenders: list[str] = []
+        for pyf in sorted((repo_root / "engine" / "cotouch").rglob("*.py")):
+            tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+            for node in ast.walk(tree):
+                lits: list[str] = []
+                if isinstance(node, ast.List):
+                    lits = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+                elif isinstance(node, ast.Call):
+                    lits = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+                else:
+                    continue
+                is_diff_patch = "diff" in lits and "-U0" in lits
+                is_log_patch = "log" in lits and "-p" in lits
+                if is_diff_patch or is_log_patch:
+                    required = ("--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
+                    missing = [flag for flag in required if flag not in lits]
+                    if missing:
+                        offenders.append(f"{pyf.relative_to(repo_root).as_posix()}:{node.lineno} missing {missing}")
+        self.assertEqual(offenders, [], f"git patch calls missing deterministic prefix/color flags: {offenders}")
+
+    def test_demo_ts_and_vue_have_distinct_consequences(self) -> None:
+        import io
+        from cotouch.demo import run_demo
+
+        base_zh = Path(self._tmp.name) / "demo_conseq_zh"
+        base_zh.mkdir()
+        buf_zh = io.StringIO()
+        self.assertEqual(run_demo(lang="zh", out=buf_zh, base_dir=base_zh), 0)
+        out_zh = buf_zh.getvalue()
+        self.assertIn("类型定义与后端不一致，引用它的页面会取不到值", out_zh)
+        self.assertIn("上线后前端按旧字段取值，页面会显示 undefined", out_zh)
+
+        base_en = Path(self._tmp.name) / "demo_conseq_en"
+        base_en.mkdir()
+        buf_en = io.StringIO()
+        self.assertEqual(run_demo(lang="en", out=buf_en, base_dir=base_en), 0)
+        out_en = buf_en.getvalue()
+        self.assertIn("Type definition no longer matches the backend; pages using it will get empty values", out_en)
+        self.assertIn("In production the frontend reads the old field and renders undefined", out_en)
+
+    def test_demo_failure_with_keep_prints_kept_path(self) -> None:
+        import io
+        import shutil
+        import unittest.mock
+        from cotouch.demo import run_demo
+
+        base = Path(self._tmp.name) / "demo_fail_keep"
+        base.mkdir()
+        buf = io.StringIO()
+        try:
+            with unittest.mock.patch("cotouch.check_diff.run_check_diff", return_value={"ok": True, "findings": []}):
+                rc = run_demo(keep=True, lang="zh", out=buf, base_dir=base)
+            out = buf.getvalue()
+            self.assertEqual(rc, 1, out)
+            children = list(base.iterdir())
+            self.assertEqual(len(children), 1, children)
+            self.assertIn(str(children[0]), out)
+        finally:
+            if base.exists():
+                shutil.rmtree(base, ignore_errors=True)
+
+    def test_demo_git_called_process_error_exits_2(self) -> None:
+        import io
+        import shutil
+        import unittest.mock
+        from cotouch.demo import run_demo
+
+        err = subprocess.CalledProcessError(128, ["git", "init"], stderr="fatal: unable to initialize repo")
+        base = Path(self._tmp.name) / "demo_git_cpe"
+        base.mkdir()
+        buf = io.StringIO()
+        with unittest.mock.patch("cotouch.demo._init_git_repo", side_effect=err):
+            rc = run_demo(keep=False, lang="zh", out=buf, base_dir=base)
+        out = buf.getvalue()
+        self.assertEqual(rc, 2, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("git", out.lower())
+        self.assertEqual(list(base.iterdir()), [])
+
+        # Also verify --keep prints the kept path when git fails
+        base_keep = Path(self._tmp.name) / "demo_git_cpe_keep"
+        base_keep.mkdir()
+        buf_keep = io.StringIO()
+        try:
+            with unittest.mock.patch("cotouch.demo._init_git_repo", side_effect=err):
+                rc_keep = run_demo(keep=True, lang="en", out=buf_keep, base_dir=base_keep)
+            out_keep = buf_keep.getvalue()
+            self.assertEqual(rc_keep, 2, out_keep)
+            self.assertNotIn("Traceback", out_keep)
+            children = list(base_keep.iterdir())
+            self.assertEqual(len(children), 1, children)
+            self.assertIn(str(children[0]), out_keep)
+        finally:
+            if base_keep.exists():
+                shutil.rmtree(base_keep, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+
+
+
+
 

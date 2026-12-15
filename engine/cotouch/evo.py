@@ -242,6 +242,7 @@ def _load_file_method_hunks(
 
     proc = _git(
         root, "log", "--no-merges", "--no-renames", "-p", "-U0",
+        "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
         f"-n{max_file_commits}", "--format=@@COMMIT@@%H", "--", seed_file,
     )
     entries: list[dict[str, Any]] = []

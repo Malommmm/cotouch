@@ -1,5 +1,7 @@
 # `cotouch` 零配置日常使用指南（Level-0 · 95% 默认场景）
 
+> 第一次接触 `cotouch`？先运行 `cotouch demo`（10 秒内在临时项目里亲眼看到跨层漏改拦截，不碰你的任何文件）。
+
 默认情况下，`cotouch` 运行在 **`Level-0` 零文档模式**：不需要创建 `docs/cotouch/` 目录、不需要手写任何架构 Markdown、不需要安装第三方 Python 包或向量数据库。所有图谱与 FTS5 词法索引均保存在单个本地文件 `.git/cotouch.sqlite` 中（0 仓库污染）。
 
 ---

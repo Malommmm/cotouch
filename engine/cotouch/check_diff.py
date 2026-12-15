@@ -237,7 +237,10 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
     if not is_git_repo(root):
         return {}
 
-    diff_cmd = ["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "-U0", "--no-color", "--no-ext-diff"]
+    diff_cmd = [
+        "git", "-c", "core.quotepath=false", "-C", str(root),
+        "diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+    ]
     if staged_only:
         diff_cmd.append("--cached")
     elif base_ref:
@@ -256,7 +259,10 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
     # If unborn repo and not staged_only, also union staged diff
     if not staged_only and not base_ref and "HEAD" not in diff_cmd:
         p_cached = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "-U0", "--no-color", "--cached"],
+            [
+                "git", "-c", "core.quotepath=false", "-C", str(root),
+                "diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--cached",
+            ],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         if p_cached.returncode == 0 and p_cached.stdout:

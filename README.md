@@ -1,17 +1,17 @@
 <p align="center">
-  <img src="assets/logo.svg" width="88" height="88" alt="cotouch logo"/>
+  <img src="assets/logo.svg" width="80" height="80" alt="cotouch logo"/>
 </p>
 
 <h1 align="center">cotouch</h1>
 
 <p align="center">
-  <b>Stop cross-layer omissions the second your AI coding agent tries to hand off broken contracts.</b><br/>
-  Pure Python 3.10+ stdlib (0 dependencies) &middot; 0 LLM tokens &middot; 100% offline full-stack blast-radius engine &amp; pre-handover contract gate
+  <b>Your AI says "Done!" and the build is green — until the frontend page renders <code>undefined</code>. <code>cotouch</code> catches those cross-layer omissions before handoff.</b><br/>
+  <b>Your code never leaves your machine</b> &middot; 100% offline local run &middot; 0 LLM calls &middot; 0 bytes uploaded &middot; 0 third-party dependencies
 </p>
 
 <p align="center">
   <b>English</b> &nbsp;&middot;&nbsp; <a href="README.zh-CN.md">简体中文</a> &nbsp;&middot;&nbsp;
-  <a href="https://malommmm.github.io/cotouch/">Interactive 5-Lane Live Demo</a> &nbsp;&middot;&nbsp;
+  <a href="https://malommmm.github.io/cotouch/">Live Graph Demo</a> &nbsp;&middot;&nbsp;
   <a href="docs/guide-zero-config.md">Zero-Config Guide</a> &nbsp;&middot;&nbsp;
   <a href="references/error-codes.md">Error Codes</a> &nbsp;&middot;&nbsp;
   <a href="benchmarks/README.md">Benchmarks</a>
@@ -21,80 +21,84 @@
   <a href="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml"><img src="https://github.com/Malommmm/cotouch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"/></a>
   <a href="https://pypi.org/project/cotouch/"><img src="https://img.shields.io/pypi/v/cotouch?color=3776AB&logo=pypi&logoColor=white" alt="PyPI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"/></a>
-  <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
-  <img src="https://img.shields.io/badge/Dependencies-0%20(Pure%20Stdlib)-10B981" alt="Zero Dependencies"/>
-  <img src="https://img.shields.io/badge/Indexing%20Tokens-0%20(100%25%20Local)-8B5CF6" alt="Zero LLM Tokens"/>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+"/>
   <a href="https://skills.sh/malommmm/cotouch"><img src="https://img.shields.io/badge/skills.sh-Malommmm%2Fcotouch-0f172a" alt="Agent Skill on skills.sh"/></a>
   <a href="https://glama.ai/mcp/servers/Malommmm/cotouch"><img src="https://glama.ai/mcp/servers/Malommmm/cotouch/badges/score.svg" alt="Malommmm/cotouch MCP server"/></a>
 </p>
 
 ---
 
-## Why `cotouch`?
-
-In real full-stack and microservice projects, AI agents break production right where **`javac` / `tsc` compile cleanly, yet static `import` chains naturally stop**:
-
-- **❌ Without `cotouch`**: Your AI renames an `OmsOrder` field or edits order-cancellation status, single-repo typechecks pass, and it confidently declares *"Done!"* — while a `.vue` page in the frontend repo breaks with `undefined`, `OmsOrderMapper.xml` misses `<resultMap>`, and a nightly `@Scheduled` timeout job silently corrupts the database.
-- **✅ With `cotouch`**: Before edits, it hands the AI a deterministic cross-layer map in `0.17s` (saving **78.4%** exploration tokens); right before handoff, the local gate blocks exact missing files:
-
-```text
-[HIGH]   FRONTEND_DTO_FIELD_UNSYNCED -> mall-admin-web:src/views/oms/order/orderDetail.vue
-         Backend removed/renamed OmsOrder.payType, but frontend view still references it!
-[HIGH]   ENTITY_FIELD_UNSYNCED       -> mall-mbg/.../OmsOrderMapper.xml (<resultMap> out of sync)
-[MEDIUM] BYPASS_WRITER_UNTOUCHED     -> @Scheduled OrderTimeOutCancelTask & MQ CancelOrderReceiver
-         also mutate table oms_order (add // cotouch-ack: OrderTimeOutCancelTask if intentional)
-```
-
-- **Zero dependencies, zero token tax, strict `root-only` boundary**: No vector DB, no embeddings, zero outbound network calls. Everything indexes into a single untracked `.git/cotouch.sqlite` file (built-in FTS5 bilingual search, `0` repo clutter) and strictly stays inside `--root` unless explicit `--peer` paths are configured.
-- **Zero "cry-wolf" fatigue**: Only 100% deterministic contract breaks trigger `HIGH` blocks (**`0.0%` false blocks** across 80 replayed real merged commits). When static rules hit dynamic wrappers (`Result<?>`) or custom request factories, `cotouch` emits honest **`blindSpots`** naming the exact 1–2 files for your AI to read directly.
+## Try It in 10 Seconds (Touches None of Your Files)
 
 <p align="center">
-  <a href="https://malommmm.github.io/cotouch/">
-    <img src="assets/live-demo-preview.png" width="920" alt="cotouch interactive 5-lane cross-stack blast radius demo"/>
-  </a>
+  <img src="assets/demo-en.gif" width="920" alt="cotouch demo catching a backend-only AI edit that leaves a Vue page broken"/>
 </p>
+
+```bash
+pip install cotouch        # or: uv tool install cotouch
+cotouch demo               # runs a real cross-layer check in a temp project, then cleans up (use --keep to inspect it)
+```
+
+> **Why compilers miss it:** Your AI renames a Java entity field and updates XML — `javac` and `tsc` both pass, yet a Vue view, MyBatis mapper, or scheduled job breaks at runtime. `cotouch` maps those cross-layer links locally and blocks missing files right before handoff.
 
 ---
 
-## 30-Second Quickstart (Install Once → Activate Once → Memorize Zero Commands)
+## Use It in Your Own Repo (2 Steps, Zero Commands to Memorize)
 
 ### 1. Install (once per machine)
 
 ```bash
-uv tool install cotouch        # or: pip install cotouch
+pip install cotouch        # or: uv tool install cotouch
 ```
 
 ### 2. Activate in your repo (once per project, ~2s)
 
 ```bash
 cd <your-project>
-cotouch setup                  # Single repo / monorepo (wires silent FTS5 enrich + 5-line rules + bundled Skills + MCP + Git hooks)
-# cotouch setup --peer ../mall-admin-web   # Separated frontend/backend repos: bind explicit peer path once into local hooks & MCP
-# cotouch setup --strict                   # Optional: enable hard Stop / HOLD blocking hooks
+cotouch setup                              # Single repo / monorepo: wires AI rules, hooks & Git checks
+# cotouch setup --peer ../mall-admin-web   # Separated frontend/backend repos: bind explicit peer repo once
+# cotouch setup --strict                   # Optional: hard-stop AI handoff on deterministic contract breaks
 ```
 
-A **4-line activation receipt** confirms indexed files, cross-stack bridges, and wired guardrails. Run `cotouch setup --uninstall` anytime to remove everything cleanly.
+After setup, **just talk to your editor's AI normally** (Cursor, Trae, Claude Code, Copilot, Windsurf, Codex, Antigravity) — no commands to remember. Run `cotouch setup --uninstall` anytime to remove everything cleanly.
 
 <details>
-<summary>Using Cursor / Windsurf / Antigravity / Codex / Copilot or skills.sh? One-line targets</summary>
+<summary>Target a specific IDE (Cursor / Trae / Windsurf / Antigravity / Codex / Copilot) or skills.sh</summary>
 
 ```bash
-cotouch setup --target cursor        # Choices: cursor | windsurf | antigravity | trae | codex | copilot | all
+cotouch setup --target cursor        # Choices: cursor | trae | windsurf | antigravity | codex | copilot | all
 npx skills add Malommmm/cotouch      # skills.sh (uses local cotouch first, falls back to uvx cotouch)
 copilot plugin install Malommmm/cotouch
 ```
 </details>
 
-### 3. Daily workflow: talk to your AI normally
+### Daily workflow: talk to your AI normally
 
-Once wired, `cotouch` acts like automotive ABS in the background — **no subcommands to memorize**:
-
-| What you naturally ask your AI | What `cotouch` automatically runs behind the scenes |
+| What you naturally ask your AI | What `cotouch` runs automatically behind the scenes |
 | --- | --- |
-| *"Coupons aren't refunded after order timeout — find the code."* | Queries local SQLite FTS5 + graph impact (`locate` / `pre-search` enrich), cutting 78% grep token waste |
-| *"Rename `OmsOrder.payType` to `payChannel`."* | Surfaces `.vue` consumers, MyBatis XML, Spring AOP & cron/MQ bypass writers before edit (`brief`); verifies sync after edit (`check-diff`) |
-| *"Check our codebase for broken 404 API calls or DTO drift."* | Traces Axios `baseURL` + 3-hop Vite/Nginx/Gateway rewrites without needing a `git diff` (`shape-check`) |
-| **Want a manual trigger? Remember 1 word: `/cotouch`** *(or `cotouch auto`)* | Auto-routes: dirty tree → `check-diff`; clean tree → `shape-check`; file/route/table → `brief`; plain text → `locate` |
+| *"Coupons aren't refunded after order timeout — find the code."* | Local index locates entry files immediately, cutting 78% grep token waste |
+| *"Rename `MallOrder.payChannel` to `paymentMethod`."* | Warns about coupled Vue pages, MyBatis XML, cron jobs & MQ before editing; checks for omissions after |
+| *"Scan our codebase for broken 404 endpoints or field drift."* | Whole-repo contract audit without needing a `git diff` (`cotouch shape-check`) |
+| **Want a manual trigger? Remember 1 shortcut: `/cotouch`** *(or `cotouch auto`)* | Dirty tree → omission check; clean tree → whole-repo audit; file/route/table → impact; plain text → locate |
+
+---
+
+## Why Teams Trust It on Private Codebases
+
+<details>
+<summary>Under the hood (local index, root-only scope, zero false blocks & interactive 5-lane graph)</summary>
+
+- **Zero dependencies, zero token tax, zero repo clutter**: Pure Python 3.10+ stdlib — no vector DB, no embeddings, no outbound requests. Everything indexes into a single untracked `.git/cotouch.sqlite` file (with built-in FTS5 bilingual search).
+- **Strict `root-only` boundary**: Bare calls stay strictly inside `--root` and never scan parent or sibling folders unless you pass explicit `--peer` paths (which stay strictly read-only).
+- **Zero "cry-wolf" fatigue**: Only 100% deterministic contract breaks trigger `HIGH` blocks (**`0.0%` false blocks** across 80 replayed real merged commits). When static rules hit dynamic wrappers (`Result<?>`) or custom request factories, `cotouch` emits honest **`blindSpots`** naming 1–2 exact files for your AI to inspect.
+- **Interactive 5-lane blast-radius graph**: Preview the offline HTML explorer generated by [`cotouch export`](https://malommmm.github.io/cotouch/) (single local HTML file, zero external CDN):
+
+<p align="center">
+  <a href="https://malommmm.github.io/cotouch/">
+    <img src="assets/live-demo-preview.png" width="880" alt="cotouch interactive 5-lane cross-stack blast radius demo"/>
+  </a>
+</p>
+</details>
 
 ---
 
@@ -109,7 +113,7 @@ Once wired, `cotouch` acts like automotive ABS in the background — **no subcom
 
 ## Reproducible Benchmarks on Public Open-Source Repos
 
-| Benchmark (`0` indexing tokens &middot; pure Python stdlib &middot; `76` cross-platform unit tests) | Measured Result | Repro Script |
+| Benchmark (`0` indexing tokens &middot; pure Python stdlib &middot; `90` cross-platform unit tests) | Measured Result | Repro Script |
 | --- | --- | --- |
 | **80 Consecutive Merged Commits Replay** (`macrozheng/mall` + `RuoYi-Vue-Plus`) | **`0 / 80 (0.0%)`** `--strict` false blocks (comments/logs/read-only edits auto-canceled) | [`run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) |
 | **Cross-Layer Omission Fault Suite** (10 real contract breaks + 6 clean controls) | **`10 / 10 (100%)`** caught &middot; **`0 / 6 (0.0%)`** false alarms (single-language compilers catch `0/10`) | [`run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py) |
