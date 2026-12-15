@@ -245,7 +245,7 @@ def collect_diff_deltas(root: Path, base_ref: str = "", staged_only: bool = Fals
     else:
         has_head = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         ).returncode == 0
         if has_head:
             diff_cmd.append("HEAD")
@@ -660,7 +660,7 @@ def collect_workspace_diff_deltas(
                 continue
             chk = subprocess.run(
                 ["git", "-C", str(sib_abs), "rev-parse", "--verify", base_ref],
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             if chk.returncode != 0:
                 continue

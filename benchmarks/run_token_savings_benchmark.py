@@ -64,7 +64,10 @@ def est_tokens(chars: int) -> int:
 
 def git_head(repo: Path) -> str:
     try:
-        return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "rev-parse", "--short=12", "HEAD"],
+            text=True, encoding="utf-8", errors="replace",
+        ).strip()
     except Exception:
         return "unknown"
 
@@ -287,7 +290,7 @@ def run_cotouch_exploration(
         root=str(primary_root),
         graph_dir="docs/cotouch",
         repo=None,
-        peer=None,
+        peer=[str(p) for p in (sibling_map or {}).values()],
         openapi=None,
         actuator=None,
         mesh_registry=None,

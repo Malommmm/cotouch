@@ -169,10 +169,15 @@ def _discover_candidate_siblings(root: Path) -> dict[str, dict[str, Any]]:
     return out
 
 
-def run_doctor(root: Path, graph_dir: Path, repo_args: list[str] | None = None) -> dict[str, Any]:
+def run_doctor(
+    root: Path,
+    graph_dir: Path,
+    repo_args: list[str] | None = None,
+    discover_peers: bool = False,
+) -> dict[str, Any]:
     has_profile = (graph_dir / "_meta/project-profile.json").is_file()
     prof = load_profile(root, graph_dir, repo_args or [], required=False)
-    if not has_profile and not prof.get("siblingRepos"):
+    if discover_peers and not has_profile and not prof.get("siblingRepos"):
         prof["siblingRepos"] = _discover_candidate_siblings(root)
     sib = siblings(root, prof)
     inv = scan(root, prof, sib, use_cache=True)

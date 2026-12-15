@@ -842,7 +842,10 @@ class EngineTest(unittest.TestCase):
         git(leg, "init", "-q")
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "birth")
-        birth_sha = subprocess.run(["git", "-C", str(leg), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        birth_sha = subprocess.run(
+            ["git", "-C", str(leg), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        ).stdout.strip()
         git(leg, "mv", "docs/old-graph", "docs/cotouch")
         _w(leg / "docs/cotouch/_meta/project-profile.json", json.dumps({"schemaVersion": 2, "graphDir": "docs/cotouch"}))
         git(leg, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
@@ -1179,7 +1182,10 @@ class EngineTest(unittest.TestCase):
         # 3. Editing a SQL migration mutates contractFilesFingerprint -> caught by zero-process native gate too!
         sql_file = self.root / "db/migration/V3__idx.sql"
         _w(sql_file, "-- new migration\n")
-        py_proc_fail = subprocess.run([sys.executable, str(gate_py)], env=env_copy, capture_output=True, text=True)
+        py_proc_fail = subprocess.run(
+            [sys.executable, str(gate_py)],
+            env=env_copy, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
         self.assertNotEqual(py_proc_fail.returncode, 0)
 
     def test_adversarial_probe_jdbc_textblock_self_doctor_py_fn_and_mcp(self):
@@ -2737,8 +2743,12 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(list(sib_from_be.keys()), ["admin"])
         self.assertEqual(list(sib_from_fe.keys()), ["backend"])
 
-        # 2. Frontend -> Backend brief penetrates across HTTP to trade_order table and @Scheduled TradeTimeoutCloseJob!
-        ns_fe = argparse.Namespace(root=str(fe), graph_dir="docs/cotouch", repo=[], peer=[])
+        # 2. Default bare call is strictly root-only (`sf == {}`); explicit `--discover-peers` or `--peer` penetrates across HTTP to trade_order table and @Scheduled TradeTimeoutCloseJob!
+        ns_fe_bare = argparse.Namespace(root=str(fe), graph_dir="docs/cotouch", repo=[], peer=[], discover_peers=False)
+        _, _, _, sf_bare = _ctx(ns_fe_bare, required=False)
+        self.assertEqual(sf_bare, {}, "Bare call must default to strict root-only scope")
+
+        ns_fe = argparse.Namespace(root=str(fe), graph_dir="docs/cotouch", repo=[], peer=[], discover_peers=True)
         rf, gf, pf, sf = _ctx(ns_fe, required=False)
         cg_fe = _get_code_graph(rf, gf, pf, sf, refresh=True)
         br_fe = build_brief(rf, pf, gf, sf, ["src/views/trade/orderDetail.vue"], cg_fe)
@@ -2747,7 +2757,7 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(any("TradeTimeoutCloseJob" in x["entity"] for x in br_fe["mustCheckTouchpoints"]))
 
         # 3. 6-layer field query traces TradeOrder.payChannel from Entity/XML through API Endpoint to Vue UI binding
-        ns_be = argparse.Namespace(root=str(be), graph_dir="docs/cotouch", repo=[], peer=[])
+        ns_be = argparse.Namespace(root=str(be), graph_dir="docs/cotouch", repo=[], peer=[str(fe)])
         rb, gb, pb, sb = _ctx(ns_be, required=False)
         cg_be = _get_code_graph(rb, gb, pb, sb, refresh=True)
         fq = run_field_query(gb, pb, "TradeOrder.payChannel", cg_be)
@@ -5540,7 +5550,8 @@ public class OrderCreateRespVO {
 """)
         prof_ord = load_profile(svc_order, svc_order / "docs/cotouch", required=False)
         prof_ord["siblingRepos"] = {"fe-mall-h5": {"path": "../fe-mall-h5", "srcBase": "src"}}
-        reg_used = discover_and_apply_mesh_registry(svc_order, prof_ord, has_explicit_peers=True)
+        self.assertIsNone(discover_and_apply_mesh_registry(svc_order, prof_ord, has_explicit_peers=True, allow_parent_probe=False))
+        reg_used = discover_and_apply_mesh_registry(svc_order, prof_ord, has_explicit_peers=True, allow_parent_probe=True)
         self.assertIsNotNone(reg_used)
         self.assertGreater(len(prof_ord.get("gatewayRewrites") or []), 0, prof_ord)
         sib_ord = siblings(svc_order, prof_ord)
@@ -5566,7 +5577,7 @@ export const useOrderStore = defineStore('order', () => {
         self.assertIn("OrderAdmin.vue", st_breaks[0]["missingFile"])
         self.assertFalse(any("UserProfile.vue" in f["missingFile"] for f in st_breaks), st_breaks)
 
-        # --- Assertion D: `.proto` deleted field -> HIGH PROTO_CONTRACT_BREAKING_CHANGE across Go server & Java gRPC client (auto-attached via mesh registry!) ---
+        # --- Assertion D: `.proto` deleted field -> HIGH PROTO_CONTRACT_BREAKING_CHANGE across Go server & Java gRPC client (attached via explicit mesh registry!) ---
         _w(svc_pay / "proto/payment.proto", """
 syntax = "proto3";
 package acme.pay.v1;
@@ -5581,7 +5592,12 @@ message ChargeReply {
 }
 """)
         prof_pay = load_profile(svc_pay, svc_pay / "docs/cotouch", required=False)
-        reg_pay = discover_and_apply_mesh_registry(svc_pay, prof_pay, has_explicit_peers=False)
+        reg_pay = discover_and_apply_mesh_registry(
+            svc_pay,
+            prof_pay,
+            explicit_registry=str(gw / ".cotouch/contract-registry.json"),
+            has_explicit_peers=False,
+        )
         self.assertIsNotNone(reg_pay)
         self.assertIn("svc-order-java", prof_pay.get("siblingRepos") or {}, prof_pay)
         sib_pay = siblings(svc_pay, prof_pay)
@@ -7850,9 +7866,9 @@ export const useCartStore = create<CartState>()(
         git(fe, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
         git(fe, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init frontend")
 
-        # 1. Cold-start `install_hooks(target="all", warmup=True)`: writes all 6 always-on rules,
-        #    preserves existing CLAUDE.md, warms up `.git/cotouch.sqlite`, auto-pairs sibling frontend, returns 4-line receipt
-        res_setup = install_hooks(be, target="all", strict=False, with_rules=True, warmup=True)
+        # 1. Cold-start `install_hooks(target="all", warmup=True, discover_peers=True)`: writes all 6 always-on rules,
+        #    preserves existing CLAUDE.md, warms up `.git/cotouch.sqlite`, pairs opted-in sibling frontend, returns 4-line receipt
+        res_setup = install_hooks(be, target="all", strict=False, with_rules=True, warmup=True, discover_peers=True)
         self.assertTrue(res_setup["ok"])
         self.assertTrue((be / ".git/cotouch.sqlite").is_file())
         self.assertIn("warmup", res_setup)
@@ -7955,7 +7971,7 @@ export const useCartStore = create<CartState>()(
         self.assertEqual(auto_loc["routedTo"], "locate")
         self.assertTrue(auto_loc.get("found"))
 
-        #    4d. Dirty tree -> check-diff (breaking payType removal caught!)
+        #    4d. Dirty tree -> bare call stays root-only (0 cross-repo bleed), while explicit --peer catches breaking payType removal!
         _w(be / "src/main/java/acme/order/vo/OrderRespVO.java", (
             "package acme.order.vo;\n"
             "public class OrderRespVO {\n"
@@ -7963,9 +7979,13 @@ export const useCartStore = create<CartState>()(
             "  private Integer payChannel;\n"
             "}\n"
         ))
+        buf_bare = io.StringIO()
+        with redirect_stdout(buf_bare):
+            rc_bare = cli.main(["auto", "--root", str(be), "--format", "json", "--strict"])
+        self.assertEqual(rc_bare, 0)
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc_dirty = cli.main(["auto", "--root", str(be), "--format", "json", "--strict"])
+            rc_dirty = cli.main(["auto", "--root", str(be), "--peer", str(fe), "--format", "json", "--strict"])
         self.assertEqual(rc_dirty, 1)
         auto_dirty = json.loads(buf.getvalue())
         self.assertEqual(auto_dirty["routedTo"], "check-diff")
@@ -7990,7 +8010,7 @@ export const useCartStore = create<CartState>()(
         proc = subprocess.run(
             [sys.executable, str(launcher), "session-start", "--root", str(be)],
             input=json.dumps({"hook_event_name": "SessionStart", "source": "compact"}),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("cotouch guardrail active", proc.stdout)
@@ -8498,7 +8518,7 @@ export const useCartStore = create<CartState>()(
         fe_user_js = dual_fe / "src/api/user.js"
         orig_user_js = fe_user_js.read_text(encoding="utf-8")
         _w(fe_user_js, orig_user_js.replace("'/user/info'", "'/user/info-404'"))
-        _root_d, _gdir_d, prof_dual, dual_sibs = _build_runtime_context(dual_fe, required=False)
+        _root_d, _gdir_d, prof_dual, dual_sibs = _build_runtime_context(dual_fe, repo_specs=[str(dual_be)], required=False)
         self.assertTrue(dual_sibs, prof_dual)
         cd_dual_404 = run_check_diff(
             dual_fe,
@@ -8523,6 +8543,310 @@ export const useCartStore = create<CartState>()(
         dual_ep = {f"{r['method']} {r['path']}": r for r in rm_dual["routes"]}["GET /api/v1/user/info"]
         self.assertEqual(dual_ep["status"], "MATCHED_REWRITTEN", dual_ep)
 
+    def test_spring_parser_long_multiline_return_and_lambda_do_not_drop_controller(self) -> None:
+        """v3.7.1 P0 & Windows cp936 regression guard:
+        1) >220-char multiline nested constructor inside CommonResult<Boolean> return success(...)
+        2) >220-char multiline CommonResult<?> DTO inference still extracts OrderSummaryRespVO
+        3) Stream Lambda with semicolons inside return CommonResult.success(...) does not raise or drop controller
+        4) Java 15+ text blocks with unbalanced delimiters & char literals inside controller do not drop endpoints
+        5) Repo-wide AST invariant: zero subprocess.*(..., text=True|universal_newlines=True) without explicit encoding=
+        """
+        import ast
+
+        java_src = """package com.acme.plan.controller;
+import java.util.List;
+import java.util.stream.Collectors;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/plans")
+public class PlanWorkflowController {
+
+    @PostMapping("/save")
+    public CommonResult<Boolean> savePlan(@RequestBody PlanSaveReqVO req) {
+        return success(planApplicationService.saveWorkflowPlanWithAuditTrail(
+            new CreatePlanCommand(
+                req.getTenantId(),
+                req.getOrganizationCode(),
+                req.getWorkflowDefinitionKey(),
+                req.getPrimaryOwnerUserId(),
+                req.getSecondaryReviewerUserId(),
+                req.getEffectiveStartTimestamp(),
+                req.getEffectiveEndTimestamp(),
+                req.getExtendedMetadataPayload()
+            )
+        ));
+    }
+
+    @GetMapping("/summary/{id}")
+    public CommonResult<?> getSummary(@PathVariable Long id) {
+        return CommonResult.success(
+            new OrderSummaryRespVO(
+                id,
+                summaryRepository.loadPrimaryTitleByOrderId(id),
+                summaryRepository.loadSecondaryDescriptionByOrderId(id),
+                summaryRepository.loadComputedGrandTotalCentsByOrderId(id),
+                summaryRepository.loadFormattedSettlementStateLabelByOrderId(id)
+            )
+        );
+    }
+
+    @GetMapping("/items")
+    public CommonResult<?> listItems() {
+        return CommonResult.success(
+            rawItems.stream().map(one -> {
+                LineItemRespVO vo = new LineItemRespVO();
+                vo.setId(one.getId());
+                vo.setLabel(one.getLabel());
+                return vo;
+            }).collect(Collectors.toList())
+        );
+    }
+
+    @PostMapping("/preview")
+    public CommonResult<String> previewTemplate(@RequestParam(defaultValue = ",") String sep) {
+        char closer = ')';
+        String tpl = \"\"\"
+            {"hint": "unbalanced ) inside Java text block", "close": ")"}
+            \"\"\";
+        return success(tpl + sep + closer);
+    }
+}
+"""
+        eps = parse_spring_controller(java_src, "src/main/java/com/acme/plan/controller/PlanWorkflowController.java")
+        by_key = {(e["method"], e["path"]): e for e in eps}
+        self.assertEqual(
+            set(by_key.keys()),
+            {
+                ("POST", "/api/plans/save"),
+                ("GET", "/api/plans/summary/{id}"),
+                ("GET", "/api/plans/items"),
+                ("POST", "/api/plans/preview"),
+            },
+            eps,
+        )
+        self.assertIn("OrderSummaryRespVO", by_key[("GET", "/api/plans/summary/{id}")].get("inferredResponseTypes") or [], by_key)
+        self.assertIn("LineItemRespVO", by_key[("GET", "/api/plans/items")].get("inferredResponseTypes") or [], by_key)
+
+        # Full scan must emit zero ROUTE_PARSE_SKIPPED warnings
+        ws = Path(self._tmp.name) / "v371_long_spring_ctrl"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>plan-svc</artifactId></project>\n")
+        _w(ws / "src/main/java/com/acme/plan/controller/PlanWorkflowController.java", java_src)
+        prof = load_profile(ws, ws / "docs/cotouch", required=False)
+        inv = scan(ws, prof, {}, use_cache=False)
+        self.assertFalse(
+            [w for w in (inv.get("warnings") or ()) if "ROUTE_PARSE_SKIPPED" in w],
+            inv.get("warnings"),
+        )
+        self.assertEqual(len(inv.get("endpoints") or ()), 4, inv.get("endpoints"))
+
+        # Repo-wide AST invariant: every subprocess.* call using text=True / universal_newlines=True must set encoding=
+        repo_root = Path(__file__).resolve().parent.parent
+        offenders: list[str] = []
+        for sub in ("engine", "scripts", "tests", "benchmarks", "gates"):
+            base = repo_root / sub
+            if not base.is_dir():
+                continue
+            for pyf in sorted(base.rglob("*.py")):
+                tree = ast.parse(pyf.read_text(encoding="utf-8", errors="replace"), filename=str(pyf))
+                for node in ast.walk(tree):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    fn = node.func
+                    if not (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "subprocess"):
+                        continue
+                    kw = {k.arg: k.value for k in node.keywords if k.arg}
+                    uses_text = any(
+                        (k in kw and isinstance(kw[k], ast.Constant) and kw[k].value is True)
+                        for k in ("text", "universal_newlines")
+                    )
+                    if uses_text and "encoding" not in kw:
+                        offenders.append(f"{pyf.relative_to(repo_root).as_posix()}:{node.lineno}")
+        self.assertEqual(offenders, [], f"subprocess text-mode calls missing explicit encoding=: {offenders}")
+
+    def test_v380_root_only_default_scope_explicit_peers_and_doc_invariants(self) -> None:
+        """v3.8.0 security boundary & documentation invariants:
+        1) Bare CLI & MCP calls are strictly root-only (zero sibling auto-discovery, zero parent mesh registry probing)
+        2) Explicit `--peer` / MCP `peers` / `default_peers` & `cotouch setup --peer` cleanly bridge separated repos
+        3) `uninstall_hooks` removes empty managed IDE directories
+        4) README budget (<160 lines), valid local links, bundled_skills byte parity, and 6-manifest version parity
+        """
+        import io
+        import re
+        from contextlib import redirect_stdout
+        import cotouch
+        from cotouch import cli
+        from cotouch.agent_hooks import install_hooks, uninstall_hooks
+        from cotouch.assist import run_doctor
+        from cotouch.cli import _build_runtime_context
+        from cotouch.mcp_server import handle_mcp_request
+
+        ws = Path(self._tmp.name) / "v380_trust_boundary"
+        be = ws / "be"
+        fe = ws / "fe"
+        be.mkdir(parents=True)
+        fe.mkdir(parents=True)
+
+        _w(be / "pom.xml", "<project><artifactId>order-api</artifactId></project>\n")
+        _w(be / "src/main/java/acme/vo/OrderVO.java", (
+            "package acme.vo;\n"
+            "public class OrderVO {\n"
+            "  private Long id;\n"
+            "  private String payType;\n"
+            "}\n"
+        ))
+        _w(be / "src/main/java/acme/web/OrderController.java", (
+            "package acme.web;\n"
+            "import acme.vo.OrderVO;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "public class OrderController {\n"
+            "  @GetMapping(\"/api/orders/detail\")\n"
+            "  public OrderVO detail() { return new OrderVO(); }\n"
+            "}\n"
+        ))
+
+        _w(fe / "package.json", '{"name": "order-web", "dependencies": {"vue": "^3.4.0", "axios": "^1.7.0"}}\n')
+        _w(fe / "src/api/order.ts", (
+            "import axios from 'axios';\n"
+            "export interface OrderVO { id: number; payType: string; }\n"
+            "export const fetchDetail = () => axios.get<OrderVO>('/api/orders/detail');\n"
+        ))
+
+        for repo_dir in (be, fe):
+            git(repo_dir, "init", "-q")
+            git(repo_dir, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+            git(repo_dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+
+        # Plant a parent `.cotouch/contract-registry.json` AND an uncommitted breaking diff inside sibling `fe`
+        parent_reg = ws / ".cotouch" / "contract-registry.json"
+        _w(parent_reg, json.dumps({
+            "members": [
+                {"alias": "be", "path": str(be)},
+                {"alias": "fe", "path": str(fe)},
+            ],
+            "crossRepoHttpLinks": [
+                {"fromRepo": "fe", "fromFile": "src/api/order.ts", "rawUrl": "/api/orders/detail", "toRepo": "be", "toEndpoint": "GET /api/orders/detail", "toHandler": "OrderController#detail"},
+            ],
+            "gatewayRewrites": [],
+        }))
+        _w(fe / "src/api/order.ts", (
+            "import axios from 'axios';\n"
+            "export interface OrderVO { id: number; payType: string; }\n"
+            "export const fetchDetail = () => axios.get<OrderVO>('/api/orders/detail-broken-404');\n"
+        ))
+
+        # 1. Bare CLI calls on `be` MUST stay strictly confined to `be` (zero sibling attachment, zero parent registry read)
+        _r, _gd, prof_bare, sib_bare = _build_runtime_context(be, required=False)
+        self.assertEqual(sib_bare, {}, sib_bare)
+        self.assertNotIn("_meshRegistryPath", prof_bare)
+
+        doc_bare = run_doctor(be, be / "docs/cotouch", [])
+        self.assertEqual(doc_bare["signals"]["siblingReposAvailable"], 0, doc_bare)
+
+        buf_cd = io.StringIO()
+        with redirect_stdout(buf_cd):
+            rc_cd = cli.main(["check-diff", "--root", str(be), "--format", "json", "--strict"])
+        self.assertEqual(rc_cd, 0)
+        cd_bare_json = json.loads(buf_cd.getvalue())
+        self.assertEqual(cd_bare_json["findings"], [], cd_bare_json)
+
+        # Bare `install_hooks` warms up `be` only, and `uninstall_hooks` leaves no empty `.cursor` / `.windsurf` dirs
+        res_bare_setup = install_hooks(be, target="all", warmup=True)
+        self.assertEqual(res_bare_setup["warmup"]["siblings"], [], res_bare_setup["warmup"])
+        un_res = uninstall_hooks(be)
+        self.assertTrue(un_res["ok"])
+        for empty_cand in (".cursor", ".windsurf", ".agent", ".codex"):
+            self.assertFalse((be / empty_cand).exists(), f"{empty_cand} left behind after uninstall")
+
+        # 2. Bare MCP calls MUST be root-only, and schema MUST advertise root-only default scope
+        tools_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, default_root=be)
+        peers_descs = [
+            t["inputSchema"]["properties"]["peers"]["description"]
+            for t in tools_resp["result"]["tools"]
+            if "peers" in t["inputSchema"].get("properties", {})
+        ]
+        self.assertTrue(peers_descs)
+        for d in peers_descs:
+            self.assertIn("root-only", d)
+            self.assertNotIn("auto-discovered", d)
+
+        mcp_cd_bare = handle_mcp_request({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "cotouch_check_diff", "arguments": {}},
+        }, default_root=be)
+        self.assertEqual(mcp_cd_bare["result"]["structuredContent"]["findings"], [])
+
+        # Explicit `peers` (or `default_peers` from `cotouch mcp --peer`) bridges `fe` and catches the 404 diff!
+        mcp_cd_peer = handle_mcp_request({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "cotouch_check_diff", "arguments": {"peers": [str(fe)]}},
+        }, default_root=be)
+        peer_findings = mcp_cd_peer["result"]["structuredContent"]["findings"]
+        self.assertTrue(any(f["code"] == "FRONTEND_ENDPOINT_ORPHANED" for f in peer_findings), peer_findings)
+
+        mcp_cd_default_peer = handle_mcp_request({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "cotouch_check_diff", "arguments": {}},
+        }, default_root=be, default_peers=[str(fe)])
+        def_peer_findings = mcp_cd_default_peer["result"]["structuredContent"]["findings"]
+        self.assertTrue(any(f["code"] == "FRONTEND_ENDPOINT_ORPHANED" for f in def_peer_findings), def_peer_findings)
+
+        # 3. `cotouch setup --peer ../fe` persists `--peer "../fe"` across Claude hooks, always-on rules, MCP, Codex & Git hooks
+        res_peer_setup = install_hooks(be, target="all", peer_specs=["../fe"], warmup=True)
+        self.assertEqual(len(res_peer_setup["warmup"]["siblings"]), 1, res_peer_setup["warmup"])
+        claude_cfg = json.loads((be / ".claude/settings.local.json").read_text(encoding="utf-8"))
+        self.assertIn('--peer "../fe"', claude_cfg["hooks"]["Stop"][0]["hooks"][0]["command"])
+        self.assertIn('--peer "../fe"', (be / ".cursor/rules/cotouch.mdc").read_text(encoding="utf-8"))
+        self.assertIn('--peer "../fe"', (be / "CLAUDE.md").read_text(encoding="utf-8"))
+        self.assertIn("../fe", (be / ".cursor/mcp.json").read_text(encoding="utf-8"))
+        self.assertIn("../fe", (be / ".codex/config.toml").read_text(encoding="utf-8"))
+        self.assertIn('--peer "../fe"', (be / ".git/hooks/pre-commit").read_text(encoding="utf-8"))
+        uninstall_hooks(be)
+
+        # 4. Repo-wide README, Charter, Skill parity & 6-manifest version parity guards
+        repo_root = Path(__file__).resolve().parent.parent
+        link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)")
+        for rm_name in ("README.md", "README.zh-CN.md"):
+            rm_path = repo_root / rm_name
+            rm_text = rm_path.read_text(encoding="utf-8")
+            rm_lines = rm_text.splitlines()
+            self.assertLess(len(rm_lines), 160, f"{rm_name} exceeded 160-line budget ({len(rm_lines)} lines)")
+            self.assertNotIn("scripts/cotouch_cli.py", rm_text, f"{rm_name} leaked internal scripts/cotouch_cli.py")
+            for target in link_re.findall(rm_text):
+                if target.startswith(("http://", "https://", "mailto:")):
+                    continue
+                self.assertTrue((repo_root / target).exists(), f"Broken relative link in {rm_name}: {target}")
+
+        for req_doc in ("AGENTS.md", "CLAUDE.md", "docs/guide-zero-config.md", "docs/governance-vault.md"):
+            self.assertTrue((repo_root / req_doc).is_file(), f"Missing required doc: {req_doc}")
+        self.assertIn("@AGENTS.md", (repo_root / "CLAUDE.md").read_text(encoding="utf-8"))
+
+        for sname in ("cotouch", "cotouch-audit", "cotouch-curate"):
+            src_skill = (repo_root / "skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            bundled_skill = (repo_root / "engine" / "cotouch" / "bundled_skills" / sname / "SKILL.md").read_text(encoding="utf-8")
+            self.assertEqual(src_skill, bundled_skill, f"Drift between skills/{sname}/SKILL.md and bundled_skills/{sname}/SKILL.md")
+            for target in link_re.findall(src_skill):
+                self.assertTrue(
+                    target.startswith("https://"),
+                    f"Non-HTTPS or relative link inside skills/{sname}/SKILL.md breaks vally valid-refs: {target}",
+                )
+
+        expected_ver = cotouch.__version__
+        pyproj_txt = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn(f'version = "{expected_ver}"', pyproj_txt)
+        for jpath in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json"):
+            jdata = json.loads((repo_root / jpath).read_text(encoding="utf-8"))
+            self.assertEqual(jdata["version"], expected_ver, f"Version drift in {jpath}: {jdata['version']} != {expected_ver}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+

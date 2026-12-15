@@ -2196,7 +2196,10 @@ def _git_head(repo_dir: Path) -> str:
     if not (repo_dir / ".git").exists():
         return ""
     try:
-        r = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+        )
         return r.stdout.strip() if r.returncode == 0 else ""
     except Exception:
         return ""
@@ -2575,15 +2578,16 @@ def discover_and_apply_mesh_registry(
     prof: dict[str, Any],
     explicit_registry: str = "",
     has_explicit_peers: bool = False,
+    allow_parent_probe: bool = False,
 ) -> Path | None:
-    """Locate a matching `.cotouch/contract-registry.json` containing `root` as a cluster member, inheriting its `gatewayRewrites` and coupled peer repos."""
+    """Locate a matching `.cotouch/contract-registry.json` containing `root` as a cluster member, inheriting its `gatewayRewrites` and (when authorized) coupled peer repos."""
     root_res = root.resolve()
     cands: list[Path] = []
     if explicit_registry:
         cands.append(Path(explicit_registry).resolve())
     else:
         cands.append(root_res / ".cotouch" / "contract-registry.json")
-        if root_res.parent != root_res:
+        if allow_parent_probe and root_res.parent != root_res:
             cands.append(root_res.parent / ".cotouch" / "contract-registry.json")
             try:
                 for sib_dir in sorted(root_res.parent.iterdir())[:64]:
@@ -2619,6 +2623,8 @@ def discover_and_apply_mesh_registry(
                 mp = Path(raw_mp).resolve()
             except OSError:
                 continue
+            if not explicit_registry and not allow_parent_probe and mp != root_res and not mp.is_relative_to(root_res):
+                continue
             if not mp.is_dir():
                 continue
             # Confine auto-discovered member repos inside workspace parent dir (explicit --mesh-registry may span dirs)
@@ -2633,7 +2639,7 @@ def discover_and_apply_mesh_registry(
                 my_alias = al
         if not my_alias and not explicit_registry:
             continue
-        # 1. Always inherit cluster-wide `gatewayRewrites` (so gateway rules in a separate api-gateway repo apply automatically!)
+        # 1. Always inherit cluster-wide `gatewayRewrites` (pure regex rules; zero external file reads)
         reg_rws = [r for r in (reg.get("gatewayRewrites") or ()) if isinstance(r, dict)]
         if reg_rws:
             def _safe_strip_int(val: Any) -> int:
@@ -2653,8 +2659,8 @@ def discover_and_apply_mesh_registry(
                     seen_rw.add(rk)
                     cur_rws.append(r)
             prof["gatewayRewrites"] = cur_rws
-        # 2. When caller did not restrict peers manually, also attach coupled member repos from the mesh registry
-        if my_alias and not has_explicit_peers:
+        # 2. Only attach external coupled member repos outside `root` when explicit `--mesh-registry` or `--discover-peers` (`allow_parent_probe`) authorized cross-repo scope
+        if my_alias and not has_explicit_peers and (bool(explicit_registry) or allow_parent_probe):
             coupled_aliases: set[str] = set()
             for hl in (reg.get("crossRepoHttpLinks") or ()):
                 if not isinstance(hl, dict):

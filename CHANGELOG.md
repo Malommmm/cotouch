@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.8.0 — 2026-12-14
+
+聚焦**严格 `root-only` 默认安全边界与显式 `--peer` 持久化**、**大型 Spring Boot 项目长返回语句/Lambda 控制器防漏扫（P0）**、**全仓 Windows 中文代码页（CP936/GBK）UTF-8 免疫**及**门面文档物理分家瘦身**（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`；76 项单元测试含全仓 AST/文档/版本一致性守卫 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：
+
+- **严格 `root-only` 默认作用域与显式 `--peer` 全端持久化（`cli.py` + `mcp_server.py` + `audit.py` + `assist.py` + `agent_hooks.py` + `SECURITY.md`）**：
+  - **裸仓零越界读取**：所有裸调 CLI 与 MCP 请求默认严格限制在 `--root` 仓库目录内（`siblingRepos = {}`），彻底移除未授权时对父目录 `root.parent`（`../*`）兄弟仓库及父级 `.cotouch/contract-registry.json` 的自动探测与外部路径 `stat()` 读取，满足插件市场最小权限工作区信任边界。
+  - **显式 `--peer` 一次绑定永久生效**：前后端分离双仓与多仓项目在 `cotouch setup --peer ../<fe-repo>`（或显式授权 `--discover-peers`）激活时，自动把 `--peer "<path>"` 持久化写入 `.claude/settings.local.json` 钩子、6 端 `always_on` 常驻规则、各 IDE `mcp.json` / `.codex/config.toml`（`cotouch mcp --peer` 默认参数）以及 Git `pre-commit` / `post-commit` / `post-checkout` 钩子；同时改进 `cotouch setup --uninstall`，自动清理卸载后遗留的空受管 IDE 配置目录。
+- **Spring Controller 路由解析器防漏扫与定界符加固（P0，`scan.py`）**：
+  - 修复 `_infer_raw_result_dto_types` 中 `_RAW_RESULT_RETURN_RE` 220 字符非分号截断缺陷：改为前瞻匹配至 `(?=\()` 并复用 `_balanced_end()` 精确提取任意长度的平衡圆括号体，完整支持 >220 字符跨行嵌套构造器与含 `;` 的 Stream Lambda（既不抛出 `Unterminated Java delimiters` 丢弃整类 Controller，又能从长表达式与 Lambda 中正常推断 `inferredResponseTypes`）。
+  - 双层异常隔离与 Java 15+ 语法补齐：在 `_infer_raw_result_dto_types` 与 `parse_spring_controller` 双层隔离 `ValueError`，确保辅助 DTO 推断绝不连坐中断已确认的路由提取；为 `_TOKEN`、`_STRING`、`_literal` 与 `_balanced_end` 补齐 Java 15+ 文本块（`"""..."""`）识别，为 `_split_args` 补齐单引号字符字面量（如 `','`、`')'`）跳过。
+- **全仓子进程 UTF-8 显式声明与永久 AST 守卫（`cli.py` + `audit.py` + `check_diff.py` + `common.py` + `tests/` + `benchmarks/`）**：
+  - 全局补齐仓库内全部 9 处带 `text=True` 的 `subprocess.run` / `check_output` 缺失 `encoding="utf-8"`（及 `common._git()` 的 `errors="replace"`），根治中文 Windows（CP936/GBK）下的 `UnicodeDecodeError`；新增全仓 AST 不变量单测永久禁止无显式 `encoding=` 的文本态子进程调用。
+- **门面文档瘦身、二级指南物理分家与维护者宪章（`README*` + `docs/` + `skills/` + `references/` + `AGENTS.md` + `CLAUDE.md`）**：
+  - 中英文首页 `README.zh-CN.md` / `README.md` 从 372 行（45 KB）精简至 128 行（12 KB）以内，拆出日常零配置全指南 `docs/guide-zero-config.md`（95% 用户）与高危核心域契约保险箱专册 `docs/governance-vault.md`（5% 可选 Level-1/2）；上下翻转 `references/error-codes.md` 将 `check-diff` / `shape-check` / `blindSpots` 置顶。
+  - 提纯主技能 `skills/cotouch/SKILL.md` 为 65 行纯英文 Level-0 日常防漏改指令（治理维护统一归入 `cotouch-curate`），同步 `bundled_skills/` 字节级一致；新增根目录 `AGENTS.md` 与 `CLAUDE.md`（`@AGENTS.md` 单一事实源）维护者宪章，并在 `tests/test_engine.py` 固化 README 行数/相对链接、`bundled_skills` 字节一致性、`vally` HTTPS 外链与 6 文件版本号一致性守卫。
+
 ## 3.7.0 — 2026-12-14
 
 聚焦**零记忆触发体验、PyPI 一条龙闭环安装、离线图谱渲染重构与 4 套真实开源脚手架硬伤修复**（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`；74 项单元测试 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：

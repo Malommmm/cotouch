@@ -90,6 +90,7 @@ def _build_runtime_context(
     cli_oa: list[str] | None = None,
     cli_act: list[str] | None = None,
     explicit_reg: str = "",
+    discover_peers: bool = False,
 ) -> tuple[Path, Path, dict[str, Any], dict[str, Any]]:
     root = root.resolve()
     gdir = _resolve_graph_dir(root, raw_graph_dir)
@@ -99,7 +100,7 @@ def _build_runtime_context(
     if not required and not has_prof:
         if not prof.get("projectName"):
             prof["projectName"] = root.name
-        if not prof.get("siblingRepos"):
+        if discover_peers and not prof.get("siblingRepos"):
             from .assist import _discover_candidate_siblings
             prof["siblingRepos"] = _discover_candidate_siblings(root)
         if not prof.get("monitoredDirs"):
@@ -123,13 +124,14 @@ def _build_runtime_context(
             snaps["actuator"] = list(snaps.get("actuator") or []) + list(cli_act)
         prof["snapshots"] = snaps
     reg_path = explicit_reg.strip() or os.environ.get("COTOUCH_MESH_REGISTRY", "").strip()
-    if reg_path or not required:
+    if reg_path or discover_peers or (not required and (root / ".cotouch" / "contract-registry.json").is_file()):
         from .audit import discover_and_apply_mesh_registry
         discover_and_apply_mesh_registry(
             root,
             prof,
             explicit_registry=reg_path,
             has_explicit_peers=bool(specs or (has_prof and prof.get("siblingRepos"))),
+            allow_parent_probe=bool(discover_peers),
         )
     return root, gdir, prof, siblings(root, prof)
 
@@ -143,6 +145,7 @@ def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, d
         cli_oa=list(getattr(args, "openapi", None) or []),
         cli_act=list(getattr(args, "actuator", None) or []),
         explicit_reg=str(getattr(args, "mesh_registry", "") or ""),
+        discover_peers=bool(getattr(args, "discover_peers", False)),
     )
 
 
@@ -205,11 +208,13 @@ def cmd_init(a: argparse.Namespace) -> int:
     gdir_arg = Path(a.graph_dir)
     gdir = (gdir_arg if gdir_arg.is_absolute() else (root / gdir_arg)).resolve()
     mon_sorted = _discover_monitored_dirs(root)
-    tmp = load_profile(root, gdir, a.repo, required=False)
+    repo_specs = _merged_repo_specs(a)
+    want_discover = bool(getattr(a, "discover_peers", False))
+    tmp = load_profile(root, gdir, repo_specs, required=False)
     preset_choice = (getattr(a, "preset", "") or "").strip()
     if preset_choice == "auto":
         from .assist import run_doctor
-        preset_choice = run_doctor(root, gdir, a.repo).get("recommendedPreset", "generic")
+        preset_choice = run_doctor(root, gdir, repo_specs, discover_peers=want_discover).get("recommendedPreset", "generic")
     gi = root / ".gitignore"
     txt = gi.read_text(encoding="utf-8") if gi.is_file() else ""
     g = gdir.relative_to(root).as_posix()
@@ -231,7 +236,7 @@ def cmd_init(a: argparse.Namespace) -> int:
     prof_path = gdir / "_meta/project-profile.json"
     if not prof_path.exists():
         if preset_choice:
-            if not tmp.get("siblingRepos"):
+            if want_discover and not tmp.get("siblingRepos"):
                 from .assist import _discover_candidate_siblings
                 tmp["siblingRepos"] = _discover_candidate_siblings(root)
             pdata = build_preset_profile(preset_choice, root, gdir, siblings(root, tmp), mon_sorted)
@@ -480,6 +485,7 @@ def cmd_install_hooks(a: argparse.Namespace) -> int:
         with_skills=not getattr(a, "no_skills", False),
         warmup=not getattr(a, "no_warmup", False),
         peer_specs=_merged_repo_specs(a),
+        discover_peers=bool(getattr(a, "discover_peers", False)),
     )
     if getattr(a, "format", "text") == "json" or not res.get("receipt"):
         _dump(res)
@@ -505,7 +511,7 @@ def _git_has_dirty_code_changes(root: Path, sib: dict[str, dict[str, Any]]) -> b
         try:
             proc = subprocess.run(
                 ["git", "-C", str(r), "status", "--porcelain", "--untracked-files=normal"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
             )
             if proc.returncode != 0:
                 continue
@@ -650,7 +656,7 @@ def cmd_doctor(a: argparse.Namespace) -> int:
     from .assist import run_doctor
     root = Path(a.root).resolve()
     gdir = _resolve_graph_dir(root, a.graph_dir)
-    _dump(run_doctor(root, gdir, _merged_repo_specs(a)))
+    _dump(run_doctor(root, gdir, _merged_repo_specs(a), discover_peers=bool(getattr(a, "discover_peers", False))))
     return 0
 
 
@@ -899,7 +905,11 @@ def cmd_prune(a: argparse.Namespace) -> int:
 
 def cmd_mcp(a: argparse.Namespace) -> int:
     from .mcp_server import serve_stdio
-    return serve_stdio(default_root=a.root, default_graph_dir=a.graph_dir)
+    return serve_stdio(
+        default_root=a.root,
+        default_graph_dir=a.graph_dir,
+        default_peers=_merged_repo_specs(a),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -931,7 +941,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--root", default=".")
         sp.add_argument("--graph-dir", default="docs/cotouch")
         sp.add_argument("--repo", action="append", default=[], help="override sibling: alias=path[:readonly] (or bare path)")
-        sp.add_argument("--peer", action="append", default=[], help="sibling frontend/backend repo path for separated multi-repo workspaces")
+        sp.add_argument("--peer", action="append", default=[], help="explicit sibling frontend/backend repo path for separated multi-repo workspaces")
+        sp.add_argument("--discover-peers", action="store_true", help="opt in to discovering complementary sibling repos in parent directory (default is strict root-only scope)")
         sp.add_argument("--openapi", action="append", default=[], help="optional OpenAPI/Swagger JSON snapshot to enrich routes & response schemas")
         sp.add_argument("--actuator", action="append", default=[], help="optional Spring Boot Actuator /actuator/mappings JSON snapshot")
         sp.add_argument("--mesh-registry", default="", help="optional path to contract-registry.json from `cotouch mesh sync`")
@@ -1053,8 +1064,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "all", "claude", "cursor", "codex", "agents", "antigravity", "gemini", "windsurf", "trae", "copilot", "mcp", "git"],
         default="auto",
     )
-    s.add_argument("--peer", action="append", default=[], help="optional sibling frontend/backend repo path for warm-up pairing")
-    s.add_argument("--repo", action="append", default=[], help="optional sibling alias=path spec for warm-up pairing")
+    s.add_argument("--peer", action="append", default=[], help="explicit sibling frontend/backend repo path to bind into hooks & MCP")
+    s.add_argument("--repo", action="append", default=[], help="explicit sibling alias=path spec to bind into hooks & MCP")
+    s.add_argument("--discover-peers", action="store_true", help="opt in to discovering complementary sibling repos in parent directory and persisting explicit --peer flags")
     s.add_argument("--strict", action="store_true", help="enable graph-first pre-search deny, HOLD pre-edit deny, and strict Stop gate in Claude hooks")
     s.add_argument("--no-rules", action="store_true", help="skip writing always-on IDE rule files (.cursor/rules, AGENTS.md, CLAUDE.md, etc.)")
     s.add_argument("--no-skills", action="store_true", help="skip installing bundled SKILL.md files into IDE skills directories (.claude/skills, .cursor/skills, etc.)")

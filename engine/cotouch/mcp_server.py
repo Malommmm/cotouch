@@ -39,7 +39,7 @@ Day-1 Audit & Specialist Tools (use when specifically needed):
 - `cotouch_verify` — ONLY tool requiring an initialized `docs/cotouch/_meta/project-profile.json` governance directory.
 
 Multi-Repo & Honest Static Boundaries (`blindSpots` Handoff):
-- `root` defaults to the server's `--root` directory (or `.` if unset); complementary sibling FE/BE repos are auto-discovered when `peers` is omitted (pass `peers` to override; multi-peer SQLite LRU slots make switching instant).
+- `root` defaults to the server's `--root` directory (or `.` if unset); default scope is strictly `root-only` (never reads outside `root` unless explicit `peers` paths are passed or configured via `--peer`; multi-peer SQLite LRU slots make switching instant).
 - Optional `openapi` and `actuator` JSON snapshots enrich dynamic or gateway-defined endpoints.
 - Whenever any tool returns `blindSpots` or `coverage.warnings` (e.g. `RAW_RESPONSE_WRAPPER` for untyped `Result<?>`/`AjaxResult`, `LOW_FE_EXTRACTION` for custom request factories, `AMBIGUOUS_MULTI_BACKEND_ROUTE`, or `UNMODELED_BRIDGE_TERMS`), do NOT assume zero findings means clean — inspect the 1-2 named files or `[HEURISTIC]` leads directly with semantic reading."""
 
@@ -71,7 +71,7 @@ _PROP_ROOT: dict[str, Any] = {
 _PROP_PEERS: dict[str, Any] = {
     "type": "array",
     "items": {"type": "string"},
-    "description": "Optional sibling frontend/backend repository paths for separated multi-repo projects (e.g. ['../web-admin']). When omitted, complementary sibling repositories adjacent to root are auto-discovered.",
+    "description": "Optional sibling frontend/backend repository paths for separated multi-repo projects (e.g. ['../web-admin']). When omitted, analysis is strictly confined to root (root-only default scope).",
 }
 _PROP_OPENAPI: dict[str, Any] = {
     "type": "array",
@@ -824,7 +824,12 @@ def _check_diff_structured(dres: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_graph_dir: str = "docs/cotouch") -> dict[str, Any] | None:
+def handle_mcp_request(
+    req: dict[str, Any],
+    default_root: str = ".",
+    default_graph_dir: str = "docs/cotouch",
+    default_peers: list[str] | None = None,
+) -> dict[str, Any] | None:
     from .cli import _ctx, _get_code_graph, _verify_out
     from .profile import ProfileError
     from .watermark import status
@@ -861,14 +866,16 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
     if method == "tools/call":
         name = params.get("name", "")
         targs = params.get("arguments") or {}
+        eff_peers = list(targs.get("peers") or []) if "peers" in targs and targs.get("peers") is not None else list(default_peers or [])
         ns = argparse.Namespace(
             root=targs.get("root") or default_root,
             graph_dir=default_graph_dir,
             repo=[],
-            peer=list(targs.get("peers") or []),
+            peer=eff_peers,
             openapi=list(targs.get("openapi") or []),
             actuator=list(targs.get("actuator") or []),
             mesh_registry=str(targs.get("meshRegistry") or ""),
+            discover_peers=False,
         )
         try:
             if name == "cotouch_brief":
@@ -1078,8 +1085,13 @@ def handle_mcp_request(req: dict[str, Any], default_root: str = ".", default_gra
     return err_rpc(-32601, f"Method not found: {method}")
 
 
-def serve_stdio(default_root: str = ".", default_graph_dir: str = "docs/cotouch",
-                in_stream: BinaryIO | None = None, out_stream: BinaryIO | None = None) -> int:
+def serve_stdio(
+    default_root: str = ".",
+    default_graph_dir: str = "docs/cotouch",
+    in_stream: BinaryIO | None = None,
+    out_stream: BinaryIO | None = None,
+    default_peers: list[str] | None = None,
+) -> int:
     inp = in_stream or sys.stdin.buffer
     out = out_stream or sys.stdout.buffer
     while True:
@@ -1104,7 +1116,12 @@ def serve_stdio(default_root: str = ".", default_graph_dir: str = "docs/cotouch"
             req = json.loads(raw_body.decode("utf-8"))
         except Exception:
             continue
-        resp = handle_mcp_request(req, default_root=default_root, default_graph_dir=default_graph_dir)
+        resp = handle_mcp_request(
+            req,
+            default_root=default_root,
+            default_graph_dir=default_graph_dir,
+            default_peers=default_peers,
+        )
         if resp is not None:
             enc = json.dumps(resp, ensure_ascii=False).encode("utf-8")
             if use_headers:

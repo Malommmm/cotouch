@@ -1,5 +1,7 @@
 # 子智能体委派协议
 
+> **适用范围（Level-1/2 契约保险箱）**：本协议仅适用于为大型仓库构建或维护 `docs/cotouch/` 架构节点时的多子智能体分工；日常零配置防漏改请参考 [`docs/guide-zero-config.md`](../docs/guide-zero-config.md)。
+
 ## 1. 什么时候委派
 
 | 场景 | 委派？ | 给谁 | 返回 |

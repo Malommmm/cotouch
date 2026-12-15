@@ -27,7 +27,7 @@ Zero-token, read-only full-stack contract audit and API-flow tracing powered by 
 
 ## Core Audit Commands
 
-Run against any single repo, monorepo, or separated dual/multi-repo workspace (gateway/proxy rewrites from `vite.config.*`, `vue.config.*`, Spring Cloud Gateway YAML, and Nginx `.conf` are parsed automatically):
+Run against any single repo or monorepo (default `root-only` scope), or pass `--peer <sibling-repo>` for separated frontend/backend repos (gateway/proxy rewrites from `vite.config.*`, `vue.config.*`, Axios `baseURL` + `.env`, Spring Cloud Gateway YAML, and Nginx `.conf` are parsed automatically):
 
 1. **Full-stack API route map & 404 orphan frontend call detector (`route-map`)**:
    ```bash

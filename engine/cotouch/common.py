@@ -182,7 +182,7 @@ def strip_java_comments(src: str) -> str:
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-c", "core.quotepath=false", "-C", str(repo), *args],
-        capture_output=True, text=True, encoding="utf-8",
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
 
 

@@ -2,25 +2,37 @@
 name: cotouch-curate
 disable-model-invocation: true
 description: >-
-  Manual Knowledge Factory Curator workflow for Level-1/2 `docs/cotouch/` graphs
-  (`prune`, `flags`, `eval`, and safe node retirement). Invoke explicitly via
-  `/cotouch-curate` before releases or during periodic doc hygiene to clean up stale
-  `PENDING_DEPLOY`/`PROVISIONAL_RULE` statuses, split bloated or high-churn `--ack`
-  nodes, resolve working-agent `flags.jsonl` signals, or safely retire obsolete nodes.
+  Manual Level-1/2 `docs/cotouch/` Governance Vault & Knowledge Factory Curator
+  workflow (`doctor`, `init`, `draft`, `verify --strict-100`, `sync --advance-watermark`,
+  `prune`, `flags`, `eval`, and safe node retirement). Invoke explicitly via
+  `/cotouch-curate` when initializing a core-domain contract vault, advancing
+  watermarks, or running periodic doc hygiene.
 ---
 
 # cotouch-curate
 
-Decouples **working agents (sensors)** from **knowledge maintenance (curators)** so long-term Level-1/2 `docs/cotouch/` graphs never rot into bloated, append-only noise.
+Manages the optional **Level-1/2 `docs/cotouch/` Contract Vault** (for the 5% high-risk settlement/state-machine modules) and decouples **working agents (sensors)** from **knowledge maintenance (curators)** so long-term graphs never rot into append-only noise.
 
 ```bash
 # Resolve <cotouch> launcher in priority order:
 # 1. cotouch   |   2. python <plugin-root>/scripts/cotouch_cli.py   |   3. uvx cotouch
 ```
 
-## 1. During Feature Work (Working Agent = Sensor Only)
+## 1. Initializing or Maintaining a `docs/cotouch/` Vault (Modes A / B / C)
 
-When a working agent hits a stale rule, custom HTTP wrapper gap, ViewModel false positive, or bloated node mid-task, **do NOT stall the feature or append sprint progress into long-term nodes**. Drop a 1-second structured flag instead:
+- **Initialize (Mode A — only when user explicitly requests persistent `docs/cotouch/` CI gates)**:
+  1. `<cotouch> doctor --root <repo>` → confirm scope with user → `<cotouch> init --root <repo> [--preset auto] [--peer <explicit-peer>]` (set `"watermarkMode": "structural"` in `_meta/project-profile.json` for conflict-free team PRs).
+  2. `<cotouch> scan --root <repo> --write-code-graph` + `<cotouch> draft --root <repo> --out-dir <scratch>/drafts` to bootstrap high-cohesion nodes (`20–60` nodes, separating **Ought** business rules `RULE-*` from **Is** code anchors `@be-*`/`@fe-*`/`@tla-spec:*`).
+  3. `<cotouch> verify --root <repo> --strict-100` → `<cotouch> sync --root <repo> --advance-watermark --repin-gate "<user approval + reason>"`.
+- **Routine Watermark Sync (Mode B)**:
+  - Pre-edit: `<cotouch> triage --root <repo>` (`T0` skip radar; `T1` check impacted node radar; `T2` full radar + `.tla` formal invariant verification).
+  - Post-edit: `<cotouch> fix-anchors --root <repo> [--apply]` (on renames) → update impacted nodes (or explicit per-node `--ack <node>=<specific reason>`, never bulk rubber-stamp) → `<cotouch> verify --root <repo> --strict-100` → `<cotouch> sync --root <repo> --advance-watermark`.
+- **Engine Vendoring (Mode C)**:
+  - Upgrade vendored copies exclusively via `<cotouch> vendor --dest <engineDir>` + user-approved `--repin-gate` (never hand-edit vendored engine files or weaken profile rules to pass gates).
+
+## 2. During Feature Work (Working Agent = 1-Second Sensor)
+
+When hitting a stale rule, custom HTTP wrapper gap, false positive, or bloated node mid-task, **do NOT stall feature delivery** — drop a structured flag:
 
 ```bash
 <cotouch> flag --root <repo> \
@@ -29,9 +41,7 @@ When a working agent hits a stale rule, custom HTTP wrapper gap, ViewModel false
   --note "<concise factual observation>"
 ```
 
-## 2. During Periodic Curation (Curator Pass -> One Human-Reviewed PR)
-
-Run the read-only hygiene & governance audit first:
+## 3. Periodic Curator Pass (Subtraction & Hygiene PR)
 
 ```bash
 <cotouch> prune --root <repo>
@@ -39,25 +49,9 @@ Run the read-only hygiene & governance audit first:
 <cotouch> eval  --root <repo>
 ```
 
-Then apply disciplined **subtraction and promotion** in a single reviewable PR:
+1. **TTL & Truth Separation**: Resolve overdue `PENDING_DEPLOY` / `PROVISIONAL_RULE` / `DEFERRED` items (`review_by: YYYY-MM-DD`) and purge expired `suppressions`.
+2. **Split Bloated / High-Churn Nodes**: Refactor nodes exceeding `250` lines or anchor density `>= 0.85/line` (`fix-anchors --advise-density`).
+3. **Safe Node Retirement**: Run `<cotouch> prune --root <repo> --retire <subdir/node.md>`, migrate remaining unique anchors/rules and inbound `[[wikilinks]]`, then delete cleanly.
+4. **Resolve Flags & Gate**: Close triaged flags (`<cotouch> flags --root <repo> --resolve <FLG-ID> --resolution "..."`), verify with `verify --strict-100`, and hand off for human review.
 
-1. **Enforce State vs. Knowledge Separation (TTL Cleanup)**:
-   - Long-term nodes (`capabilities/`, `flows/`, `lineage/`, `infra/`) store durable truth (`ACTIVE`, `LEGACY_COMPAT`, `CONTRACT_DRIFT`).
-   - For every `OVERDUE` or `MISSING_REVIEW_DATE` `PENDING_DEPLOY`, `PROVISIONAL_RULE`, `DEFERRED`, or `BLOCKED_EXTERNAL` item reported by `prune` / `verify`: either **verify against code and promote to `ACTIVE`**, **move ephemeral delivery status to `ledgers/` with an explicit `review_by: YYYY-MM-DD`**, or **delete it**.
-   - Delete every expired entry under `suppressions` in `_meta/project-profile.json`.
-2. **Prune & Split Bloated / High-Churn Nodes (Fight Context Dilution)**:
-   - Inspect `bloatedNodes` (`>250` lines, `>18KB`, or anchor density `>= 0.85/line`) and `highChurnAckNodes` (repeatedly `--ack`ed without content edits).
-   - Strip pure anchor-dump checklists into concise semantic tables, or split over-broad nodes along real domain boundaries.
-3. **Safe Deletion / Merging (`prune --retire`)**:
-   - Before deleting or merging an obsolete node, run:
-     ```bash
-     <cotouch> prune --root <repo> --retire <subdir/node.md>
-     ```
-   - Migrate or confirm code-removal of every `uniqueAnchorsToMigrateOrConfirmDeleted` item and `rulesToMigrateOrRetire`, update every `inboundWikilinks` caller, then delete the node cleanly.
-4. **Close the Loop on Working-Agent Flags**:
-   - Triage each open `FLG-*` item from `cotouch flags` (promote verified gaps into radar checkpoints / rules / `project-profile.json`, or dismiss obsolete flags) and close it:
-     ```bash
-     <cotouch> flags --root <repo> --resolve <FLG-ID> --resolution "<what changed>"
-     ```
-5. **Gate & Hand Off for Human Review**:
-   - Run `verify --strict-100` and `sync --status` (never auto-advance or weaken gates without approval). Present the pruned diff summary for human sign-off.
+References: [Governance Vault Guide](https://github.com/Malommmm/cotouch/blob/main/docs/governance-vault.md) · [Profile & Fingerprint Spec v1](https://github.com/Malommmm/cotouch/blob/main/references/profile-reference.md) · [Node Templates & Anchors](https://github.com/Malommmm/cotouch/blob/main/references/node-templates-and-anchors.md) · [Error Codes](https://github.com/Malommmm/cotouch/blob/main/references/error-codes.md)

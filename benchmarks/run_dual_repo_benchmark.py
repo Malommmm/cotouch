@@ -38,7 +38,10 @@ def compute_engine_freeze_sha256() -> str:
 
 
 def _git_head_sha(repo: Path) -> str:
-    p = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
+    p = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
     return p.stdout.strip()[:12] if p.returncode == 0 else "unknown"
 
 
@@ -47,8 +50,8 @@ def _git_reset_clean(repo: Path) -> None:
     subprocess.run(["git", "-C", str(repo), "clean", "-fd"], capture_output=True)
 
 
-def _ns(root: Path) -> argparse.Namespace:
-    return argparse.Namespace(root=str(root), graph_dir="docs/cotouch", repo=[], peer=[])
+def _ns(root: Path, peer: Path | None = None) -> argparse.Namespace:
+    return argparse.Namespace(root=str(root), graph_dir="docs/cotouch", repo=[], peer=[str(peer)] if peer else [])
 
 
 def evaluate_mall_pair(ws: Path) -> dict[str, Any]:
@@ -62,7 +65,7 @@ def evaluate_mall_pair(ws: Path) -> dict[str, Any]:
 
     # Cold & warm scan + graph metrics from backend root
     t0 = time.perf_counter()
-    root_b, gdir_b, prof_b, sib_b = _ctx(_ns(be), required=False)
+    root_b, gdir_b, prof_b, sib_b = _ctx(_ns(be, fe), required=False)
     cg_b = _get_code_graph(root_b, gdir_b, prof_b, sib_b, refresh=True)
     cold_s = round(time.perf_counter() - t0, 3)
 
@@ -78,7 +81,7 @@ def evaluate_mall_pair(ws: Path) -> dict[str, Any]:
     b_be = build_brief(root_b, prof_b, gdir_b, sib_b, targets=["OmsOrderController#detail"], cg=cg_b)
     be_brief_files = [x["file"] for x in b_be["mustCheckTouchpoints"] + b_be["extendedTouchpoints"]]
 
-    root_f, gdir_f, prof_f, sib_f = _ctx(_ns(fe), required=False)
+    root_f, gdir_f, prof_f, sib_f = _ctx(_ns(fe, be), required=False)
     cg_f = _get_code_graph(root_f, gdir_f, prof_f, sib_f, refresh=True)
     b_fe = build_brief(root_f, prof_f, gdir_f, sib_f, targets=["src/views/oms/order/orderDetail.vue"], cg=cg_f)
     fe_brief_files = [x["file"] for x in b_fe["mustCheckTouchpoints"] + b_fe["extendedTouchpoints"]]
@@ -229,7 +232,7 @@ def evaluate_yudao_pair(ws: Path) -> dict[str, Any]:
     auto_fe_to_be = _discover_candidate_siblings(fe)
 
     t0 = time.perf_counter()
-    root_b, gdir_b, prof_b, sib_b = _ctx(_ns(be), required=False)
+    root_b, gdir_b, prof_b, sib_b = _ctx(_ns(be, fe), required=False)
     cg_b = _get_code_graph(root_b, gdir_b, prof_b, sib_b, refresh=True)
     cold_s = round(time.perf_counter() - t0, 3)
 

@@ -1,5 +1,7 @@
 # `project-profile.json` 参考与指纹规范 v1
 
+> **适用范围（Level-1/2 契约保险箱）**：本文档仅适用于启用了 `docs/cotouch/` 持久化治理目录的仓库；日常 95% 零配置用户请直接查阅 [`docs/guide-zero-config.md`](../docs/guide-zero-config.md)。
+
 位置：`<graphDir>/_meta/project-profile.json`（它本身属于图谱内容指纹，改了就要重新推进水位）。
 没有 profile 时引擎直接报 `PROFILE_MISSING`，**不会**回退到任何项目默认值。
 

@@ -648,15 +648,19 @@ def _resolve_hook_cli_command() -> str:
     return f'"{py_exe}" -m cotouch'
 
 
-def _resolve_mcp_server_entry(root: Path) -> tuple[str, list[str]]:
+def _resolve_mcp_server_entry(root: Path, peer_specs: list[str] | None = None) -> tuple[str, list[str]]:
+    peer_args: list[str] = []
+    for p in (peer_specs or ()):
+        if p and str(p).strip():
+            peer_args.extend(["--peer", str(p).strip()])
     found = shutil.which("cotouch")
     if found:
-        return Path(os.path.abspath(found)).as_posix(), ["mcp", "--root", root.resolve().as_posix()]
+        return Path(os.path.abspath(found)).as_posix(), ["mcp", "--root", root.resolve().as_posix(), *peer_args]
     py_exe = Path(os.path.abspath(sys.executable)).as_posix()
     cli_script = Path(__file__).resolve().parents[2] / "scripts" / "cotouch_cli.py"
     if cli_script.is_file():
-        return py_exe, [cli_script.as_posix(), "mcp", "--root", root.resolve().as_posix()]
-    return py_exe, ["-m", "cotouch", "mcp", "--root", root.resolve().as_posix()]
+        return py_exe, [cli_script.as_posix(), "mcp", "--root", root.resolve().as_posix(), *peer_args]
+    return py_exe, ["-m", "cotouch", "mcp", "--root", root.resolve().as_posix(), *peer_args]
 
 
 def _install_git_hook_script(git_hook: Path, marker: str, script_body: str, append_snippet: str, dry_run: bool) -> None:
@@ -679,16 +683,20 @@ def _install_git_hook_script(git_hook: Path, marker: str, script_body: str, appe
 RULE_MARKER_START = "<!-- cotouch:start -->"
 RULE_MARKER_END = "<!-- cotouch:end -->"
 
-_ALWAYS_ON_RULE_BODY = (
-    f"{RULE_MARKER_START}\n"
-    "## cotouch — Automatic Cross-Layer Omission Guardrail\n"
-    "- **Before editing** any backend service, controller, DTO/VO, mapper/XML, SQL/schema, `.proto`, or frontend API/store/view: silently run `cotouch brief <target>` (or MCP `cotouch_brief`) — do NOT wait for the user to mention `cotouch`.\n"
-    "- **When searching unfamiliar business logic or error codes**: run `cotouch locate \"<query>\"` (or MCP `cotouch_locate`) before blind multi-file grep, and pass this rule to code-exploration subagents.\n"
-    "- **Before finishing edits**: silently run `cotouch check-diff` (or MCP `cotouch_check_diff`) and resolve all `HIGH` cross-layer contract breaks before declaring done.\n"
-    "- **Static blind spots**: whenever output includes `blindSpots` (`RAW_RESPONSE_WRAPPER`, `LOW_FE_EXTRACTION`, etc.), read the 1–2 named files directly instead of assuming 0 findings means clean.\n"
-    "- **Single shortcut**: if unsure which command to pick, run `cotouch auto` (auto-routes to `locate`, `brief`, `check-diff`, or `shape-check`).\n"
-    f"{RULE_MARKER_END}\n"
-)
+def _build_always_on_rule_body(peer_cli_flags: str = "") -> str:
+    return (
+        f"{RULE_MARKER_START}\n"
+        "## cotouch — Automatic Cross-Layer Omission Guardrail\n"
+        f"- **Before editing** any backend service, controller, DTO/VO, mapper/XML, SQL/schema, `.proto`, or frontend API/store/view: silently run `cotouch brief <target>{peer_cli_flags}` (or MCP `cotouch_brief`) — do NOT wait for the user to mention `cotouch`.\n"
+        f"- **When searching unfamiliar business logic or error codes**: run `cotouch locate \"<query>\"{peer_cli_flags}` (or MCP `cotouch_locate`) before blind multi-file grep, and pass this rule to code-exploration subagents.\n"
+        f"- **Before finishing edits**: silently run `cotouch check-diff{peer_cli_flags}` (or MCP `cotouch_check_diff`) and resolve all `HIGH` cross-layer contract breaks before declaring done.\n"
+        "- **Static blind spots**: whenever output includes `blindSpots` (`RAW_RESPONSE_WRAPPER`, `LOW_FE_EXTRACTION`, etc.), read the 1–2 named files directly instead of assuming 0 findings means clean.\n"
+        f"- **Single shortcut**: if unsure which command to pick, run `cotouch auto{peer_cli_flags}` (auto-routes to `locate`, `brief`, `check-diff`, or `shape-check`).\n"
+        f"{RULE_MARKER_END}\n"
+    )
+
+
+_ALWAYS_ON_RULE_BODY = _build_always_on_rule_body()
 
 _CURSOR_MDC_HEADER = (
     "---\n"
@@ -810,11 +818,11 @@ def _run_setup_warmup(
     ]
     if avail_sibs:
         receipt_lines.append(
-            f"  - Auto-paired sibling repo(s): {', '.join(avail_sibs)} ({http_edges} HTTP bridges, {dto_edges} DTO edges)"
+            f"  - Linked peer repo(s): {', '.join(avail_sibs)} ({http_edges} HTTP bridges, {dto_edges} DTO edges)"
         )
     else:
         receipt_lines.append(
-            f"  - Graph bridges: {http_edges} HTTP calls, {dto_edges} DTO edges (tip: place sibling FE/BE repos in the same parent dir or pass --peer)"
+            f"  - Graph bridges: {http_edges} HTTP calls, {dto_edges} DTO edges (root-only scope; pass --peer ../<sibling> for separated repos)"
         )
     skill_suffix = ""
     if skill_dirs:
@@ -872,8 +880,15 @@ def install_hooks(
     with_skills: bool = True,
     warmup: bool = False,
     peer_specs: list[str] | None = None,
+    discover_peers: bool = False,
 ) -> dict[str, Any]:
     """Configure zero-turn AI editor hooks, 6-platform always-on rules, bundled SKILL.md files, multi-IDE MCP configs, Git hooks, and optional cold-start warm-up."""
+    eff_peers = [str(p).strip() for p in (peer_specs or ()) if str(p).strip()]
+    if discover_peers and not eff_peers:
+        from .assist import _discover_candidate_siblings
+        eff_peers = [str(cfg["path"]) for cfg in _discover_candidate_siblings(root.resolve()).values() if cfg.get("path")]
+    peer_cli_flags = "".join(f' --peer "{p}"' for p in eff_peers)
+
     cmd_base = _resolve_hook_cli_command()
     installed: list[str] = []
     rules_written: list[str] = []
@@ -903,10 +918,10 @@ def install_hooks(
                 cfg = {}
         hooks_obj = cfg.setdefault("hooks", {})
         strict_flag = " --strict" if strict else ""
-        pre_edit_cmd = f"{cmd_base} hook pre-edit{strict_flag}"
+        pre_edit_cmd = f"{cmd_base} hook pre-edit{peer_cli_flags}{strict_flag}"
         pre_search_cmd = f"{cmd_base} hook pre-search{strict_flag}"
-        post_edit_cmd = f"{cmd_base} hook post-edit"
-        stop_cmd = f"{cmd_base} hook stop{strict_flag}"
+        post_edit_cmd = f"{cmd_base} hook post-edit{peer_cli_flags}"
+        stop_cmd = f"{cmd_base} hook stop{peer_cli_flags}{strict_flag}"
         session_start_cmd = f"{cmd_base} hook session-start"
 
         def _upsert_claude_hook(ev_key: str, matcher: str | None, tag: str, h_cmd: str, status_msg: str) -> None:
@@ -962,10 +977,11 @@ def install_hooks(
 
     # Always-on 5-line routing rules across major AI coding tools (opt-out via --no-rules)
     if with_rules:
+        rule_body = _build_always_on_rule_body(peer_cli_flags)
         dedicated_rules = (
-            ("cursor-rule", do_cursor, root / ".cursor" / "rules" / "cotouch.mdc", _CURSOR_MDC_HEADER + _ALWAYS_ON_RULE_BODY),
-            ("windsurf-rule", do_windsurf, root / ".windsurf" / "rules" / "cotouch.md", _TRIGGER_ALWAYS_ON_HEADER + _ALWAYS_ON_RULE_BODY),
-            ("antigravity-rule", do_antigravity, root / ".agent" / "rules" / "cotouch.md", _TRIGGER_ALWAYS_ON_HEADER + _ALWAYS_ON_RULE_BODY),
+            ("cursor-rule", do_cursor, root / ".cursor" / "rules" / "cotouch.mdc", _CURSOR_MDC_HEADER + rule_body),
+            ("windsurf-rule", do_windsurf, root / ".windsurf" / "rules" / "cotouch.md", _TRIGGER_ALWAYS_ON_HEADER + rule_body),
+            ("antigravity-rule", do_antigravity, root / ".agent" / "rules" / "cotouch.md", _TRIGGER_ALWAYS_ON_HEADER + rule_body),
         )
         for r_target, enabled, r_path, r_content in dedicated_rules:
             if not enabled:
@@ -984,7 +1000,7 @@ def install_hooks(
         for r_target, enabled, r_path in marked_rules:
             if not enabled:
                 continue
-            st_mode = _upsert_marked_rule_file(r_path, _ALWAYS_ON_RULE_BODY, dry_run=dry_run)
+            st_mode = _upsert_marked_rule_file(r_path, rule_body, dry_run=dry_run)
             actions.append({"target": r_target, "path": str(r_path), "mode": st_mode})
             if not dry_run:
                 rules_written.append(str(r_path))
@@ -1011,7 +1027,7 @@ def install_hooks(
                         sp_file.write_text(scontent, encoding="utf-8", newline="\n")
                         skills_written.append(str(sp_file))
 
-    m_cmd, m_args = _resolve_mcp_server_entry(root)
+    m_cmd, m_args = _resolve_mcp_server_entry(root, peer_specs=eff_peers)
     json_mcp_targets = (
         ("cursor", do_cursor, root / ".cursor" / "mcp.json"),
         ("gemini", do_gemini, root / ".gemini" / "settings.json"),
@@ -1057,7 +1073,7 @@ def install_hooks(
         hooks_dir = root / ".git" / "hooks"
         # 1. pre-commit: blocks ONLY deterministic HIGH cross-layer contract breaks
         pre_commit = hooks_dir / "pre-commit"
-        pre_line = f'{cmd_base} check-diff --root "$ROOT" --staged --format compact --strict'
+        pre_line = f'{cmd_base} check-diff --root "$ROOT"{peer_cli_flags} --staged --format compact --strict'
         pre_body = (
             "#!/usr/bin/env sh\n"
             "# Managed by `cotouch setup` — blocks ONLY deterministic HIGH cross-layer contract breaks.\n"
@@ -1072,7 +1088,7 @@ def install_hooks(
             installed.append(str(pre_commit))
 
         # 2. post-commit & post-checkout: truly non-blocking background incremental cache refresh
-        refresh_line = f'({cmd_base} scan --root "$ROOT" --quiet </dev/null >/dev/null 2>&1 || true) &'
+        refresh_line = f'({cmd_base} scan --root "$ROOT"{peer_cli_flags} --quiet </dev/null >/dev/null 2>&1 || true) &'
         for gh_name in ("post-commit", "post-checkout"):
             gh_path = hooks_dir / gh_name
             branch_guard = '[ "${3:-1}" = "1" ] || exit 0\n' if gh_name == "post-checkout" else ""
@@ -1108,7 +1124,7 @@ def install_hooks(
                 installed=installed,
                 rules_written=rules_written,
                 strict=strict,
-                peer_specs=peer_specs,
+                peer_specs=eff_peers,
                 skill_dirs=skill_dirs,
             )
         except Exception as ex:

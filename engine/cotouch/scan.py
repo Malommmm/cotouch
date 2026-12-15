@@ -56,8 +56,9 @@ from .ts_ast import ast_backend_status
 # ----------------------------------------------------------------------------- Spring parser
 # Ported from a production-proven, stdlib-only exporter: no regex guessing of routes.
 
-_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
-_STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+_TOKEN = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
+_STRING = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"')
+_CHAR_LIT = re.compile(r"'(?:\\.|[^'\\])*'")
 _MAPPINGS = {"GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT",
              "DeleteMapping": "DELETE", "PatchMapping": "PATCH", "RequestMapping": None}
 
@@ -72,6 +73,12 @@ def _balanced_end(source: str, start: int) -> int:
     i = start + 1
     while i < len(source):
         ch = source[i]
+        if ch == '"' and source.startswith('"""', i):
+            end_tb = source.find('"""', i + 3)
+            if end_tb == -1:
+                raise ValueError("Unterminated Java text block")
+            i = end_tb + 3
+            continue
         if ch in ('"', "'"):
             q = ch
             i += 1
@@ -117,6 +124,11 @@ def _split_args(text: str) -> list[str]:
             if not m:
                 raise ValueError("Unterminated string literal")
             i = m.end()
+        elif text[i] == "'":
+            m = _CHAR_LIT.match(text, i)
+            if not m:
+                raise ValueError("Unterminated char literal")
+            i = m.end()
         elif text[i] in "({[":
             i = _balanced_end(text, i)
         elif text[i] == ",":
@@ -145,7 +157,7 @@ def _literal(text: str) -> str:
     parts = _STRING.findall(text)
     if not parts or _STRING.sub("", text).strip().strip("+ \t\r\n"):
         raise ValueError("non-literal route expression: " + text.strip()[:80])
-    return "".join(json.loads(p) for p in parts)
+    return "".join(p[3:-3] if p.startswith('"""') and p.endswith('"""') else json.loads(p) for p in parts)
 
 
 def _literal_array(text: str) -> list[str]:
@@ -398,8 +410,8 @@ _RAW_RESULT_WRAPPER_NAMES = {
 }
 _RAW_RESULT_RETURN_RE = re.compile(
     r"\breturn\s+(?:"
-    r"(?:[A-Z]\w*\s*\.\s*)?(?:success|ok|data|of|body|getDataTable)\s*\(([^;]{1,220})\)"
-    r"|new\s+(?:ResponseEntity|AjaxResult|Result|R|CommonResult|ApiResult)\s*(?:<[^>]*>)?\s*\(([^;]{1,220})\)"
+    r"(?:[A-Z]\w*\s*\.\s*)?(?:success|ok|data|of|body|getDataTable)\s*(?=\()"
+    r"|new\s+(?:ResponseEntity|AjaxResult|Result|R|CommonResult|ApiResult)\s*(?:<[^>]*>)?\s*(?=\()"
     r")"
 )
 _RAW_RESULT_NEW_RE = re.compile(r"\bnew\s+([A-Z][A-Za-z0-9_]*(?:\s*<[^>]*>)?)\s*\(")
@@ -415,11 +427,17 @@ def _infer_raw_result_dto_types(method_body: str, params_inner: str) -> list[str
     out: list[str] = []
     search_scope = f"{params_inner}\n{method_body}"
     for m in _RAW_RESULT_RETURN_RE.finditer(method_body):
-        raw_args = (m.group(1) or m.group(2) or "").strip()
-        if not raw_args:
+        open_idx = m.end()
+        if open_idx >= len(method_body) or method_body[open_idx] != "(":
             continue
-        # Strip trailing `)` if matched greedily
-        arg_parts = _split_args(raw_args)
+        try:
+            close_idx = _balanced_end(method_body, open_idx)
+            raw_args = method_body[open_idx + 1 : close_idx - 1].strip()
+            if not raw_args:
+                continue
+            arg_parts = _split_args(raw_args)
+        except ValueError:
+            continue
         for arg in arg_parts:
             a = arg.strip()
             if not a or a.startswith(('"', "'")) or a in ("null", "true", "false"):
@@ -551,15 +569,22 @@ def parse_spring_controller(
             if not resp_types and i < len(source) and source[i] == "{":
                 ret_upper = set(re.findall(r"\b([A-Z][A-Za-z0-9_]*)\b", ret_expr))
                 if ret_upper & _RAW_RESULT_WRAPPER_NAMES:
-                    m_end = _balanced_end(source, i)
-                    m_body = source[i + 1 : max(i + 1, m_end - 1)]
-                    inferred_resp_types = _infer_raw_result_dto_types(m_body, params_inner)
+                    try:
+                        m_end = _balanced_end(source, i)
+                        m_body = source[i + 1 : max(i + 1, m_end - 1)]
+                        inferred_resp_types = _infer_raw_result_dto_types(m_body, params_inner)
+                    except ValueError:
+                        inferred_resp_types = []
                     if not inferred_resp_types:
                         raw_resp_wrapper = True
             req_types: list[str] = []
             body_types: list[str] = []
             if params_inner:
-                for p_arg in _split_args(params_inner):
+                try:
+                    param_args = _split_args(params_inner)
+                except ValueError:
+                    param_args = []
+                for p_arg in param_args:
                     is_body = "@RequestBody" in p_arg
                     no_ann = re.sub(r"@[\w.]+\s*(?:\([^)]*\))?", " ", p_arg).strip()
                     no_ann = re.sub(r"\b(?:final|val|var)\b", " ", no_ann).strip()

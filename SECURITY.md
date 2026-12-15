@@ -1,18 +1,18 @@
 # Security Policy
 
-## Execution & Write Boundaries
+## Execution, Read & Write Boundaries
 
-`cotouch` is designed to operate deterministically on local source repositories with **zero network access** and **zero third-party runtime dependencies**:
+`cotouch` operates deterministically on local source repositories with **zero network access**, **zero third-party runtime dependencies**, and **strict `root-only` default scope**:
 
-1. **No Network / No Telemetry**: The engine uses only the Python 3.10+ standard library and invokes only the local `git` binary via `subprocess.run` (without `shell=True`). It never makes HTTP, DNS, or socket connections.
-2. **Read-Only Sibling Guarantee**: Sibling repositories configured in `siblingRepos` (such as separate frontend repositories) are **strictly read-only**. No command in `cotouch` writes, creates, or deletes files inside sibling repositories.
-3. **Explicit Write Scope**:
-   - `init`: writes only inside `<graphDir>/` and appends ignore rules to `<root>/.gitignore` (use `init --dry-run` to preview before writing).
-   - `scan` / `verify` / `query` / `triage` / `eval`: write only local scan cache (`.git/cotouch-scan-cache.json` or OS temp dir) and optional `--out` / `--write-code-graph` targets.
-   - `draft` / `fix-anchors --apply`: write only inside `<graphDir>/` (or `--out-dir`); `draft` never overwrites existing Markdown nodes.
-   - `sync --advance-watermark`: writes `<graphDir>/_meta/graph-state.json`, `<graphDir>/_meta/code-graph.json`, and (when enabled) `<graphDir>/_meta/graph.html`.
+1. **No Network / No Telemetry**: The engine uses only the Python 3.10+ standard library and invokes only the local `git` binary via `subprocess.run` (never `shell=True`). It makes zero HTTP, DNS, or socket connections.
+2. **Strict `Root-Only` Default Read Scope**: Bare-repository CLI and MCP calls read **only** inside the requested `--root` directory and never auto-discover or traverse `root.parent` (`../*`). Separated sibling repositories are analyzed **only** when explicitly authorized via `--peer <path>` / `--repo <alias>=<path>` / `COTOUCH_PEERS`, `--mesh-registry <path>`, `--discover-peers`, or an explicit `siblingRepos` entry in `project-profile.json`.
+3. **Read-Only Peer Guarantee**: Explicitly configured peer/sibling repositories are **strictly read-only**. No command in `cotouch` writes, creates, or deletes files inside peer repositories.
+4. **Explicit Write Scope**:
+   - Read-only / Level-0 commands (`locate`, `search`, `brief`, `check-diff`, `shape-check`, `route-map`, `api-impact`, `trace`, `query`, `mcp`): write only the untracked local SQLite cache (`.git/cotouch.sqlite` inside `--root` or OS temp dir) and optional explicit `--out` targets.
+   - `setup`: writes local IDE hooks/rules/MCP/skills inside `--root` (and `.git/hooks/`) when invoked; `setup --uninstall` removes only `cotouch`-managed entries.
+   - `init` / `draft` / `fix-anchors --apply` / `sync --advance-watermark`: write only inside `<graphDir>/` (and `.gitignore` on `init`; use `--dry-run` to preview).
    - `vendor --dest <dir>`: writes only inside `<dir>`.
-4. **Anti-Tampering Gate**: The vendored engine and native gate files are pinned by `gateFingerprint` inside `graph-state.json`. Modifying gate or engine files blocks watermark advancement until explicitly re-pinned with a human-approved `--repin-gate` audit entry.
+5. **Anti-Tampering Gate**: In Level-1/2 mode, vendored engine and native gate files are pinned by `gateFingerprint` inside `graph-state.json`. Modifying gate or engine files blocks watermark advancement until explicitly re-pinned with a human-approved `--repin-gate` audit entry.
 
 ## Reporting a Vulnerability
 
