@@ -804,10 +804,21 @@ def run_check_diff(
     }
 
     def emit(code: str, severity: str, source_file: str, missing_file: str, message: str, details: dict[str, Any] | None = None) -> None:
+        det = details or {}
         if code == "BREAKING_API_ROUTE_CHANGE":
-            sub_key = str((details or {}).get("endpoint", ""))
+            sub_key = str(det.get("endpoint", ""))
         elif code == "FRONTEND_ENDPOINT_ORPHANED":
-            sub_key = str((details or {}).get("newCall", ""))
+            sub_key = str(det.get("newCall", ""))
+        elif code in ("SIBLING_OVERRIDE_ASYMMETRY", "SIBLING_IMPL_PATTERN_ASYMMETRY"):
+            sub_key = str(det.get("hookMethod") or det.get("patternCall") or "")
+        elif code in ("COUPLED_TRIPLET_UNSYNCED", "COUPLED_TRIPLET_READONLY_PEER"):
+            sub_key = f"{det.get('tripletId', '')}:{det.get('missingRole', '')}"
+        elif code == "SEQUENTIAL_WRITE_VERSION_DRIFT":
+            sub_key = f"{det.get('firstEndpoint', '')}->{det.get('secondEndpoint', '')}"
+        elif code == "NARROW_CALL_GUARD_SUBSET":
+            sub_key = f"{det.get('guardSymbol', '')}->{det.get('targetSymbol', '')}:{det.get('line', '')}"
+        elif code in ("LEGACY_STATUS_PREDICATE", "TELEPORT_STATIC_ZINDEX", "DEPRECATED_ENDPOINT_PROJECTION_HINT", "ENUM_DISPATCH_COVERAGE_GAP"):
+            sub_key = str(det.get("endpoint") or det.get("line") or det.get("enum") or "")
         else:
             sub_key = ""
         k = (code, source_file, missing_file, sub_key)
@@ -820,7 +831,7 @@ def run_check_diff(
             "editedFile": source_file,
             "missingFile": missing_file,
             "message": message,
-            **(details or {}),
+            **det,
         }
         file_acks = set((deltas.get(source_file) or {}).get("ackTokens") or ()) | global_ack_tokens
         if file_acks:
@@ -829,6 +840,9 @@ def run_check_diff(
                 "all", "*", code.lower(),
                 m_path.stem.lower(), m_path.name.lower(), missing_file.lower(),
             }
+            for extra_ack_k in ("tripletId", "hookMethod", "enum", "guardSymbol"):
+                if det.get(extra_ack_k):
+                    match_keys.add(str(det[extra_ack_k]).lower())
             if file_acks & match_keys:
                 acknowledged_findings.append(row)
                 return
@@ -2561,6 +2575,294 @@ def run_check_diff(
                 pfile,
                 f"gRPC schema `{rel}` has breaking change(s) ({'; '.join(breaking_items[:4])}), while {plabel} `{pfile}` was untouched.",
                 {"breakingChanges": breaking_items[:8], "services": sorted(affected_svcs)},
+            )
+
+    # ------------------------------------------------------------------
+    # Rules 14-18: Sibling Symmetry, Coupled Triplets, Sequential Write Drift, Narrow Call Guards & UI Authority/Overlay
+    # ------------------------------------------------------------------
+    from .audit import _collect_dto_fields_for_node, _collect_frontend_consumers
+    from .guards import (
+        analyze_sibling_symmetry,
+        check_coupled_triplets,
+        detect_endpoint_replacements,
+        detect_narrow_call_guards,
+        detect_sequential_write_version_drift,
+        detect_teleport_static_zindex,
+        detect_unconsumed_authority_fields,
+    )
+
+    # Rule 14: Sibling Hook Override Asymmetry, Sibling Interface Pattern Asymmetry & Enum Dispatch Gaps
+    effective_changed_set: set[str] = {
+        rel_f for rel_f, dv in deltas.items()
+        if not dv.get("isDeleted") and not _is_log_only_delta(rel_f, dv)
+    }
+    added_txt_by_file: dict[str, str] = {}
+    for rel_f, dv in deltas.items():
+        if rel_f not in effective_changed_set:
+            continue
+        eff_a = dv["effectiveAdded"] if "effectiveAdded" in dv else (dv.get("added") or ())
+        eff_r = dv["effectiveRemoved"] if "effectiveRemoved" in dv else (dv.get("removed") or ())
+        cleaned_lns = [_strip_line_comments_by_ext(rel_f, ln) for ln in (list(eff_a) + list(eff_r))]
+        added_txt_by_file[rel_f] = "\n".join(c for c in cleaned_lns if c and c.strip())
+    touched_methods_by_file: dict[str, set[str]] = collections.defaultdict(set)
+    for rel_f, dv in deltas.items():
+        if rel_f not in effective_changed_set:
+            continue
+        for ent_f in file_to_ents.get(rel_f, ()):
+            touched_methods_by_file[rel_f].update(_touched_methods_for_entity(nodes.get(ent_f) or {}, dv))
+    sym_diff = analyze_sibling_symmetry(
+        nodes,
+        edges,
+        prof=prof,
+        changed_files=effective_changed_set,
+        changed_added_text_by_file=added_txt_by_file,
+        touched_methods_by_file=touched_methods_by_file,
+        mode="diff",
+    )
+    for oa in sym_diff["overrideAsymmetries"]:
+        fam_src = next(
+            (r["file"] for r in oa["matrix"] if r["file"] in effective_changed_set),
+            oa["baseFile"] if oa["baseFile"] in effective_changed_set else (oa["baseFile"] or changed_files[0]),
+        )
+        for out_item in oa["outliers"][:6]:
+            src_f = out_item["file"] if out_item.get("file") in effective_changed_set else fam_src
+            leg_sfx = (
+                f" (overrides legacy hook: {', '.join(out_item['relatedLegacyHooks'])})"
+                if out_item.get("relatedLegacyHooks")
+                else ""
+            )
+            emit(
+                "SIBLING_OVERRIDE_ASYMMETRY",
+                "MEDIUM",
+                src_f,
+                out_item["file"] or out_item["className"],
+                (
+                    f"`{oa['baseClass']}#{oa['hookMethod']}`: {oa['majorityCount']}/{oa['totalSubclasses']} concrete sibling(s) "
+                    f"override to `{oa['majorityValue']}`, while `{out_item['className']}` stays at `{out_item['effectiveValue']}`{leg_sfx}."
+                ),
+                {
+                    "baseClass": oa["baseClass"],
+                    "hookMethod": oa["hookMethod"],
+                    "majorityValue": oa["majorityValue"],
+                    "outlierValue": out_item["effectiveValue"],
+                    "totalSubclasses": oa["totalSubclasses"],
+                },
+            )
+    for pa in sym_diff["patternAsymmetries"]:
+        fam_src = next(
+            (f for f in (pa.get("implFiles") or ()) if f in effective_changed_set),
+            pa["interfaceFile"] if pa["interfaceFile"] in effective_changed_set else (pa["interfaceFile"] or changed_files[0]),
+        )
+        for out_item in pa["outliers"][:6]:
+            src_f = out_item["file"] if out_item.get("file") in effective_changed_set else fam_src
+            emit(
+                "SIBLING_IMPL_PATTERN_ASYMMETRY",
+                "MEDIUM",
+                src_f,
+                out_item["file"] or out_item["className"],
+                (
+                    f"Interface `{pa['interface']}`: {pa['coveredCount']}/{pa['totalImpls']} sibling implementation(s) "
+                    f"invoke `{pa['patternCall']}`, while `{out_item['className']}` lacks this call."
+                ),
+                {
+                    "interface": pa["interface"],
+                    "patternCall": pa["patternCall"],
+                    "coveredCount": pa["coveredCount"],
+                    "totalImpls": pa["totalImpls"],
+                },
+            )
+    for eg in sym_diff["enumDispatchGaps"]:
+        src_f = eg["enumFile"] if (eg.get("enumFile") and eg["enumFile"] in effective_changed_set) else eg["file"]
+        emit(
+            "ENUM_DISPATCH_COVERAGE_GAP",
+            "MEDIUM",
+            src_f,
+            eg["file"],
+            (
+                f"`{eg['file']}:{eg['line']}` dispatches {eg['coveredCount']}/{eg['totalCount']} constants of `{eg['enum']}`; "
+                f"verify missing constant(s): {', '.join(f'`{c}`' for c in eg['missingConstants'])}."
+            ),
+            {"enum": eg["enum"], "line": eg["line"], "missingConstants": eg["missingConstants"]},
+        )
+
+    # Rule 15: Coupled Contract Triplets (Badge-List-Action; HIGH for writable strict peers, MEDIUM for readOnly peers)
+    for tf in check_coupled_triplets(
+        deltas,
+        prof,
+        sib_map=sib_map,
+        strip_comment_fn=_strip_line_comments_by_ext,
+        is_log_only_fn=_is_log_only_delta,
+    ):
+        emit(
+            tf["code"],
+            tf["severity"],
+            tf["editedFile"],
+            tf["missingFile"],
+            tf["message"],
+            {
+                "tripletId": tf["tripletId"],
+                "editedRole": tf["editedRole"],
+                "missingRole": tf["missingRole"],
+                "readOnlyPeer": tf["readOnlyPeer"],
+            },
+        )
+
+    # Rule 16: Sequential Write Version Drift (same version-advancing guard across two consecutive UI write calls)
+    for sw in detect_sequential_write_version_drift(
+        nodes, out_edges, in_edges, prof=prof, focus_files=effective_changed_set
+    ):
+        src_f = sw["frontendFile"] if sw["frontendFile"] in effective_changed_set else (
+            sw["firstBackendFile"] if sw["firstBackendFile"] in effective_changed_set else sw["secondBackendFile"]
+        )
+        miss_f = sw["firstBackendFile"] if src_f == sw["frontendFile"] else sw["frontendFile"]
+        emit(
+            "SEQUENTIAL_WRITE_VERSION_DRIFT",
+            "MEDIUM",
+            src_f or sw["frontendFile"],
+            miss_f or sw["frontendFile"],
+            sw["reason"],
+            {
+                "firstEndpoint": sw["firstEndpoint"],
+                "secondEndpoint": sw["secondEndpoint"],
+                "guardAnnotations": sw["guardAnnotations"],
+                "line": sw["line"],
+            },
+        )
+
+    # Rule 17: Narrow Call-Guard Subset (guard checks strict proper subset of keys handled by target projection/normalizer)
+    for ng in detect_narrow_call_guards(nodes, focus_files=effective_changed_set):
+        if ng["file"] in effective_changed_set:
+            src_f = ng["file"]
+        else:
+            cand_clss = {
+                str(ng.get("guardSymbol") or "").split("#", 1)[0],
+                str(ng.get("targetSymbol") or "").split("#", 1)[0],
+            } - {""}
+            src_f = next(
+                (
+                    str((nodes.get(nid_c) or {}).get("file") or "")
+                    for nid_c in nodes
+                    if nid_c.startswith("be:class:")
+                    and nid_c.rsplit(".", 1)[-1] in cand_clss
+                    and str((nodes.get(nid_c) or {}).get("file") or "") in effective_changed_set
+                ),
+                ng["file"],
+            )
+        emit(
+            "NARROW_CALL_GUARD_SUBSET",
+            "MEDIUM",
+            src_f,
+            ng["file"],
+            ng["reason"],
+            {
+                "guardSymbol": ng["guardSymbol"],
+                "targetSymbol": ng["targetSymbol"],
+                "uncoveredKeys": ng["uncoveredKeys"],
+                "line": ng["line"],
+            },
+        )
+
+    # Rule 18: UI Authority Field Unconsumed, Teleport Static Z-Index & Deprecated Endpoint Replacements
+    for tz in detect_teleport_static_zindex(nodes, focus_files=effective_changed_set):
+        emit(
+            "TELEPORT_STATIC_ZINDEX",
+            "MEDIUM",
+            tz["frontendFile"],
+            tz["frontendFile"],
+            tz["reason"],
+            {"line": tz["line"], "zIndex": tz["zIndex"]},
+        )
+
+    # Collect affected APIs + UI/hook files when DTOs, controllers, or UI views/composables changed
+    diff_api_resp_fields: dict[str, set[str]] = {}
+    diff_api_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
+    diff_all_api_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
+    api_trigger_file_by_label: dict[str, str] = {}
+    affected_ui_files: set[str] = {
+        rel_f for rel_f in effective_changed_set if rel_f.endswith((".vue", ".tsx", ".jsx", ".ts", ".js"))
+    }
+    changed_dto_or_api_nids: set[str] = {ent for rel_f in effective_changed_set for ent in file_to_ents.get(rel_f, ())}
+    for api_nid, api_meta in nodes.items():
+        if not api_nid.startswith("api:") or api_meta.get("role") == "external_api":
+            continue
+        ep_file = str(api_meta.get("file") or "")
+        dto_hit = ep_file in effective_changed_set
+        trigger_f = ep_file if dto_hit else ""
+        rfields: set[str] = set()
+        for oe in out_edges.get(api_nid, ()):
+            if oe.get("relation") == "RETURNS_DTO":
+                if oe["target"] in changed_dto_or_api_nids:
+                    dto_hit = True
+                    if not trigger_f:
+                        trigger_f = str((nodes.get(oe["target"]) or {}).get("file") or "")
+                rfields.update(_collect_dto_fields_for_node(nodes, oe["target"], out_edges))
+        cons_list: list[tuple[str, list[str], dict[str, Any]]] = []
+        ui_touched = False
+        for ie in in_edges.get(api_nid, ()):
+            if ie.get("relation") != "CALLS_HTTP":
+                continue
+            fns = list(ie.get("symbols") or ())
+            cons = _collect_frontend_consumers(ie["source"], fns, nodes, in_edges, out_edges)
+            cons_list.append((ie["source"], fns, cons))
+            fe_client_f = str((nodes.get(ie["source"]) or {}).get("file") or "")
+            bound_fe = set(cons.get("uiFiles") or ()) | set(cons.get("hookFiles") or ())
+            if (bound_fe & affected_ui_files) or (fe_client_f in affected_ui_files):
+                ui_touched = True
+                if fe_client_f in effective_changed_set:
+                    affected_ui_files.update(bound_fe)
+                    if not trigger_f:
+                        trigger_f = fe_client_f
+        if cons_list and (dto_hit or ui_touched):
+            ep_p = str(api_meta.get("path") or api_nid[4:].split(" ", 1)[-1])
+            ep_lbl_k = f"{api_meta.get('method', 'ANY')} {ep_p}"
+            if trigger_f:
+                api_trigger_file_by_label[ep_lbl_k] = trigger_f
+            diff_all_api_consumers[api_nid] = cons_list
+            if dto_hit:
+                for _, _, c_obj in cons_list:
+                    affected_ui_files.update(c_obj.get("uiFiles") or ())
+                    affected_ui_files.update(c_obj.get("hookFiles") or ())
+            if len(rfields) >= 2:
+                diff_api_resp_fields[api_nid] = rfields
+                diff_api_consumers[api_nid] = cons_list
+
+    if diff_api_resp_fields:
+        for af in detect_unconsumed_authority_fields(
+            nodes, out_edges, diff_api_resp_fields, diff_api_consumers, prof=prof, focus_files=affected_ui_files
+        ):
+            src_f = (
+                af["frontendFile"]
+                if af["frontendFile"] in effective_changed_set
+                else api_trigger_file_by_label.get(af["endpoint"], af["frontendFile"])
+            )
+            emit(
+                "LEGACY_STATUS_PREDICATE",
+                "MEDIUM",
+                src_f,
+                af["frontendFile"],
+                af["reason"],
+                {
+                    "endpoint": af["endpoint"],
+                    "line": af["line"],
+                    "unconsumedAuthorityFields": af["unconsumedAuthorityFields"],
+                },
+            )
+    if diff_all_api_consumers:
+        for er in detect_endpoint_replacements(
+            nodes, diff_all_api_consumers, prof=prof, focus_files=affected_ui_files
+        ):
+            src_f = (
+                er["frontendFile"]
+                if er["frontendFile"] in effective_changed_set
+                else api_trigger_file_by_label.get(er["endpoint"], er["frontendFile"])
+            )
+            emit(
+                "DEPRECATED_ENDPOINT_PROJECTION_HINT",
+                "MEDIUM",
+                src_f,
+                er["frontendFile"],
+                er["reason"],
+                {"endpoint": er["endpoint"], "recommendedEndpoint": er["recommendedEndpoint"]},
             )
 
     # Suppress generic Rule 6B (`FRONTEND_API_CONTRACT_UNSYNCED`) when Rule 11 emitted a precise per-endpoint break for the same pair

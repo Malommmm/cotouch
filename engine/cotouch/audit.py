@@ -1315,6 +1315,7 @@ def run_shape_check(
     api_resp_dto_names: dict[str, list[str]] = {}
     api_resp_dto_nids: dict[str, list[str]] = {}
     api_to_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
+    all_api_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
     ui_union_backend_fields: dict[str, set[str]] = collections.defaultdict(set)
     dto_lookup = _build_dto_name_lookup(nodes)
 
@@ -1363,10 +1364,14 @@ def run_shape_check(
             cons = _collect_frontend_consumers(e["source"], fns, nodes, in_by, out_by)
             scoped_ui_nodes = [u for u in cons["uiNodes"] if in_scope(_node_file(nodes, u))]
             scoped_ui_files = [u for u in cons["uiFiles"] if in_scope(u)]
+            scoped_hook_nodes = [h for h in (cons.get("hookNodes") or ()) if in_scope(_node_file(nodes, h))]
+            scoped_hook_files = [h for h in (cons.get("hookFiles") or ()) if in_scope(h)]
             cons_scoped = {
                 **cons,
                 "uiNodes": scoped_ui_nodes,
                 "uiFiles": scoped_ui_files,
+                "hookNodes": scoped_hook_nodes,
+                "hookFiles": scoped_hook_files,
                 "edgeDtoTypes": list(e.get("dtoTypes") or ()),
                 "edgeResponseDtoTypes": list(e.get("responseDtoTypes") or ()),
             }
@@ -1374,6 +1379,8 @@ def run_shape_check(
             for ui_n in scoped_ui_nodes:
                 ui_union_backend_fields[ui_n].update(rfields)
                 ui_union_backend_fields[ui_n].update(req_fields_ep)
+        if cons_list:
+            all_api_consumers[nid] = cons_list
         if len(rfields) < 2:
             continue
         api_resp_fields[nid] = rfields
@@ -1732,16 +1739,89 @@ def run_shape_check(
         "warnings": perm_warnings,
     }
 
+    from .guards import (
+        analyze_sibling_symmetry,
+        detect_endpoint_replacements,
+        detect_narrow_call_guards,
+        detect_sequential_write_version_drift,
+        detect_teleport_static_zindex,
+        detect_unconsumed_authority_fields,
+    )
+    eff_prof = prof if prof is not None else ((inv.get("_auditCtx") or {}).get("prof") or {})
+    static_guard_findings: list[dict[str, Any]] = []
+    static_guard_findings.extend(
+        detect_unconsumed_authority_fields(
+            nodes, out_by, api_resp_fields, api_to_consumers, prof=eff_prof, filter_query=filter_query
+        )
+    )
+    sym_audit = analyze_sibling_symmetry(nodes, inv.get("edges") or [], prof=eff_prof, mode="audit")
+    for oa in sym_audit["overrideAsymmetries"]:
+        if fq and fq not in f"{oa['baseClass']} {oa['hookMethod']} {oa['baseFile']}".lower():
+            continue
+        if oa.get("baseFile") and not in_scope(oa["baseFile"]):
+            continue
+        out_lbls = []
+        for o in oa["outliers"][:4]:
+            leg = f" [overrides legacy: {', '.join(o['relatedLegacyHooks'])}]" if o.get("relatedLegacyHooks") else ""
+            out_lbls.append(f"`{o['className']}`={o['effectiveValue']}{leg}")
+        static_guard_findings.append({
+            **oa,
+            "reason": (
+                f"`{oa['baseClass']}#{oa['hookMethod']}`: {oa['majorityCount']}/{oa['totalSubclasses']} concrete subclasses "
+                f"override to `{oa['majorityValue']}`, while outlier(s) remain divergent: {', '.join(out_lbls)}."
+            ),
+        })
+    for pa in sym_audit["patternAsymmetries"]:
+        if fq and fq not in f"{pa['interface']} {pa['patternCall']} {pa['interfaceFile']}".lower():
+            continue
+        if pa.get("interfaceFile") and not in_scope(pa["interfaceFile"]):
+            continue
+        out_lbls = [f"`{o['className']}`" for o in pa["outliers"][:4]]
+        static_guard_findings.append({
+            **pa,
+            "reason": (
+                f"Interface `{pa['interface']}`: {pa['coveredCount']}/{pa['totalImpls']} sibling implementations "
+                f"invoke `{pa['patternCall']}`, while outlier(s) lack this call: {', '.join(out_lbls)}."
+            ),
+        })
+    for eg in sym_audit["enumDispatchGaps"]:
+        if fq and fq not in f"{eg['file']} {eg['enum']}".lower():
+            continue
+        if eg.get("file") and not in_scope(eg["file"]):
+            continue
+        static_guard_findings.append({
+            **eg,
+            "reason": (
+                f"`{eg['file']}:{eg['line']}` dispatches {eg['coveredCount']}/{eg['totalCount']} constants of "
+                f"`{eg['enum']}`; missing: {', '.join(f'`{c}`' for c in eg['missingConstants'])}."
+            ),
+        })
+    static_guard_findings.extend(
+        detect_sequential_write_version_drift(
+            nodes, out_by, in_by, prof=eff_prof, in_scope_fn=in_scope, filter_query=filter_query
+        )
+    )
+    static_guard_findings.extend(
+        detect_narrow_call_guards(nodes, in_scope_fn=in_scope, filter_query=filter_query)
+    )
+    static_guard_findings.extend(
+        detect_teleport_static_zindex(nodes, in_scope_fn=in_scope, filter_query=filter_query)
+    )
+    static_guard_findings.extend(
+        detect_endpoint_replacements(nodes, all_api_consumers, prof=eff_prof, filter_query=filter_query)
+    )
+
     mismatches.sort(key=lambda m: (0 if m["severity"] == "HIGH" else 1, m["endpoint"], m["missingField"]))
     total_before_limit = len(mismatches)
     high_cnt = sum(1 for m in mismatches if m["severity"] == "HIGH") + len(orphan_calls)
-    med_cnt = sum(1 for m in mismatches if m["severity"] == "MEDIUM") + len(perm_mismatches)
+    med_cnt = sum(1 for m in mismatches if m["severity"] != "HIGH") + len(perm_mismatches) + len(static_guard_findings)
     if max_mismatches > 0:
         mismatches = mismatches[:max_mismatches]
     truncated = len(mismatches) < total_before_limit
 
+    sg_hdr = f" · `{len(static_guard_findings)}` static guard warnings" if static_guard_findings else ""
     md: list[str] = [
-        f"## Full-Stack Shape & Contract Audit (`{len(verified_endpoints)}` DTO-bound endpoints verified · `{len(mismatches)}` field mismatches · `{len(orphan_calls)}` orphan FE calls · `{len(perm_mismatches)}` perm mismatches)",
+        f"## Full-Stack Shape & Contract Audit (`{len(verified_endpoints)}` DTO-bound endpoints verified · `{len(mismatches)}` field mismatches · `{len(orphan_calls)}` orphan FE calls · `{len(perm_mismatches)}` perm mismatches{sg_hdr})",
         "",
     ]
     for w in all_warnings:
@@ -1773,6 +1853,13 @@ def run_shape_check(
         for pm in perm_mismatches[:20]:
             hint = f" (closest: {', '.join(f'`{c}`' for c in pm['closestBackendPermissions'])})" if pm["closestBackendPermissions"] else ""
             md.append(f"- **[MEDIUM] `PERMISSION_CODE_MISMATCH`** `{pm['permissionCode']}` in `{pm['frontendFile']}`{hint}")
+    if static_guard_findings:
+        md.append("")
+        md.append(f"### Static Contract & Symmetry Warnings [MEDIUM] ({len(static_guard_findings)})")
+        for sf in static_guard_findings[:25]:
+            md.append(f"- **[MEDIUM] `{sf['code']}`** {sf.get('reason', '')}")
+        if len(static_guard_findings) > 25:
+            md.append(f"_Markdown preview capped at 25 of {len(static_guard_findings)} static guard warnings; use `--format json` for the full list._")
 
     heuristic_fe_cands: list[dict[str, Any]] = []
     if any(w.startswith("LOW_FE_EXTRACTION") for w in coverage.get("warnings") or ()):
@@ -1840,6 +1927,7 @@ def run_shape_check(
             "uiHeuristicsIncluded": include_ui_heuristics,
             "orphanFrontendCalls": len(orphan_calls),
             "permissionMismatches": len(perm_mismatches),
+            "staticGuardWarnings": len(static_guard_findings),
             "excludedFrontendFiles": coverage["excludedByScope"],
             "frontendApiExtractionRate": coverage["frontendApiExtractionRate"],
             "coverageWarnings": len(all_warnings),
@@ -1852,6 +1940,7 @@ def run_shape_check(
         "mismatches": mismatches,
         "orphanCalls": orphan_calls,
         "permissionMismatches": perm_mismatches,
+        "staticGuardFindings": static_guard_findings,
         "markdown": "\n".join(md),
     }
     if heuristic_fe_cands:

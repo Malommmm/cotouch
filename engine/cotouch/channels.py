@@ -524,6 +524,244 @@ def extract_jvm_const_strings(clean: str, stem: str, kind: str) -> dict[str, lis
     return consts
 
 
+_JVM_SIMPLE_RETURN_RE = re.compile(r"^\s*return\s+([^;{}]{1,140})\s*;\s*$")
+_JVM_VISIBILITY_RE = re.compile(r"\b(public|protected|private)\b")
+_JVM_OVERRIDE_ANNOT_RE = re.compile(r"@(?:java\.lang\.)?Override\b")
+_JVM_MAP_KEY_DIRECT_RE = re.compile(
+    r"""\.\s*(?:containsKey|get|getOrDefault|put|putIfAbsent|remove)\s*\(\s*"([A-Za-z_][A-Za-z0-9_.-]{1,60})"\s*[,)]"""
+)
+_JVM_MAP_KEY_FOR_LOOP_RE = re.compile(
+    r"""\bfor\s*\(\s*(?:final\s+)?(?:String|var)\s+([a-zA-Z_]\w*)\s*:\s*(?:(?:List|Set|Arrays)\s*\.\s*(?:of|asList)\s*\(([^)]{1,600})\)|([A-Z][A-Z0-9_]{2,}))\s*\)\s*\{"""
+)
+_JVM_CONST_KEYSET_RE = re.compile(
+    r"""\bstatic\s+final\s+(?:Set|List|Collection)\s*(?:<[^>]*>)?\s+([A-Z][A-Z0-9_]{2,})\s*=\s*(?:List|Set|Arrays)\s*\.\s*(?:of|asList)\s*\(([^)]{1,800})\)"""
+)
+_JVM_STRING_MASK_RE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+_JVM_GUARD_SKIP_FUNCS = frozenset({
+    "if", "for", "while", "switch", "catch", "return", "new", "throw", "super", "this",
+    "equals", "equalsIgnoreCase", "isEmpty", "isBlank", "isPresent", "isNull", "nonNull",
+    "contains", "containsKey", "containsValue", "get", "put", "remove", "size", "length",
+    "add", "addAll", "of", "copyOf", "asList", "valueOf", "toString", "hashCode",
+    "stream", "filter", "map", "flatMap", "collect", "toList", "findFirst", "orElse",
+    "orElseThrow", "forEach", "anyMatch", "allMatch", "noneMatch", "startsWith", "endsWith",
+    "trim", "strip", "split", "replace", "substring", "matches", "compareTo", "requireNonNull",
+})
+_JVM_CALL_REF_RE = re.compile(r"(?:\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?([a-z][A-Za-z0-9_]{2,})\s*\(")
+_JVM_MAP_KEY_NOISE = frozenset({"fields", "labels", "data", "items", "list", "code", "msg", "message"})
+
+
+def _mask_jvm_strings_keep_newlines(src: str) -> str:
+    """Replace string/char/text-block contents with spaces while preserving character offsets & newlines."""
+    def _repl(m: re.Match[str]) -> str:
+        txt = m.group(0)
+        return "".join("\n" if ch == "\n" else " " for ch in txt)
+    return _JVM_STRING_MASK_RE.sub(_repl, src)
+
+
+def _extract_jvm_const_keysets(clean: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for m in _JVM_CONST_KEYSET_RE.finditer(clean):
+        cname = m.group(1)
+        lits = [k for k in re.findall(r'"([A-Za-z_][A-Za-z0-9_.-]{1,60})"', m.group(2)) if k not in _JVM_MAP_KEY_NOISE]
+        if lits:
+            out[cname] = lits[:48]
+    return out
+
+
+def _extract_jvm_map_keys(body: str, class_const_keysets: dict[str, list[str]] | None = None) -> list[str]:
+    """Extract literal map/field keys inspected inside a JVM method body (ignoring unrelated List.of/Set.of)."""
+    keys: set[str] = set()
+    for km in _JVM_MAP_KEY_DIRECT_RE.finditer(body):
+        k = km.group(1)
+        if k not in _JVM_MAP_KEY_NOISE:
+            keys.add(k)
+    # Only collect List.of/Set.of/CONST keys when iterated into a map lookup/mutation in the loop body
+    for fm in _JVM_MAP_KEY_FOR_LOOP_RE.finditer(body):
+        lvar = fm.group(1)
+        lit_args = fm.group(2)
+        const_ref = fm.group(3)
+        b_end = _balanced_delim_slice(body, fm.end() - 1, "{", "}", max_len=4000)
+        loop_body = body[fm.end() : b_end - 1] if b_end > 0 else body[fm.end() : fm.end() + 400]
+        if not re.search(rf"\.\s*(?:containsKey|get|getOrDefault|put|putIfAbsent|remove)\s*\(\s*{re.escape(lvar)}\b", loop_body):
+            continue
+        if lit_args:
+            for lit in re.findall(r'"([A-Za-z_][A-Za-z0-9_.-]{1,60})"', lit_args):
+                if lit not in _JVM_MAP_KEY_NOISE:
+                    keys.add(lit)
+        elif const_ref and class_const_keysets and const_ref in class_const_keysets:
+            keys.update(class_const_keysets[const_ref])
+    # Also recognize `CONST_KEYS.contains(key)` when method inspects map keys (`keySet`/`entrySet`/`containsKey`)
+    if class_const_keysets and re.search(r"\b(?:containsKey|keySet|entrySet)\s*\(", body):
+        for cname, ckeys in class_const_keysets.items():
+            if re.search(rf"\b{re.escape(cname)}\s*\.\s*(?:contains|stream|forEach)\s*\(", body):
+                keys.update(ckeys)
+    return sorted(keys)[:48]
+
+
+def _balanced_delim_slice(src: str, open_idx: int, open_ch: str, close_ch: str, max_len: int = 16000) -> int:
+    """Return index immediately after matching close_ch, or -1 if unbalanced."""
+    n = min(len(src), open_idx + max_len)
+    if open_idx >= n or src[open_idx] != open_ch:
+        return -1
+    depth = 0
+    i = open_idx
+    in_q = ""
+    while i < n:
+        ch = src[i]
+        if in_q:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+        else:
+            if ch == '"' and src.startswith('"""', i):
+                end_tb = src.find('"""', i + 3)
+                if end_tb == -1:
+                    return -1
+                i = end_tb + 3
+                continue
+            if ch in ('"', "'"):
+                in_q = ch
+            elif ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        i += 1
+    return -1
+
+
+_JVM_PREDICATE_GUARD_RE = re.compile(
+    r"^(?:has|is|can|needs|should|supports|contains|matches|requires|allow|check)[A-Z]"
+)
+
+
+def _find_top_level_semi(masked_src: str, start: int, max_len: int = 2000) -> int:
+    """Find next `;` at paren/brace depth 0 on string-masked JVM source, or -1."""
+    n = min(len(masked_src), start + max_len)
+    dp = 0
+    db = 0
+    for i in range(start, n):
+        ch = masked_src[i]
+        if ch == "(":
+            dp += 1
+        elif ch == ")":
+            dp = max(0, dp - 1)
+        elif ch == "{":
+            db += 1
+        elif ch == "}":
+            db = max(0, db - 1)
+        elif ch == ";" and dp == 0 and db == 0:
+            return i
+    return -1
+
+
+def _extract_jvm_guard_call_pairs(
+    body_chunk: str,
+    enclosing_method: str,
+    base_offset: int,
+    lidx: LineIndex,
+    var_types: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Extract `(guardFn, targetFn)` pairs where `if (guardFn(...)) { targetFn(...) }` or early-return `if (!guardFn(...)) return/throw ...; targetFn(...)`."""
+    masked = _mask_jvm_strings_keep_newlines(body_chunk)
+    vmap = var_types or {}
+
+    def _resolve_receiver(raw_recv: str) -> str | None:
+        if not raw_recv or raw_recv == "this":
+            return ""
+        if raw_recv[:1].isupper():
+            return raw_recv
+        if raw_recv in vmap:
+            return vmap[raw_recv]
+        return None  # Unknown local variable (e.g. map.get, list.isEmpty) — do not misattribute to local class
+
+    pairs: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for im in re.finditer(r"\bif\s*\(", masked):
+        p_open = im.end() - 1
+        p_end = _balanced_delim_slice(masked, p_open, "(", ")", max_len=1200)
+        if p_end < 0:
+            continue
+        cond = masked[p_open + 1 : p_end - 1]
+        guards: list[tuple[str, str]] = []
+        seen_g: set[tuple[str, str]] = set()
+        for gm in _JVM_CALL_REF_RE.finditer(cond):
+            raw_recv, g_fn = gm.group(1) or "", gm.group(2)
+            if g_fn in _JVM_GUARD_SKIP_FUNCS or not _JVM_PREDICATE_GUARD_RE.match(g_fn):
+                continue
+            g_cls = _resolve_receiver(raw_recv)
+            if g_cls is None:
+                continue
+            if (g_cls, g_fn) not in seen_g:
+                seen_g.add((g_cls, g_fn))
+                guards.append((g_cls, g_fn))
+        if not guards:
+            continue
+        j = p_end
+        while j < len(masked) and masked[j].isspace():
+            j += 1
+        if j >= len(masked):
+            continue
+        if masked[j] == "{":
+            b_end = _balanced_delim_slice(masked, j, "{", "}", max_len=8000)
+            if b_end < 0:
+                continue
+            if_body = masked[j + 1 : b_end - 1]
+        else:
+            semi = _find_top_level_semi(masked, j)
+            if semi < 0:
+                continue
+            b_end = semi + 1
+            if_body = masked[j:b_end]
+        # Only treat as negated early exit when if_body directly returns/continues/throws (not inside a nested if)
+        if_body_flat = re.sub(r"\{[^{}]*\}", " ", if_body)
+        is_neg_early_return = (
+            any(
+                re.search(rf"(?<![!=])!\s*(?:[A-Za-z_]\w*\s*\.\s*)?{re.escape(g_fn)}\b", cond)
+                for _, g_fn in guards
+            )
+            and bool(re.search(r"\b(?:return|continue|throw)\b", if_body_flat))
+            and not re.search(r"\belse\b", masked[b_end : b_end + 32])
+        )
+        target_scope = masked[b_end : min(len(masked), b_end + 3500)] if is_neg_early_return else if_body
+        targets: list[tuple[str, str]] = []
+        seen_t: set[tuple[str, str]] = set()
+        for tm in _JVM_CALL_REF_RE.finditer(target_scope):
+            raw_t_recv, t_fn = tm.group(1) or "", tm.group(2)
+            if t_fn in _JVM_GUARD_SKIP_FUNCS:
+                continue
+            t_cls = _resolve_receiver(raw_t_recv)
+            if t_cls is None:
+                continue
+            if (t_cls, t_fn) not in seen_t:
+                seen_t.add((t_cls, t_fn))
+                targets.append((t_cls, t_fn))
+        if not targets:
+            continue
+        ln = lidx.line_of(base_offset + im.start())
+        for g_cls, g_fn in guards[:4]:
+            for t_cls, t_fn in targets[:24]:
+                if g_fn == t_fn and g_cls == t_cls:
+                    continue
+                k = (g_cls, g_fn, t_cls, t_fn)
+                if k not in seen:
+                    seen.add(k)
+                    pairs.append({
+                        "enclosingMethod": enclosing_method,
+                        "guardClass": g_cls,
+                        "guardMethod": g_fn,
+                        "targetClass": t_cls,
+                        "targetMethod": t_fn,
+                        "line": ln,
+                    })
+                if len(pairs) >= 40:
+                    return pairs
+    return pairs
+
+
 def extract_jvm_methods(
     clean: str,
     kind: str,
@@ -548,6 +786,9 @@ def extract_jvm_methods(
     async_methods: list[str] = []
     after_commit_methods: list[str] = []
     after_commit_calls: list[dict[str, Any]] = []
+    guard_call_pairs: list[dict[str, Any]] = []
+    class_const_keysets = _extract_jvm_const_keysets(clean)
+    all_var_types: dict[str, str] = {**mapper_vars, **collab_vars}
 
     mvar_patterns = [(mvar, mtype, re.compile(rf"\b{re.escape(mvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(")) for mvar, mtype in mapper_vars.items()]
     cvar_patterns = [(cvar, ctype, re.compile(rf"\b{re.escape(cvar)}\s*\.\s*([a-zA-Z_]\w*)\s*\(")) for cvar, ctype in collab_vars.items()]
@@ -596,7 +837,7 @@ def extract_jvm_methods(
     brace_depth = 0
     paren_depth = 0
     stmt_start = 0
-    active_method: tuple[str, int, int, bool, bool] | None = None  # (name, stmt_start_off, body_open_off, is_async, is_tx_listener)
+    active_method: tuple[str, int, int, bool, bool, bool, str] | None = None  # (name, stmt_start_off, body_open_off, is_async, is_tx_listener, is_override, visibility)
 
     for m in _SCAN_TOKENS_RE.finditer(clean):
         tok = m.group()
@@ -617,7 +858,13 @@ def extract_jvm_methods(
                             sl = lidx.line_of(stmt_start + (len(clean[stmt_start : m.start()]) - len(clean[stmt_start : m.start()].lstrip())))
                             el = lidx.line_of(m.end())
                             used = sorted(set(_UPPER_IDENT_RE.findall(hdr)) - {stem})
-                            methods.append({"name": mname, "startLine": sl, "endLine": el})
+                            vis_m = _JVM_VISIBILITY_RE.search(hdr)
+                            m_abs: dict[str, Any] = {"name": mname, "startLine": sl, "endLine": el, "isAbstract": True}
+                            if vis_m:
+                                m_abs["visibility"] = vis_m.group(1)
+                            if _JVM_OVERRIDE_ANNOT_RE.search(hdr):
+                                m_abs["isOverride"] = True
+                            methods.append(m_abs)
                             fn_calls[mname] = sorted(set(fn_calls.get(mname, ())) | set(used))
                 stmt_start = m.end()
         elif tok == "{" and paren_depth == 0:
@@ -634,18 +881,21 @@ def extract_jvm_methods(
                             lead_ws = len(raw_hdr) - len(raw_hdr.lstrip())
                             is_async_m = class_is_async or bool(async_annot_re.search(hdr))
                             is_tx_l = bool(tx_listener_re.search(hdr))
-                            active_method = (mname, stmt_start + lead_ws, m.start(), is_async_m, is_tx_l)
+                            is_ovr_m = bool(_JVM_OVERRIDE_ANNOT_RE.search(hdr))
+                            vis_m2 = _JVM_VISIBILITY_RE.search(hdr)
+                            vis_str = vis_m2.group(1) if vis_m2 else "package"
+                            active_method = (mname, stmt_start + lead_ws, m.start(), is_async_m, is_tx_l, is_ovr_m, vis_str)
             brace_depth += 1
         elif tok == "}" and paren_depth == 0:
             brace_depth = max(0, brace_depth - 1)
             if brace_depth == 1:
                 if active_method is not None:
-                    mname, h_off, body_open_off, is_async_m, is_tx_l = active_method
+                    mname, h_off, body_open_off, is_async_m, is_tx_l, is_ovr_m, vis_str = active_method
                     active_method = None
                     sl = lidx.line_of(h_off)
                     el = lidx.line_of(m.end())
                     chunk = clean[h_off : m.end()]
-                    body_chunk = clean[body_open_off + 1 : m.end()]
+                    body_chunk = clean[body_open_off + 1 : m.end() - 1]
                     used_set: set[str] = set(_UPPER_IDENT_RE.findall(chunk)) - {stem}
 
                     # Record unqualified / `this.` / `this::` calls for intra-class helper resolution after loop
@@ -742,7 +992,25 @@ def extract_jvm_methods(
                             "rawWriteTables": sorted(ac_rw | ac_rl),
                         })
 
-                    methods.append({"name": mname, "startLine": sl, "endLine": el})
+                    m_rec: dict[str, Any] = {"name": mname, "startLine": sl, "endLine": el}
+                    if is_ovr_m:
+                        m_rec["isOverride"] = True
+                    if vis_str in ("public", "protected"):
+                        m_rec["visibility"] = vis_str
+                    sr_m = _JVM_SIMPLE_RETURN_RE.match(body_chunk)
+                    if sr_m:
+                        m_rec["simpleReturn"] = re.sub(r"\s+", " ", sr_m.group(1).strip())
+                    m_keys = _extract_jvm_map_keys(body_chunk, class_const_keysets=class_const_keysets)
+                    if len(m_keys) >= 2:
+                        m_rec["mapKeys"] = m_keys
+                    if len(guard_call_pairs) < 80 and "if" in body_chunk:
+                        g_pairs = _extract_jvm_guard_call_pairs(
+                            body_chunk, mname, body_open_off + 1, lidx, var_types=all_var_types
+                        )
+                        for gp in g_pairs:
+                            if len(guard_call_pairs) < 80:
+                                guard_call_pairs.append(gp)
+                    methods.append(m_rec)
                     fn_calls[mname] = sorted(set(fn_calls.get(mname, ())) | used_set)
                     if m_calls:
                         prev_mc = method_mapper_calls.setdefault(mname, {})
@@ -775,6 +1043,7 @@ def extract_jvm_methods(
         "asyncMethods": async_methods[:60],
         "afterCommitMethods": after_commit_methods[:60],
         "afterCommitCalls": after_commit_calls[:60],
+        "guardCallPairs": guard_call_pairs[:80],
     }
 
 

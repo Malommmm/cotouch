@@ -27,6 +27,11 @@
 | `STORE_BYPASS_MUTATOR_UNTOUCHED` | `MEDIUM` | 修改了前端 Store 状态，存在未触碰的路由守卫/拦截器/WebSocket 旁路写手 | 检查旁路写手对新状态字段的兼容 |
 | `FRONTEND_API_CONTRACT_UNSYNCED` | `MEDIUM` | 后端接口或无泛型包装返回体发生结构变动，关联前端未触碰 | 人工核对前端接口契约 |
 | `CACHE_CHANNEL_UNTOUCHED` / `EVENT_CONSUMER_UNTOUCHED` / `ENUM_CONSUMER_UNTOUCHED` / `AOP_ASPECT_CHANGED` | `MEDIUM` | 共享缓存 Key、MQ/事件载荷、枚举或 `@Aspect` 切面自身发生变化，关联消费端未同步 | 逐项确认是否需要联动，无需则加 `// cotouch-ack` |
+| `COUPLED_TRIPLET_UNSYNCED` / `COUPLED_TRIPLET_READONLY_PEER` | `HIGH` / `MEDIUM` | 显式声明的耦合三元组（如角标计数 × 列表查询 × 按钮视角）改了一方过滤/权限/状态逻辑但同组对端未同步（`readOnly: true` 兄弟仓自动降级 `MEDIUM` 提示出回执，不死锁） | 同步修改同组可写成员或加 `// cotouch-ack: <triplet-id>`；只读前端则核对并出具回执 |
+| `SIBLING_OVERRIDE_ASYMMETRY` / `SIBLING_IMPL_PATTERN_ASYMMETRY` / `ENUM_DISPATCH_COVERAGE_GAP` | `MEDIUM` | 同基类兄弟子类钩子覆写不对称（含仍覆写旧钩子的孤立子类）、同接口兄弟实现关键调用缺失，或枚举分发表遗漏少数常量 | 核对高亮的孤立/历史兼容子类与枚举缺口（无需同步则 `// cotouch-ack`） |
+| `SEQUENTIAL_WRITE_VERSION_DRIFT` | `MEDIUM` | 前端同一交互链未刷新上下文连续调用两个共用版本递增切面的写接口，易自触发版本冲突 | 前序辅助写接口标记免推版本参数（如 `advanceVersion = false`）或前端两步之间重采上下文 |
+| `NARROW_CALL_GUARD_SUBSET` | `MEDIUM` | 前置布尔守卫检查的键集合是目标规范化/投影函数处理键集合的真子集（`S' ⊂ S`），导致部分字段被守卫误跳过 | 放宽前置守卫覆盖全量处理键或移除过窄短路条件 |
+| `LEGACY_STATUS_PREDICATE` / `TELEPORT_STATIC_ZINDEX` / `DEPRECATED_ENDPOINT_PROJECTION_HINT` | `MEDIUM` | 后端已下发权威动作/身份字段而前端仍用 `status + perm` 兜底；Vue `<Teleport to="body">` 硬编码 `z-index` 缺动态层级；只读弹窗仍调 profile 标记已取代的旧端点 | 改为消费权威字段、接入 `useZIndex().nextZIndex()`、切至全链路只读投影端点 |
 
 ---
 
@@ -38,6 +43,7 @@
 | `TS_INTERFACE_FIELD_MISMATCH` / `TS_NESTED_FIELD_MISMATCH` | `shape-check` | 前端 TS/Zod 接口（含 6 层深层嵌套）引用的字段在后端返回 VO 中不存在 | 对齐后端返回 DTO 或修正前端类型定义 |
 | `UI_TEMPLATE_FIELD_MISMATCH` | `shape-check` | Vue 模板表格列/插值绑定的字段在后端返回 DTO 中缺失（`--include-ui-heuristics`） | 核对接口响应结构与模板绑定字段 |
 | `PERMISSION_CODE_MISMATCH` | `shape-check` | 同一路由前后端 RBAC 权限码不一致 | 对齐前后端权限码 |
+| `LEGACY_STATUS_PREDICATE` / `SIBLING_OVERRIDE_ASYMMETRY` / `SIBLING_IMPL_PATTERN_ASYMMETRY` / `ENUM_DISPATCH_COVERAGE_GAP` / `SEQUENTIAL_WRITE_VERSION_DRIFT` / `NARROW_CALL_GUARD_SUBSET` / `TELEPORT_STATIC_ZINDEX` / `DEPRECATED_ENDPOINT_PROJECTION_HINT` | `shape-check` (`MEDIUM`) | 存量全库扫描检出的静态契约与对称性风险（权威字段未消费、兄弟钩子/接口模式不对称、枚举分发表缺口、连续写版本冲突、窄门控真子集、浮层硬编码 `z-index`、旧端点替换提示） | 逐项核查并对齐（不触发 `--strict` 误拦） |
 | `RAW_RESPONSE_WRAPPER` | `blindSpots` | 后端返回无泛型 `Result<?>` / `AjaxResult` / 动态 `Map`，静态规则无法 100% 穷举字段 | 交由 AI 直接打开对应 Controller 方法阅读返回体 |
 | `LOW_FE_EXTRACTION` | `blindSpots` | 前端使用非常规自定义请求工厂导致静态 URL 抽取覆盖率偏低 | 结合附带的 `heuristicFrontendCandidates` 核查，或在 profile 配置 `frontendRequestHelpers` |
 | `AMBIGUOUS_MULTI_BACKEND_ROUTE` | `blindSpots` | 多仓网格中多个后端暴露完全相同的路径且无网关分流规则 | 确认目标后端服务或补充网关重写规则 |
@@ -81,6 +87,8 @@
 | `UNCOVERED_TLA_SPEC` / `UNCOVERED_TLA_INVARIANT` | TLA 模型/不变量未锚定 | 在对应 lineage/infra 节点写 `@tla-spec:<Model>.tla#Inv_*` |
 | `COVERAGE_SOURCE_MISSING` / `UNKNOWN_COVERAGE_TYPE` | 覆盖规则配置错 | 修 profile |
 | `INVALID_SUPPRESSION` / `SUPPRESSION_EXPIRED` | 豁免缺字段 / 已过期 | 补全；过期的要么修掉根因，要么经用户同意续期 |
+| `DEAD_TRIPLET_MEMBER` / `UNCOVERED_TRIPLET_PORT_IMPL` | `coupledTriplets` 声明了不存在的文件 / 指定接口存在未登记进三元组的实现类 | 修正路径或将新实现的适配器补登进 `coupledTriplets` |
+| `INVALID_E2E_HARNESS` / `MISSING_E2E_HARNESS` | `flows/*.md` 中 `e2e_harness` YAML 缺必填键（`flow_id` / `mandatory_gates[].id` / `required_trace_key`）或开启强制项后缺失 | 按规范补齐 `e2e_harness` 块 |
 | `WATERMARK_OUT_OF_SYNC` | `--check-watermark` 时水位失配 | 见下方 `sync --advance-watermark` |
 
 警告：`ANCHOR_DENSITY`（清单式刷覆盖）、`NODE_SIZE_BLOAT`（单节点超过 `maxNodeLinesWarn`，跑 `cotouch prune` 拆分或瘦身）、`TRANSIENT_STATUS_IN_LONG_TERM_NODE`（长期节点混入瞬时交付状态）、`REVIEW_DATE_MISSING` / `REVIEW_OVERDUE`（临时状态缺 `review_by: YYYY-MM-DD` 或已过期）、`UNUSED_SUPPRESSION`（删掉）、`ROUTE_PARSE_SKIPPED`（非字面量动态路由，扫描器不猜）、`DUPLICATE_SIMPLE_CLASS_NAMES`（同名类按简单类名锚点有歧义）。

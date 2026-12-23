@@ -9189,6 +9189,929 @@ public class PlanWorkflowController {
                 shutil.rmtree(base_keep, ignore_errors=True)
 
 
+    def test_v310_rule_a_unconsumed_authority_field_and_negative_controls(self) -> None:
+        """Rule A: Backend exposes authority fields (identity/actions) while Vue uses legacy status+perm predicate."""
+        from cotouch.audit import run_shape_check
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+
+        ws = Path(self._tmp.name) / "v310_rule_a"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>demo-be</artifactId></project>\n")
+        _w(ws / "src/main/java/demo/OutcomeRespVO.java", (
+            "package demo;\npublic class OutcomeRespVO {\n"
+            "  private Long id;\n  private String status;\n"
+            "  private String identity;\n  private java.util.List<String> actions;\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/OutcomeController.java", (
+            "package demo;\nimport org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping(\"/api/outcome\")\n"
+            "public class OutcomeController {\n"
+            "  @GetMapping(\"/page\")\n"
+            "  public CommonResult<PageResult<OutcomeRespVO>> page() { return null; }\n}\n"
+        ))
+        _w(ws / "web/src/api/outcome.ts", (
+            "import request from './request'\n"
+            "export const getOutcomePage = () => request.get('/api/outcome/page')\n"
+        ))
+        # Positive: cross-function helper `modeOf(row.status)` + top-level `computed(hasPerm)` without reading identity/actions
+        # Comments mentioning `row.identity` / `row.actions` MUST NOT suppress the finding!
+        _w(ws / "web/src/views/OutcomeManage.vue", (
+            "<template><!-- row.identity --><div>{{ modeOf(row.status) }}</div></template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { getOutcomePage } from '../api/outcome'\n"
+            "// TODO: consume row.actions later\n"
+            "const canReview = computed(() => hasPerm(userStore.permissions, 'ky:outcome:review'))\n"
+            "function modeOf(status: string) {\n"
+            "  if (isManage.value && canReview.value && status === 'UNDER_REVIEW') return 'approve'\n"
+            "  return 'view'\n"
+            "}\n"
+            "const load = () => getOutcomePage()\n"
+            "</script>\n"
+        ))
+        # Negative 1: Properly consumes row.identity & row.actions
+        _w(ws / "web/src/views/AwardManage.vue", (
+            "<template><div>{{ modeOf(row) }}</div></template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { getOutcomePage } from '../api/outcome'\n"
+            "const canReview = computed(() => hasPerm(userStore.permissions, 'ky:outcome:review'))\n"
+            "function modeOf(row: any) {\n"
+            "  if (isManage.value && canReview.value && row.identity === 'OFFICE' && row.actions?.length) return 'approve'\n"
+            "  return 'view'\n"
+            "}\n"
+            "const load = () => getOutcomePage()\n"
+            "</script>\n"
+        ))
+        # Negative 2: Pure read-only table view (no permission guard / no approve mode)
+        _w(ws / "web/src/views/OutcomePublicList.vue", (
+            "<template><div>{{ row.status }}</div></template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { getOutcomePage } from '../api/outcome'\n"
+            "const load = () => getOutcomePage()\n"
+            "</script>\n"
+        ))
+        # Negative 3: Ordinary admin table with status tag + export permission button, NO approve/review action mode
+        _w(ws / "web/src/views/NormalAdminTable.vue", (
+            "<template><button v-hasPermi=\"['ky:outcome:export']\">Export</button><span>{{ statusLabel(row.status) }}</span></template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { getOutcomePage } from '../api/outcome'\n"
+            "function statusLabel(status: string) {\n"
+            "  return status === 'PENDING' ? 'Pending' : 'Other'\n"
+            "}\n"
+            "const load = () => getOutcomePage()\n"
+            "</script>\n"
+        ))
+        prof = load_profile(ws, ws / "docs/cotouch", required=False)
+        inv = scan(ws, prof, {}, use_cache=False)
+        sc = run_shape_check(inv, prof=prof)
+        leg_hits = [f for f in sc["staticGuardFindings"] if f["code"] == "LEGACY_STATUS_PREDICATE"]
+        self.assertEqual(len(leg_hits), 1, leg_hits)
+        self.assertEqual(leg_hits[0]["frontendFile"], "web/src/views/OutcomeManage.vue")
+        self.assertEqual(leg_hits[0]["severity"], "MEDIUM")
+        self.assertEqual(sc["summary"]["highCount"], 0)
+        self.assertIn("actions", leg_hits[0]["unconsumedAuthorityFields"])
+        self.assertIn("identity", leg_hits[0]["unconsumedAuthorityFields"])
+
+        # Verify check-diff ignores comment-only edits, and fires on real code edits with 0 HIGH false blocks
+        subprocess.run(["git", "init", "-q"], cwd=str(ws), check=True)
+        subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=str(ws), check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=str(ws), check=True)
+        subprocess.run(["git", "add", "."], cwd=str(ws), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(ws), check=True)
+        p_vue = ws / "web/src/views/OutcomeManage.vue"
+        orig_vue = p_vue.read_text(encoding="utf-8")
+        p_vue.write_text(orig_vue + "<!-- comment-only touch -->\n", encoding="utf-8")
+        inv_c = scan(ws, prof, {}, use_cache=False)
+        cd_c = run_check_diff(ws, prof, ws / "docs/cotouch", build_code_graph_payload(inv_c))
+        self.assertEqual([f for f in cd_c["findings"] if f["code"] == "LEGACY_STATUS_PREDICATE"], [], cd_c["findings"])
+
+        p_vue.write_text(orig_vue.replace("const load = () => getOutcomePage()", "const pageSize = 20\nconst load = () => getOutcomePage()"), encoding="utf-8")
+        inv2 = scan(ws, prof, {}, use_cache=False)
+        cg2 = build_code_graph_payload(inv2)
+        cd = run_check_diff(ws, prof, ws / "docs/cotouch", cg2)
+        cd_leg = [f for f in cd["findings"] if f["code"] == "LEGACY_STATUS_PREDICATE"]
+        self.assertEqual(len(cd_leg), 1, cd["findings"])
+        self.assertEqual(cd["highCount"], 0)
+
+    def test_v310_rule_b_sibling_override_legacy_hook_brief_unfold_and_enum_gap(self) -> None:
+        """Rule B: Abstract hook override asymmetry + legacy hook hint + brief outlier unfold + interface pattern + enum gap."""
+        from cotouch.audit import run_shape_check
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+        from cotouch.ts_ast import reset_ast_cache
+        import os
+
+        ws = Path(self._tmp.name) / "v310_rule_b"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>demo-be</artifactId></project>\n")
+        _w(ws / "src/main/java/demo/BaseCompleteService.java", (
+            "package demo;\npublic abstract class BaseCompleteService {\n"
+            "  protected boolean requirePublicScope() { return true; }\n"
+            "  protected boolean usesPublicScopeField() { return true; }\n"
+            "}\n"
+        ))
+        for nm in ("MajorCompleteService", "KeyCompleteService", "HorizontalCompleteService"):
+            _w(ws / f"src/main/java/demo/{nm}.java", (
+                f"package demo;\npublic class {nm} extends BaseCompleteService {{\n"
+                "  @Override\n  protected boolean usesPublicScopeField() {\n    return false;\n  }\n}\n"
+            ))
+        # Outlier overrides ONLY the legacy hook `requirePublicScope`, not `usesPublicScopeField`!
+        _w(ws / "src/main/java/demo/FundPlanCompleteService.java", (
+            "package demo;\npublic class FundPlanCompleteService extends BaseCompleteService {\n"
+            "  @Override\n  protected boolean requirePublicScope() {\n    return false;\n  }\n}\n"
+        ))
+        # Interface sibling pattern asymmetry (B2): 3 of 4 PendingBadgePort impls call `authGuard.canReviewAsOffice`
+        _w(ws / "src/main/java/demo/AuthGuard.java", "package demo;\npublic class AuthGuard { public boolean canReviewAsOffice(Long u) { return true; } }\n")
+        _w(ws / "src/main/java/demo/PendingBadgePort.java", "package demo;\npublic interface PendingBadgePort { int count(Long u); }\n")
+        for nm in ("OutcomeBadgePortImpl", "AwardBadgePortImpl", "TaskBadgePortImpl"):
+            _w(ws / f"src/main/java/demo/{nm}.java", (
+                f"package demo;\npublic class {nm} implements PendingBadgePort {{\n"
+                "  private final AuthGuard authGuard;\n"
+                f"  public {nm}(AuthGuard authGuard) {{ this.authGuard = authGuard; }}\n"
+                "  @Override public int count(Long u) { return authGuard.canReviewAsOffice(u) ? 1 : 0; }\n}\n"
+            ))
+        _w(ws / "src/main/java/demo/ProjectBadgePortImpl.java", (
+            "package demo;\npublic class ProjectBadgePortImpl implements PendingBadgePort {\n"
+            "  @Override public int count(Long u) { return 2; }\n}\n"
+        ))
+        # Enum dispatch coverage gap (B3): 4 of 5 enum constants in Map.ofEntries
+        _w(ws / "src/main/java/demo/ProjectKindEnum.java", (
+            "package demo;\npublic enum ProjectKindEnum { FUND_PLAN, MAJOR, KEY, HORIZONTAL, MAJOR_KEY; }\n"
+        ))
+        _w(ws / "src/main/java/demo/KindRuleRegistry.java", (
+            "package demo;\nimport java.util.*;\npublic class KindRuleRegistry {\n"
+            "  static final Map<ProjectKindEnum, String> RULES = Map.ofEntries(\n"
+            "    Map.entry(ProjectKindEnum.FUND_PLAN, \"a\"),\n"
+            "    Map.entry(ProjectKindEnum.MAJOR, \"b\"),\n"
+            "    Map.entry(ProjectKindEnum.KEY, \"c\"),\n"
+            "    Map.entry(ProjectKindEnum.HORIZONTAL, \"d\")\n"
+            "  );\n}\n"
+        ))
+
+        prof = load_profile(ws, ws / "docs/cotouch", required=False)
+        # Verify stdlib & tree-sitter parity
+        old_env = os.environ.get("COTOUCH_DISABLE_TREESITTER")
+        try:
+            for flag in ("1", "0"):
+                os.environ["COTOUCH_DISABLE_TREESITTER"] = flag
+                reset_ast_cache()
+                inv = scan(ws, prof, {}, use_cache=False)
+                sc = run_shape_check(inv, prof=prof)
+                oas = [f for f in sc["staticGuardFindings"] if f["code"] == "SIBLING_OVERRIDE_ASYMMETRY"]
+                self.assertEqual(len(oas), 1, f"flag={flag}: {sc['staticGuardFindings']}")
+                self.assertEqual(oas[0]["hookMethod"], "usesPublicScopeField")
+                self.assertEqual([o["className"] for o in oas[0]["outliers"]], ["FundPlanCompleteService"])
+                self.assertTrue(
+                    any("requirePublicScope" in h for h in (oas[0]["outliers"][0].get("relatedLegacyHooks") or ())),
+                    oas[0]["outliers"],
+                )
+                egs = [f for f in sc["staticGuardFindings"] if f["code"] == "ENUM_DISPATCH_COVERAGE_GAP"]
+                self.assertEqual(len(egs), 1, egs)
+                self.assertEqual(egs[0]["missingConstants"], ["MAJOR_KEY"])
+        finally:
+            if old_env is None:
+                os.environ.pop("COTOUCH_DISABLE_TREESITTER", None)
+            else:
+                os.environ["COTOUCH_DISABLE_TREESITTER"] = old_env
+            reset_ast_cache()
+
+        # Verify brief surfaces siblingSymmetry, WARN decision, and unfolds the outlier instead of burying it in "+N more"
+        inv = scan(ws, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+        br = build_brief(ws, prof, ws / "docs/cotouch", {}, ["BaseCompleteService"], cg=cg)
+        self.assertIn("siblingSymmetry", br)
+        self.assertEqual(br["decision"]["verdict"], "WARN")
+        self.assertIn("FundPlanCompleteService", br["markdown"])
+        all_tp_files = [x["file"] for x in br["mustCheckTouchpoints"] + br["extendedTouchpoints"]]
+        self.assertIn("src/main/java/demo/FundPlanCompleteService.java", all_tp_files, all_tp_files)
+
+        # Verify check-diff triggers both B1 and B2 when editing a sibling
+        subprocess.run(["git", "init", "-q"], cwd=str(ws), check=True)
+        subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=str(ws), check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=str(ws), check=True)
+        subprocess.run(["git", "add", "."], cwd=str(ws), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(ws), check=True)
+        _w(ws / "src/main/java/demo/MajorCompleteService.java", (
+            "package demo;\npublic class MajorCompleteService extends BaseCompleteService {\n"
+            "  @Override\n  protected boolean usesPublicScopeField() {\n    return Boolean.FALSE;\n  }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/OutcomeBadgePortImpl.java", (
+            "package demo;\npublic class OutcomeBadgePortImpl implements PendingBadgePort {\n"
+            "  private final AuthGuard authGuard;\n"
+            "  public OutcomeBadgePortImpl(AuthGuard authGuard) { this.authGuard = authGuard; }\n"
+            "  @Override public int count(Long u) { return authGuard.canReviewAsOffice(u) ? 2 : 0; }\n}\n"
+        ))
+        inv2 = scan(ws, prof, {}, use_cache=False)
+        cg2 = build_code_graph_payload(inv2)
+        cd = run_check_diff(ws, prof, ws / "docs/cotouch", cg2)
+        codes = {f["code"] for f in cd["findings"]}
+        self.assertIn("SIBLING_OVERRIDE_ASYMMETRY", codes, cd["findings"])
+        self.assertIn("SIBLING_IMPL_PATTERN_ASYMMETRY", codes, cd["findings"])
+        self.assertEqual(cd["highCount"], 0)
+
+    def test_v310_rule_c_coupled_triplets_strict_vs_readonly_and_verify_port_coverage(self) -> None:
+        """Rule C: Declared Badge-List-Action triplet blocks writable peer as HIGH, downgrades readOnly peer to MEDIUM."""
+        from cotouch.check_diff import run_check_diff
+        from cotouch.profile import siblings
+        from cotouch.scan import build_code_graph_payload
+        from cotouch.verify import verify
+
+        ws = Path(self._tmp.name) / "v310_rule_c"
+        be = ws / "be"
+        fe = ws / "fe"
+        be.mkdir(parents=True)
+        fe.mkdir(parents=True)
+        _w(be / "pom.xml", "<project><artifactId>be</artifactId></project>\n")
+        _w(be / "src/main/java/demo/BadgePort.java", "package demo;\npublic interface BadgePort { int count(); }\n")
+        _w(be / "src/main/java/demo/OrderBadgePortImpl.java", "package demo;\npublic class OrderBadgePortImpl implements BadgePort { public int count() { return 1; } }\n")
+        _w(be / "src/main/java/demo/OrderListService.java", (
+            "package demo;\npublic class OrderListService {\n  public String filter() { return \"status=PENDING\"; }\n}\n"
+        ))
+        _w(fe / "src/views/OrderManage.vue", "<template><div>order</div></template>\n")
+        _w(be / "docs/cotouch/README.md", "# Graph\n")
+        _w(be / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "be",
+            "graphDir": "docs/cotouch",
+            "siblingRepos": {"web": {"path": "../fe", "readOnly": True, "srcBase": "src"}},
+            "coupledTriplets": [{
+                "id": "triplet.orders",
+                "kind": "badge-list-action",
+                "strict": True,
+                "members": {
+                    "counter": ["src/main/java/demo/OrderBadgePortImpl.java"],
+                    "list": ["src/main/java/demo/OrderListService.java"],
+                    "action": ["web:src/views/OrderManage.vue"],
+                },
+            }],
+            "portTripletCoverage": [{"interface": "BadgePort", "memberRole": "counter", "severity": "ERROR"}],
+        }))
+        subprocess.run(["git", "init", "-q"], cwd=str(be), check=True)
+        subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=str(be), check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=str(be), check=True)
+        subprocess.run(["git", "add", "."], cwd=str(be), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(be), check=True)
+
+        prof = load_profile(be, be / "docs/cotouch", required=True)
+        sib = siblings(be, prof)
+        # Verify strict passes when all BadgePort impls are covered in coupledTriplets
+        vres_ok = verify(be, prof, be / "docs/cotouch", sib, stage="strict")
+        self.assertTrue(vres_ok["ok"], vres_ok["errors"])
+
+        # Edit OrderListService status filter without touching OrderBadgePortImpl or readOnly web view
+        _w(be / "src/main/java/demo/OrderListService.java", (
+            "package demo;\npublic class OrderListService {\n  public String filter() { return \"status=UNDER_REVIEW\"; }\n}\n"
+        ))
+        inv = scan(be, prof, sib, use_cache=False)
+        cg = build_code_graph_payload(inv)
+        cd = run_check_diff(be, prof, be / "docs/cotouch", cg)
+        by_code = {f["code"]: f for f in cd["findings"]}
+        self.assertIn("COUPLED_TRIPLET_UNSYNCED", by_code, cd["findings"])
+        self.assertEqual(by_code["COUPLED_TRIPLET_UNSYNCED"]["severity"], "HIGH")
+        self.assertIn("COUPLED_TRIPLET_READONLY_PEER", by_code, cd["findings"])
+        self.assertEqual(by_code["COUPLED_TRIPLET_READONLY_PEER"]["severity"], "MEDIUM")
+        self.assertEqual(cd["highCount"], 1)
+
+        # Adding an unregistered BadgePort impl must fail strict verify with UNCOVERED_TRIPLET_PORT_IMPL
+        _w(be / "src/main/java/demo/InvoiceBadgePortImpl.java", "package demo;\npublic class InvoiceBadgePortImpl implements BadgePort { public int count() { return 0; } }\n")
+        vres_miss = verify(be, prof, be / "docs/cotouch", sib, stage="strict")
+        self.assertFalse(vres_miss["ok"])
+        self.assertTrue(any("UNCOVERED_TRIPLET_PORT_IMPL" in e and "InvoiceBadgePortImpl" in e for e in vres_miss["errors"]), vres_miss["errors"])
+
+    def test_v310_rule_d_sequential_write_version_drift_and_advance_version_exemption(self) -> None:
+        """Rule D: Sequential UI writes sharing a version-advancing guard fire MEDIUM; advanceVersion=false clears it."""
+        from cotouch.audit import run_shape_check
+
+        ws = Path(self._tmp.name) / "v310_rule_d"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>demo-be</artifactId></project>\n")
+        _w(ws / "src/main/java/demo/DocWriteAspect.java", (
+            "package demo;\nimport org.aspectj.lang.annotation.*;\n"
+            "@Aspect\npublic class DocWriteAspect {\n"
+            "  @Around(\"@annotation(demo.DocAccess)\")\n"
+            "  public Object around() { return null; }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/DocController.java", (
+            "package demo;\nimport org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping(\"/api/doc\")\n"
+            "public class DocController {\n"
+            "  @PostMapping(\"/bind-approval\")\n  @DocAccess(id = \"#p0\")\n"
+            "  public Boolean bindApproval(Long id) { return true; }\n"
+            "  @PostMapping(\"/forward\")\n  @DocAccess(id = \"#p0\")\n"
+            "  public Boolean forward(Long id) { return true; }\n}\n"
+        ))
+        _w(ws / "web/src/api/doc.ts", (
+            "import request from './request'\n"
+            "export const bindApprovalAttachment = (d: any) => request.post('/api/doc/bind-approval', d)\n"
+            "export const forwardRoute = (d: any) => request.post('/api/doc/forward', d)\n"
+        ))
+        _w(ws / "web/src/views/ApprovalPanel.vue", (
+            "<template><button @click=\"onForwardConfirm\">Go</button></template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { bindApprovalAttachment, forwardRoute } from '../api/doc'\n"
+            "const writeContext = ref('v1')\n"
+            "async function flushApprovalFiles() { return bindApprovalAttachment({}) }\n"
+            "function runAction(steps: any) { return runBase({ ...steps, beforeWrite: async () => flushApprovalFiles() }) }\n"
+            "async function onForwardConfirm() {\n"
+            "  await runAction({ run: () => forwardRoute({}) })\n"
+            "}\n"
+            "function dispatchExclusive(kind: string) {\n"
+            "  if (kind === 'a') return bindApprovalAttachment({})\n"
+            "  return forwardRoute({})\n"
+            "}\n</script>\n"
+        ))
+        prof = load_profile(ws, ws / "docs/cotouch", required=False)
+        inv = scan(ws, prof, {}, use_cache=False)
+        sc = run_shape_check(inv, prof=prof)
+        sw = [f for f in sc["staticGuardFindings"] if f["code"] == "SEQUENTIAL_WRITE_VERSION_DRIFT"]
+        self.assertEqual(len(sw), 1, sc["staticGuardFindings"])
+        self.assertEqual(sw[0]["enclosingFn"], "onForwardConfirm")
+        self.assertEqual(sw[0]["firstEndpoint"], "POST /api/doc/bind-approval")
+        self.assertEqual(sw[0]["secondEndpoint"], "POST /api/doc/forward")
+
+        # Fixing bind-approval with `advanceVersion = false` must clear the drift warning
+        _w(ws / "src/main/java/demo/DocController.java", (
+            "package demo;\nimport org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping(\"/api/doc\")\n"
+            "public class DocController {\n"
+            "  @PostMapping(\"/bind-approval\")\n  @DocAccess(id = \"#p0\", advanceVersion = false)\n"
+            "  public Boolean bindApproval(Long id) { return true; }\n"
+            "  @PostMapping(\"/forward\")\n  @DocAccess(id = \"#p0\")\n"
+            "  public Boolean forward(Long id) { return true; }\n}\n"
+        ))
+        inv2 = scan(ws, prof, {}, use_cache=False)
+        sc2 = run_shape_check(inv2, prof=prof)
+        sw2 = [f for f in sc2["staticGuardFindings"] if f["code"] == "SEQUENTIAL_WRITE_VERSION_DRIFT"]
+        self.assertEqual(sw2, [], sw2)
+
+    def test_v310_rule_e_narrow_call_guard_subset_and_hostile_text_block(self) -> None:
+        """Rule E: Predicate guard checking strict subset S' < S of target normalizer keys flags same-class & cross-class callers."""
+        from cotouch.audit import run_shape_check
+
+        ws = Path(self._tmp.name) / "v310_rule_e"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>demo-be</artifactId></project>\n")
+        _w(ws / "src/main/java/demo/DiffService.java", (
+            "package demo;\nimport java.util.*;\npublic class DiffService {\n"
+            "  public Map<String, Object> compareForDisplay(Map<String, Object> a, Map<String, Object> b) {\n"
+            "    String hint = \"\"\"\n      unbalanced ) inside text block\n      \"\"\";\n"
+            "    if (!hasDualIdentityFields(a) && !hasDualIdentityFields(b)) {\n"
+            "      return a;\n"
+            "    }\n"
+            "    return projectReadableContent(a);\n"
+            "  }\n"
+            "  public static boolean hasDualIdentityFields(Map<String, Object> fields) {\n"
+            "    return fields.containsKey(\"leaderUserId\") || fields.containsKey(\"deptId\") || fields.containsKey(\"leaderDeptId\");\n"
+            "  }\n"
+            "  public static Map<String, Object> projectReadableContent(Map<String, Object> fields) {\n"
+            "    if (fields.containsKey(\"leaderUserId\")) fields.put(\"leaderUserId\", \"x\");\n"
+            "    if (fields.containsKey(\"deptId\")) fields.put(\"deptId\", \"y\");\n"
+            "    if (fields.containsKey(\"leaderDeptId\")) fields.put(\"leaderDeptId\", \"z\");\n"
+            "    for (String k : List.of(\"outcomeForm\", \"externalLumpSum\")) {\n"
+            "      if (fields.containsKey(k)) fields.put(k, \"ok\");\n"
+            "    }\n"
+            "    return fields;\n"
+            "  }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/HistoryReadService.java", (
+            "package demo;\nimport java.util.*;\npublic class HistoryReadService {\n"
+            "  public Map<String, Object> read(Map<String, Object> base) {\n"
+            "    if (base != null && DiffService.hasDualIdentityFields(base)) {\n"
+            "      return DiffService.projectReadableContent(base);\n"
+            "    }\n"
+            "    return base;\n"
+            "  }\n}\n"
+        ))
+        prof = load_profile(ws, ws / "docs/cotouch", required=False)
+        inv = scan(ws, prof, {}, use_cache=False)
+        sc = run_shape_check(inv, prof=prof)
+        ngs = [f for f in sc["staticGuardFindings"] if f["code"] == "NARROW_CALL_GUARD_SUBSET"]
+        files_hit = {f["file"] for f in ngs}
+        self.assertEqual(files_hit, {"src/main/java/demo/DiffService.java", "src/main/java/demo/HistoryReadService.java"}, ngs)
+        for item in ngs:
+            self.assertEqual(item["uncoveredKeys"], ["externalLumpSum", "outcomeForm"])
+
+    def test_v310_rule_f_teleport_zindex_endpoint_replacement_multi_read_and_e2e_harness(self) -> None:
+        """Rule F + verify e2e_harness: static Teleport z-index, endpoint replacement hint, multi-read projections, harness verify."""
+        from cotouch.audit import run_shape_check
+        from cotouch.brief import build_brief
+        from cotouch.scan import build_code_graph_payload
+        from cotouch.verify import verify
+
+        ws = Path(self._tmp.name) / "v310_rule_f"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>demo-be</artifactId></project>\n")
+        _w(ws / "db/migration/V1__init.sql", "CREATE TABLE ky_project (id BIGINT PRIMARY KEY, leader_user_id BIGINT);\n")
+        _w(ws / "src/main/java/demo/KyProjectDO.java", (
+            "package demo;\nimport com.baomidou.mybatisplus.annotation.TableName;\n"
+            "@TableName(\"ky_project\")\npublic class KyProjectDO { private Long id; private Long leaderUserId; }\n"
+        ))
+        _w(ws / "src/main/java/demo/KyProjectMapper.java", "package demo;\npublic interface KyProjectMapper extends BaseMapper<KyProjectDO> {}\n")
+        _w(ws / "src/main/java/demo/LeaderChangeService.java", (
+            "package demo;\npublic class LeaderChangeService {\n"
+            "  private final KyProjectMapper kyProjectMapper;\n"
+            "  public LeaderChangeService(KyProjectMapper m) { this.kyProjectMapper = m; }\n"
+            "  public void apply(KyProjectDO p) { kyProjectMapper.updateById(p); }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/EstablishSnapshotRepository.java", (
+            "package demo;\npublic class EstablishSnapshotRepository {\n"
+            "  private final KyProjectMapper kyProjectMapper;\n"
+            "  public EstablishSnapshotRepository(KyProjectMapper m) { this.kyProjectMapper = m; }\n"
+            "  public KyProjectDO readDetail(Long id) { return kyProjectMapper.selectById(id); }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/ProjectOverviewReadService.java", (
+            "package demo;\npublic class ProjectOverviewReadService {\n"
+            "  private final KyProjectMapper kyProjectMapper;\n"
+            "  public ProjectOverviewReadService(KyProjectMapper m) { this.kyProjectMapper = m; }\n"
+            "  public KyProjectDO readCard(Long id) { return kyProjectMapper.selectById(id); }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/ChangeRouteController.java", (
+            "package demo;\nimport org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping(\"/ky/project/change/route\")\n"
+            "public class ChangeRouteController {\n"
+            "  @GetMapping(\"/steps\") public String steps() { return \"\"; }\n"
+            "  @GetMapping(\"/projection\") public String projection() { return \"\"; }\n}\n"
+        ))
+        _w(ws / "web/src/api/changeRoute.ts", (
+            "import request from './request'\n"
+            "export const getSteps = () => request.get('/ky/project/change/route/steps')\n"
+        ))
+        _w(ws / "web/src/components/ProcessFlowDialog.vue", (
+            "<template><div>flow</div></template>\n"
+            "<script setup lang=\"ts\">\nimport { getSteps } from '../api/changeRoute'\nconst load = () => getSteps()\n</script>\n"
+        ))
+        _w(ws / "web/src/components/DiffPopover.vue", (
+            "<template><Teleport to=\"body\"><div class=\"pop\">x</div></Teleport></template>\n"
+            "<script setup lang=\"ts\">const v = ref(true)</script>\n"
+            "<style scoped>.pop { position: fixed; z-index: 3200; }</style>\n"
+        ))
+        _w(ws / "web/src/components/SafePopover.vue", (
+            "<template><Teleport to=\"body\"><div class=\"pop\" :style=\"{ zIndex: z }\">x</div></Teleport></template>\n"
+            "<script setup lang=\"ts\">const z = useZIndex().nextZIndex()</script>\n"
+            "<style scoped>.pop { position: fixed; z-index: 3200; }</style>\n"
+        ))
+        _w(ws / "docs/cotouch/README.md", "# Graph\n- [[flows/change]]\n")
+        _w(ws / "docs/cotouch/flows/change.md", (
+            "---\nid: flow.change\nkind: flow\ntitle: Change\nstatus: ACTIVE\nowners: {be: [demo]}\ntruth_sources: []\n---\n"
+            "```yaml e2e_harness\nflow_id: flow.change\nmandatory_gates:\n"
+            "  - id: G1_BADGE\n    required_trace_key: badgeParity\n```\n"
+        ))
+        _w(ws / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "demo",
+            "graphDir": "docs/cotouch",
+            "auditPolicies": {
+                "requireE2eHarnessOnFlows": True,
+                "endpointReplacements": [{
+                    "from": "GET /ky/*/route/steps",
+                    "to": "GET /ky/*/route/projection",
+                    "contextGlobs": ["**/ProcessFlowDialog.vue"],
+                }],
+            },
+        }))
+        prof = load_profile(ws, ws / "docs/cotouch", required=True)
+        inv = scan(ws, prof, {}, use_cache=False)
+        sc = run_shape_check(inv, prof=prof)
+        tz = [f for f in sc["staticGuardFindings"] if f["code"] == "TELEPORT_STATIC_ZINDEX"]
+        self.assertEqual([x["frontendFile"] for x in tz], ["web/src/components/DiffPopover.vue"])
+        self.assertEqual(tz[0]["zIndex"], 3200)
+        er = [f for f in sc["staticGuardFindings"] if f["code"] == "DEPRECATED_ENDPOINT_PROJECTION_HINT"]
+        self.assertEqual(len(er), 1, er)
+        self.assertEqual(er[0]["frontendFile"], "web/src/components/ProcessFlowDialog.vue")
+
+        # Multi-read projections in brief
+        cg = build_code_graph_payload(inv)
+        br = build_brief(ws, prof, ws / "docs/cotouch", {}, ["LeaderChangeService"], cg=cg)
+        mrps = br.get("multiReadProjections") or []
+        self.assertTrue(any(m["table"] == "ky_project" and len(m["readers"]) >= 2 for m in mrps), mrps)
+
+        # Verify e2e_harness valid -> ok, broken -> INVALID_E2E_HARNESS
+        v_ok = verify(ws, prof, ws / "docs/cotouch", {}, stage="strict", inv=inv)
+        self.assertTrue(v_ok["ok"], v_ok["errors"])
+        _w(ws / "docs/cotouch/flows/change.md", (
+            "---\nid: flow.change\nkind: flow\ntitle: Change\nstatus: ACTIVE\nowners: {be: [demo]}\ntruth_sources: []\n---\n"
+            "```yaml e2e_harness\nflow_id: flow.change\nmandatory_gates:\n  - id: G1_BAD\n```\n"
+        ))
+        v_bad = verify(ws, prof, ws / "docs/cotouch", {}, stage="strict", inv=inv)
+        self.assertFalse(v_bad["ok"])
+        self.assertTrue(any("INVALID_E2E_HARNESS" in e for e in v_bad["errors"]), v_bad["errors"])
+
+    def test_v310_review_hardening_triplets_symmetry_and_caller_unfold(self) -> None:
+        """Hardening: 0% strict triplet FP (comment/log/substring/cross-repo), typo alias, 2-hop impl, caller unfold, new outlier, enum edit."""
+        from cotouch.agent_hooks import run_pre_edit_hook
+        from cotouch.audit import run_shape_check
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.profile import siblings
+        from cotouch.scan import build_code_graph_payload
+        from cotouch.verify import verify
+
+        ws = Path(self._tmp.name) / "v310_harden_1"
+        be = ws / "be"
+        fe = ws / "fe"
+        adm = ws / "adm"
+        be.mkdir(parents=True)
+        fe.mkdir(parents=True)
+        adm.mkdir(parents=True)
+        _w(be / "pom.xml", "<project><artifactId>be</artifactId></project>\n")
+        # 1. Abstract base + intermediate abstract base + 4 majority subclasses (mixing false & Boolean.FALSE) + 1 outlier + caller Controller
+        _w(be / "src/main/java/demo/BaseCompleteService.java", (
+            "package demo;\npublic abstract class BaseCompleteService {\n"
+            "  protected boolean usesPublicScopeField() { return true; }\n"
+            "  public void run() {}\n}\n"
+        ))
+        _w(be / "src/main/java/demo/IntermediateCompleteSupport.java", (
+            "package demo;\npublic abstract class IntermediateCompleteSupport extends BaseCompleteService {\n"
+            "  @Override protected boolean usesPublicScopeField() { return Boolean.FALSE; }\n}\n"
+        ))
+        _w(be / "src/main/java/demo/AlphaCompleteService.java", (
+            "package demo;\npublic class AlphaCompleteService extends IntermediateCompleteSupport {}\n"
+        ))
+        for nm, ret_expr in (
+            ("BetaCompleteService", "false"),
+            ("GammaCompleteService", "Boolean.FALSE"),
+            ("DeltaCompleteService", "false"),
+            ("EpsilonCompleteService", "false"),
+        ):
+            _w(be / f"src/main/java/demo/{nm}.java", (
+                f"package demo;\npublic class {nm} extends BaseCompleteService {{\n"
+                f"  @Override protected boolean usesPublicScopeField() {{ return {ret_expr}; }}\n}}\n"
+            ))
+        _w(be / "src/main/java/demo/FundPlanCompleteService.java", (
+            "package demo;\npublic class FundPlanCompleteService extends BaseCompleteService {\n"
+            "  public void finish() {}\n}\n"
+        ))
+        _w(be / "src/main/java/demo/CompleteController.java", (
+            "package demo;\nimport java.util.*;\npublic class CompleteController {\n"
+            "  private final List<BaseCompleteService> services;\n"
+            "  public CompleteController(List<BaseCompleteService> s) { this.services = s; }\n"
+            "  public void trigger() { services.forEach(BaseCompleteService::run); }\n}\n"
+        ))
+        # 2. Interface sibling pattern asymmetry (shape-check coverage) + 2-hop portTripletCoverage
+        _w(be / "src/main/java/demo/AuthGuard.java", "package demo;\npublic class AuthGuard { public boolean canReviewAsOffice(Long u) { return true; } }\n")
+        _w(be / "src/main/java/demo/BadgePort.java", "package demo;\npublic interface BadgePort { int count(Long u); }\n")
+        _w(be / "src/main/java/demo/AbstractBadgeBase.java", "package demo;\npublic abstract class AbstractBadgeBase implements BadgePort {}\n")
+        for nm in ("OrderBadgePortImpl", "AwardBadgePortImpl", "TaskBadgePortImpl"):
+            _w(be / f"src/main/java/demo/{nm}.java", (
+                f"package demo;\npublic class {nm} implements BadgePort {{\n"
+                "  private final AuthGuard authGuard;\n"
+                f"  public {nm}(AuthGuard g) {{ this.authGuard = g; }}\n"
+                "  @Override public int count(Long u) { return authGuard.canReviewAsOffice(u) ? 1 : 0; }\n}\n"
+            ))
+        # 2-hop concrete impl (extends AbstractBadgeBase implements BadgePort) missing `canReviewAsOffice`
+        _w(be / "src/main/java/demo/TransitiveBadgePortImpl.java", (
+            "package demo;\npublic class TransitiveBadgePortImpl extends AbstractBadgeBase {\n"
+            "  @Override public int count(Long u) { return 0; }\n}\n"
+        ))
+        _w(be / "src/main/java/demo/OrderListService.java", (
+            "package demo;\npublic class OrderListService {\n"
+            "  public String query() {\n"
+            "    return \"ok\";\n"
+            "  }\n}\n"
+        ))
+        # 3. Hostile Java enum (nested annotation args, ')' char literal, ';' char literal, text block) + Map.of registry
+        _w(be / "src/main/java/demo/HostileKindEnum.java", (
+            "package demo;\npublic enum HostileKindEnum {\n"
+            "  @Ann(nested(1)) RPAREN(')'),\n"
+            "  SEMI(';'),\n"
+            "  COMMA(\"a, B\"),\n"
+            "  BLOCK(\"\"\"\n    FAKE_CONST,\n  \"\"\"),\n"
+            "  EXTRA(\"e\");\n"
+            "  HostileKindEnum(Object v) {}\n}\n"
+        ))
+        _w(be / "src/main/java/demo/HostileKindRegistry.java", (
+            "package demo;\nimport java.util.*;\npublic class HostileKindRegistry {\n"
+            "  static final Map<HostileKindEnum, String> M = Map.of(\n"
+            "    HostileKindEnum.RPAREN, \"1\",\n"
+            "    HostileKindEnum.SEMI, \"2\",\n"
+            "    HostileKindEnum.COMMA, \"3\",\n"
+            "    HostileKindEnum.BLOCK, \"4\"\n"
+            "  );\n}\n"
+        ))
+        _w(fe / "src/views/OrderManage.vue", "<template><div>fe</div></template>\n")
+        _w(adm / "src/views/OrderManage.vue", "<template><div>adm</div></template>\n")
+        _w(be / "docs/cotouch/README.md", "# Graph\n")
+        prof_path = be / "docs/cotouch/_meta/project-profile.json"
+        base_prof = {
+            "schemaVersion": 2,
+            "projectName": "be",
+            "graphDir": "docs/cotouch",
+            "siblingRepos": {
+                "web": {"path": "../fe", "readOnly": True, "srcBase": "src"},
+                "admin": {"path": "../adm", "readOnly": False, "srcBase": "src"},
+            },
+            "coupledTriplets": [{
+                "id": "triplet.orders",
+                "kind": "badge-list-action",
+                "strict": True,
+                "members": {
+                    "counter": [
+                        "./src/main/java/demo/OrderBadgePortImpl.java",
+                        "src/main/java/demo/AwardBadgePortImpl.java",
+                        "src/main/java/demo/TaskBadgePortImpl.java",
+                    ],
+                    "list": ["src/main/java/demo/OrderListService.java"],
+                    "action": ["web:src/views/OrderManage.vue"],
+                },
+            }],
+            "portTripletCoverage": [{"interface": "BadgePort", "memberRole": "counter", "severity": "ERROR"}],
+        }
+        _w(prof_path, json.dumps(base_prof))
+        subprocess.run(["git", "init", "-q"], cwd=str(be), check=True)
+        subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=str(be), check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=str(be), check=True)
+        subprocess.run(["git", "add", "."], cwd=str(be), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(be), check=True)
+
+        prof = load_profile(be, be / "docs/cotouch", required=True)
+        sib = siblings(be, prof)
+        inv = scan(be, prof, sib, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # (a) Hostile enum parsed cleanly (5 real constants, NOT FAKE_CONST), and shape-check surfaces B1 + B2 + B3
+        enum_meta = next(
+            (m for nid, m in inv["entityNodes"].items() if nid.startswith("be:class:") and nid.endswith("HostileKindEnum")),
+            {},
+        )
+        self.assertEqual(enum_meta.get("enumConstants"), ["RPAREN", "SEMI", "COMMA", "BLOCK", "EXTRA"])
+        sc = run_shape_check(inv, prof=prof)
+        sc_codes = {f["code"] for f in sc["staticGuardFindings"]}
+        self.assertIn("SIBLING_OVERRIDE_ASYMMETRY", sc_codes, sc["staticGuardFindings"])
+        self.assertIn("SIBLING_IMPL_PATTERN_ASYMMETRY", sc_codes, sc["staticGuardFindings"])
+        self.assertIn("ENUM_DISPATCH_COVERAGE_GAP", sc_codes, sc["staticGuardFindings"])
+        oa = next(f for f in sc["staticGuardFindings"] if f["code"] == "SIBLING_OVERRIDE_ASYMMETRY")
+        self.assertEqual(oa["majorityCount"], 5, oa)  # Alpha (2-hop intermediate) + Beta + Gamma (Boolean.FALSE) + Delta + Epsilon
+        self.assertEqual([o["className"] for o in oa["outliers"]], ["FundPlanCompleteService"])
+
+        # (b) Briefing a CALLER (`CompleteController`) must unfold & pin `FundPlanCompleteService` in mustCheckTouchpoints
+        br = build_brief(be, prof, be / "docs/cotouch", sib, ["CompleteController"], cg=cg)
+        self.assertIn("siblingSymmetry", br)
+        must_files = [x["file"] for x in br["mustCheckTouchpoints"]]
+        self.assertIn("src/main/java/demo/FundPlanCompleteService.java", must_files, must_files)
+        # Pre-edit hook also surfaces sibling symmetry outlier
+        hook_res = run_pre_edit_hook(be, prof, be / "docs/cotouch", sib, cg, explicit_file="src/main/java/demo/BaseCompleteService.java", no_dedup=True)
+        self.assertTrue(hook_res["triggered"])
+        self.assertIn("Sibling symmetry outliers", hook_res["text"])
+
+        # (c) verify_coupled_triplets catches 2-hop uncovered impl (`TransitiveBadgePortImpl`) AND rejects typo alias (`webs:`)
+        v_2hop = verify(be, prof, be / "docs/cotouch", sib, stage="strict", inv=inv)
+        self.assertFalse(v_2hop["ok"])
+        self.assertTrue(any("UNCOVERED_TRIPLET_PORT_IMPL" in e and "TransitiveBadgePortImpl" in e for e in v_2hop["errors"]), v_2hop["errors"])
+
+        typo_prof = json.loads(json.dumps(base_prof))
+        typo_prof["coupledTriplets"][0]["members"]["action"] = ["webs:src/views/OrderManage.vue"]
+        v_typo = verify(be, typo_prof, be / "docs/cotouch", sib, stage="strict", inv=inv)
+        self.assertTrue(any("DEAD_TRIPLET_MEMBER" in e and "webs:" in e for e in v_typo["errors"]), v_typo["errors"])
+
+        # (d) Rule C 0.0% --strict FP controls: comment-only, log-only, and substring words (`preview`/`determine`/`controller`/`permanent`/`anywhere`)
+        p_ols = be / "src/main/java/demo/OrderListService.java"
+        orig_ols = p_ols.read_text(encoding="utf-8")
+        for harmless_src in (
+            orig_ols + "// status view perm role mine where comment\n",
+            orig_ols.replace('return "ok";', 'log.info("status={}", "PENDING");\n    return "ok";'),
+            orig_ols.replace('return "ok";', 'String preview = determineController("permanent", "anywhere");\n    return preview;'),
+        ):
+            _w(p_ols, harmless_src)
+            cd_safe = run_check_diff(be, prof, be / "docs/cotouch", cg)
+            trip_hits = [f for f in cd_safe["findings"] if f["code"].startswith("COUPLED_TRIPLET_")]
+            self.assertEqual(trip_hits, [], f"False trigger on harmless edit: {trip_hits}")
+            self.assertEqual(cd_safe["highCount"], 0)
+        _w(p_ols, orig_ols)
+
+        # (e) Rule C cross-repo sibling collision: editing `admin:src/views/OrderManage.vue` MUST NOT trigger `web:src/views/OrderManage.vue`
+        from cotouch.guards import check_coupled_triplets
+        cross_hits = check_coupled_triplets(
+            {"admin:src/views/OrderManage.vue": {"effectiveAdded": ["status === 'PENDING'"], "effectiveRemoved": []}},
+            prof,
+            sib_map=sib,
+        )
+        self.assertEqual(cross_hits, [], cross_hits)
+
+        # (f) Editing the Enum file itself (adding 1 constant when 4/5 covered -> keep 5/6 covered) fires ENUM_DISPATCH_COVERAGE_GAP;
+        #     adding a brand-new outlier subclass (5/7 = 71.4% >= 70%) fires SIBLING_OVERRIDE_ASYMMETRY
+        _w(be / "src/main/java/demo/HostileKindRegistry.java", (
+            "package demo;\nimport java.util.*;\npublic class HostileKindRegistry {\n"
+            "  static final Map<HostileKindEnum, String> M = Map.of(\n"
+            "    HostileKindEnum.RPAREN, \"1\", HostileKindEnum.SEMI, \"2\",\n"
+            "    HostileKindEnum.COMMA, \"3\", HostileKindEnum.BLOCK, \"4\", HostileKindEnum.EXTRA, \"5\"\n"
+            "  );\n}\n"
+        ))
+        subprocess.run(["git", "add", "src/main/java/demo/HostileKindRegistry.java"], cwd=str(be), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "cover all 5"], cwd=str(be), check=True)
+        _w(be / "src/main/java/demo/HostileKindEnum.java", (
+            "package demo;\npublic enum HostileKindEnum {\n"
+            "  @Ann(nested(1)) RPAREN(')'), SEMI(';'), COMMA(\"a, B\"), BLOCK(\"b\"), EXTRA(\"e\"), ARCHIVED(\"x\");\n"
+            "  HostileKindEnum(Object v) {}\n}\n"
+        ))
+        _w(be / "src/main/java/demo/NewOutlierCompleteService.java", (
+            "package demo;\npublic class NewOutlierCompleteService extends BaseCompleteService {\n"
+            "  public void run() {}\n}\n"
+        ))
+        inv_diff = scan(be, prof, sib, use_cache=False)
+        cd_diff = run_check_diff(be, prof, be / "docs/cotouch", build_code_graph_payload(inv_diff))
+        eg_diff = [f for f in cd_diff["findings"] if f["code"] == "ENUM_DISPATCH_COVERAGE_GAP"]
+        self.assertEqual(len(eg_diff), 1, cd_diff["findings"])
+        self.assertEqual(eg_diff[0]["editedFile"], "src/main/java/demo/HostileKindEnum.java")
+        self.assertEqual(eg_diff[0]["missingFile"], "src/main/java/demo/HostileKindRegistry.java")
+        oa_diff = [f for f in cd_diff["findings"] if f["code"] == "SIBLING_OVERRIDE_ASYMMETRY"]
+        self.assertTrue(
+            any(f["editedFile"] == "src/main/java/demo/NewOutlierCompleteService.java" and f["missingFile"] == "src/main/java/demo/NewOutlierCompleteService.java" for f in oa_diff),
+            oa_diff,
+        )
+
+    def test_v310_review_hardening_sequential_writes_narrow_guards_overlay_and_warm_cache(self) -> None:
+        """Hardening: Rule D await+return & tree-sitter parity + read-prefix guard, Rule E lowercase bean + non-key List.of, Rule F comments/read-only/YAML/warm-cache."""
+        from cotouch.audit import run_shape_check
+        from cotouch.brief import build_brief
+        from cotouch.guards import parse_e2e_harness_yaml
+        from cotouch.scan import build_code_graph_payload
+        from cotouch.ts_ast import reset_ast_cache
+        from cotouch.verify import verify
+        import os
+
+        ws = Path(self._tmp.name) / "v310_harden_2"
+        ws.mkdir(parents=True)
+        _w(ws / "pom.xml", "<project><artifactId>demo-be</artifactId></project>\n")
+        _w(ws / "db/migration/V1__init.sql", "CREATE TABLE ky_project (id BIGINT PRIMARY KEY, leader_user_id BIGINT);\n")
+        _w(ws / "src/main/java/demo/KyProjectDO.java", (
+            "package demo;\nimport com.baomidou.mybatisplus.annotation.TableName;\n"
+            "@TableName(\"ky_project\")\npublic class KyProjectDO { private Long id; }\n"
+        ))
+        _w(ws / "src/main/java/demo/KyProjectMapper.java", "package demo;\npublic interface KyProjectMapper extends BaseMapper<KyProjectDO> {}\n")
+        _w(ws / "src/main/java/demo/EstablishSnapshotRepository.java", (
+            "package demo;\npublic class EstablishSnapshotRepository {\n"
+            "  private final KyProjectMapper kyProjectMapper;\n"
+            "  public EstablishSnapshotRepository(KyProjectMapper m) { this.kyProjectMapper = m; }\n"
+            "  public KyProjectDO readDetail(Long id) { return kyProjectMapper.selectById(id); }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/ProjectWriteRepository.java", (
+            "package demo;\npublic class ProjectWriteRepository {\n"
+            "  private final KyProjectMapper kyProjectMapper;\n"
+            "  public ProjectWriteRepository(KyProjectMapper m) { this.kyProjectMapper = m; }\n"
+            "  public void savePatch(KyProjectDO d) { kyProjectMapper.updateById(d); }\n}\n"
+        ))
+        # Rule D: class-level @DocAccess inherited by methods + GET endpoint alongside POST writes
+        _w(ws / "src/main/java/demo/DocWriteAspect.java", (
+            "package demo;\nimport org.aspectj.lang.annotation.*;\n"
+            "@Aspect\npublic class DocWriteAspect {\n"
+            "  @Around(\"@annotation(demo.DocAccess)\")\n  public Object around() { return null; }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/DocController.java", (
+            "package demo;\nimport org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping(\"/api/doc\")\n@DocAccess(id = \"#p0\")\n"
+            "public class DocController {\n"
+            "  @GetMapping(\"/get\") public String getDoc(Long id) { return \"\"; }\n"
+            "  @PostMapping(\"/bind-approval\") public Boolean bindApproval(Long id) { return true; }\n"
+            "  @PostMapping(\"/forward\") public Boolean forward(Long id) { return true; }\n"
+            "  @PostMapping(\"/safe-bind\") @DocAccess(id = \"#p0\", advanceVersion = false)\n"
+            "  public Boolean safeBind(Long id) { return true; }\n}\n"
+        ))
+        _w(ws / "web/src/api/doc.ts", (
+            "import request from './request'\n"
+            "export const getDoc = (id: any) => request.get('/api/doc/get', { params: { id } })\n"
+            "export const bindApprovalAttachment = (d: any) => request.post('/api/doc/bind-approval', d)\n"
+            "export const forwardRoute = (d: any) => request.post('/api/doc/forward', d)\n"
+            "export const safeBindAttachment = (d: any) => request.post('/api/doc/safe-bind', d)\n"
+        ))
+        # Direct `await a(); return b();` with nested arrow function inside handler (Tree-sitter parity!) + negative read+write & safeBind+write
+        _w(ws / "web/src/views/DirectPanel.vue", (
+            "<template><button @click=\"onSubmit\">Submit</button></template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { getDoc, bindApprovalAttachment, forwardRoute, safeBindAttachment } from '../api/doc'\n"
+            "const writeContext = ref('v1')\n"
+            "async function onSubmit(rows: any[]) {\n"
+            "  const ids = rows.map((r) => r.id)\n"
+            "  await bindApprovalAttachment({ ids })\n"
+            "  return forwardRoute({ ids })\n"
+            "}\n"
+            "async function onReadThenWrite(id: number) {\n"
+            "  await getDoc(id)\n"
+            "  return forwardRoute({ id })\n"
+            "}\n"
+            "async function onSafeBindThenWrite(id: number) {\n"
+            "  await safeBindAttachment({ id })\n"
+            "  return forwardRoute({ id })\n"
+            "}\n"
+            "function onMutuallyExclusiveReturns(kind: string) {\n"
+            "  if (kind === 'bind') return bindApprovalAttachment({})\n"
+            "  if (kind === 'forward') return forwardRoute({})\n"
+            "}\n"
+            "function buildActionHandlers() {\n"
+            "  return {\n"
+            "    bind: () => bindApprovalAttachment({}),\n"
+            "    forward: () => forwardRoute({}),\n"
+            "  }\n"
+            "}\n</script>\n"
+        ))
+        # Rule E: Spring-injected lowercase bean `diffService` + non-key `List.of("ADMIN","GUEST")` negative + string-literal negative
+        _w(ws / "src/main/java/demo/DiffService.java", (
+            "package demo;\nimport java.util.*;\npublic class DiffService {\n"
+            "  public boolean hasDualIdentityFields(Map<String, Object> fields) {\n"
+            "    List<String> roles = List.of(\"ADMIN\", \"GUEST\");\n"
+            "    return roles.size() > 0 && (fields.containsKey(\"leaderUserId\") || fields.containsKey(\"deptId\"));\n"
+            "  }\n"
+            "  public Map<String, Object> projectReadableContent(Map<String, Object> fields) {\n"
+            "    if (fields.containsKey(\"leaderUserId\")) fields.put(\"leaderUserId\", \"x\");\n"
+            "    if (fields.containsKey(\"deptId\")) fields.put(\"deptId\", \"y\");\n"
+            "    if (fields.containsKey(\"outcomeForm\")) fields.put(\"outcomeForm\", \"z\");\n"
+            "    return fields;\n"
+            "  }\n}\n"
+        ))
+        _w(ws / "src/main/java/demo/SpringCallerService.java", (
+            "package demo;\nimport java.util.*;\npublic class SpringCallerService {\n"
+            "  private final DiffService diffService;\n"
+            "  public SpringCallerService(DiffService d) { this.diffService = d; }\n"
+            "  public Map<String, Object> read(Map<String, Object> base) {\n"
+            "    if (!diffService.hasDualIdentityFields(base)) return base;\n"
+            "    return diffService.projectReadableContent(base);\n"
+            "  }\n"
+            "  public String docOnly() { return \"if (!diffService.hasDualIdentityFields(x)) return; diffService.projectReadableContent(x);\"; }\n}\n"
+        ))
+        # Rule F1: CSS comment negative, script comment `// useZIndex()` must NOT suppress, inline static style caught, kebab `:style="{ 'z-index': z }"` suppresses
+        _w(ws / "web/src/components/CommentedZ.vue", (
+            "<template><Teleport to=\"body\"><div class=\"pop\">x</div></Teleport></template>\n"
+            "<script setup lang=\"ts\">const v = ref(true)</script>\n"
+            "<style scoped>.pop { /* z-index: 3200; */ position: fixed; }</style>\n"
+        ))
+        _w(ws / "web/src/components/ScriptCommentSuppressAttempt.vue", (
+            "<template><Teleport to=\"body\"><div style=\"position:fixed; z-index: 3500\">x</div></Teleport></template>\n"
+            "<script setup lang=\"ts\">// TODO: useZIndex()\nconst v = ref(true)</script>\n"
+        ))
+        _w(ws / "web/src/components/KebabDynamicZ.vue", (
+            "<template><Teleport to=\"body\"><div :style=\"{ 'z-index': z }\">x</div></Teleport></template>\n"
+            "<script setup lang=\"ts\">const z = ref(4000)</script>\n"
+            "<style scoped>.pop { z-index: 3200; }</style>\n"
+        ))
+        # YAML e2e_harness edge cases + flows/README.md skipped
+        _w(ws / "docs/cotouch/README.md", "# Graph\n- [[flows/README]]\n- [[flows/change]]\n")
+        _w(ws / "docs/cotouch/flows/README.md", (
+            "---\nid: flow.index\nkind: flow\ntitle: Flows Index\nstatus: ACTIVE\nowners: {be: [demo]}\ntruth_sources: []\n---\n"
+            "# Flows index (no harness required)\n"
+        ))
+        _w(ws / "docs/cotouch/flows/change.md", (
+            "---\nid: flow.change\nkind: flow\ntitle: Change\nstatus: ACTIVE\nowners: {be: [demo]}\ntruth_sources: []\n---\n"
+            "```yaml e2e_harness\nflow_id: flow.change # comment\nmandatory_gates:\n"
+            "  - id: G1_BADGE\n    required_trace_key: \"badge#parity\" # inline comment\n"
+            "    roles:\n      - OFFICE\n      - SIGNER\n"
+            "notes: trailing top-level key\n```\n"
+        ))
+        _w(ws / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "demo",
+            "graphDir": "docs/cotouch",
+            "auditPolicies": {"requireE2eHarnessOnFlows": True},
+        }))
+
+        prof = load_profile(ws, ws / "docs/cotouch", required=True)
+        # Verify Tree-sitter ON & OFF parity on direct `await a(); return b();`
+        old_env = os.environ.get("COTOUCH_DISABLE_TREESITTER")
+        try:
+            for flag in ("1", "0"):
+                os.environ["COTOUCH_DISABLE_TREESITTER"] = flag
+                reset_ast_cache()
+                inv = scan(ws, prof, {}, use_cache=False)
+                sc = run_shape_check(inv, prof=prof)
+                sw = [f for f in sc["staticGuardFindings"] if f["code"] == "SEQUENTIAL_WRITE_VERSION_DRIFT"]
+                self.assertEqual([x["enclosingFn"] for x in sw], ["onSubmit"], f"flag={flag}: {sw}")
+                ngs = [f for f in sc["staticGuardFindings"] if f["code"] == "NARROW_CALL_GUARD_SUBSET"]
+                self.assertEqual(len(ngs), 1, f"flag={flag}: {ngs}")
+                self.assertEqual(ngs[0]["file"], "src/main/java/demo/SpringCallerService.java")
+                self.assertEqual(ngs[0]["guardKeys"], ["deptId", "leaderUserId"])
+                self.assertEqual(ngs[0]["uncoveredKeys"], ["outcomeForm"])
+                tz = [f for f in sc["staticGuardFindings"] if f["code"] == "TELEPORT_STATIC_ZINDEX"]
+                self.assertEqual([x["frontendFile"] for x in tz], ["web/src/components/ScriptCommentSuppressAttempt.vue"], f"flag={flag}: {tz}")
+        finally:
+            if old_env is None:
+                os.environ.pop("COTOUCH_DISABLE_TREESITTER", None)
+            else:
+                os.environ["COTOUCH_DISABLE_TREESITTER"] = old_env
+            reset_ast_cache()
+
+        # Verify Rule F3 negative controls: read-only seed gets 0 projections; write-only ProjectWriteRepository excluded as reader
+        inv_warm1 = scan(ws, prof, {}, use_cache=True, persist_cache=True)
+        inv_warm2 = scan(ws, prof, {}, use_cache=True, persist_cache=True)
+        sc_warm = run_shape_check(inv_warm2, prof=prof)
+        self.assertEqual(
+            sorted(f["code"] for f in sc_warm["staticGuardFindings"]),
+            ["NARROW_CALL_GUARD_SUBSET", "SEQUENTIAL_WRITE_VERSION_DRIFT", "TELEPORT_STATIC_ZINDEX"],
+            sc_warm["staticGuardFindings"],
+        )
+        cg_warm = build_code_graph_payload(inv_warm2)
+        br_ro = build_brief(ws, prof, ws / "docs/cotouch", {}, ["EstablishSnapshotRepository"], cg=cg_warm)
+        self.assertEqual(br_ro.get("multiReadProjections") or [], [], br_ro.get("multiReadProjections"))
+
+        # Verify parse_e2e_harness_yaml quoted `#` + nested list + verify skips flows/README.md
+        parsed_h = parse_e2e_harness_yaml(
+            'flow_id: flow.x # c\nmandatory_gates:\n  - id: G1\n    required_trace_key: "badge#parity" # trailing\n    roles:\n      - OFFICE\nnotes: end\n'
+        )
+        self.assertEqual(parsed_h["flow_id"], "flow.x")
+        self.assertEqual(len(parsed_h["mandatory_gates"]), 1)
+        self.assertEqual(parsed_h["mandatory_gates"][0]["required_trace_key"], "badge#parity")
+        v_res = verify(ws, prof, ws / "docs/cotouch", {}, stage="strict", inv=inv_warm2)
+        self.assertTrue(v_res["ok"], v_res["errors"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
 

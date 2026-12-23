@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.10.0 — 2026-12-23
+
+聚焦**6 类通用零 Token 静态契约与对称性守卫（Rules A–F）**与**可选图谱 `e2e_harness` 门禁校验**，填补前后端权威动作裁决漂移、同基类/同接口兄弟不对称、Badge-List-Action 耦合漏改、共享版本切面连续写自冲突、过窄前置守卫真子集、Vue `<Teleport>` 静态层级遮挡与双读模型投影脱节 6 大真实漏检盲区（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`、`--strict` 0% 启发式误拦；98 项单元测试含对抗/Tree-sitter 开关一致性/SQLite 热缓存往返守卫 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：
+
+- **规则 A — 前端未消费后端权威动作/身份字段（`LEGACY_STATUS_PREDICATE` `MEDIUM`，`guards.py` + `contracts.py` + `audit.py` + `check_diff.py`）**：当后端分页/详情 DTO 暴露 `identity` / `actions` / `canApprove` 等权威裁决字段（支持 `auditPolicies.authorityFields` 自定义扩展）时，检测绑定该接口的 Vue/TS 视图与 Composable 是否仍凭本地 `status === '...'` + 权限守卫推断审批/操作按钮，严格隔离 `<template>` 与 `<script>` 注释并过滤普通管理页误报。
+- **规则 B — 同基类/同接口兄弟对称性矩阵与枚举分发缺口（`SIBLING_OVERRIDE_ASYMMETRY` / `SIBLING_IMPL_PATTERN_ASYMMETRY` / `ENUM_DISPATCH_COVERAGE_GAP` `MEDIUM`，`guards.py` + `contracts.py` + `brief.py` + `audit.py` + `check_diff.py` + `agent_hooks.py`）**：
+  - 自动构建抽象模板类（含 2 跳中间抽象基类、`Boolean.FALSE`/`false` 归一化）钩子覆写矩阵与同接口（含 3 跳间接实现）兄弟协作调用矩阵，高亮少数孤立子类及其覆写的旧钩子；`brief`（含通过调用方反查）自动免折叠并置顶最多 2 个孤立子类，`check-diff` 同时捕获新增孤立子类与仅改 Enum 未同步 `Map.of`/`Map.ofEntries` 注册表的缺口。
+  - 枚举常量解析全面兼容字符串/字符字面量（`')'`、`';'`）、Java 15+ 文本块（`"""..."""`）与嵌套注解参数。
+- **规则 C — 显式声明的耦合契约三元组与端口覆盖门禁（`COUPLED_TRIPLET_UNSYNCED` / `COUPLED_TRIPLET_READONLY_PEER` + `DEAD_TRIPLET_MEMBER` / `UNCOVERED_TRIPLET_PORT_IMPL`，`guards.py` + `check_diff.py` + `verify.py` + `profile.py` + `schemas/project-profile.schema.json`）**：支持在 `project-profile.json` 声明 `coupledTriplets`（如角标计数 × 列表查询 × 按钮动作）与 `portTripletCoverage`；改动过滤/权限/状态有效代码（忽略注释/日志/删除文件，按标识符与驼峰词边界匹配，严格同仓防跨仓同名撞车）时，对可写 `strict: true` 对端报 `HIGH`，对 `readOnly: true` 兄弟仓自动降级 `MEDIUM` 提示出回执不死锁；`verify` 严格校验成员路径（含拼写错误兄弟别名拦截）与接口实现 100% 覆盖。
+- **规则 D — 共享写版本切面多步连续写自冲突（`SEQUENTIAL_WRITE_VERSION_DRIFT` `MEDIUM`，`guards.py` + `contracts.py` + `scan.py`）**：合并 Spring 类级与方法级守卫注解并关联 AOP 切面，识别同一前端事件链（含 `await a(); return b();` 与 `beforeWrite` 回调，排除互斥 `return`/多回调字面量/读前缀辅助函数与 `advanceVersion = false` 豁免）未刷新上下文连续调用两个共用版本递增守卫的写接口。
+- **规则 E — 规范化/投影函数前置守卫过窄真子集（`NARROW_CALL_GUARD_SUBSET` `MEDIUM`，`guards.py` + `channels.py`）**：基于字符串/文本块安全的键集合提取与调用对分析（支持同类、静态工具类及 Spring 小写注入字段调用），当前置布尔守卫检查的键集 `S'` 是目标规范化/投影函数处理键集 `S` 的真子集（`S' ⊂ S`）时输出精确未覆盖键清单。
+- **规则 F 与 `e2e_harness` 门禁（`TELEPORT_STATIC_ZINDEX` / `DEPRECATED_ENDPOINT_PROJECTION_HINT` / `multiReadProjections` / `INVALID_E2E_HARNESS` / `MISSING_E2E_HARNESS`，`guards.py` + `brief.py` + `audit.py` + `verify.py` + `mcp_server.py` + `cache.py`）**：检测 Vue `<Teleport to="body">` 硬编码静态 `z-index`（CSS 与行内样式，支持 `:style="{ 'z-index': z }"`/`useZIndex` 豁免）、`auditPolicies.endpointReplacements` 废弃投影端点提示、`brief`/`mcp_server`/`pre-edit` 钩子输出写表独立读模型/快照投影，以及 `flows/*.md` 可选 `e2e_harness` YAML 块结构校验（缓存格式升至 `CACHE_FORMAT_VERSION = 31` / `FILE_RECORDS_FORMAT_VERSION = 23`）。
+
 ## 3.9.0 — 2026-12-15
 
 聚焦**新手 10 秒零准备体验**与**用户全局 git 配置导致 `check-diff` 静默漏报的修复**（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`；90 项单元测试 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：

@@ -88,6 +88,67 @@
     "forbiddenApiPatterns": { "type": "array", "items": { "type": "string" } },
     "customAnchors": { "type": "object" },
     "endpointScan": { "type": "object" },
+    "auditPolicies": {
+      "type": "object",
+      "properties": {
+        "authorityFields": { "type": "array", "items": { "type": "string" } },
+        "siblingAsymmetryMinGroup": { "type": "integer", "minimum": 3 },
+        "siblingAsymmetryThreshold": { "type": "number", "minimum": 0.5, "maximum": 1.0 },
+        "requireE2eHarnessOnFlows": { "type": "boolean" },
+        "versionGuardAnnotations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["annotation"],
+            "properties": {
+              "annotation": { "type": "string" },
+              "noAdvanceArgs": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "endpointReplacements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "type": "string" },
+              "to": { "type": "string" },
+              "contextGlobs": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    },
+    "coupledTriplets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "members"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "type": "string" },
+          "strict": { "type": "boolean" },
+          "triggerKeywords": { "type": "array", "items": { "type": "string" } },
+          "members": {
+            "type": "object",
+            "additionalProperties": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "portTripletCoverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["interface"],
+        "properties": {
+          "interface": { "type": "string" },
+          "memberRole": { "type": "string" },
+          "severity": { "type": "string", "enum": ["ERROR", "WARN"] }
+        }
+      }
+    },
     "stateArchetypes": {
       "type": ["object", "null"],
       "additionalProperties": { "type": "string" }

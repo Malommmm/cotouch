@@ -145,6 +145,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "tableWriteChannels": {"type": "array", "items": {"type": "object"}, "description": "Normal and async/bypass writers for database tables touched by the target."},
                 "storeWriteChannels": {"type": "array", "items": {"type": "object"}, "description": "Normal and guard/async mutators for frontend stores touched by the target."},
                 "bypassWriterTotal": {"type": "integer", "description": "Optional un-truncated count of distinct bypass/async writers across touched tables."},
+                "siblingSymmetry": {"type": "object", "description": "Optional abstract-base hook override asymmetry, interface sibling pattern asymmetry, and enum dispatch coverage gaps."},
+                "multiReadProjections": {"type": "array", "items": {"type": "object"}, "description": "Optional independent read-model / snapshot projections reading tables written by the target."},
                 "invisibleChannels": {"type": "object", "description": "Coupled event/MQ, Spring AOP aspect, cache, distributed lock, permission, and config channels (with channelTotals when truncated)."},
                 "decision": {"type": "object", "description": "Structured pre-edit Decision Gate verdict (`ALLOW`, `WARN`, or `HOLD`) with plain-language reasons."},
                 "affectedTests": {"type": "array", "items": {"type": "object"}, "description": "Targeted test files exercising the edited file(s), coupled collaborators, or touched tables, with run hints."},
@@ -452,6 +454,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                         "uiHeuristicsIncluded": {"type": "boolean"},
                         "orphanFrontendCalls": {"type": "integer"},
                         "permissionMismatches": {"type": "integer"},
+                        "staticGuardWarnings": {"type": "integer"},
                         "excludedFrontendFiles": {"type": "integer"},
                         "frontendApiExtractionRate": {"type": ["number", "null"]},
                         "coverageWarnings": {"type": "integer"},
@@ -465,6 +468,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "mismatches": {"type": "array", "items": {"type": "object"}, "description": "Backend DTO vs frontend TypeScript interface or template field mismatches."},
                 "orphanCalls": {"type": "array", "items": {"type": "object"}, "description": "Frontend HTTP calls missing a backend route (404 candidates)."},
                 "permissionMismatches": {"type": "array", "items": {"type": "object"}, "description": "Frontend RBAC permission codes with no matching backend guard."},
+                "staticGuardFindings": {"type": "array", "items": {"type": "object"}, "description": "MEDIUM static contract & symmetry warnings (authority fields, sibling override asymmetry, sequential write drift, narrow call guards, teleport z-index)."},
                 "heuristicFrontendCandidates": {"type": "array", "items": {"type": "object"}, "description": "Optional [HEURISTIC] lexical FE candidate leads when LOW_FE_EXTRACTION triggers."},
                 "blindSpots": {"type": "array", "items": {"type": "object"}, "description": "Optional static-boundary handoff hints (LOW_FE_EXTRACTION, RAW_RESPONSE_WRAPPER) naming files for LLM semantic inspection."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown audit report."},
@@ -752,6 +756,10 @@ def _brief_structured(res: dict[str, Any]) -> dict[str, Any]:
     }
     if res.get("bypassWriterTotal"):
         out["bypassWriterTotal"] = int(res["bypassWriterTotal"])
+    if res.get("siblingSymmetry"):
+        out["siblingSymmetry"] = dict(res["siblingSymmetry"])
+    if res.get("multiReadProjections"):
+        out["multiReadProjections"] = list(res["multiReadProjections"])
     if res.get("unmodeledBridgeTerms"):
         out["unmodeledBridgeTerms"] = list(res["unmodeledBridgeTerms"])
     if res.get("blindSpots"):

@@ -269,11 +269,14 @@ def verify(
     density: list[tuple[float, str, int, int]] = []
     confidence: collections.Counter[str] = collections.Counter()
     all_text: list[str] = []
+    flow_docs: list[tuple[str, str]] = []
 
     for md in md_files:
         rel = md.relative_to(graph_dir).as_posix()
         raw = read_text(md)
         all_text.append(raw)
+        if rel.startswith("flows/") and Path(rel).name.lower() not in ("readme.md", "index.md"):
+            flow_docs.append((rel, raw))
         fm, body = parse_frontmatter(raw)
         for tag in ("EXTRACTED", "INFERRED", "AMBIGUOUS", "CONTRACT_DRIFT"):
             confidence[tag] += len(re.findall(rf"\[{tag}(?:[:\s][^\]]*)?\]", raw))
@@ -583,6 +586,13 @@ def verify(
         joined = "\n".join(all_text)
         for rule in prof.get("coverage", []):
             errors.extend(_coverage(rule, inv, root, covered, joined, unverified))
+        from .guards import verify_coupled_triplets, verify_e2e_harnesses
+        trip_errs, trip_warns = verify_coupled_triplets(inv, prof, root)
+        errors.extend(trip_errs)
+        warnings.extend(trip_warns)
+        e2e_errs, e2e_warns = verify_e2e_harnesses(flow_docs, prof)
+        errors.extend(e2e_errs)
+        warnings.extend(e2e_warns)
 
     errors, sup_warn = _apply_suppressions(errors, prof.get("suppressions", []))
     warnings.extend(sup_warn)

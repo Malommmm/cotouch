@@ -43,12 +43,12 @@ Whenever exploring, editing, or finishing changes to a service, mapper, DB table
    ```bash
    <cotouch> brief --root <repo> "<target>"
    ```
-   Inspect **Decision Gate** (`ALLOW`/`WARN`/`HOLD`), `Must-Check Coupled Files` (`[EXACT]`/`[INFERRED]`/`[HEURISTIC]`: MyBatis `.xml`, DTOs, Spring AOP, `@Scheduled`/`@Async`/`afterCommit`/MQ/route-guard bypass writers, rare `unmodeledBridgeTerms`), **`Affected Tests`**, **`WHY Context`**, and **`blindSpots`**.
+   Inspect **Decision Gate** (`ALLOW`/`WARN`/`HOLD`), `Must-Check Coupled Files` (`[EXACT]`/`[INFERRED]`/`[HEURISTIC]`: MyBatis `.xml`, DTOs, Spring AOP, `@Scheduled`/`@Async`/`afterCommit`/MQ/route-guard bypass writers, rare `unmodeledBridgeTerms`), **`Sibling Override & Pattern Asymmetry Matrix`** (unfolded minority/legacy subclasses), **`Multi-Read / Snapshot Projections`**, **`Affected Tests`**, **`WHY Context`**, and **`blindSpots`**.
 3. **`check-diff` — Post-edit omission gate (run right before declaring done)**:
    ```bash
    <cotouch> check-diff --root <repo>
    ```
-   Fix all deterministic **`HIGH`** breaks (`FRONTEND_DTO_FIELD_UNSYNCED`, `BREAKING_API_ROUTE_CHANGE`, `FRONTEND_ENDPOINT_ORPHANED`, `ENTITY_FIELD_UNSYNCED`, `DDL_COLUMN_UNSYNCED`, `UNBOUND_MAPPER_XML_METHOD`, `XML_INCLUDE_COLUMN_UNSYNCED`, `MAPSTRUCT_MAPPING_BROKEN`, `STORE_MEMBER_REMOVED`, `PERMISSION_CODE_UNSYNCED`, `AOP_ANNOTATION_REMOVED`, `PROTO_CONTRACT_BREAKING_CHANGE`); review **`MEDIUM`** reminders (`// cotouch-ack: <Target>` if verified intentional).
+   Fix all deterministic **`HIGH`** breaks (`FRONTEND_DTO_FIELD_UNSYNCED`, `BREAKING_API_ROUTE_CHANGE`, `FRONTEND_ENDPOINT_ORPHANED`, `ENTITY_FIELD_UNSYNCED`, `DDL_COLUMN_UNSYNCED`, `UNBOUND_MAPPER_XML_METHOD`, `XML_INCLUDE_COLUMN_UNSYNCED`, `MAPSTRUCT_MAPPING_BROKEN`, `STORE_MEMBER_REMOVED`, `PERMISSION_CODE_UNSYNCED`, `AOP_ANNOTATION_REMOVED`, `PROTO_CONTRACT_BREAKING_CHANGE`, plus opt-in strict `COUPLED_TRIPLET_UNSYNCED`); review **`MEDIUM`** reminders (`SIBLING_OVERRIDE_ASYMMETRY`, `SIBLING_IMPL_PATTERN_ASYMMETRY`, `ENUM_DISPATCH_COVERAGE_GAP`, `SEQUENTIAL_WRITE_VERSION_DRIFT`, `NARROW_CALL_GUARD_SUBSET`, `LEGACY_STATUS_PREDICATE`, `TELEPORT_STATIC_ZINDEX`, `DEPRECATED_ENDPOINT_PROJECTION_HINT`, `COUPLED_TRIPLET_READONLY_PEER`; use `// cotouch-ack: <Target>` if verified intentional).
 
 ## 3. Targeted Queries & Honest Static Boundaries (`blindSpots`)
 

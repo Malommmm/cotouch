@@ -48,6 +48,9 @@ DEFAULT_PROFILE: dict[str, Any] = {
     "forbiddenApiPatterns": ["/*", "/**"],
     "customAnchors": {},
     "endpointScan": {"include": ["**"], "exclude": []},
+    "auditPolicies": {},
+    "coupledTriplets": [],
+    "portTripletCoverage": [],
     "stateArchetypes": None,          # None -> engine defaults; dict name -> regex overrides
     "hotspotExclude": [],
     "coverage": [],

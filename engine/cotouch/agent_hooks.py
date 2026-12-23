@@ -505,8 +505,23 @@ def run_pre_edit_hook(
     tla_specs = br.get("tlaSpecs") or []
     sweep = br.get("sweepMode") or {}
     aff_tests = br.get("affectedTests") or []
+    sym_d = br.get("siblingSymmetry") or {}
+    sym_alerts: list[str] = []
+    for oa in (sym_d.get("overrideAsymmetries") or ())[:2]:
+        outs = ", ".join(f"{o['className']}={o['effectiveValue']}" for o in (oa.get("outliers") or ())[:3])
+        sym_alerts.append(f"{oa['baseClass']}#{oa['hookMethod']} ({oa['majorityCount']}/{oa['totalSubclasses']}={oa['majorityValue']}; outliers: {outs})")
+    for pa in (sym_d.get("patternAsymmetries") or ())[:2]:
+        outs = ", ".join(o["className"] for o in (pa.get("outliers") or ())[:3])
+        sym_alerts.append(f"{pa['interface']}->{pa['patternCall']} ({pa['coveredCount']}/{pa['totalImpls']}; missing: {outs})")
+    for eg in (sym_d.get("enumDispatchGaps") or ())[:2]:
+        sym_alerts.append(f"{eg['enum']} dispatch gap ({', '.join(eg.get('missingConstants') or ())})")
+    mrps = br.get("multiReadProjections") or []
+    mrp_alerts = [
+        f"{m['table']} -> {', '.join(r['name'] for r in (m.get('readers') or ())[:3])}"
+        for m in mrps[:3]
+    ]
     has_hazard = bool(
-        verdict in ("HOLD", "WARN") or bypasses or aop_aspects or xml_or_mappers or ev_consumers or cache_or_locks or tla_specs or sweep.get("triggered") or br.get("tier") == "T2"
+        verdict in ("HOLD", "WARN") or bypasses or aop_aspects or xml_or_mappers or ev_consumers or cache_or_locks or tla_specs or sweep.get("triggered") or sym_alerts or mrp_alerts or br.get("tier") == "T2"
     )
     if not has_hazard:
         return {"triggered": False, "denied": False, "verdict": "ALLOW", "reason": "low_risk_no_hidden_channels", "file": rel, "text": "", "output": ""}
@@ -557,6 +572,10 @@ def run_pre_edit_hook(
         lines.append(f"  - Coupled DTO / callers: {', '.join(dto_or_callers[:5])}")
     if tla_specs:
         lines.append(f"  - TLA+ safety invariants: {', '.join(tla_specs[:3])}")
+    if sym_alerts:
+        lines.append(f"  - Sibling symmetry outliers: {'; '.join(sym_alerts[:3])}")
+    if mrp_alerts:
+        lines.append(f"  - Independent read models / snapshots on written tables: {'; '.join(mrp_alerts[:3])}")
     if sweep.get("triggered"):
         lines.append(f"  - High fan-in ({sweep.get('maxInDegree')} dependents): run full symbol search (`rg -w`) if changing signatures.")
     if aff_tests:

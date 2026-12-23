@@ -39,11 +39,15 @@ def _fold_touchpoint_sibling_impls(
     nodes_meta: dict[str, Any],
     seed_files: set[str],
     min_group: int = 3,
+    protected_unfold_files: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Collapse >=min_group sibling strategy/service implementations of the same domain interface into 1 summary touchpoint."""
+    unfold = protected_unfold_files or set()
     by_iface: dict[str, list[int]] = {}
     for idx, it in enumerate(items):
         if it.get("hop") == 0 or it.get("role") in ("mapper", "mapper_xml", "entity", "vo", "enum", "constants"):
+            continue
+        if it.get("file") and it["file"] in unfold:
             continue
         for iface in impl_to_ifaces.get(it.get("entity", ""), ()):
             iname = iface.rsplit(":", 1)[-1].rsplit(".", 1)[-1]
@@ -104,7 +108,7 @@ def _is_diversity_protected(idx: int, item: dict[str, Any]) -> bool:
     if via in ("BYPASS_WRITER", "BYPASS_STORE_WRITER", "<-ADVISES"):
         return True
     reasons = item.get("reasons") or ()
-    return any(r.startswith(("bypass ", "AOP aspect")) for r in reasons)
+    return any(r.startswith(("bypass ", "AOP aspect", "sibling asymmetry outlier")) for r in reasons)
 
 
 def _apply_top_k_role_diversity(
@@ -177,6 +181,7 @@ def compose_delivered_brief_tiers(
     impl_to_ifaces: dict[str, list[str]] | None = None,
     confirmed_write_tables: set[str] | None = None,
     confirmed_downstream_services: set[str] | None = None,
+    protected_unfold_files: set[str] | None = None,
 ) -> dict[str, Any]:
     """Produce the exact post-pinning, post-folding Must-Check & Extended lists delivered by `cotouch brief`."""
     nodes_meta = cg.get("nodes", {})
@@ -189,10 +194,18 @@ def compose_delivered_brief_tiers(
     raw_must = [dict(x) for x in ranked_bundle.get("mustCheck", [])]
     coupled_must: dict[str, dict[str, Any]] = {}
     coupled_ext: dict[str, dict[str, Any]] = {}
-    for item in _fold_touchpoint_sibling_impls(raw_must, impl_to_ifaces, nodes_meta, seed_files):
+    for item in _fold_touchpoint_sibling_impls(
+        raw_must, impl_to_ifaces, nodes_meta, seed_files, protected_unfold_files=protected_unfold_files
+    ):
         coupled_must.setdefault(item["file"], item)
     folded_slots_freed = max(0, len(raw_must) - len(coupled_must))
-    for item in _fold_touchpoint_sibling_impls([dict(x) for x in ranked_bundle.get("extended", [])], impl_to_ifaces, nodes_meta, seed_files):
+    for item in _fold_touchpoint_sibling_impls(
+        [dict(x) for x in ranked_bundle.get("extended", [])],
+        impl_to_ifaces,
+        nodes_meta,
+        seed_files,
+        protected_unfold_files=protected_unfold_files,
+    ):
         if item["file"] not in coupled_must:
             coupled_ext.setdefault(item["file"], item)
 
@@ -359,6 +372,21 @@ def compose_delivered_brief_tiers(
                 "rrfScore": bp["rrfScore"],
                 "reasons": why,
             }
+
+    # Pin up to 2 unfolded sibling-asymmetry outliers right after hop-0 & bypasses so they stay visible in Must-Check
+    unfold_set = set(protected_unfold_files or ())
+    if unfold_set:
+        unfold_pinned = 0
+        for uf in sorted(unfold_set):
+            if unfold_pinned >= 2 or uf in seed_files or uf in pinned_must:
+                continue
+            existing_u = coupled_must.pop(uf, None) or coupled_ext.pop(uf, None)
+            if existing_u is not None:
+                rs = list(existing_u.get("reasons") or [])
+                if not any(r.startswith("sibling asymmetry outlier") for r in rs):
+                    existing_u["reasons"] = ["sibling asymmetry outlier (unfolded)"] + rs
+                pinned_must[uf] = existing_u
+                unfold_pinned += 1
 
     for f_key, item in coupled_must.items():
         if f_key in overflow_bypass_files and int(item.get("hop", 2)) >= 2:
@@ -825,6 +853,17 @@ def compute_brief_decision(data: dict[str, Any]) -> dict[str, Any]:
         warn_reasons.append(f"shared cache/lock key(s): {key_lbl}")
     if any(x.get("role") in ("mapper", "mapper_xml") for x in must):
         warn_reasons.append("coupled MyBatis Mapper / XML contract")
+    sym = data.get("siblingSymmetry") or {}
+    if sym.get("overrideAsymmetries"):
+        oa0 = sym["overrideAsymmetries"][0]
+        warn_reasons.append(
+            f"sibling override asymmetry on {oa0['baseClass']}#{oa0['hookMethod']} ({len(oa0['outliers'])} outlier(s))"
+        )
+    elif sym.get("patternAsymmetries"):
+        pa0 = sym["patternAsymmetries"][0]
+        warn_reasons.append(
+            f"sibling implementation pattern asymmetry on {pa0['interface']} ({pa0['patternCall']})"
+        )
     if data.get("tier") == "T2" and not hold_reasons:
         warn_reasons.append("T2 high-risk trigger file")
 
@@ -1178,6 +1217,47 @@ def build_brief(
     table_writers = [run_writers_query(graph_dir, prof, f"db:table:{t}", cg) for t in sorted(touched_tables)[:6]]
     store_writers = [run_writers_query(graph_dir, prof, f"state:store:{s}", cg) for s in sorted(touched_stores)[:6]]
 
+    from .guards import analyze_sibling_symmetry, collect_multi_read_projections
+    sym_focus = (
+        set(all_matched_seeds)
+        | set(channel_seeds)
+        | {x["entity"] for x in list(ranked_bundle["mustCheck"]) + list(ranked_bundle["extended"]) if x.get("entity")}
+    )
+    sym_res = analyze_sibling_symmetry(
+        nodes_meta,
+        cg.get("edges", []),
+        prof=prof,
+        focus_entities=sym_focus if sym_focus else None,
+        mode="brief",
+    )
+    # Scope multi-read projections strictly to tables actually WRITTEN by the seed (not read-only queries)
+    brief_write_tables: set[str] = set(confirmed_write_tables)
+    if not (active_sym and confirmed_write_tables):
+        writer_seeds: set[str] = set(all_matched_seeds) | set(channel_seeds) | set(confirmed_ds_services)
+        if any((nodes_meta.get(s) or {}).get("role") == "controller" or s.startswith("api:") for s in all_matched_seeds):
+            for edge in cg.get("edges", []):
+                if edge["source"] in set(all_matched_seeds) and edge["relation"] in ("HANDLED_BY", "DEPENDS_ON"):
+                    if (nodes_meta.get(edge["target"]) or {}).get("role") == "service":
+                        writer_seeds.add(edge["target"])
+        repo_write_targets: set[str] = set()
+        for edge in cg.get("edges", []):
+            if edge["source"] in writer_seeds:
+                if edge["relation"] == "WRITES_TABLE" and edge["target"].startswith("db:table:"):
+                    brief_write_tables.add(edge["target"][9:])
+                elif edge["relation"] == "CALLS_REPO_WRITE":
+                    repo_write_targets.add(edge["target"])
+        if repo_write_targets:
+            for edge in cg.get("edges", []):
+                if (
+                    edge["source"] in repo_write_targets
+                    and edge["relation"] in ("WRITES_TABLE", "MAPS_TABLE")
+                    and edge["target"].startswith("db:table:")
+                ):
+                    brief_write_tables.add(edge["target"][9:])
+    multi_read_projections = collect_multi_read_projections(
+        nodes_meta, cg.get("edges", []), brief_write_tables, all_seed_files
+    )
+
     delivered = compose_delivered_brief_tiers(
         ranked_bundle=ranked_bundle,
         seed_entities=all_matched_seeds,
@@ -1192,6 +1272,7 @@ def build_brief(
         max_pinned_bypasses=MAX_PINNED_BYPASS,
         confirmed_write_tables=confirmed_write_tables or None,
         confirmed_downstream_services=confirmed_ds_services or None,
+        protected_unfold_files=sym_res.get("unfoldFiles") or None,
     )
 
     rules: list[dict[str, Any]] = []
@@ -1366,6 +1447,14 @@ def build_brief(
     }
     if delivered.get("bypassWriterTotal"):
         data["bypassWriterTotal"] = int(delivered["bypassWriterTotal"])
+    if sym_res["overrideAsymmetries"] or sym_res["patternAsymmetries"] or sym_res["enumDispatchGaps"]:
+        data["siblingSymmetry"] = {
+            "overrideAsymmetries": sym_res["overrideAsymmetries"][:8],
+            "patternAsymmetries": sym_res["patternAsymmetries"][:8],
+            "enumDispatchGaps": sym_res["enumDispatchGaps"][:8],
+        }
+    if multi_read_projections:
+        data["multiReadProjections"] = multi_read_projections
     if unmodeled_bridges:
         data["unmodeledBridgeTerms"] = unmodeled_bridges
     if locate_fallback_files:
@@ -1470,6 +1559,38 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
             norm = ", ".join(_format_writer_chip(x) for x in norm_src[:6]) or "_none_"
             byp = ", ".join(_format_writer_chip(x) for x in w.get("bypassAndAsyncWriters", [])[:6]) or "_none_"
             lines.append(f"- **Table `{tbl}`** — normal/peer writers: {norm}; async/bypass writers: {byp}")
+
+    mrps = d.get("multiReadProjections") or []
+    if mrps:
+        lines.append("\n## Multi-Read / Snapshot Projections")
+        for mrp in mrps[:5]:
+            rchips = ", ".join(f"`{r['name']}` (`{r['file']}`)" for r in mrp.get("readers", [])[:6])
+            lines.append(f"- **Table `{mrp['table']}`** — independent read models / snapshots: {rchips}")
+
+    sym_d = d.get("siblingSymmetry") or {}
+    if any(sym_d.get(k) for k in ("overrideAsymmetries", "patternAsymmetries", "enumDispatchGaps")):
+        lines.append("\n## Sibling Override & Pattern Asymmetry Matrix")
+        for oa in (sym_d.get("overrideAsymmetries") or [])[:5]:
+            out_s = ", ".join(
+                f"`{o['className']}`={o['effectiveValue']}"
+                + (f" (legacy: {', '.join(o['relatedLegacyHooks'])})" if o.get("relatedLegacyHooks") else "")
+                for o in oa.get("outliers", [])[:5]
+            )
+            lines.append(
+                f"- **`{oa['baseClass']}#{oa['hookMethod']}`** — {oa['majorityCount']}/{oa['totalSubclasses']} override to `{oa['majorityValue']}`; "
+                f"**outlier(s) (unfolded)**: {out_s}"
+            )
+        for pa in (sym_d.get("patternAsymmetries") or [])[:5]:
+            out_s = ", ".join(f"`{o['className']}`" for o in pa.get("outliers", [])[:5])
+            lines.append(
+                f"- **Interface `{pa['interface']}`** — {pa['coveredCount']}/{pa['totalImpls']} call `{pa['patternCall']}`; "
+                f"**missing in**: {out_s}"
+            )
+        for eg in (sym_d.get("enumDispatchGaps") or [])[:5]:
+            miss_s = ", ".join(f"`{c}`" for c in eg.get("missingConstants", []))
+            lines.append(
+                f"- **Enum Dispatch `{eg['enum']}`** (`{eg['file']}:{eg['line']}`) — {eg['coveredCount']}/{eg['totalCount']} covered; **missing**: {miss_s}"
+            )
 
     sws = d.get("storeWriteChannels", [])
     if sws:

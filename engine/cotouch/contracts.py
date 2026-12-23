@@ -635,6 +635,87 @@ def _parse_super_generics(super_clause: str) -> dict[str, list[str]]:
     return out
 
 
+_JVM_ENUM_QUAL_REF_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]{2,})\s*\.\s*([A-Z][A-Z0-9_]{1,48})\b")
+
+
+def _extract_jvm_enum_constants(clean: str, stem: str) -> list[str]:
+    """Extract declared enum constant names from a Java/Kotlin enum declaration (string/char/text-block safe)."""
+    m = re.search(rf"\benum\s+{re.escape(stem)}\b[^{{]*\{{", clean)
+    if not m:
+        return []
+    body_tail = clean[m.end() : m.end() + 16000]
+    n = len(body_tail)
+    stripped_chars: list[str] = []
+    d_b = 0
+    d_p = 0
+    i = 0
+    in_q = ""
+    while i < n:
+        ch = body_tail[i]
+        if in_q:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+            i += 1
+            continue
+        if ch == '"' and body_tail.startswith('"""', i):
+            end_tb = body_tail.find('"""', i + 3)
+            if end_tb == -1:
+                break
+            i = end_tb + 3
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+            i += 1
+            continue
+        if ch == "{":
+            d_b += 1
+        elif ch == "}":
+            if d_b == 0:
+                break
+            d_b -= 1
+        elif ch == "(" and d_b == 0:
+            d_p += 1
+        elif ch == ")" and d_b == 0:
+            d_p = max(0, d_p - 1)
+        elif ch == ";" and d_b == 0 and d_p == 0:
+            break
+        elif d_b == 0 and d_p == 0:
+            stripped_chars.append(ch)
+        i += 1
+    out: list[str] = []
+    for part in "".join(stripped_chars).split(","):
+        # Annotations with `(...)` already had their balanced parens stripped above; remove bare `@Ann` tokens
+        p = re.sub(r"@[\w.]+", " ", part).strip()
+        if re.fullmatch(r"[A-Z][A-Z0-9_]{1,48}", p) and p not in out:
+            out.append(p)
+    return out[:80]
+
+
+def _extract_jvm_enum_dispatches(clean: str) -> list[dict[str, Any]]:
+    """Extract `Map.ofEntries(...)` / `Map.of(...)` blocks dispatching over >=3 constants of an `*Enum` class."""
+    out: list[dict[str, Any]] = []
+    for mm in re.finditer(r"\bMap\s*\.\s*(?:ofEntries|of)\s*\(", clean):
+        open_p = mm.end() - 1
+        body, _ = _extract_balanced_call_body(clean, open_p)
+        if not body:
+            continue
+        by_enum: dict[str, list[str]] = collections.defaultdict(list)
+        for em in _JVM_ENUM_QUAL_REF_RE.finditer(body):
+            enm, cst = em.group(1), em.group(2)
+            if cst not in by_enum[enm]:
+                by_enum[enm].append(cst)
+        ln = clean.count("\n", 0, mm.start()) + 1
+        for enm, csts in by_enum.items():
+            if len(csts) >= 3:
+                out.append({"enum": enm, "constants": csts, "line": ln, "kind": "map"})
+        if len(out) >= 12:
+            break
+    return out
+
+
 def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False) -> dict[str, Any]:
     clean = strip_comments_preserve_strings(txt)
     pm = _JVM_PKG_RE.search(clean)
@@ -695,18 +776,29 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
                 mp_service_entity = cand_ent
             break
 
-    super_types = {
-        t for t in _UPPER_IDENT_RE.findall(super_clause)
-        if t not in _IGNORE_SUPERTYPES and t != stem and t not in type_params
-    }
-    if managed_entity:
-        super_types.discard(managed_entity)
-    if mp_service_entity:
-        super_types.discard(mp_service_entity)
-    for g_args in super_generics.values():
-        for ga in g_args:
-            if ga:
-                super_types.discard(ga)
+    is_abstract = bool(kind == "interface" or re.search(rf"\babstract\s+class\s+{re.escape(stem)}\b", clean))
+
+    def _clean_super_names(clause_s: str) -> set[str]:
+        s_generics = _parse_super_generics(clause_s)
+        names = {
+            t for t in _UPPER_IDENT_RE.findall(clause_s)
+            if t not in _IGNORE_SUPERTYPES and t != stem and t not in type_params
+        }
+        if managed_entity:
+            names.discard(managed_entity)
+        if mp_service_entity:
+            names.discard(mp_service_entity)
+        for g_args in s_generics.values():
+            for ga in g_args:
+                if ga:
+                    names.discard(ga)
+        return names
+
+    extends_types = _clean_super_names(ext_str)
+    implements_types = _clean_super_names(imp_str)
+    super_types = extends_types | implements_types
+    enum_constants = _extract_jvm_enum_constants(clean, stem) if kind == "enum" else []
+    enum_dispatches = _extract_jvm_enum_dispatches(clean) if "Map.of" in clean else []
 
     tm = _TABLE_NAME_RE.search(clean)
     explicit_table = (tm.group(1) or tm.group(2) or tm.group(3)).lower() if tm else None
@@ -790,7 +882,29 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
     ast_jvm = enrich_java_with_ast(txt, stem)
     if ast_jvm is not None:
         if ast_jvm["methods"]:
-            m_data["methods"] = ast_jvm["methods"]
+            prev_by_key: dict[tuple[str, int], dict[str, Any]] = {}
+            prev_by_name_list: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+            for pm in m_data["methods"]:
+                prev_by_key[(pm["name"], int(pm.get("startLine") or 0))] = pm
+                prev_by_name_list[pm["name"]].append(pm)
+            merged_methods: list[dict[str, Any]] = []
+            for am in ast_jvm["methods"]:
+                rec_m = dict(am)
+                asl = int(am.get("startLine") or 0)
+                prev_m = prev_by_key.get((am["name"], asl))
+                if prev_m is None:
+                    cands_m = prev_by_name_list.get(am["name"]) or []
+                    near = [pm for pm in cands_m if abs(int(pm.get("startLine") or 0) - asl) <= 3]
+                    if near:
+                        prev_m = min(near, key=lambda pm: abs(int(pm.get("startLine") or 0) - asl))
+                    elif len(cands_m) == 1:
+                        prev_m = cands_m[0]
+                if prev_m:
+                    for extra_k in ("isOverride", "visibility", "isAbstract", "simpleReturn", "mapKeys"):
+                        if extra_k in prev_m:
+                            rec_m[extra_k] = prev_m[extra_k]
+                merged_methods.append(rec_m)
+            m_data["methods"] = merged_methods
             m_data["functions"] = ast_jvm["functions"]
         for mn, syms in ast_jvm["functionCalls"].items():
             m_data["functionCalls"][mn] = sorted(set(m_data["functionCalls"].get(mn, ())) | set(syms))
@@ -825,6 +939,12 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "wildcardPkgs": wildcard_pkgs,
         "staticImportClasses": sorted(static_import_classes),
         "superTypes": super_types,
+        "extendsTypes": extends_types,
+        "implementsTypes": implements_types,
+        "isAbstract": is_abstract,
+        "enumConstants": enum_constants,
+        "enumDispatches": enum_dispatches,
+        "guardCallPairs": m_data.get("guardCallPairs", []),
         "managedEntity": managed_entity,
         "mpServiceEntity": mp_service_entity,
         "mpServiceEntityParamIdx": mp_service_entity_param_idx,
@@ -2353,28 +2473,355 @@ def _extract_es6_destructuring_groups(clean_txt: str) -> dict[str, set[str]]:
     return groups
 
 
+_UI_AUTH_FIELD_RE = re.compile(
+    r"""\b(?:scope\.row|row|record|item|detail|approval|form|data|model|res|resp)\s*(?:\?\.)?(?:\.\s*value\s*\??)?\.\s*([a-zA-Z_][A-Za-z0-9_]*)\b"""
+)
+_UI_AUTH_STATUS_PRED_RE = re.compile(
+    r"""\b([a-zA-Z_$][\w$.]*status|status|state)\s*(?:===|!==|==|!=)\s*['"]([A-Z][A-Z0-9_]{2,}|approve|review|pending|submitted)['"]"""
+    r"""|\[\s*['"][A-Z][A-Z0-9_]{2,}['"][^\]]{0,120}\]\s*\.\s*includes\s*\(\s*[a-zA-Z_$][\w$.]*status\b""",
+    re.I,
+)
+_UI_WORKFLOW_STATUS_LITS = frozenset({
+    "UNDER_REVIEW", "PENDING", "PENDING_REVIEW", "SUBMITTED", "WAIT_APPROVE", "WAIT_AUDIT",
+    "APPROVING", "AUDITING", "REVIEWING", "IN_REVIEW", "TO_REVIEW", "UNREVIEWED",
+    "PENDING_APPROVAL", "WAIT_SIGN", "SIGNING",
+})
+_UI_AUTH_PERM_GUARD_RE = re.compile(
+    r"""\b(?:hasPerm|hasAuth|hasPermission|checkPermi|checkRole|v-hasPermi|v-hasRole|v-auth|canReview\w*|canApprove\w*|isManage\w*|userStore\.permissions)\b"""
+)
+_UI_AUTH_ACTION_MODE_RE = re.compile(
+    r"""\breturn\s+['"](?:approve|review|audit|sign)['"]|\bmode\s*:\s*['"](?:approve|review|audit|sign)['"]|['"](?:审批|审核|签批)['"]"""
+)
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+_CSS_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_VUE_TELEPORT_BODY_RE = re.compile(r"""<teleport\b[^>]*\bto\s*=\s*['"]body['"]""", re.I)
+_VUE_STYLE_BLOCK_RE = re.compile(r"""<style\b[^>]*>([\s\S]*?)</style>""", re.I)
+_VUE_STATIC_ZINDEX_RE = re.compile(r"""\bz-index\s*:\s*(\d{3,7})\s*[;}\n'"]""")
+_VUE_DYNAMIC_ZINDEX_RE = re.compile(
+    r"""\b(?:useZIndex|nextZIndex|PopupManager|zIndexManager)\b|:\s*style\s*=\s*(["'])(?:(?!\1).){0,160}?(?:zIndex|z-index)""",
+    re.I | re.S,
+)
+_TS_WRITE_CTX_HINT_RE = re.compile(r"""\b(?:writeContext|WriteContext|X-[A-Za-z-]*Write-Context|dataVersion|writeVersion)\b""")
+_TS_REFRESH_CALL_RE = re.compile(
+    r"""\b(?:refresh\w*|refetch\w*|reload\w*|peek\w*|fetch\w*|load\w*|sync\w*Context|guardFor|getDetail\w*)\s*\(""",
+    re.I,
+)
+_KNOWN_AUTH_PRIORITY = frozenset({
+    "actions", "allowedActions", "identity", "roleIdentity",
+    "canApprove", "canReview", "canEdit", "canDelete", "canHandoff", "canSubmit",
+    "editable", "editableFields", "viewable", "actionCodes",
+})
+
+
+_VUE_SCRIPT_OR_STYLE_RE = re.compile(r"<(?:script|style)\b[^>]*>[\s\S]*?</(?:script|style)>", re.I)
+_VUE_SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>([\s\S]*?)</script>", re.I)
+
+
+def _strip_html_comments_keep_newlines(src: str) -> str:
+    return _HTML_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), src)
+
+
+def _strip_css_comments_keep_newlines(src: str) -> str:
+    return _CSS_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), src)
+
+
+def _vue_template_only_keep_newlines(raw_txt: str) -> str:
+    no_html = _strip_html_comments_keep_newlines(raw_txt)
+    return _VUE_SCRIPT_OR_STYLE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), no_html)
+
+
+def _vue_script_only_keep_newlines(clean_txt: str) -> str:
+    """Keep only `<script>` block contents from JS-comment-stripped Vue source while preserving exact line numbers."""
+    parts: list[str] = []
+    pos = 0
+    for m in _VUE_SCRIPT_BLOCK_RE.finditer(clean_txt):
+        parts.append("\n" * clean_txt.count("\n", pos, m.start(1)))
+        parts.append(m.group(1))
+        pos = m.end(1)
+    if pos < len(clean_txt):
+        parts.append("\n" * clean_txt.count("\n", pos, len(clean_txt)))
+    return "".join(parts)
+
+
+def extract_ui_authority_signals(raw_txt: str, clean_txt: str, rel: str) -> dict[str, Any] | None:
+    """Extract authority-field consumption, legacy status predicates, and permission guards (comment-stripped)."""
+    if not rel.endswith((".vue", ".tsx", ".jsx", ".ts", ".js")):
+        return None
+    # Isolate comment-stripped <template> and comment-stripped <script> for .vue so neither HTML nor JS comments leak
+    if rel.endswith(".vue"):
+        tpl_only = _vue_template_only_keep_newlines(raw_txt)
+        script_only = _vue_script_only_keep_newlines(clean_txt)
+        scan_sources: tuple[str, ...] = (tpl_only, script_only)
+    else:
+        tpl_only = clean_txt
+        script_only = clean_txt
+        scan_sources = (clean_txt,)
+    consumed: set[str] = set()
+    for src in scan_sources:
+        for m in _UI_AUTH_FIELD_RE.finditer(src):
+            consumed.add(m.group(1))
+    for ks in _extract_es6_destructuring_groups(script_only).values():
+        consumed.update(ks)
+    for src in scan_sources:
+        for m in re.finditer(
+            r"""\.\s*(actions|allowedActions|identity|roleIdentity|canApprove|canReview|canEdit|canDelete|canHandoff|canSubmit|editable|editableFields|viewable|actionCodes)\b""",
+            src,
+        ):
+            consumed.add(m.group(1))
+    preds: list[dict[str, Any]] = []
+    for m in _UI_AUTH_STATUS_PRED_RE.finditer(script_only):
+        lit = (m.group(2) or "").upper()
+        snippet = m.group(0).strip()[:120]
+        if lit in ("APPROVED", "REJECTED", "CANCELLED", "CANCELED", "TERMINATED", "COMPLETED", "CLOSED", "DRAFT", "RETURNED"):
+            continue
+        if not lit or lit in _UI_WORKFLOW_STATUS_LITS or "REVIEW" in lit or "PENDING" in lit or "AUDIT" in lit or lit.startswith("WAIT_"):
+            ln = script_only.count("\n", 0, m.start()) + 1
+            preds.append({"line": ln, "expr": snippet, "literal": lit or "LIST"})
+            if len(preds) >= 12:
+                break
+    # Check template directives on template-only comment-stripped source + script guards on script-only comment-stripped source
+    has_perm = bool(_UI_AUTH_PERM_GUARD_RE.search(script_only)) or (
+        rel.endswith(".vue") and bool(re.search(r"\bv-(?:hasPermi|hasRole|auth)\b", tpl_only))
+    )
+    has_mode = bool(_UI_AUTH_ACTION_MODE_RE.search(script_only)) or (
+        rel.endswith(".vue") and bool(re.search(r"""['"](?:审批|审核|签批)['"]""", tpl_only))
+    )
+    if not consumed and not preds and not has_perm:
+        return None
+    # Keep known authority fields first so alphabetical capping never drops custom/late-alphabet authority names
+    prio = sorted(f for f in consumed if f in _KNOWN_AUTH_PRIORITY or f.startswith(("can", "is", "allow", "has")))
+    rest = sorted(f for f in consumed if f not in set(prio))
+    return {
+        "consumedFields": (prio + rest)[:128],
+        "statusPredicates": preds,
+        "hasPermissionGuard": has_perm,
+        "hasActionModeDecision": has_mode,
+    }
+
+
+def extract_vue_teleport_static_zindex(raw_txt: str, clean_txt: str, rel: str) -> list[dict[str, Any]]:
+    """Detect Vue `<Teleport to="body">` overlays with hardcoded CSS/inline `z-index` lacking dynamic `useZIndex`."""
+    if not rel.endswith(".vue"):
+        return []
+    no_html_comments = _strip_html_comments_keep_newlines(raw_txt)
+    tpl_only = _vue_template_only_keep_newlines(raw_txt)
+    script_only = _vue_script_only_keep_newlines(clean_txt)
+    m_tp = _VUE_TELEPORT_BODY_RE.search(tpl_only)
+    if not m_tp:
+        return []
+    # Check dynamic zIndex on JS-comment-stripped <script> AND HTML-comment-stripped <template>
+    if _VUE_DYNAMIC_ZINDEX_RE.search(script_only) or _VUE_DYNAMIC_ZINDEX_RE.search(tpl_only):
+        return []
+    tp_line = tpl_only.count("\n", 0, m_tp.start()) + 1
+    hits: list[dict[str, Any]] = []
+    # 1. Check inline static `style="... z-index: 3200 ..."` inside Teleport block
+    tp_close = tpl_only.find("</Teleport>", m_tp.end())
+    if tp_close == -1:
+        tp_close = tpl_only.find("</teleport>", m_tp.end())
+    if tp_close > m_tp.end():
+        tp_inner = tpl_only[m_tp.start() : tp_close]
+        for zm in re.finditer(r"""\bstyle\s*=\s*['"][^'"]*\bz-index\s*:\s*(\d{3,7})""", tp_inner, re.I):
+            z_val = int(zm.group(1))
+            if z_val >= 100:
+                z_line = tp_line + tp_inner.count("\n", 0, zm.start())
+                hits.append({"line": z_line, "zIndex": z_val, "teleportLine": tp_line})
+                return hits
+    # 2. Check CSS `<style>` blocks (with `/* ... */` comments stripped)
+    for sm in _VUE_STYLE_BLOCK_RE.finditer(no_html_comments):
+        style_body = _strip_css_comments_keep_newlines(sm.group(1))
+        style_base_line = no_html_comments.count("\n", 0, sm.start(1)) + 1
+        for zm in _VUE_STATIC_ZINDEX_RE.finditer(style_body):
+            z_val = int(zm.group(1))
+            if z_val >= 100:
+                z_line = style_base_line + style_body.count("\n", 0, zm.start())
+                hits.append({"line": z_line, "zIndex": z_val, "teleportLine": tp_line})
+                if len(hits) >= 5:
+                    return hits
+    return hits
+
+
+def extract_ts_sequential_writes(
+    clean_txt: str,
+    method_spans: list[dict[str, Any]],
+    imported_symbols: dict[str, set[str]],
+) -> list[dict[str, Any]]:
+    """Extract ordered pairs of imported/wrapped async calls in one UI handler or `beforeWrite`+`run` chain."""
+    all_imp_syms: set[str] = {s for syms in imported_symbols.values() for s in syms if s and not s[:1].isupper()}
+    if not all_imp_syms or not method_spans:
+        return []
+    lines = clean_txt.splitlines()
+    shares_ctx = bool(_TS_WRITE_CTX_HINT_RE.search(clean_txt))
+    # Filter nested spans cleanly so tree-sitter's inner arrow-function spans never truncate outer action handlers
+    raw_sorted = sorted(method_spans, key=lambda s: (int(s.get("startLine") or 1), -int(s.get("endLine") or 1)))
+    effective_spans: list[dict[str, Any]] = []
+    for sp in raw_sorted:
+        fn = str(sp.get("name") or "")
+        sl = max(1, int(sp.get("startLine") or 1))
+        el = min(len(lines), int(sp.get("endLine") or sl))
+        if not fn or el < sl:
+            continue
+        # Skip spans strictly enclosed by an already-kept non-composable handler (<=120 lines)
+        enclosed = any(
+            int(p["startLine"]) < sl and el <= int(p["endLine"]) and (int(p["endLine"]) - int(p["startLine"])) <= 120 and not re.match(r"^use[A-Z]", str(p["name"]))
+            for p in effective_spans
+        )
+        if not enclosed:
+            effective_spans.append({"name": fn, "startLine": sl, "endLine": el})
+
+    local_fn_calls: dict[str, list[tuple[str, int, int, int]]] = {}  # (sym, line, start_off, end_off)
+    local_fn_bodies: dict[str, str] = {}
+    local_fn_names = {sp["name"] for sp in effective_spans}
+    # Match both `fn(` and `importedObj.method(`
+    call_re = re.compile(r"(?:\b([a-zA-Z_$][\w$]*)\s*\.\s*)?\b([a-zA-Z_$][\w$]*)\s*\(")
+    for sp in effective_spans:
+        fn = sp["name"]
+        sl, el = sp["startLine"], sp["endLine"]
+        body = "\n".join(lines[sl - 1 : el])
+        # Trim any trailing line that actually starts the next sibling declaration (stdlib line-end overlap)
+        body_lines = body.splitlines()
+        if len(body_lines) > 1 and re.match(r"^\s*(?:export\s+)?(?:async\s+)?(?:function\s+\w+|const\s+\w+\s*=\s*(?:async\s*)?\()", body_lines[-1]):
+            body = "\n".join(body_lines[:-1])
+        local_fn_bodies[fn] = body
+        hits: list[tuple[str, int, int, int]] = []
+        for cm in call_re.finditer(body):
+            obj_nm, cnm = cm.group(1) or "", cm.group(2)
+            if not obj_nm and cnm == fn:
+                continue
+            resolved = ""
+            if obj_nm and obj_nm in all_imp_syms:
+                resolved = f"{obj_nm}.{cnm}"
+            elif not obj_nm and (cnm in all_imp_syms or cnm in local_fn_names):
+                resolved = cnm
+            if resolved:
+                ln = sl + body.count("\n", 0, cm.start())
+                hits.append((resolved, ln, cm.start(), cm.end()))
+        if hits:
+            local_fn_calls[fn] = hits[:40]
+
+    flush_imp_syms = [
+        s for s in sorted(all_imp_syms)
+        if re.search(r"(?:bind|attach|upload|reorder)", s, re.I)
+    ]
+
+    def _expand_sym(sym: str, depth: int = 0) -> list[str]:
+        if "." in sym or sym in all_imp_syms:
+            return [sym]
+        if depth >= 2 or sym not in local_fn_calls:
+            # Ref-mediated flush fallback ONLY when helper explicitly invokes `.flush(` on a ref/component
+            if flush_imp_syms and re.search(r"\.\s*flush\s*\(", local_fn_bodies.get(sym, "")):
+                return flush_imp_syms[:2]
+            return []
+        expanded: list[str] = []
+        for sub, _, _, _ in local_fn_calls[sym]:
+            for ex in _expand_sym(sub, depth + 1):
+                if ex not in expanded:
+                    expanded.append(ex)
+        if not expanded and flush_imp_syms and re.search(r"\.\s*flush\s*\(", local_fn_bodies.get(sym, "")):
+            expanded.extend(flush_imp_syms[:2])
+        return expanded[:4]
+
+    runner_before_syms: dict[str, list[str]] = {}
+    for sp in effective_spans:
+        fn = sp["name"]
+        body = local_fn_bodies.get(fn, "")
+        if "beforeWrite" in body and fn:
+            bw_idx = body.find("beforeWrite")
+            bw_tail = body[bw_idx : bw_idx + 400]
+            bw_syms: list[str] = []
+            for cm in call_re.finditer(bw_tail):
+                obj_nm, cnm = cm.group(1) or "", cm.group(2)
+                if cnm == fn or cnm in ("beforeWrite", "async", "return", "await"):
+                    continue
+                cand_s = f"{obj_nm}.{cnm}" if (obj_nm and obj_nm in all_imp_syms) else cnm
+                for ex in _expand_sym(cand_s):
+                    if ex not in bw_syms:
+                        bw_syms.append(ex)
+            if bw_syms:
+                runner_before_syms[fn] = bw_syms
+
+    chains: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str, str]] = set()
+    for sp in effective_spans:
+        fn = sp["name"]
+        sl, el = sp["startLine"], sp["endLine"]
+        if (el - sl) > 120 or re.match(r"^use[A-Z]", fn):
+            continue
+        body = local_fn_bodies.get(fn, "")
+        raw_seq = local_fn_calls.get(fn) or []
+        if not raw_seq:
+            continue
+        ordered: list[tuple[str, int, int, int, bool]] = []  # (sym, line, start_off, end_off, from_bw)
+        for cnm, ln, s_off, e_off in raw_seq:
+            if cnm in runner_before_syms:
+                for bs in runner_before_syms[cnm]:
+                    ordered.append((bs, ln, s_off, e_off, True))
+            else:
+                for ex in _expand_sym(cnm):
+                    ordered.append((ex, ln, s_off, e_off, False))
+        for i_a in range(len(ordered)):
+            sym_a, ln_a, s_a, e_a, from_bw = ordered[i_a]
+            for i_b in range(i_a + 1, min(len(ordered), i_a + 8)):
+                sym_b, ln_b, s_b, e_b, _ = ordered[i_b]
+                if sym_a == sym_b:
+                    continue
+                if not from_bw and abs(ln_b - ln_a) > 30:
+                    continue
+                # If call A itself is a `return [await] callA(...)` statement, control exits before call B can run
+                if not from_bw and re.search(r"\breturn(?:\s+await)?\s*$", body[max(0, s_a - 32) : s_a]):
+                    continue
+                # Slice STRICTLY between end of call A and start of call B (so `return secondCall()` on ln_b is NOT excluded!)
+                between_txt = body[e_a:s_b] if s_b > e_a else ""
+                if not from_bw and between_txt:
+                    # Strip trailing `return [await]` immediately prefixing call B (`await a(); return b();` IS sequential!)
+                    mid_check = re.sub(r"\breturn(?:\s+await)?\s*$", "", between_txt)
+                    if (
+                        re.search(r"\b(?:return|else|case|default)\b", mid_check)
+                        or "=>" in between_txt
+                        or (ln_a == ln_b and "?" in between_txt and ":" in between_txt)
+                    ):
+                        continue
+                has_refresh = bool(_TS_REFRESH_CALL_RE.search(between_txt)) if between_txt else False
+                pk = (fn, sym_a, sym_b)
+                if pk not in seen_pairs:
+                    seen_pairs.add(pk)
+                    chains.append({
+                        "enclosingFn": fn,
+                        "line": ln_a,
+                        "firstCall": sym_a,
+                        "secondCall": sym_b,
+                        "hasIntermediateRefresh": has_refresh,
+                        "sharesWriteContext": shares_ctx,
+                    })
+                if len(chains) >= 24:
+                    return chains
+    return chains
+
+
 def extract_ui_field_refs(raw_txt: str, clean_txt: str, rel: str) -> list[str]:
     """Extract DTO/row/form field property names bound in Vue/TSX templates, table columns, forms, and ES6 destructuring."""
     found: set[str] = set()
-    for m in _UI_PROP_ATTR_RE.finditer(raw_txt):
+    is_vue = rel.endswith(".vue")
+    tpl_src = _vue_template_only_keep_newlines(raw_txt) if is_vue else clean_txt
+    script_src = _vue_script_only_keep_newlines(clean_txt) if is_vue else clean_txt
+    for m in _UI_PROP_ATTR_RE.finditer(tpl_src):
         fn = m.group(1)
         if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
             found.add(fn)
-    if rel.endswith(".vue"):
-        for m in _UI_VMODEL_MEMBER_RE.finditer(raw_txt):
+    if is_vue:
+        for m in _UI_VMODEL_MEMBER_RE.finditer(tpl_src):
             fn = m.group(1)
             if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
                 found.add(fn)
-        for m in _UI_MUSTACHE_MEMBER_RE.finditer(raw_txt):
+        for m in _UI_MUSTACHE_MEMBER_RE.finditer(tpl_src):
             fn = m.group(1)
             if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
                 found.add(fn)
-    for src in ((raw_txt, clean_txt) if rel.endswith(".vue") else (clean_txt,)):
+    for src in ((tpl_src, script_src) if is_vue else (clean_txt,)):
         for m in _UI_RECEIVER_MEMBER_RE.finditer(src):
             fn = m.group(1)
             if fn not in _UI_FIELD_IGNORE and len(fn) >= 2:
                 found.add(fn)
-    for ks in _extract_es6_destructuring_groups(clean_txt).values():
+    for ks in _extract_es6_destructuring_groups(script_src).values():
         found.update(ks)
     return sorted(found)[:120]
 
@@ -3502,6 +3949,9 @@ def analyze_ts_file(
         }
     ui_fields = extract_ui_field_refs(txt, clean, rel) if not has_routes else []
     ui_field_groups = extract_ui_field_groups(txt, clean, rel) if not has_routes else {}
+    ui_authority_signals = extract_ui_authority_signals(txt, clean, rel) if not has_routes else None
+    teleport_static_zindex = extract_vue_teleport_static_zindex(txt, clean, rel) if not has_routes else []
+    sequential_writes = extract_ts_sequential_writes(clean, ts_ch["methodSpans"], imported_symbols) if not has_routes else []
 
     out_ts: dict[str, Any] = {
         "file": rel,
@@ -3560,6 +4010,12 @@ def analyze_ts_file(
         out_ts["pendingHelperCalls"] = pending_helper_calls
     if navigations:
         out_ts["navigations"] = navigations
+    if ui_authority_signals:
+        out_ts["uiAuthoritySignals"] = ui_authority_signals
+    if teleport_static_zindex:
+        out_ts["teleportStaticZIndex"] = teleport_static_zindex
+    if sequential_writes:
+        out_ts["sequentialWriteChains"] = sequential_writes
     return out_ts
 
 
@@ -4189,6 +4645,18 @@ def wire_jvm_and_xml_edges(
             node_info["asyncMethods"] = list(it["asyncMethods"])
         if it.get("afterCommitMethods"):
             node_info["afterCommitMethods"] = list(it["afterCommitMethods"])
+        if it.get("extendsTypes"):
+            node_info["extendsTypes"] = sorted(it["extendsTypes"])
+        if it.get("implementsTypes"):
+            node_info["implementsTypes"] = sorted(it["implementsTypes"])
+        if it.get("isAbstract"):
+            node_info["isAbstract"] = True
+        if it.get("enumConstants"):
+            node_info["enumConstants"] = list(it["enumConstants"])
+        if it.get("enumDispatches"):
+            node_info["enumDispatches"] = list(it["enumDispatches"])
+        if it.get("guardCallPairs"):
+            node_info["guardCallPairs"] = list(it["guardCallPairs"])
         aop_anns = sorted({
             a["target"] for a in (it.get("aopAdvices") or ())
             if a.get("matchKind") in ("annotation", "within_annotation") and a.get("target")

@@ -467,6 +467,33 @@ def _infer_raw_result_dto_types(method_body: str, params_inner: str) -> list[str
     return out[:4]
 
 
+_SKIP_ENDPOINT_GUARD_ANNOTS = frozenset({
+    "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping", "RequestMapping",
+    "Operation", "ApiOperation", "Parameter", "Parameters", "Tag", "Api",
+    "PreAuthorize", "PostAuthorize", "Secured", "RolesAllowed", "SaCheckPermission", "SaCheckRole",
+    "ResponseBody", "ResponseStatus", "Override", "Deprecated", "SuppressWarnings",
+    "Valid", "Validated", "Transactional", "Async", "Scheduled", "EventListener",
+    "TransactionalEventListener", "Cacheable", "CacheEvict", "CachePut",
+    "Log", "OperateLog", "ApiLog", "DataPermission", "TenantIgnore", "PermitAll",
+})
+
+
+def _extract_endpoint_guard_annots(anns: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    by_name: dict[str, dict[str, Any]] = {}
+    for raw_name, raw_args in anns:
+        simple = raw_name.rsplit(".", 1)[-1]
+        if not simple or simple in _SKIP_ENDPOINT_GUARD_ANNOTS:
+            continue
+        parsed_args: dict[str, str] = {}
+        if raw_args.strip():
+            try:
+                parsed_args = {k: v.strip() for k, v in _attributes(raw_args).items()}
+            except ValueError:
+                parsed_args = {}
+        by_name[simple] = {"name": simple, "args": parsed_args}
+    return list(by_name.values())
+
+
 def parse_spring_controller(
     source: str,
     rel: str,
@@ -599,6 +626,7 @@ def parse_spring_controller(
                         if is_body and dt not in body_types:
                             body_types.append(dt)
             paths, methods = mm
+            ep_guards = _extract_endpoint_guard_annots(class_ann + anns)
             for prefix, suffix, verb in itertools.product(class_paths, paths, methods or class_methods or ["ANY"]):
                 route = "/" + "/".join(p.strip("/") for p in (prefix, suffix) if p.strip("/"))
                 ep_item: dict[str, Any] = {
@@ -615,6 +643,8 @@ def parse_spring_controller(
                     ep_item["requestTypes"] = req_types
                 if body_types:
                     ep_item["bodyTypes"] = body_types
+                if ep_guards:
+                    ep_item["guardAnnotations"] = ep_guards
                 out.append(ep_item)
         if i >= len(source) or source[i] == "}":
             break
@@ -1299,6 +1329,8 @@ def _serialize_jvm_record(jinfo: dict[str, Any]) -> dict[str, Any]:
         **jinfo,
         "wildcardPkgs": sorted(jinfo.get("wildcardPkgs") or ()),
         "superTypes": sorted(jinfo.get("superTypes") or ()),
+        "extendsTypes": sorted(jinfo.get("extendsTypes") or ()),
+        "implementsTypes": sorted(jinfo.get("implementsTypes") or ()),
         "tokens": sorted(jinfo.get("tokens") or ()),
         "mapperCalls": {k: sorted(v) for k, v in (jinfo.get("mapperCalls") or {}).items()},
         "collabCalls": {k: sorted(v) for k, v in (jinfo.get("collabCalls") or {}).items()},
@@ -1309,6 +1341,8 @@ def _hydrate_jvm_record(rec: dict[str, Any]) -> dict[str, Any]:
     out = dict(rec)
     out["wildcardPkgs"] = set(rec.get("wildcardPkgs") or ())
     out["superTypes"] = set(rec.get("superTypes") or ())
+    out["extendsTypes"] = set(rec.get("extendsTypes") or ())
+    out["implementsTypes"] = set(rec.get("implementsTypes") or ())
     out["tokens"] = set(rec.get("tokens") or ())
     out["mappings"] = [tuple(x) for x in (rec.get("mappings") or ())]
     out["mapperCalls"] = {k: set(v) for k, v in (rec.get("mapperCalls") or {}).items()}
@@ -2044,6 +2078,12 @@ def scan(
                     fmeta["functionCalls"] = {k: list(v) for k, v in ts_info["functionCalls"].items()}
                 if ts_info.get("apiTelemetry"):
                     fmeta["apiTelemetry"] = ts_info["apiTelemetry"]
+                if ts_info.get("uiAuthoritySignals"):
+                    fmeta["uiAuthoritySignals"] = ts_info["uiAuthoritySignals"]
+                if ts_info.get("teleportStaticZIndex"):
+                    fmeta["teleportStaticZIndex"] = ts_info["teleportStaticZIndex"]
+                if ts_info.get("sequentialWriteChains"):
+                    fmeta["sequentialWriteChains"] = ts_info["sequentialWriteChains"]
                 fe_node_meta[fnode] = fmeta
                 for dr in (s_rec.get("feRoutes") or ()):
                     r_path = dr["path"]
@@ -2539,6 +2579,12 @@ def scan(
                 tmeta["functionCalls"] = {k: list(v) for k, v in tinfo["functionCalls"].items()}
             if tinfo.get("apiTelemetry"):
                 tmeta["apiTelemetry"] = tinfo["apiTelemetry"]
+            if tinfo.get("uiAuthoritySignals"):
+                tmeta["uiAuthoritySignals"] = tinfo["uiAuthoritySignals"]
+            if tinfo.get("teleportStaticZIndex"):
+                tmeta["teleportStaticZIndex"] = tinfo["teleportStaticZIndex"]
+            if tinfo.get("sequentialWriteChains"):
+                tmeta["sequentialWriteChains"] = tinfo["sequentialWriteChains"]
             if tinfo["tables"]:
                 tmeta["table"] = tinfo["tables"][0]
                 ts_entity_tables[tnid] = tinfo["tables"]
@@ -2785,6 +2831,8 @@ def scan(
             api_meta["schemaRequestFields"] = ep["schemaRequestFields"]
         if ep.get("schemaRequiredFields"):
             api_meta["schemaRequiredFields"] = ep["schemaRequiredFields"]
+        if ep.get("guardAnnotations"):
+            api_meta["guardAnnotations"] = ep["guardAnnotations"]
         entity_nodes.setdefault(api_nid, api_meta)
         add(
             api_nid,
