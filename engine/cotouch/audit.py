@@ -1904,12 +1904,22 @@ def run_shape_check(
             )
         )
         from .adaptive import detect_wl_topological_deviations
+        covered_audit_enum_files: set[tuple[str, str]] = {
+            (str(g.get("file") or g.get("frontendFile") or ""), str(g.get("enum") or "").rsplit(".", 1)[-1])
+            for g in static_guard_findings
+            if g.get("code") in ("ENUM_FRONTEND_DISPATCH_GAP", "ENUM_DISPATCH_COVERAGE_GAP") and g.get("enum")
+        }
         wl_cg = {"nodes": nodes, "edges": inv.get("edges") or []}
         for wf in detect_wl_topological_deviations(wl_cg, eff_prof, focus_files=eff_focus_canon):
             wfile = str(wf.get("file") or "")
             if wfile and not in_scope(wfile):
                 continue
-            if fq and fq not in f"{wfile} {wf.get('subject', '')} {wf.get('missingFeature', '')} {wf.get('cohortKey', '')}".lower():
+            mf_audit = str(wf.get("missingFeature") or "")
+            if mf_audit.startswith("ENUM_CONST:"):
+                enum_nm_a = mf_audit[len("ENUM_CONST:"):].split(".", 1)[0]
+                if (wfile, enum_nm_a) in covered_audit_enum_files:
+                    continue
+            if fq and fq not in f"{wfile} {wf.get('subject', '')} {mf_audit} {wf.get('cohortKey', '')}".lower():
                 continue
             static_guard_findings.append({
                 **wf,

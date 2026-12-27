@@ -11568,6 +11568,139 @@ public class PlanWorkflowController {
         self.assertEqual(j_hits[0]["affectedFields"][0]["field"], "instructTime")
         self.assertEqual(len(j_hits[0]["allRegistrations"]), 2)
 
+    def test_v313_closed_loop_lifecycle_parity_guards_and_wl_enum_dedup(self) -> None:
+        from cotouch.agent_hooks import install_hooks, uninstall_hooks
+        from cotouch.audit import run_shape_check
+        from cotouch.check_diff import run_check_diff
+        from cotouch.evolve import learned_rules_path
+        from cotouch.scan import build_code_graph_payload
+
+        # 1. Permanent class-of-bug AST/source guards across production-file filters & isomorphic CEGIS replay
+        engine_pkg = Path(__file__).resolve().parent.parent / "engine/cotouch"
+        for mod_name in ("evolve.py", "adaptive.py", "evo.py", "guards.py", "check_diff.py", "eval.py", "agent_hooks.py"):
+            mod_txt = (engine_pkg / mod_name).read_text(encoding="utf-8")
+            self.assertIn("is_test_source", mod_txt, f"{mod_name} must exclude co-located test files symmetrically")
+        evolve_txt = (engine_pkg / "evolve.py").read_text(encoding="utf-8")
+        self.assertNotIn(
+            "any(dst in c_synced for dst in preds)",
+            evolve_txt,
+            "evolve.py must enforce universal missing_preds isomorphism between CEGIS replay and runtime evaluation",
+        )
+
+        # 2. End-to-end auto-evolution lifecycle: `setup` warm-up -> `.cotouch/learned-rules.json` + background `scan --quiet` -> SQLite
+        ws = Path(self._tmp.name) / "ws_closed_loop"
+        be = ws / "be"
+        be.mkdir(parents=True)
+        git(be, "init", "-q")
+        _w(be / "pom.xml", "<project><artifactId>closed-loop</artifactId></project>\n")
+        _w(be / "src/main/java/demo/FeeRule.java", "package demo;\npublic class FeeRule {}\n")
+        _w(be / "src/main/java/demo/FeeEffectService.java", "package demo;\npublic class FeeEffectService { FeeRule r; }\n")
+        _w(be / "src/main/java/demo/RouteRule.java", "package demo;\npublic class RouteRule {}\n")
+        _w(be / "src/main/java/demo/RouteProjectionService.java", "package demo;\npublic class RouteProjectionService { RouteRule r; }\n")
+        _w(be / "src/main/java/demo/NoiseService.java", "package demo;\npublic class NoiseService {}\n")
+        git(be, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(be, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init repo")
+
+        for k in range(2):
+            _w(be / "src/main/java/demo/FeeRule.java", f"package demo;\npublic class FeeRule {{ int v = {k}; }}\n")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"feat: update fee rule {k}")
+            _w(be / "src/main/java/demo/FeeEffectService.java", f"package demo;\npublic class FeeEffectService {{ FeeRule r; int v = {k}; }}\n")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"fix: sync FeeEffectService {k}")
+
+        for idx in range(20):
+            _w(be / "src/main/java/demo/NoiseService.java", f"package demo;\npublic class NoiseService {{ int n = {idx}; }}\n")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"chore: noise {idx}")
+
+        setup_res = install_hooks(be, target="claude", warmup=True)
+        self.assertTrue(setup_res["ok"])
+        self.assertGreaterEqual(setup_res["warmup"]["learnedRulesCount"], 1, setup_res["warmup"])
+        self.assertTrue(learned_rules_path(be).is_file())
+        self.assertIn("Auto-learned rules:", setup_res["receipt"])
+        uninstall_hooks(be)
+        initial_json_count = len(json.loads(learned_rules_path(be).read_text(encoding="utf-8"))["rules"])
+
+        # Simulate 2 new follow-up fix omissions on RouteRule -> RouteProjectionService, then run background `scan --quiet`
+        for k in range(2):
+            _w(be / "src/main/java/demo/RouteRule.java", f"package demo;\npublic class RouteRule {{ int r = {k}; }}\n")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"feat: route rule {k}")
+            _w(be / "src/main/java/demo/RouteProjectionService.java", f"package demo;\npublic class RouteProjectionService {{ RouteRule r; int v = {k}; }}\n")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+            git(be, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", f"fix: sync RouteProjectionService {k}")
+
+        rc_bg = cli.main(["scan", "--root", str(be), "--quiet"])
+        self.assertEqual(rc_bg, 0)
+        # Background post-commit scan MUST NOT modify working-tree .cotouch/learned-rules.json right after git commit
+        self.assertEqual(
+            len(json.loads(learned_rules_path(be).read_text(encoding="utf-8"))["rules"]),
+            initial_json_count,
+        )
+
+        # Editing RouteRule.java alone immediately fires LEARNED_COCHANGE_RULE from SQLite auto-learned store!
+        _w(be / "src/main/java/demo/RouteRule.java", "package demo;\npublic class RouteRule { int r = 99; }\n")
+        prof = load_profile(be, be / "docs/cotouch", required=False)
+        cg_now = build_code_graph_payload(scan(be, prof, {}, use_cache=False))
+        cd_res = run_check_diff(be, prof, be / "docs/cotouch", cg_now)
+        self.assertTrue(
+            any(
+                f["code"] == "LEARNED_COCHANGE_RULE" and "RouteProjectionService.java" in f["missingFile"]
+                for f in cd_res["findings"]
+            ),
+            cd_res["findings"],
+        )
+
+        # Subsequent persist_json=True checkpoint (as run by setup / sync --advance-watermark) materializes new SQLite rules into existing JSON!
+        from cotouch.evolve import auto_evolve_rules
+        mat_res = auto_evolve_rules(be, cg_now, persist_json=True)
+        self.assertTrue(mat_res["persistedJson"], mat_res)
+        self.assertGreater(
+            len(json.loads(learned_rules_path(be).read_text(encoding="utf-8"))["rules"]),
+            initial_json_count,
+        )
+
+        # 3. Verify ENUM_FRONTEND_DISPATCH_GAP suppresses duplicate 1-WL ENUM_CONST finding on same (file, enum)
+        ws_dedup = Path(self._tmp.name) / "ws_enum_dedup"
+        be_d = ws_dedup / "be"
+        web_d = ws_dedup / "web"
+        _w(be_d / "pom.xml", "<project><artifactId>enum-dedup</artifactId></project>\n")
+        _w(be_d / "src/main/java/demo/StageKindEnum.java", (
+            "package demo;\n"
+            "public enum StageKindEnum { STAGE_INIT, STAGE_APPLY, STAGE_MID, STAGE_FINAL, STAGE_ARCHIVE; }\n"
+        ))
+        _w(web_d / "package.json", '{"name":"web-d"}\n')
+        for i in range(5):
+            _w(web_d / f"src/views/FullMap{i}.ts", (
+                "export const MAP: Record<string, string> = {\n"
+                "  STAGE_INIT: 'a', STAGE_APPLY: 'b', STAGE_MID: 'c', STAGE_FINAL: 'd', STAGE_ARCHIVE: 'e',\n"
+                "}\n"
+            ))
+        _w(web_d / "src/views/GapMap.ts", (
+            "export const GAP_MAP: Record<string, string> = {\n"
+            "  STAGE_INIT: 'a', STAGE_APPLY: 'b', STAGE_MID: 'c', STAGE_FINAL: 'd',\n"
+            "}\n"
+        ))
+        for j in range(15):
+            _w(web_d / f"src/views/Other{j}.ts", f"export const v{j} = {j}\n")
+        _w(be_d / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "enum-dedup",
+            "graphDir": "docs/cotouch",
+            "siblingRepos": {"web": {"path": "../web", "readOnly": True, "srcBase": "src"}},
+        }))
+        prof_d = load_profile(be_d, be_d / "docs/cotouch", required=True)
+        sib_d = siblings(be_d, prof_d)
+        inv_d = scan(be_d, prof_d, sib_d, use_cache=False)
+        sc_d = run_shape_check(inv_d, root=be_d, prof=prof_d, sib=sib_d)
+        gap_findings = [
+            g for g in sc_d["staticGuardFindings"]
+            if g.get("file") == "web:views/GapMap.ts"
+        ]
+        self.assertTrue(any(g["code"] == "ENUM_FRONTEND_DISPATCH_GAP" for g in gap_findings), gap_findings)
+        self.assertFalse(any(g["code"] == "WL_TOPOLOGICAL_DEVIATION" for g in gap_findings), gap_findings)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

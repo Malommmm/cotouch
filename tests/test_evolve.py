@@ -743,6 +743,228 @@ class EvolveTest(unittest.TestCase):
         self.assertTrue(_is_specific_glob("web:views/order/*Gate.ts"))
         self.assertTrue(_is_specific_glob("src/OrderService.java"))
 
+    def test_excludes_colocated_specs_and_enforces_idf_and_replay_runtime_isomorphism(self) -> None:
+        ws = self.tmp_path / "ws_idf_iso"
+        be = ws / "be"
+        web = ws / "web"
+        _git_init(be)
+        _git_init(web)
+
+        base_ts = 1_750_300_000
+        # 45 classes sharing ubiquitous prefix tokens `acme` + `project` (>8% DF across workspace)
+        be_init: dict[str, str] = {}
+        nodes: dict[str, dict] = {}
+        for i in range(42):
+            f_rel = f"src/main/java/acme/project/internal/service/AcmeProjectUnit{i}Service.java"
+            be_init[f_rel] = f"package acme.project.internal.service;\npublic class AcmeProjectUnit{i}Service {{}}\n"
+            nodes[f"be:class:AcmeProjectUnit{i}Service"] = {"file": f_rel, "role": "service"}
+
+        xml_rel = "src/main/resources/mapper/project/AcmeProjectContentDiffMapper.xml"
+        diff_svc_rel = "src/main/java/acme/project/internal/service/AcmeProjectContentDiffService.java"
+        stage_svc_rel = "src/main/java/acme/project/internal/service/AcmeProjectStageService.java"
+        route_ctrl_rel = "src/main/java/acme/project/internal/controller/AcmeProjectRouteController.java"
+        be_init[xml_rel] = "<mapper namespace=\"acme.Diff\"/>\n"
+        be_init[diff_svc_rel] = "package acme.project.internal.service;\npublic class AcmeProjectContentDiffService {}\n"
+        be_init[stage_svc_rel] = "package acme.project.internal.service;\npublic class AcmeProjectStageService {}\n"
+        be_init[route_ctrl_rel] = "package acme.project.internal.controller;\npublic class AcmeProjectRouteController {}\n"
+        nodes["be:xml:AcmeProjectContentDiffMapper.xml"] = {"file": xml_rel, "role": "mapper_xml"}
+        nodes["be:class:AcmeProjectContentDiffService"] = {"file": diff_svc_rel, "role": "service"}
+        nodes["be:class:AcmeProjectStageService"] = {"file": stage_svc_rel, "role": "service"}
+        nodes["be:class:AcmeProjectRouteController"] = {"file": route_ctrl_rel, "role": "controller"}
+
+        _git_commit(be, be_init, "init backend", timestamp=base_ts)
+        _git_commit(
+            web,
+            {
+                "src/views/EstablishForm.vue": "<template><div/></template>\n",
+                "src/views/EstablishForm.spec.ts": "describe('EstablishForm', () => {})\n",
+                "src/views/BudgetForm.spec.ts": "describe('BudgetForm', () => {})\n",
+            },
+            "init web",
+            timestamp=base_ts,
+        )
+        nodes["fe:web:views/EstablishForm.vue"] = {"file": "web:views/EstablishForm.vue", "role": "fe_view"}
+
+        # 1) Co-located *.spec.ts follow-up fixes MUST be ignored as unit tests (never enter learned rules)
+        for k in range(3):
+            _git_commit(
+                web,
+                {"src/views/EstablishForm.vue": f"<template><div>{k}</div></template>\n"},
+                f"feat: update EstablishForm {k}",
+                timestamp=base_ts + 500 + k * 600,
+            )
+            _git_commit(
+                web,
+                {
+                    "src/views/EstablishForm.spec.ts": f"describe('EstablishForm', () => {{ const v = {k}; }})\n",
+                    "src/views/BudgetForm.spec.ts": f"describe('BudgetForm', () => {{ const v = {k}; }})\n",
+                },
+                f"fix: update spec assertions {k}",
+                timestamp=base_ts + 700 + k * 600,
+            )
+
+        # 2) Two follow-up fixes from xml_rel to two different services so Round 0/1 proposes `internal/**/*.java`
+        for k, dst_rel in enumerate((stage_svc_rel, diff_svc_rel)):
+            _git_commit(
+                be,
+                {xml_rel: f"<mapper namespace=\"acme.Diff\"><!-- {k} --></mapper>\n"},
+                f"feat: xml update {k}",
+                timestamp=base_ts + 4000 + k * 2000,
+            )
+            _git_commit(
+                be,
+                {dst_rel: f"package acme.project.internal.service;\npublic class {Path(dst_rel).stem} {{ int v = {k}; }}\n"},
+                f"fix: sync service {k}",
+                timestamp=base_ts + 4400 + k * 2000,
+            )
+        # Repeat once more so support >= 2
+        for k, dst_rel in enumerate((stage_svc_rel, diff_svc_rel)):
+            _git_commit(
+                be,
+                {xml_rel: f"<mapper namespace=\"acme.Diff\"><!-- r2_{k} --></mapper>\n"},
+                f"feat: xml update r2 {k}",
+                timestamp=base_ts + 9000 + k * 2000,
+            )
+            _git_commit(
+                be,
+                {dst_rel: f"package acme.project.internal.service;\npublic class {Path(dst_rel).stem} {{ int r = {k}; }}\n"},
+                f"fix: sync service r2 {k}",
+                timestamp=base_ts + 9400 + k * 2000,
+            )
+
+        # 3) Clean commits touching xml_rel + ONLY diff_svc_rel (1 of 44 `AcmeProject*Service.java` files)
+        for idx in range(15):
+            _git_commit(
+                be,
+                {
+                    xml_rel: f"<mapper namespace=\"acme.Diff\"><!-- clean {idx} --></mapper>\n",
+                    diff_svc_rel: f"package acme.project.internal.service;\npublic class AcmeProjectContentDiffService {{ int c = {idx}; }}\n",
+                },
+                f"feat: atomic diff xml and diff service {idx}",
+                timestamp=base_ts + 20000 + idx * 500,
+            )
+        for idx in range(40):
+            u_rel = f"src/main/java/acme/project/internal/service/AcmeProjectUnit{idx % 10}Service.java"
+            _git_commit(
+                be,
+                {u_rel: f"package acme.project.internal.service;\npublic class AcmeProjectUnit{idx % 10}Service {{ int u = {idx}; }}\n"},
+                f"chore: unit service {idx}",
+                timestamp=base_ts + 35000 + idx * 300,
+            )
+
+        sib_map = {"web": {"available": True, "abs": web, "srcBase": "src"}}
+        cg = {"nodes": nodes, "edges": []}
+        synth = synthesize_and_verify_rules(be, cg, sib_map=sib_map, min_support=2)
+        accepted = synth["acceptedRules"]
+
+        # Must contain ZERO *.spec.ts / *.test.ts rules
+        self.assertFalse(
+            any(".spec." in r["trigger"]["pathGlob"] or ".spec." in r["target"]["pathGlob"] for r in accepted),
+            accepted,
+        )
+        # Must NEVER accept high-fanout wildcard rules like `internal/**/*.java` that spray 40+ warnings at runtime
+        ev_runtime = evaluate_learned_rules(cg, {xml_rel, diff_svc_rel}, accepted)
+        self.assertLessEqual(
+            len(ev_runtime["findings"]),
+            2,
+            f"Wildcard fan-out leak detected ({len(ev_runtime['findings'])} findings): {accepted}",
+        )
+
+    def test_auto_evolve_lifecycle_sqlite_store_and_json_override(self) -> None:
+        from cotouch.evolve import auto_evolve_rules
+
+        ws = self.tmp_path / "ws_auto_evo"
+        be = ws / "be"
+        _git_init(be)
+        base_ts = 1_750_400_000
+        _git_commit(
+            be,
+            {
+                "src/main/java/demo/FeeRule.java": "package demo;\npublic class FeeRule {}\n",
+                "src/main/java/demo/FeeBudgetEffect.java": "package demo;\npublic class FeeBudgetEffect {}\n",
+                "src/main/java/demo/OtherSvc.java": "package demo;\npublic class OtherSvc {}\n",
+            },
+            "init",
+            timestamp=base_ts,
+        )
+        for k in range(2):
+            _git_commit(
+                be,
+                {"src/main/java/demo/FeeRule.java": f"package demo;\npublic class FeeRule {{ int v = {k}; }}\n"},
+                f"feat: fee rule {k}",
+                timestamp=base_ts + 1000 + k * 2000,
+            )
+            _git_commit(
+                be,
+                {"src/main/java/demo/FeeBudgetEffect.java": f"package demo;\npublic class FeeBudgetEffect {{ int v = {k}; }}\n"},
+                f"fix: sync FeeBudgetEffect {k}",
+                timestamp=base_ts + 1300 + k * 2000,
+            )
+        for idx in range(25):
+            _git_commit(
+                be,
+                {"src/main/java/demo/OtherSvc.java": f"package demo;\npublic class OtherSvc {{ int x = {idx}; }}\n"},
+                f"chore: other {idx}",
+                timestamp=base_ts + 10000 + idx * 300,
+            )
+
+        cg = {
+            "nodes": {
+                "be:class:FeeRule": {"file": "src/main/java/demo/FeeRule.java", "role": "component"},
+                "be:class:FeeBudgetEffect": {"file": "src/main/java/demo/FeeBudgetEffect.java", "role": "service"},
+                "be:class:OtherSvc": {"file": "src/main/java/demo/OtherSvc.java", "role": "service"},
+            },
+            "edges": [],
+        }
+
+        # 1) Background post-commit mode (persist_json=False): stores in SQLite, zero .cotouch/ untracked files!
+        r_bg = auto_evolve_rules(be, cg, persist_json=False)
+        self.assertTrue(r_bg["evolved"], r_bg)
+        self.assertGreaterEqual(r_bg["activeCount"], 1)
+        self.assertFalse(learned_rules_path(be).exists())
+        loaded_from_sqlite = load_learned_rules(be)
+        self.assertGreaterEqual(len(loaded_from_sqlite), 1)
+
+        # 2) Subsequent non-fix commit skips full CEGIS replay
+        _git_commit(
+            be,
+            {"src/main/java/demo/OtherSvc.java": "package demo;\npublic class OtherSvc { int x = 999; }\n"},
+            "chore: non-fix commit",
+            timestamp=base_ts + 30000,
+        )
+        r_skip = auto_evolve_rules(be, cg, persist_json=False)
+        self.assertFalse(r_skip["evolved"], r_skip)
+        self.assertEqual(r_skip.get("reason"), "no_new_fix_commits")
+
+        # 3) Explicit DISABLED tombstone in .cotouch/learned-rules.json overrides SQLite auto-learned rule
+        disabled_copy = dict(loaded_from_sqlite[0], status="DISABLED")
+        save_learned_rules(be, [disabled_copy], replace=True)
+        self.assertEqual([r["id"] for r in load_learned_rules(be) if r["id"] == disabled_copy["id"]], [])
+
+        # 4) `prune --prune-learned-rules` preserves valid DISABLED tombstones in JSON so disabled rules never resurrect
+        from cotouch.hygiene import run_prune_audit
+        pr = run_prune_audit(be, {}, be / "docs/cotouch", prune_learned_rules=True)
+        self.assertTrue(pr["ok"])
+        retained_in_json = load_learned_rules(be, include_inactive=True, include_store=False)
+        self.assertIn(disabled_copy["id"], [r["id"] for r in retained_in_json])
+        self.assertEqual([r["id"] for r in load_learned_rules(be) if r["id"] == disabled_copy["id"]], [])
+
+        # 5) Co-located *.spec.ts in changed_files never triggers broad `**/*.ts` learned rules
+        broad_ts_rule = {
+            "id": "LRN-broadts1",
+            "status": "ACTIVE",
+            "trigger": {"role": "fe_module", "pathGlob": "web:views/**/*.ts"},
+            "target": {"role": "fe_view", "pathGlob": "web:views/**/*.vue"},
+            "bridge": "shared_stem_token",
+            "message": "Should not fire on spec",
+        }
+        cg_ts = {
+            "nodes": {"fe:web:views/OrderForm.vue": {"file": "web:views/OrderForm.vue", "role": "fe_view"}},
+            "edges": [],
+        }
+        ev_spec = evaluate_learned_rules(cg_ts, {"web:views/OrderForm.spec.ts"}, [broad_ts_rule])
+        self.assertEqual(ev_spec["findings"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

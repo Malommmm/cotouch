@@ -1,8 +1,12 @@
 """Adversarial grammar mutator, synthetic ground-truth AST oracle & Zeller ddmin shrinker."""
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import random
 import re
+from pathlib import Path
 from typing import Any, Callable
 
 from .contracts import (
@@ -808,10 +812,99 @@ def _check_ts_vue_unit(unit: dict[str, Any], clauses: list[dict[str, Any]]) -> l
     return errs
 
 
-def run_parser_fuzz_campaign(seeds: int = 250, base_seed: int = 20261227) -> dict[str, Any]:
-    """Run seeded adversarial grammar fuzzing across Java and TS/Vue micro-parsers, shrinking any failure via ddmin."""
-    rng = random.Random(base_seed)
+def save_fuzz_failure_corpus(
+    corpus_dir: Path,
+    failures: list[dict[str, Any]],
+) -> list[Path]:
+    """Persist minimized ddmin parser failure reproducers into an OSS-Fuzz-style JSON regression corpus."""
+    if not failures:
+        return []
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for f in failures:
+        lang = str(f.get("lang") or "java")
+        base_seed = int(f["baseSeed"]) if f.get("baseSeed") is not None else 20261227
+        seed_idx = int(f["seedIdx"]) if f.get("seedIdx") is not None else 0
+        clause_ids = [str(x) for x in (f.get("minimalClauseIds") or ())]
+        sig = hashlib.sha256(f"{lang}:{base_seed}:{seed_idx}:{','.join(clause_ids)}".encode("utf-8")).hexdigest()[:10]
+        out_p = corpus_dir / f"{lang}_seed{base_seed}_{seed_idx}_{sig}.json"
+        payload = {
+            "schemaVersion": 1,
+            "lang": lang,
+            "baseSeed": base_seed,
+            "seedIdx": seed_idx,
+            "rel": str(f.get("rel") or ""),
+            "minimalClauseIds": clause_ids,
+            "recordedErrors": list(f.get("errors") or []),
+        }
+        out_p.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        written.append(out_p)
+    return written
+
+
+def replay_fuzz_corpus(corpus_dir: Path | None) -> dict[str, Any]:
+    """Deterministically replay persisted minimized counterexamples before random mutation trials."""
+    if corpus_dir is None or not corpus_dir.is_dir():
+        return {"ok": True, "replayedCount": 0, "failures": []}
+    replayed = 0
     failures: list[dict[str, Any]] = []
+    for fp in sorted(corpus_dir.glob("*.json")):
+        try:
+            item = json.loads(fp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(item, dict):
+            continue
+        lang = str(item.get("lang") or "java")
+        base_seed = int(item["baseSeed"]) if item.get("baseSeed") is not None else 20261227
+        seed_idx = int(item["seedIdx"]) if item.get("seedIdx") is not None else 0
+        keep_ids = set(str(x) for x in (item.get("minimalClauseIds") or ()))
+        rng = random.Random(base_seed)
+        target_unit: dict[str, Any] | None = None
+        for idx in range(seed_idx + 1):
+            j_u = generate_hostile_java_unit(rng, idx)
+            ts_u = generate_hostile_ts_vue_unit(rng, idx)
+            if idx == seed_idx:
+                target_unit = j_u if lang == "java" else ts_u
+        if target_unit is None:
+            continue
+        sub_clauses = [c for c in target_unit["clauses"] if c["id"] in keep_ids] or list(target_unit["clauses"])
+        errs = (
+            _check_java_unit(target_unit, sub_clauses)
+            if lang == "java"
+            else _check_ts_vue_unit(target_unit, sub_clauses)
+        )
+        replayed += 1
+        if errs:
+            failures.append({
+                "corpusFile": str(fp),
+                "seedIdx": seed_idx,
+                "baseSeed": base_seed,
+                "lang": lang,
+                "rel": target_unit["rel"],
+                "errors": errs,
+                "minimalClauseIds": [c["id"] for c in sub_clauses],
+                "minimalSource": target_unit["render"](sub_clauses),
+            })
+    return {"ok": len(failures) == 0, "replayedCount": replayed, "failures": failures}
+
+
+def run_parser_fuzz_campaign(
+    seeds: int = 250,
+    base_seed: int = 20261227,
+    *,
+    corpus_dir: Path | None = None,
+    save_failures_to_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Run seeded adversarial grammar fuzzing across Java and TS/Vue micro-parsers, shrinking any failure via ddmin."""
+    default_corpus = corpus_dir
+    if default_corpus is None:
+        cand_dir = Path(__file__).resolve().parents[2] / "tests/fixtures/fuzz_corpus"
+        if cand_dir.is_dir():
+            default_corpus = cand_dir
+    corpus_res = replay_fuzz_corpus(default_corpus)
+    rng = random.Random(base_seed)
+    failures: list[dict[str, Any]] = list(corpus_res["failures"])
     ts_active = ts_available()
 
     for idx in range(seeds):
@@ -824,6 +917,7 @@ def run_parser_fuzz_campaign(seeds: int = 250, base_seed: int = 20261227) -> dic
             )
             failures.append({
                 "seedIdx": idx,
+                "baseSeed": base_seed,
                 "lang": "java",
                 "rel": j_unit["rel"],
                 "errors": j_errs,
@@ -840,6 +934,7 @@ def run_parser_fuzz_campaign(seeds: int = 250, base_seed: int = 20261227) -> dic
             )
             failures.append({
                 "seedIdx": idx,
+                "baseSeed": base_seed,
                 "lang": ts_unit["lang"],
                 "rel": ts_unit["rel"],
                 "errors": ts_errs,
@@ -847,12 +942,19 @@ def run_parser_fuzz_campaign(seeds: int = 250, base_seed: int = 20261227) -> dic
                 "minimalSource": ts_unit["render"](min_clauses),
             })
 
+    out_corpus_dir = save_failures_to_dir
+    if out_corpus_dir is None and os.environ.get("COTOUCH_FUZZ_SAVE_CORPUS", "").strip() == "1":
+        out_corpus_dir = Path(__file__).resolve().parents[2] / "tests/fixtures/fuzz_corpus"
+    if failures and out_corpus_dir is not None:
+        save_fuzz_failure_corpus(out_corpus_dir, [f for f in failures if "corpusFile" not in f])
+
     return {
         "ok": len(failures) == 0,
         "seeds": seeds,
         "baseSeed": base_seed,
         "javaTrials": seeds,
         "tsVueTrials": seeds,
+        "corpusReplayed": corpus_res["replayedCount"],
         "tsAstChecked": ts_active,
         "failures": failures,
     }

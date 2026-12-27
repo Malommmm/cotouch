@@ -75,6 +75,32 @@ class GrammarFuzzTest(unittest.TestCase):
         self.assertFalse(fields[0].get("required", False))
         self.assertFalse(fields[0].get("jsonIgnore", False))
 
+    def test_fuzz_corpus_persistence_and_automatic_replay(self) -> None:
+        import tempfile
+        from cotouch.fuzz_harness import replay_fuzz_corpus, save_fuzz_failure_corpus
+
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td) / "corpus"
+            saved = save_fuzz_failure_corpus(
+                cdir,
+                [{
+                    "seedIdx": 0,
+                    "baseSeed": 20261227,
+                    "lang": "java",
+                    "rel": "src/main/java/com/acme/orders/vo/OrderRecord0VO.java",
+                    "errors": ["synthetic test failure"],
+                    "minimalClauseIds": ["rec_0"],
+                }],
+            )
+            self.assertEqual(len(saved), 1)
+            self.assertTrue(saved[0].is_file())
+            replayed = replay_fuzz_corpus(cdir)
+            self.assertEqual(replayed["replayedCount"], 1)
+            self.assertTrue(replayed["ok"], replayed)
+            camp = run_parser_fuzz_campaign(seeds=10, base_seed=20261227, corpus_dir=cdir)
+            self.assertTrue(camp["ok"])
+            self.assertEqual(camp["corpusReplayed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

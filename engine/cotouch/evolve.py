@@ -14,13 +14,18 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .common import _git, is_git_repo
-from .scan import is_production_source
+from .common import _git, git_head, is_git_repo
+from .scan import is_production_source, is_test_source
+from .store import (
+    load_auto_learned_rules_from_store,
+    save_auto_learned_rules_to_store,
+)
 
 LEARNED_RULES_SCHEMA_VERSION = 1
+MAX_RULE_FANOUT = 4
 
 _FIX_INTENT_RE = re.compile(
-    r"\b(?:fix(?:ed|es|ing)?|bug(?:fix)?|sync(?:ed|ing)?|miss(?:ed|ing)?|omit(?:ted)?|"
+    r"(?<![A-Za-z0-9_-])(?:fix(?:ed|es|ing)?|bug(?:fix)?|sync(?:ed|ing)?|miss(?:ed|ing)?|omit(?:ted)?|"
     r"forgot|forget|patch|hotfix|repair|follow[- ]?up)\b|补|漏|同步|修复|遗漏",
     re.I,
 )
@@ -112,10 +117,12 @@ def _is_candidate_source_file(unprefixed_rel: str) -> bool:
         return False
     if low.startswith((".cotouch/", ".git/", "node_modules/", "dist/", "build/", "target/", "docs/")):
         return False
+    if low.endswith(".d.ts"):
+        return False
     ext = "." + base.rsplit(".", 1)[-1]
     if ext not in _CANDIDATE_EXTS:
         return False
-    return is_production_source(norm)
+    return is_production_source(norm) and not is_test_source(norm)
 
 
 def _match_glob(path: str, pattern: str) -> bool:
@@ -179,26 +186,42 @@ def _valid_rule_entry(obj: Any) -> bool:
     return True
 
 
-def load_learned_rules(root: Path, include_inactive: bool = False) -> list[dict[str, Any]]:
+def load_learned_rules(
+    root: Path,
+    include_inactive: bool = False,
+    *,
+    include_store: bool = True,
+) -> list[dict[str, Any]]:
     path = learned_rules_path(root)
-    if not path.is_file():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, json.JSONDecodeError, TypeError):
-        return []
-    if not isinstance(raw, dict):
-        return []
-    entries = raw.get("rules")
-    if not isinstance(entries, list):
-        return []
     out: list[dict[str, Any]] = []
-    for item in entries:
-        if not _valid_rule_entry(item):
-            continue
-        status = str(item.get("status") or "ACTIVE").upper()
-        if include_inactive or status == "ACTIVE":
-            out.append(dict(item))
+    seen_ids: set[str] = set()
+    if path.is_file():
+        raw: Any = None
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError, TypeError):
+            raw = None
+        if isinstance(raw, dict) and isinstance(raw.get("rules"), list):
+            for item in raw["rules"]:
+                if not _valid_rule_entry(item):
+                    continue
+                rid = str(item["id"])
+                seen_ids.add(rid)
+                status = str(item.get("status") or "ACTIVE").upper()
+                if include_inactive or status == "ACTIVE":
+                    out.append(dict(item))
+    if include_store:
+        _, store_rules = load_auto_learned_rules_from_store(root)
+        for item in store_rules:
+            if not _valid_rule_entry(item):
+                continue
+            rid = str(item["id"])
+            if rid in seen_ids:
+                continue
+            seen_ids.add(rid)
+            status = str(item.get("status") or "ACTIVE").upper()
+            if include_inactive or status == "ACTIVE":
+                out.append(dict(item))
     return out
 
 
@@ -210,7 +233,7 @@ def save_learned_rules(root: Path, rules: list[dict[str, Any]], *, replace: bool
     if replace:
         final_rules = clean_incoming
     else:
-        existing = load_learned_rules(root, include_inactive=True)
+        existing = load_learned_rules(root, include_inactive=True, include_store=False)
         by_id: dict[str, dict[str, Any]] = {}
         order: list[str] = []
         for ex in existing:
@@ -314,6 +337,34 @@ def _read_repo_commits(
     return parsed_oldest_first
 
 
+def _merge_repo_timelines(repo_streams: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """K-way chronological merge that strictly preserves intra-repo Git parent->child (`seqIdx`) causal order."""
+    non_empty = [s for s in repo_streams if s]
+    if not non_empty:
+        return []
+    if len(non_empty) == 1:
+        return list(non_empty[0])
+    cursors = [0] * len(non_empty)
+    merged: list[dict[str, Any]] = []
+    while True:
+        best_stream = -1
+        best_key: tuple[int, int, int] | None = None
+        for s_idx, stream in enumerate(non_empty):
+            pos = cursors[s_idx]
+            if pos >= len(stream):
+                continue
+            head = stream[pos]
+            cand_key = (int(head["ts"]), 1 if head["isFix"] else 0, int(head["repoOrder"]))
+            if best_key is None or cand_key < best_key:
+                best_key = cand_key
+                best_stream = s_idx
+        if best_stream < 0:
+            break
+        merged.append(non_empty[best_stream][cursors[best_stream]])
+        cursors[best_stream] += 1
+    return merged
+
+
 def mine_followup_omission_pairs(
     root: Path,
     sib_map: dict[str, dict[str, Any]] | None = None,
@@ -323,8 +374,7 @@ def mine_followup_omission_pairs(
     max_gap_commits: int = 5,
     max_gap_hours: float = 72.0,
 ) -> dict[str, Any]:
-    timeline: list[dict[str, Any]] = []
-    timeline.extend(_read_repo_commits(root, "", "", max_commits, 0))
+    repo_streams: list[list[dict[str, Any]]] = [_read_repo_commits(root, "", "", max_commits, 0)]
 
     # Strict root-only invariant: only access explicit sib_map entries
     if sib_map:
@@ -336,10 +386,10 @@ def mine_followup_omission_pairs(
                 continue
             peer_path = Path(abs_dir)
             src_base = str(scfg.get("srcBase") or "")
-            timeline.extend(_read_repo_commits(peer_path, alias, src_base, max_commits, order_idx))
+            repo_streams.append(_read_repo_commits(peer_path, alias, src_base, max_commits, order_idx))
 
-    # Sort chronologically; tie-break same-second commits so non-fix precedes fix
-    timeline.sort(key=lambda c: (c["ts"], 1 if c["isFix"] else 0, c["repoOrder"], c["seqIdx"]))
+    # Preserve intra-repo causal seqIdx order while tie-breaking cross-repo same-second commits so non-fix precedes fix
+    timeline = _merge_repo_timelines(repo_streams)
 
     pairs: list[dict[str, Any]] = []
     seen_pair_keys: set[tuple[str, str, str, str]] = set()
@@ -355,10 +405,19 @@ def mine_followup_omission_pairs(
         fix_sha12 = c_fix["sha"][:12]
         matched_any = False
         matched_repos_for_fix: set[str] = set()
+        same_repo_seen = 0
 
-        lo = max(0, idx_fix - max_gap_commits - 1)
-        for idx_base in range(idx_fix - 1, lo - 1, -1):
+        for idx_base in range(idx_fix - 1, -1, -1):
             c_base = timeline[idx_base]
+            same_repo = c_base["repoAlias"] == c_fix["repoAlias"]
+            if same_repo:
+                same_repo_seen += 1
+                if (c_fix["seqIdx"] - c_base["seqIdx"]) > max_gap_commits and same_repo_seen > max_gap_commits + 1:
+                    if not sib_map or (c_fix["ts"] - c_base["ts"]) > max_gap_hours * 3600.0:
+                        break
+                    continue
+            elif (c_fix["ts"] - c_base["ts"]) > min(4.0, max_gap_hours) * 3600.0 and same_repo_seen > max_gap_commits:
+                break
             if c_base["isFix"]:
                 continue
             if c_base["repoAlias"] in matched_repos_for_fix:
@@ -367,7 +426,7 @@ def mine_followup_omission_pairs(
             if not base_files or len(base_files) > 12:
                 continue
             dt_hours = (c_fix["ts"] - c_base["ts"]) / 3600.0
-            cross_repo = c_base["repoAlias"] != c_fix["repoAlias"]
+            cross_repo = not same_repo
             if cross_repo:
                 if dt_hours < 0.0 or dt_hours > min(4.0, max_gap_hours):
                     continue
@@ -376,7 +435,7 @@ def mine_followup_omission_pairs(
             else:
                 if dt_hours < 0.0 or dt_hours > max_gap_hours:
                     continue
-                if (idx_fix - idx_base) > max_gap_commits:
+                if (c_fix["seqIdx"] - c_base["seqIdx"]) > max_gap_commits:
                     continue
 
             fix_file_set = set(fix_files)
@@ -568,6 +627,9 @@ def _build_cg_context(
     for _, f_raw, role in (all_known_files or ()):
         f = str(f_raw or "").replace("\\", "/")
         if f:
+            _, unp_k = _strip_alias_prefix(f)
+            if not _is_candidate_source_file(unp_k):
+                continue
             if role:
                 file_roles[f].add(str(role))
             elif f not in file_roles:
@@ -576,7 +638,9 @@ def _build_cg_context(
     for f_raw in (extra_files or ()):
         f = str(f_raw or "").replace("\\", "/")
         if f and f not in file_roles:
-            file_roles[f].add(_infer_role_from_path(f))
+            _, unp = _strip_alias_prefix(f)
+            if _is_candidate_source_file(unp):
+                file_roles[f].add(_infer_role_from_path(f))
 
     adj_1hop: dict[str, set[str]] = collections.defaultdict(set)
     virt_files: dict[str, set[str]] = collections.defaultdict(set)
@@ -611,6 +675,18 @@ def _build_cg_context(
         else:
             primary_role[f] = _infer_role_from_path(f)
 
+    known_files = sorted(file_roles.keys())
+    token_df: collections.Counter[str] = collections.Counter()
+    for kf in known_files:
+        for tok in set(_file_domain_tokens(kf)):
+            token_df[tok] += 1
+    n_known = len(known_files)
+    # Continuous corpus DF cutoff: ubiquitous prefix tokens (>8% of files and >8 occurrences; naturally inactive on <=8-file fixtures)
+    high_df_cutoff = max(8, int(0.08 * n_known))
+    high_df_tokens: frozenset[str] = frozenset(
+        tok for tok, df_cnt in token_df.items() if df_cnt > high_df_cutoff
+    )
+
     return {
         "fileRoles": file_roles,
         "primaryRole": primary_role,
@@ -618,9 +694,24 @@ def _build_cg_context(
         "adj2Hop": adj_2hop,
         "enumConsts": file_enum_consts,
         "gateLits": file_gate_lits,
-        "knownFiles": sorted(file_roles.keys()),
+        "knownFiles": known_files,
+        "highDfTokens": high_df_tokens,
         "inSubgraphFiles": set(nid_to_file.values()),
     }
+
+
+def _file_has_role(fpath: str, role: str, ctx: dict[str, Any]) -> bool:
+    if not role:
+        return True
+    rset = ctx["fileRoles"].get(fpath)
+    if not rset:
+        return _infer_role_from_path(fpath) == role
+    return role in rset
+
+
+def _distinctive_domain_tokens(rel: str, ctx: dict[str, Any]) -> list[str]:
+    high_df = ctx.get("highDfTokens") or frozenset()
+    return [t for t in _file_domain_tokens(rel) if t not in high_df]
 
 
 def _bridge_matches(
@@ -653,21 +744,27 @@ def _bridge_matches(
         # Stem-family fallback only when at least one side is an enum/gate file
         roles_both = ctx["fileRoles"].get(src, set()) | ctx["fileRoles"].get(dst, set())
         if "enum" in roles_both or "enum" in src.lower() or "enum" in dst.lower() or "gate" in dst.lower():
-            toks_s = _file_domain_tokens(src)
-            toks_d = _file_domain_tokens(dst)
+            toks_s = _distinctive_domain_tokens(src, ctx)
+            toks_d = _distinctive_domain_tokens(dst, ctx)
             if toks_s and toks_d and set(toks_s) == set(toks_d):
                 return True
         return False
     if bridge == "shared_stem_token":
-        toks_s = _file_domain_tokens(src)
-        toks_d = _file_domain_tokens(dst)
+        toks_s = _distinctive_domain_tokens(src, ctx)
+        toks_d = _distinctive_domain_tokens(dst, ctx)
         if not toks_s or not toks_d:
             return False
         set_s, set_d = set(toks_s), set(toks_d)
         if set_s == set_d:
             return True
         overlap = set_s & set_d
-        return bool(overlap) and (len(overlap) >= min(len(set_s), len(set_d)) or any(len(t) >= 4 for t in overlap))
+        if not overlap:
+            return False
+        min_len = min(len(set_s), len(set_d))
+        max_len = max(len(set_s), len(set_d))
+        if min_len >= 2:
+            return len(overlap) >= min_len and (len(overlap) * 2 >= max_len)
+        return max_len <= 2 and any(len(t) >= 5 for t in overlap)
     return False
 
 
@@ -798,21 +895,31 @@ def _replay_candidate(
         src, dst = p["src"], p["dst"]
         if not (_match_glob(src, trig_glob) and _match_glob(dst, tgt_glob)):
             continue
-        if trig_role and src in ctx["primaryRole"] and ctx["primaryRole"][src] != trig_role:
+        if not _file_has_role(src, trig_role, ctx):
             continue
-        if tgt_role and dst in ctx["primaryRole"] and ctx["primaryRole"][dst] != tgt_role:
+        if not _file_has_role(dst, tgt_role, ctx):
             continue
         if _bridge_matches(src, dst, bridge, ctx):
             matched_pairs.append(p)
             ev_key = str(p.get("fixSha") or p.get("baseSha") or f"flag_{idx_p}")
             distinct_events.add(ev_key)
 
-    # Pre-filter candidate target files in known universe matching tgt_glob
+    # Pre-filter candidate trigger & target universes and cap per-trigger fan-out
+    trig_universe = [
+        f for f in ctx["knownFiles"]
+        if _match_glob(f, trig_glob) and _file_has_role(f, trig_role, ctx)
+    ]
     tgt_universe = [
         f for f in ctx["knownFiles"]
-        if _match_glob(f, tgt_glob)
-        and (not tgt_role or ctx["primaryRole"].get(f) == tgt_role)
+        if _match_glob(f, tgt_glob) and _file_has_role(f, tgt_role, ctx)
     ]
+    preds_cache: dict[str, list[str]] = {}
+    max_fanout = 0
+    for s_f in trig_universe:
+        p_list = [dst for dst in tgt_universe if dst != s_f and _bridge_matches(s_f, dst, bridge, ctx)]
+        preds_cache[s_f] = p_list
+        if len(p_list) > max_fanout:
+            max_fanout = len(p_list)
 
     recall_hits = len(distinct_events)
     fp_count = 0
@@ -824,17 +931,19 @@ def _replay_candidate(
         commit_hit = False
         commit_fp = False
         for src in c_files:
-            if not _match_glob(src, trig_glob):
+            if not _match_glob(src, trig_glob) or not _file_has_role(src, trig_role, ctx):
                 continue
-            if trig_role and src in ctx["primaryRole"] and ctx["primaryRole"][src] != trig_role:
-                continue
-            preds = [
-                dst for dst in tgt_universe
-                if dst != src and _bridge_matches(src, dst, bridge, ctx)
-            ]
+            preds = preds_cache.get(src)
+            if preds is None:
+                preds = [dst for dst in tgt_universe if dst != src and _bridge_matches(src, dst, bridge, ctx)]
+                preds_cache[src] = preds
+                if len(preds) > max_fanout:
+                    max_fanout = len(preds)
             if not preds:
                 continue
-            if any(dst in c_synced for dst in preds):
+            # Isomorphic universal check: runtime `evaluate_learned_rules` warns on EVERY untouched `dst` in `preds`
+            missing_preds = [dst for dst in preds if dst not in c_synced]
+            if not missing_preds:
                 commit_hit = True
             else:
                 commit_fp = True
@@ -855,6 +964,7 @@ def _replay_candidate(
         "evaluatedCommits": eval_count,
         "fpRate": round(fp_rate, 6),
         "triggerPrecision": round(trigger_precision, 6),
+        "maxFanout": max_fanout,
         "sampleCommits": sample_commits,
         "fpExamples": fp_examples,
     }
@@ -912,17 +1022,24 @@ def synthesize_and_verify_rules(
     seen_rule_ids: set[str] = set()
 
     def _passes(ev: dict[str, Any], tg: str, dg: str, br: str) -> bool:
+        if ev.get("maxFanout", 0) > MAX_RULE_FANOUT:
+            return False
         has_wild = ("*" in tg or "?" in tg or "*" in dg or "?" in dg)
         if has_wild:
             if br in ("exact_pair", "any"):
                 return False
             if not (_is_specific_glob(tg) and _is_specific_glob(dg)):
                 return False
+            if ev.get("maxFanout", 0) < 1:
+                return False
         else:
             if br == "exact_pair":
-                has_aff = any(
-                    _bridge_matches(tg, dg, b_chk, ctx)
-                    for b_chk in ("graph_1hop", "graph_2hop_channel", "shared_enum_family", "shared_stem_token")
+                has_aff = (
+                    any(
+                        _bridge_matches(tg, dg, b_chk, ctx)
+                        for b_chk in ("graph_1hop", "graph_2hop_channel", "shared_enum_family", "shared_stem_token")
+                    )
+                    or bool(set(_distinctive_domain_tokens(tg, ctx)) & set(_distinctive_domain_tokens(dg, ctx)))
                 )
                 if not has_aff and ev["support"] < max(min_support, 3):
                     return False
@@ -1034,9 +1151,11 @@ def synthesize_and_verify_rules(
                         "triggerPrecision": ev3["triggerPrecision"],
                     },
                     "reason": (
-                        "LOW_SUPPORT" if ev3["support"] < min_support
+                        "MAX_FANOUT_EXCEEDED" if ev3.get("maxFanout", 0) > MAX_RULE_FANOUT
+                        else "LOW_SUPPORT" if ev3["support"] < min_support
                         else "HIGH_FP_RATE" if ev3["fpRate"] > max_fp_rate
-                        else "LOW_TRIGGER_PRECISION"
+                        else "LOW_TRIGGER_PRECISION" if ev3["triggerPrecision"] < 0.55
+                        else "LOW_DOMAIN_AFFINITY"
                     ),
                 })
 
@@ -1087,7 +1206,13 @@ def evaluate_learned_rules(
     if not changed_files or not rules:
         return {"findings": findings, "dampenedBlindSpots": dampened}
 
-    norm_changed = {f.replace("\\", "/") for f in changed_files if f}
+    norm_changed = {
+        norm_f
+        for f in changed_files
+        if f and _is_candidate_source_file(_strip_alias_prefix(norm_f := f.replace("\\", "/"))[1])
+    }
+    if not norm_changed:
+        return {"findings": findings, "dampenedBlindSpots": dampened}
     ctx = _build_cg_context(cg, extra_files=sorted(norm_changed), all_known_files=all_known_files)
     local_subgraph = bool(cg.get("localSubgraph"))
     seen_hits: set[tuple[str, str, str]] = set()
@@ -1118,13 +1243,13 @@ def evaluate_learned_rules(
             dst for dst in ctx["knownFiles"]
             if dst not in norm_changed
             and _match_glob(dst, tgt_glob)
-            and (not tgt_role or not ctx["fileRoles"].get(dst) or tgt_role in ctx["fileRoles"][dst])
+            and _file_has_role(dst, tgt_role, ctx)
         ]
         if not candidate_dsts:
             continue
 
         for src in matched_srcs:
-            if trig_role and ctx["fileRoles"].get(src) and trig_role not in ctx["fileRoles"][src]:
+            if not _file_has_role(src, trig_role, ctx):
                 continue
             for dst in candidate_dsts:
                 if src == dst or (rid, src, dst) in seen_hits:
@@ -1248,3 +1373,174 @@ def reconcile_rule_telemetry(
         row["posteriorPrecision"] = round(compute_posterior_precision(row, prior_alpha, prior_beta), 6)
 
     return updated, remaining
+
+
+def _composite_head_signature(root: Path, sib_map: dict[str, dict[str, Any]] | None = None) -> tuple[str, dict[str, str]]:
+    head_map: dict[str, str] = {}
+    prim_sha, _ = git_head(root)
+    if not prim_sha:
+        return "", {}
+    head_map[""] = prim_sha
+    parts = [f"root={prim_sha}"]
+    if sib_map:
+        for alias, scfg in sorted(sib_map.items()):
+            if not isinstance(scfg, dict) or not scfg.get("available") or not scfg.get("abs"):
+                continue
+            p_abs = Path(scfg["abs"])
+            if not is_git_repo(p_abs):
+                continue
+            p_sha, _ = git_head(p_abs)
+            if p_sha:
+                head_map[alias] = p_sha
+                parts.append(f"{alias}={p_sha}")
+    return "|".join(parts), head_map
+
+
+def _parse_head_signature(sig: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for seg in (sig or "").split("|"):
+        if "=" not in seg:
+            continue
+        k, v = seg.split("=", 1)
+        if k == "flags":
+            continue
+        if v:
+            out["" if k == "root" else k] = v
+    return out
+
+
+def _materialize_store_rules_if_needed(root: Path, store_rules: list[dict[str, Any]]) -> bool:
+    if not store_rules:
+        return False
+    json_path = learned_rules_path(root)
+    if not json_path.is_file():
+        save_learned_rules(root, store_rules, replace=False)
+        return True
+    existing_json_ids = {
+        str(r["id"]) for r in load_learned_rules(root, include_inactive=True, include_store=False)
+    }
+    if any(str(r.get("id") or "") not in existing_json_ids for r in store_rules if _valid_rule_entry(r)):
+        save_learned_rules(root, store_rules, replace=False)
+        return True
+    return False
+
+
+def _has_new_fix_commits_since(
+    root: Path,
+    sib_map: dict[str, dict[str, Any]] | None,
+    prev_map: dict[str, str],
+    curr_map: dict[str, str],
+) -> bool:
+    for key, curr_sha in curr_map.items():
+        prev_sha = prev_map.get(key, "")
+        if not prev_sha:
+            return True
+        if prev_sha == curr_sha:
+            continue
+        repo_p = root if key == "" else Path((sib_map or {}).get(key, {}).get("abs", ""))
+        if not repo_p or not is_git_repo(repo_p):
+            continue
+        proc = _git(repo_p, "log", "--no-merges", "--format=%s", f"{prev_sha}..{curr_sha}")
+        if proc.returncode != 0:
+            # Rebase or force-push made prev_sha unreachable -> re-evaluate safely
+            return True
+        for subj in (proc.stdout or "").splitlines():
+            if _FIX_INTENT_RE.search(subj):
+                return True
+    return False
+
+
+def auto_evolve_rules(
+    root: Path,
+    cg: dict[str, Any],
+    sib_map: dict[str, dict[str, Any]] | None = None,
+    graph_dir: Path | None = None,
+    *,
+    persist_json: bool = False,
+    force: bool = False,
+    max_commits: int = 400,
+    max_fp_rate: float = 0.02,
+    min_support: int = 2,
+) -> dict[str, Any]:
+    """Incrementally synthesize & verify project co-change rules across setup, sync, and post-commit hooks."""
+    if not is_git_repo(root):
+        return {"evolved": False, "reason": "not_git_repo", "activeCount": len(load_learned_rules(root))}
+    comp_sig, curr_heads = _composite_head_signature(root, sib_map)
+    if not comp_sig:
+        return {"evolved": False, "reason": "no_git_head", "activeCount": len(load_learned_rules(root))}
+
+    flags_list: list[dict[str, Any]] = []
+    gdir = graph_dir or (root / "docs/cotouch")
+    for cand_flag_p in (gdir / "ledgers/flags.jsonl", root / ".cotouch/flags.jsonl"):
+        if cand_flag_p.is_file():
+            try:
+                raw_lines = cand_flag_p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                raw_lines = []
+            for raw_ln in raw_lines:
+                s_ln = raw_ln.strip()
+                if not s_ln:
+                    continue
+                try:
+                    obj = json.loads(s_ln)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    flags_list.append(obj)
+            break
+    open_gap_blobs = sorted(
+        f"{f.get('id', '')}:{f.get('target', '')}:{f.get('note', '')}"
+        for f in flags_list
+        if str(f.get("status", "open")).lower() == "open"
+        and str(f.get("kind", "")).lower() in ("gap", "bypass")
+        and bool(_FLAG_PAIR_RE.search(f"{f.get('target', '')} {f.get('note', '')}"))
+    )
+    if open_gap_blobs:
+        f_dig = hashlib.sha256("\n".join(open_gap_blobs).encode("utf-8")).hexdigest()[:12]
+        comp_sig = f"{comp_sig}|flags={f_dig}"
+
+    last_sig, prev_store_rules = load_auto_learned_rules_from_store(root)
+    if not force and last_sig == comp_sig:
+        persisted = _materialize_store_rules_if_needed(root, prev_store_rules) if persist_json else False
+        return {
+            "evolved": False,
+            "reason": "up_to_date",
+            "activeCount": len(load_learned_rules(root)),
+            "persistedJson": persisted,
+        }
+
+    if not force and last_sig:
+        old_flag_tok = next((s for s in last_sig.split("|") if s.startswith("flags=")), "")
+        new_flag_tok = next((s for s in comp_sig.split("|") if s.startswith("flags=")), "")
+        prev_heads = _parse_head_signature(last_sig)
+        if old_flag_tok == new_flag_tok and prev_heads and not _has_new_fix_commits_since(root, sib_map, prev_heads, curr_heads):
+            save_auto_learned_rules_to_store(root, comp_sig, prev_store_rules)
+            persisted = _materialize_store_rules_if_needed(root, prev_store_rules) if persist_json else False
+            return {
+                "evolved": False,
+                "reason": "no_new_fix_commits",
+                "activeCount": len(load_learned_rules(root)),
+                "persistedJson": persisted,
+            }
+
+    synth = synthesize_and_verify_rules(
+        root,
+        cg,
+        sib_map=sib_map,
+        flags=flags_list,
+        max_commits=max_commits,
+        max_fp_rate=max_fp_rate,
+        min_support=min_support,
+    )
+    accepted = list(synth.get("acceptedRules") or [])
+    save_auto_learned_rules_to_store(root, comp_sig, accepted)
+    persisted = False
+    if persist_json and (accepted or learned_rules_path(root).is_file()):
+        save_learned_rules(root, accepted, replace=False)
+        persisted = True
+    return {
+        "evolved": True,
+        "synthesizedCount": len(accepted),
+        "activeCount": len(load_learned_rules(root)),
+        "persistedJson": persisted,
+    }

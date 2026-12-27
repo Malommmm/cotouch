@@ -1306,3 +1306,57 @@ def list_all_store_file_nodes(root: Path) -> list[tuple[str, str, str]]:
             conn.close()
         except sqlite3.Error:
             pass
+
+
+def load_auto_learned_rules_from_store(root: Path) -> tuple[str, list[dict[str, Any]]]:
+    """Load background auto-evolved co-change rules persisted in `.git/cotouch.sqlite`."""
+    conn = open_store(root, create=False)
+    if conn is None:
+        return "", []
+    try:
+        meta = _read_meta_map(conn)
+        head_sha = str(meta.get("auto_learned_head_sha") or "")
+        raw = meta.get("auto_learned_rules_json") or ""
+        if not raw:
+            return head_sha, []
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            return head_sha, []
+        return head_sha, [dict(x) for x in parsed if isinstance(x, dict)]
+    except (sqlite3.Error, json.JSONDecodeError, TypeError, ValueError):
+        return "", []
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def save_auto_learned_rules_to_store(
+    root: Path,
+    head_sha: str,
+    rules: list[dict[str, Any]],
+) -> bool:
+    """Persist background auto-evolved co-change rules into `.git/cotouch.sqlite` without dirtying git status."""
+    conn = open_store(root, create=True)
+    if conn is None:
+        return False
+    try:
+        clean_rules = [dict(r) for r in (rules or ()) if isinstance(r, dict)]
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                ("auto_learned_head_sha", str(head_sha or "")),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                ("auto_learned_rules_json", _json_dumps(clean_rules)),
+            )
+        return True
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        return False
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass

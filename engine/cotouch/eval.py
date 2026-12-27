@@ -11,7 +11,7 @@ from typing import Any
 
 from .common import _git, anchor_regex, glob_match, is_git_repo, read_text
 from .query import _common_prefix_len, _entity_nodes, build_traversal_index, expand_smart_bfs, rank_coupled_files
-from .scan import build_code_graph_payload, is_production_source, scan
+from .scan import build_code_graph_payload, is_production_source, is_test_source, scan
 from .verify import expand_slugs
 from .watermark import STATE_REL, _SQL_TABLE_TOUCH, impacted_nodes, is_monitored_path, load_state, reverse_index
 
@@ -373,7 +373,7 @@ def run_eval(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, d
             if not rel:
                 continue
             ext = "." + rel.rsplit(".", 1)[-1].lower() if "." in rel else ""
-            if ext not in exts or not is_production_source(rel) or not is_monitored_path(rel, prof):
+            if ext not in exts or not is_production_source(rel) or is_test_source(rel) or not is_monitored_path(rel, prof):
                 continue
             if inc_globs and not glob_match(rel, inc_globs):
                 continue
@@ -470,8 +470,9 @@ def run_eval(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, d
         "governance": collect_governance(root, graph_dir, prof),
     }
     if learn_rules or apply_rules:
-        from .evolve import save_learned_rules, synthesize_and_verify_rules
+        from .evolve import _composite_head_signature, save_learned_rules, synthesize_and_verify_rules
         from .hygiene import flags_file_path, load_flags
+        from .store import save_auto_learned_rules_to_store
         cg_payload = build_code_graph_payload(inv)
         fp_flags = flags_file_path(root, graph_dir)
         flags_list = load_flags(fp_flags) if fp_flags.is_file() else []
@@ -485,6 +486,9 @@ def run_eval(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, d
             min_support=min_support,
         )
         if apply_rules:
+            comp_sig, _ = _composite_head_signature(root, sib)
+            if comp_sig:
+                save_auto_learned_rules_to_store(root, comp_sig, synth.get("acceptedRules") or [])
             saved_p = save_learned_rules(root, synth.get("acceptedRules") or [], replace=False)
             synth["applied"] = True
             synth["savedTo"] = saved_p.relative_to(root).as_posix() if saved_p.is_relative_to(root) else str(saved_p)

@@ -6,7 +6,7 @@ import math
 import re
 from typing import Any
 
-from .scan import is_production_source
+from .scan import is_production_source, is_test_source
 
 DEFAULT_PPR_WEIGHTS: dict[str, float] = {
     "IMPLEMENTS": 1.0, "BINDS_XML": 1.0, "RENDERS_VIEW": 0.95, "MAPS_STORE": 0.95,
@@ -60,6 +60,101 @@ _PERM_GUARD_ANNOT_RE = re.compile(
     r"(?:PreAuthorize|PostAuthorize|Secured|RolesAllowed|SaCheckPermission|SaCheckRole|Auth|Perm|Role|Guard|Access|Security)",
     re.I,
 )
+_WRITE_ONLY_ASPECT_RE = re.compile(
+    r"(?:Write(?:Aspect|Guard|Interceptor)|Mutation(?:Aspect|Guard)|RepeatSubmit|Idempotent)",
+    re.I,
+)
+_API_MUTATION_TOKENS = frozenset({
+    "save", "create", "add", "insert", "update", "edit", "modify", "delete", "remove",
+    "submit", "approve", "reject", "cancel", "close", "bind", "unbind", "import", "upload",
+    "sync", "rebuild", "run", "execute", "apply", "assign", "grant", "revoke", "reset",
+    "publish", "archive", "lock", "unlock", "forward", "return", "withdraw", "endorse", "sign",
+    "pay", "refund", "transfer", "confirm", "commit", "settle", "audit", "send", "notify",
+    "dispatch", "trigger", "start", "stop", "enable", "disable", "activate", "deactivate",
+    "login", "logout", "register", "merge", "split", "restore", "rollback", "revert", "clear", "purge",
+})
+_API_READONLY_QUERY_TOKENS = frozenset({
+    "preview", "check", "precheck", "validate", "verify", "query", "search", "list", "page",
+    "get", "detail", "details", "count", "stat", "stats", "export", "download", "calc",
+    "calculate", "diff", "compare", "parse", "inspect", "exists",
+})
+
+
+def _split_action_tokens(ident: str) -> list[str]:
+    if not ident:
+        return []
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", ident)
+    return [t.lower() for t in re.split(r"[^A-Za-z0-9]+", spaced) if t]
+
+
+def _handler_delegates_db_write(
+    handler: str,
+    ctrl_nid: str,
+    ctrl_meta: dict[str, Any],
+    nodes: dict[str, dict[str, Any]],
+    out_by: dict[str, list[dict[str, Any]]],
+    in_by: dict[str, list[dict[str, Any]]],
+) -> bool:
+    if not handler or not ctrl_nid:
+        return False
+    called_syms = set((ctrl_meta.get("functionCalls") or {}).get(handler) or ())
+    if not called_syms:
+        return False
+    cand_targets: set[str] = set()
+    for oe in out_by.get(ctrl_nid, ()):
+        rel = oe.get("relation")
+        tgt = str(oe.get("target") or "")
+        if not tgt:
+            continue
+        if rel == "CALLS_REPO_WRITE" and (not oe.get("symbols") or (set(oe.get("symbols") or ()) & called_syms)):
+            return True
+        if rel in ("DEPENDS_ON", "CALLS_REPO"):
+            cand_targets.add(tgt)
+            for ie in in_by.get(tgt, ()):
+                if ie.get("relation") == "IMPLEMENTS" and ie.get("source"):
+                    cand_targets.add(str(ie["source"]))
+    for cnid in cand_targets:
+        cmeta = nodes.get(cnid) or {}
+        cmwt = cmeta.get("methodWriteTables")
+        if isinstance(cmwt, dict) and any(cmwt.get(fn) for fn in called_syms):
+            return True
+    return False
+
+
+def _classify_endpoint_effect_kind(
+    verb: str,
+    path_str: str,
+    handler: str,
+    ctrl_nid: str,
+    ctrl_meta: dict[str, Any],
+    nodes: dict[str, dict[str, Any]],
+    out_by: dict[str, list[dict[str, Any]]],
+    in_by: dict[str, list[dict[str, Any]]],
+) -> str:
+    if verb in _READ_HTTP_VERBS:
+        return "READ"
+    if verb not in _MUTATION_HTTP_VERBS:
+        return "OTHER"
+    mwt = ctrl_meta.get("methodWriteTables")
+    if isinstance(mwt, dict) and handler and mwt.get(handler):
+        return "MUTATION"
+    if _handler_delegates_db_write(handler, ctrl_nid, ctrl_meta, nodes, out_by, in_by):
+        return "MUTATION"
+    if verb == "POST":
+        h_toks = _split_action_tokens(handler)
+        segs = [
+            seg for seg in (path_str or "").strip("/").split("/")
+            if seg and not (seg.startswith("{") and seg.endswith("}")) and not seg.startswith(":")
+        ]
+        last_seg = segs[-1] if segs else ""
+        p_toks = _split_action_tokens(last_seg)
+        all_toks = set(h_toks) | set(p_toks)
+        if not (all_toks & _API_MUTATION_TOKENS):
+            is_read_h = bool(h_toks and (h_toks[0] in _API_READONLY_QUERY_TOKENS or h_toks[-1] in _API_READONLY_QUERY_TOKENS))
+            is_read_p = bool(p_toks and (p_toks[0] in _API_READONLY_QUERY_TOKENS or p_toks[-1] in _API_READONLY_QUERY_TOKENS))
+            if is_read_h or is_read_p:
+                return "READ_POST"
+    return "MUTATION"
 
 
 def _is_perm_guard_annot(ga: Any) -> bool:
@@ -100,7 +195,8 @@ def _strip_repo_alias(fpath: str) -> str:
 def _is_prod_file(fpath: str) -> bool:
     if not fpath:
         return False
-    return is_production_source(_strip_repo_alias(fpath))
+    rel = _strip_repo_alias(fpath)
+    return is_production_source(rel) and not is_test_source(rel) and not rel.lower().endswith(".d.ts")
 
 
 def _dir_bucket(fpath: str, levels_up: int = 1) -> str:
@@ -612,23 +708,26 @@ def detect_wl_topological_deviations(
         verb = str(meta.get("method") or "").upper()
         if not verb and nid.startswith("api:"):
             verb = nid[4:].split(" ", 1)[0].upper()
-        if verb in _READ_HTTP_VERBS:
-            verb_kind = "READ"
-        elif verb in _MUTATION_HTTP_VERBS:
-            verb_kind = "MUTATION"
-        else:
-            verb_kind = "OTHER"
+        path_str = str(meta.get("path") or "")
+        if not path_str and nid.startswith("api:") and " " in nid[4:]:
+            path_str = nid[4:].split(" ", 1)[1].strip()
+        verb_kind = _classify_endpoint_effect_kind(
+            verb, path_str, handler, ctrl_nid, ctrl_meta, nodes, out_by, in_by
+        )
 
         feats: set[str] = set()
         struct_nbrs: list[tuple[str, str]] = [
             ("CTRL_ROLE", str(ctrl_meta.get("role") or "controller")),
             ("VERB_KIND", verb_kind),
         ]
-        # Method-scoped ADVISES on controller
+        # Method-scoped ADVISES on controller (exclude write-only aspects on pure READ / READ_POST endpoints)
         if ctrl_nid:
             for ie in in_by.get(ctrl_nid, ()):
                 if ie.get("relation") == "ADVISES" and _advises_matches_handler(ie, handler):
-                    adv_feat = f"ADVISES:{_short_name(str(ie.get('source') or ''))}"
+                    asp_short = _short_name(str(ie.get("source") or ""))
+                    if verb_kind in ("READ", "READ_POST") and _WRITE_ONLY_ASPECT_RE.search(asp_short):
+                        continue
+                    adv_feat = f"ADVISES:{asp_short}"
                     feats.add(adv_feat)
                     struct_nbrs.append(("FEAT", adv_feat))
 

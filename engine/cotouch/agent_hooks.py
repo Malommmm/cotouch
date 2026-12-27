@@ -21,7 +21,7 @@ from typing import Any
 from .brief import _pretty_entity_name, build_brief
 from .check_diff import run_check_diff
 from .common import read_text
-from .scan import is_production_source
+from .scan import is_production_source, is_test_source
 
 DEDUP_TTL_SECONDS = 7200  # 2 hours
 RECENT_QUERY_WINDOW_SECONDS = 600  # 10 min cross-process unlock window for CLI/MCP -> Hook
@@ -452,7 +452,7 @@ def run_pre_edit_hook(
     pl = payload or {}
     raw_file = extract_target_file_from_payload(pl, explicit_file=explicit_file)
     rel = _resolve_rel_inside_root(root, raw_file)
-    if not rel or not is_production_source(rel):
+    if not rel or not is_production_source(rel) or is_test_source(rel) or rel.lower().endswith(".d.ts"):
         return {"triggered": False, "denied": False, "verdict": "ALLOW", "reason": "non_production_or_outside_root", "text": "", "output": ""}
     ext = Path(rel).suffix.lower()
     if ext not in (".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".xml", ".sql", ".prisma"):
@@ -796,6 +796,9 @@ def _run_setup_warmup(
     cg = build_code_graph_payload(inv)
     lex_meta = ensure_lexical_index(root, prof, sib)
     doc = run_doctor(root, gdir, peer_specs or [])
+    from .evolve import auto_evolve_rules
+    evo_rules_info = auto_evolve_rules(root, cg, sib_map=sib, graph_dir=gdir, persist_json=True)
+    learned_cnt = int(evo_rules_info.get("activeCount") or 0)
     elapsed = round(time.perf_counter() - t0, 2)
 
     file_count = len(inv.get("files") or [])
@@ -849,6 +852,8 @@ def _run_setup_warmup(
     if wired_items or skill_suffix:
         wired_part = f"{', '.join(wired_items[:6])}" + (f" (+{len(wired_items) - 6} more)" if len(wired_items) > 6 else "")
         receipt_lines.append(f"  - Auto-wired guardrails: {wired_part}{skill_suffix}")
+    if learned_cnt > 0:
+        receipt_lines.append(f"  - Auto-learned rules: {learned_cnt} CEGIS-verified co-change rule(s) -> .cotouch/learned-rules.json")
     has_other_ide = any(
         any(tok in w for tok in (".cursor/", ".windsurf/", ".trae/", ".agent/", ".codex/"))
         for w in wired_items
@@ -866,6 +871,7 @@ def _run_setup_warmup(
         "dtoEdges": dto_edges,
         "storePath": store_rel,
         "ftsBackend": lex_meta.get("mode", "fts5"),
+        "learnedRulesCount": learned_cnt,
         "receipt": "\n".join(receipt_lines),
     }
 

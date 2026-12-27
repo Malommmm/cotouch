@@ -225,6 +225,9 @@ def cmd_scan(a: argparse.Namespace) -> int:
     if a.write_code_graph:
         write_code_graph(gdir, inv)
     if getattr(a, "quiet", False) and not a.out:
+        from .evolve import auto_evolve_rules
+        cg_bg = build_code_graph_payload(inv)
+        auto_evolve_rules(root, cg_bg, sib_map=sib, graph_dir=gdir, persist_json=False)
         return 0
     s = summary(inv)
     if a.out:
@@ -329,6 +332,10 @@ def cmd_sync(a: argparse.Namespace) -> int:
         res = advance(root, prof, gdir, sib, acks, a.repin_gate, vres, inv=inv)
         if res["ok"]:
             write_code_graph(gdir, inv)
+            if prof.get("autoLearnRulesOnSync", True):
+                from .evolve import auto_evolve_rules
+                cg_sync = load_code_graph(gdir) or build_code_graph_payload(inv)
+                res["learnedRules"] = auto_evolve_rules(root, cg_sync, sib_map=sib, graph_dir=gdir, persist_json=True)
             if prof.get("exportHtmlOnAdvance", True):
                 from .export_html import export_html
                 res["html"] = export_html(gdir, prof, gdir / "_meta/graph.html")

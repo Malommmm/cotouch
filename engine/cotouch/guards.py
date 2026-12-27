@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import git_changed, git_head, glob_match, is_git_repo
-from .scan import is_production_source
+from .scan import is_production_source, is_test_source
 
 DEFAULT_AUTHORITY_FIELDS: frozenset[str] = frozenset({
     "actions", "allowedActions", "identity", "roleIdentity",
@@ -1537,7 +1537,7 @@ def detect_cross_lang_enum_consumers(
         if not ffile or not ffile.lower().endswith(_FE_ENUM_EXTS) or ffile.lower().endswith(".d.ts"):
             continue
         raw_sub = ffile.split(":", 1)[-1]
-        if not is_production_source(raw_sub):
+        if not is_production_source(raw_sub) or is_test_source(raw_sub):
             continue
         if in_scope_fn is not None and not in_scope_fn(ffile):
             continue
@@ -1684,7 +1684,8 @@ def detect_frontend_enum_dispatch_gaps(
         ffile = str(meta.get("file") or "")
         if not ffile or not ffile.lower().endswith(_FE_ENUM_EXTS) or ffile.lower().endswith(".d.ts"):
             continue
-        if not is_production_source(ffile.split(":", 1)[-1]):
+        raw_fe_sub = ffile.split(":", 1)[-1]
+        if not is_production_source(raw_fe_sub) or is_test_source(raw_fe_sub):
             continue
         if in_scope_fn is not None and not in_scope_fn(ffile):
             continue

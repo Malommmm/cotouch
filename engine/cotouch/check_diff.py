@@ -46,7 +46,7 @@ from .contracts import (
 )
 from .profile import siblings
 from .query import run_writers_query
-from .scan import is_production_source
+from .scan import is_production_source, is_test_source
 
 _DIFF_FILE_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _DIFF_HUNK_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
@@ -2429,6 +2429,8 @@ def run_check_diff(
                 c_file = raw_sib.split(":", 1)[1] if ":" in raw_sib else c_sub
             else:
                 c_repo, c_file = "", rel
+            if c_file.lower().endswith(".d.ts") or is_test_source(c_file):
+                continue
             old_calls = (_analyze_ts_for_diff(old_fe_txt, c_file, set(), has_routes=False, extra_http_helpers=extra_fe_helpers).get("httpCalls") or [])
             new_calls = (_analyze_ts_for_diff(new_fe_txt, c_file, set(), has_routes=False, extra_http_helpers=extra_fe_helpers).get("httpCalls") or [])
             if not old_calls or not new_calls:
@@ -3179,9 +3181,27 @@ def run_check_diff(
             )
         diff_blind_spots.extend(lr_eval.get("dampenedBlindSpots") or ())
 
+    covered_diff_enum_files: set[tuple[str, str]] = set()
+    for ex_f in findings:
+        if ex_f.get("code") in (
+            "ENUM_DISPATCH_COVERAGE_GAP",
+            "ENUM_FRONTEND_DISPATCH_GAP",
+            "ENUM_FRONTEND_GATE_UNTOUCHED",
+            "ENUM_CONSUMER_UNTOUCHED",
+        ):
+            en_ex = str(ex_f.get("enum") or "").rsplit(".", 1)[-1]
+            if en_ex:
+                covered_diff_enum_files.add((str(ex_f.get("missingFile") or ""), en_ex))
+                covered_diff_enum_files.add((str(ex_f.get("editedFile") or ""), en_ex))
+
     for wf in detect_wl_topological_deviations(cg, prof, focus_files=effective_changed_set):
         ck_w = str(wf.get("cohortKey") or "")
         mf_w = str(wf.get("missingFeature") or "")
+        if mf_w.startswith("ENUM_CONST:"):
+            enum_nm_w = mf_w[len("ENUM_CONST:"):].split(".", 1)[0]
+            w_f = str(wf.get("file") or wf.get("editedFile") or "")
+            if (w_f, enum_nm_w) in covered_diff_enum_files:
+                continue
         t_glob = rule_telemetry.get("WL_TOPOLOGICAL_DEVIATION")
         t_spec = rule_telemetry.get(f"WL_TOPOLOGICAL_DEVIATION:{ck_w}:{mf_w}")
         is_wl_dampened = (

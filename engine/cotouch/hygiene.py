@@ -23,7 +23,11 @@ from .evolve import (
     normalize_repo_rel_path,
     save_learned_rules,
 )
-from .store import load_rule_telemetry
+from .store import (
+    load_auto_learned_rules_from_store,
+    load_rule_telemetry,
+    save_auto_learned_rules_to_store,
+)
 from .verify import extract_review_date, parse_frontmatter, parse_rule_rows, valid_iso_date
 
 VALID_FLAG_KINDS = (
@@ -430,13 +434,15 @@ def run_prune_audit(
     active_learned: list[dict[str, Any]] = []
     dampened_learned: list[dict[str, Any]] = []
     dead_learned: list[dict[str, Any]] = []
-    surviving_learned: list[dict[str, Any]] = []
+    surviving_active: list[dict[str, Any]] = []
+    surviving_tombstones: list[dict[str, Any]] = []
     for lr in all_learned:
         rid = str(lr["id"])
         st_lr = str(lr.get("status") or "ACTIVE").upper()
         t_row = rule_telemetry.get(rid)
         prec = compute_posterior_precision(t_row)
-        is_dampened = (st_lr != "ACTIVE") or (t_row is not None and prec < 0.35)
+        is_manual_tombstone = st_lr in ("DISABLED", "RETIRED")
+        is_dampened = is_manual_tombstone or (t_row is not None and prec < 0.35)
         trig_glob = str((lr.get("trigger") or {}).get("pathGlob") or "")
         tgt_glob = str((lr.get("target") or {}).get("pathGlob") or "")
         trig_hit = any(_match_glob(f, trig_glob) for f in known_files)
@@ -456,15 +462,25 @@ def run_prune_audit(
         elif is_dampened:
             info_lr["health"] = "DAMPENED"
             dampened_learned.append(info_lr)
+            if is_manual_tombstone:
+                surviving_tombstones.append(lr)
         else:
             info_lr["health"] = "ACTIVE"
             active_learned.append(info_lr)
-            surviving_learned.append(lr)
+            surviving_active.append(lr)
 
     pruned_learned_count = 0
-    if prune_learned_rules and (all_learned or learned_rules_path(root).is_file()):
-        pruned_learned_count = len(all_learned) - len(surviving_learned)
-        save_learned_rules(root, surviving_learned, replace=True)
+    if prune_learned_rules:
+        json_exists = learned_rules_path(root).is_file()
+        retained_json = surviving_active + (surviving_tombstones if json_exists else [])
+        pruned_learned_count = len(all_learned) - len(retained_json)
+        if json_exists:
+            save_learned_rules(root, retained_json, replace=True)
+        last_auto_head, prev_auto_rules = load_auto_learned_rules_from_store(root)
+        if last_auto_head or prev_auto_rules:
+            surviving_ids = {str(r["id"]) for r in surviving_active}
+            kept_auto = [r for r in prev_auto_rules if str(r.get("id") or "") in surviving_ids]
+            save_auto_learned_rules_to_store(root, last_auto_head, kept_auto)
 
     learned_rule_health = {
         "total": len(all_learned),

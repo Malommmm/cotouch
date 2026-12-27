@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import _git, git_head, is_git_repo
-from .scan import is_production_source
+from .scan import is_production_source, is_test_source
 from .store import (
     load_evo_from_store,
     load_evo_method_hunks_from_store,
@@ -79,10 +79,12 @@ def _is_evo_candidate(rel: str) -> bool:
         return False
     ext = "." + base.rsplit(".", 1)[-1]
     if ext in _CODE_LIKE_EXTS:
+        if low.endswith(".d.ts") or is_test_source(norm):
+            return False
         # Allow both production sources and non-test companion automation/reconciliation scripts under `scripts/`
         if is_production_source(norm):
             return True
-        if low.startswith(("scripts/", "script/")) and not base.startswith("test_") and not base.endswith(("_test.py", ".test.ts", ".spec.ts", ".test.js", ".spec.js")):
+        if low.startswith(("scripts/", "script/")):
             return True
         return False
     if ext in _EVO_CONFIG_AND_SCRIPT_EXTS:

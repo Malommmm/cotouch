@@ -414,6 +414,112 @@ class AdaptiveKernelTest(unittest.TestCase):
         wl_hits = detect_wl_topological_deviations(cg)
         self.assertFalse(any(h["file"] == "web:views/AllowSet.ts" for h in wl_hits), wl_hits)
 
+    def test_wl_distinguishes_readonly_post_preview_check_and_skips_write_aspect_on_get(self) -> None:
+        ctrl_file = "svc/src/main/java/demo/project/controller/ProjectRuleController.java"
+        bpm_ctrl1 = "svc/src/main/java/demo/bpm/controller/BpmTaskController.java"
+        bpm_ctrl2 = "svc/src/main/java/demo/bpm/controller/BpmCopyController.java"
+        nodes: dict[str, dict] = {
+            "be:class:ProjectWriteAspect": {"file": "svc/src/main/java/demo/aspect/ProjectWriteAspect.java", "role": "aspect"},
+            "be:class:BpmWriteGuard": {"file": "svc/src/main/java/demo/aspect/BpmWriteGuard.java", "role": "aspect"},
+            "be:class:ProjectRuleController": {
+                "file": ctrl_file,
+                "role": "controller",
+                "methodWriteTables": {
+                    "create": ["project_rule"],
+                    "update": ["project_rule"],
+                    "save": ["project_rule"],
+                    "submit": ["project_rule"],
+                    "approve": ["project_rule"],
+                    "delete": ["project_rule"],
+                    "archive": ["project_rule"],
+                    "publish": ["project_rule"],
+                    "forceSave": ["project_rule"],
+                },
+            },
+            "be:class:BpmTaskController": {"file": bpm_ctrl1, "role": "controller"},
+            "be:class:BpmCopyController": {"file": bpm_ctrl2, "role": "controller"},
+        }
+        edges: list[dict] = []
+
+        advised_methods = ["create", "update", "save", "submit", "approve", "delete", "archive", "publish"]
+        for mname in advised_methods + ["forceSave"]:
+            apid = f"api:POST /project/rule/{mname}"
+            nodes[apid] = {"file": ctrl_file, "role": "api_endpoint", "method": "POST", "path": f"/project/rule/{mname}", "handler": mname}
+            edges.append({"source": apid, "target": "be:class:ProjectRuleController", "relation": "HANDLED_BY", "symbols": [mname]})
+
+        # Read-only RPC POST endpoints (0 DB writes: /preview/{id} and /completion-score-check)
+        for path_s, hname in (
+            ("/project/rule/field-classification/preview/{id}", "previewFieldClassification"),
+            ("/project/rule/member-adjust/completion-score-check", "checkMemberAdjustCompletionScore"),
+        ):
+            apid = f"api:POST {path_s}"
+            nodes[apid] = {"file": ctrl_file, "role": "api_endpoint", "method": "POST", "path": path_s, "handler": hname}
+            edges.append({"source": apid, "target": "be:class:ProjectRuleController", "relation": "HANDLED_BY", "symbols": [hname]})
+
+        # Mutating POST named `/check-and- lock` delegating 1-hop via Controller functionCalls -> ServiceImpl methodWriteTables MUST stay MUTATION
+        svc_iface = "be:class:ProjectRuleService"
+        svc_impl = "be:class:ProjectRuleServiceImpl"
+        nodes[svc_iface] = {"file": "svc/src/main/java/demo/project/service/ProjectRuleService.java", "role": "service"}
+        nodes[svc_impl] = {
+            "file": "svc/src/main/java/demo/project/service/ProjectRuleServiceImpl.java",
+            "role": "service",
+            "methodWriteTables": {"checkOrderInDb": ["project_rule"]},
+        }
+        nodes["be:class:ProjectRuleController"]["functionCalls"] = {"checkMutatingDelegate": ["checkOrderInDb"]}
+        edges.append({"source": "be:class:ProjectRuleController", "target": svc_iface, "relation": "DEPENDS_ON"})
+        edges.append({"source": svc_impl, "target": svc_iface, "relation": "IMPLEMENTS"})
+        nodes["api:POST /project/rule/delegate-check"] = {
+            "file": ctrl_file,
+            "role": "api_endpoint",
+            "method": "POST",
+            "path": "/project/rule/delegate-check",
+            "handler": "checkMutatingDelegate",
+        }
+        edges.append({
+            "source": "api:POST /project/rule/delegate-check",
+            "target": "be:class:ProjectRuleController",
+            "relation": "HANDLED_BY",
+            "symbols": ["checkMutatingDelegate"],
+        })
+
+        edges.append({
+            "source": "be:class:ProjectWriteAspect",
+            "target": "be:class:ProjectRuleController",
+            "relation": "ADVISES",
+            "advisedPoints": [{"pointcut": "@annotation(WriteGuard)", "methods": advised_methods, "classWide": False}],
+        })
+
+        # 7 GET endpoints on BpmTaskController matched by class-wide BpmWriteGuard + 1 GET on BpmCopyController without it
+        for i in range(7):
+            apid = f"api:GET /bpm/task/q{i}"
+            nodes[apid] = {"file": bpm_ctrl1, "role": "api_endpoint", "method": "GET", "path": f"/bpm/task/q{i}", "handler": f"q{i}"}
+            edges.append({"source": apid, "target": "be:class:BpmTaskController", "relation": "HANDLED_BY", "symbols": [f"q{i}"]})
+        nodes["api:GET /bpm/copy/page"] = {"file": bpm_ctrl2, "role": "api_endpoint", "method": "GET", "path": "/bpm/copy/page", "handler": "getCopyPage"}
+        edges.append({"source": "api:GET /bpm/copy/page", "target": "be:class:BpmCopyController", "relation": "HANDLED_BY", "symbols": ["getCopyPage"]})
+        edges.append({
+            "source": "be:class:BpmWriteGuard",
+            "target": "be:class:BpmTaskController",
+            "relation": "ADVISES",
+            "advisedPoints": [{"pointcut": "within(BpmTaskController)", "methods": [], "classWide": True}],
+        })
+
+        # Background unrelated endpoints for hypergeometric population baseline
+        for i in range(25):
+            oc = f"svc/src/main/java/demo/misc/Misc{i}Controller.java"
+            onid = f"be:class:Misc{i}Controller"
+            nodes[onid] = {"file": oc, "role": "controller"}
+            apid = f"api:POST /misc/op{i}"
+            nodes[apid] = {"file": oc, "role": "api_endpoint", "method": "POST", "path": f"/misc/op{i}", "handler": f"op{i}"}
+            edges.append({"source": apid, "target": onid, "relation": "HANDLED_BY", "symbols": [f"op{i}"]})
+
+        findings = detect_wl_topological_deviations({"nodes": nodes, "edges": edges})
+        subjects = [f["subject"] for f in findings]
+        self.assertTrue(any("forceSave" in s for s in subjects), findings)
+        self.assertTrue(any("checkMutatingDelegate" in s for s in subjects), findings)
+        self.assertFalse(any("previewFieldClassification" in s for s in subjects), findings)
+        self.assertFalse(any("checkMemberAdjustCompletionScore" in s for s in subjects), findings)
+        self.assertFalse(any("getCopyPage" in s for s in subjects), findings)
+
 
 if __name__ == "__main__":
     unittest.main()
