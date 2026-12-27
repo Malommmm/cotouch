@@ -1217,7 +1217,11 @@ def build_brief(
     table_writers = [run_writers_query(graph_dir, prof, f"db:table:{t}", cg) for t in sorted(touched_tables)[:6]]
     store_writers = [run_writers_query(graph_dir, prof, f"state:store:{s}", cg) for s in sorted(touched_stores)[:6]]
 
-    from .guards import analyze_sibling_symmetry, collect_multi_read_projections
+    from .guards import (
+        analyze_sibling_symmetry,
+        collect_multi_read_projections,
+        detect_cross_lang_enum_consumers,
+    )
     sym_focus = (
         set(all_matched_seeds)
         | set(channel_seeds)
@@ -1230,6 +1234,15 @@ def build_brief(
         focus_entities=sym_focus if sym_focus else None,
         mode="brief",
     )
+    cross_lang_enum_gates: list[dict[str, Any]] = []
+    cross_lang_enum_files: set[str] = set()
+    for seed_ent in all_matched_seeds:
+        if (nodes_meta.get(seed_ent) or {}).get("role") == "enum":
+            fe_res = detect_cross_lang_enum_consumers(nodes_meta, seed_ent, mode="brief", limit=8)
+            for hit in fe_res["findings"]:
+                cross_lang_enum_gates.append(hit)
+                if hit.get("frontendFile"):
+                    cross_lang_enum_files.add(hit["frontendFile"])
     # Scope multi-read projections strictly to tables actually WRITTEN by the seed (not read-only queries)
     brief_write_tables: set[str] = set(confirmed_write_tables)
     if not (active_sym and confirmed_write_tables):
@@ -1272,7 +1285,7 @@ def build_brief(
         max_pinned_bypasses=MAX_PINNED_BYPASS,
         confirmed_write_tables=confirmed_write_tables or None,
         confirmed_downstream_services=confirmed_ds_services or None,
-        protected_unfold_files=sym_res.get("unfoldFiles") or None,
+        protected_unfold_files=(set(sym_res.get("unfoldFiles") or ()) | cross_lang_enum_files) or None,
     )
 
     rules: list[dict[str, Any]] = []
@@ -1315,6 +1328,31 @@ def build_brief(
         must_list.insert(min(len(must_list), 3), promoted)
         seen_must_files.add(af)
         aop_pinned += 1
+    # Pin up to 5 cross-language frontend enum literal gate files (e.g. `new Set(['ARCHIVE_MANAGER'])`)
+    fe_enum_pinned = 0
+    for feg in cross_lang_enum_gates:
+        if fe_enum_pinned >= 5:
+            break
+        ff_g = feg.get("frontendFile", "")
+        if not ff_g or ff_g in seen_must_files or ff_g in all_seed_files:
+            continue
+        if ff_g in ext_by_file:
+            promoted_g = ext_list.pop(ext_by_file[ff_g])
+            ext_by_file = {x.get("file", ""): idx for idx, x in enumerate(ext_list)}
+        else:
+            promoted_g = {
+                "entity": feg["frontendEntity"],
+                "file": ff_g,
+                "role": (nodes_meta.get(feg["frontendEntity"]) or {}).get("role", "fe_module"),
+                "hop": 1,
+                "via": "<-ENUM_LITERAL_GATE",
+                "confidence": "EXTRACTED",
+                "rrfScore": 0.96,
+                "reasons": [feg["reason"]],
+            }
+        must_list.insert(min(len(must_list), 3 + fe_enum_pinned), promoted_g)
+        seen_must_files.add(ff_g)
+        fe_enum_pinned += 1
     if len(must_list) > 10:
         ext_list = must_list[10:] + ext_list
         must_list = must_list[:10]
@@ -1455,6 +1493,8 @@ def build_brief(
         }
     if multi_read_projections:
         data["multiReadProjections"] = multi_read_projections
+    if cross_lang_enum_gates:
+        data["crossLanguageEnumGates"] = cross_lang_enum_gates[:10]
     if unmodeled_bridges:
         data["unmodeledBridgeTerms"] = unmodeled_bridges
     if locate_fallback_files:
@@ -1590,6 +1630,16 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
             miss_s = ", ".join(f"`{c}`" for c in eg.get("missingConstants", []))
             lines.append(
                 f"- **Enum Dispatch `{eg['enum']}`** (`{eg['file']}:{eg['line']}`) — {eg['coveredCount']}/{eg['totalCount']} covered; **missing**: {miss_s}"
+            )
+
+    fe_egates = d.get("crossLanguageEnumGates") or []
+    if fe_egates:
+        lines.append("\n## Cross-Language Frontend Enum Literal Gates")
+        for feg in fe_egates[:6]:
+            mc_s = ", ".join(f"`{c}`" for c in (feg.get("matchedConstants") or [])[:5])
+            glbl = f"`{feg['gateName']}` ({feg['gateKind']})" if feg.get("gateName") else f"`{feg['gateKind']}`"
+            lines.append(
+                f"- **`{feg['enum']}`** → `{feg['frontendFile']}:{feg['line']}` {glbl} hardcodes {mc_s}"
             )
 
     sws = d.get("storeWriteChannels", [])

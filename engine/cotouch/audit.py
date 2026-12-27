@@ -828,14 +828,9 @@ def _make_scope_matcher(
         sb = str(scope_cfg.get("srcBase") or "").strip("/")
         full_rel = f"{sb}/{rel}" if (sb and not rel.startswith(sb + "/")) else rel
         if respect_monitored_prefixes and repo != "primary":
-            mp = [str(p).replace("\\", "/").strip("/") for p in (scope_cfg.get("monitoredPrefixes") or ()) if str(p).strip("/")]
-            if mp:
-                if not any(
-                    cand == p_clean or cand.startswith(p_clean + "/")
-                    for p_clean in mp
-                    for cand in (rel, full_rel)
-                ):
-                    return False
+            from .guards import matches_monitored_prefixes
+            if not matches_monitored_prefixes(rel, sb, scope_cfg.get("monitoredPrefixes") or ()):
+                return False
         for ex in excl_rules:
             ex_n = ex.replace("\\", "/").strip()
             if not ex_n:
@@ -1296,17 +1291,82 @@ def run_shape_check(
     root: Path | None = None,
     prof: dict[str, Any] | None = None,
     sib: dict[str, dict[str, Any]] | None = None,
+    focus_files: set[str] | None = None,
+    since_watermark: bool = False,
+    graph_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Day-1 whole-repo static DTO/Schema <-> Frontend TS/Vue/React consumer field drift & orphan audit (0 git diff needed)."""
+    """Day-1 whole-repo (or `--since-watermark` sibling-lag incremental) static DTO/Schema <-> Frontend contract audit."""
+    from .guards import (
+        _canonical_member_variants,
+        analyze_sibling_symmetry,
+        check_coupled_triplets,
+        collect_sibling_lag_state,
+        detect_endpoint_replacements,
+        detect_frontend_enum_dispatch_gaps,
+        detect_jackson_format_conflicts,
+        detect_narrow_call_guards,
+        detect_sequential_write_version_drift,
+        detect_teleport_static_zindex,
+        detect_unconsumed_authority_fields,
+        matches_monitored_prefixes,
+    )
+
     nodes = inv.get("entityNodes") or {}
     out_by, in_by = _edge_indexes(inv)
     fq = (filter_query or "").strip().lower()
+    actx = inv.get("_auditCtx") or {}
+    eff_root = root or actx.get("root")
+    eff_prof = prof if prof is not None else (actx.get("prof") or {})
+    eff_sib = sib if sib is not None else (actx.get("sib") or {})
+    eff_graph_dir = graph_dir
+    if eff_graph_dir is None and eff_root is not None and eff_prof.get("graphDir"):
+        eff_graph_dir = Path(eff_root) / str(eff_prof["graphDir"])
+
     in_scope = _make_scope_matcher(
         inv,
         only_repos=only_repos,
         exclude_prefixes=exclude_prefixes,
         respect_monitored_prefixes=respect_monitored_prefixes,
     )
+
+    lag_state: dict[str, Any] | None = None
+    lag_blind_spots: list[dict[str, Any]] = []
+    eff_focus_canon: set[str] | None = None
+    if since_watermark:
+        only_list_lag = _flatten_csv_args(only_repos)
+        scoped_sib_lag = (
+            {al: s for al, s in eff_sib.items() if al in set(only_list_lag)}
+            if only_list_lag
+            else eff_sib
+        )
+        lag_state = collect_sibling_lag_state(
+            eff_root or Path("."),
+            eff_prof,
+            eff_graph_dir,
+            scoped_sib_lag,
+            respect_monitored_prefixes=respect_monitored_prefixes,
+            include_unset_blindspot=True,
+        )
+        # Apply `--exclude` / `in_scope` cleanly across collected lag files
+        filtered_lag_files = {lf for lf in (lag_state.get("lagFiles") or ()) if in_scope(lf)}
+        for al_k, sinfo_k in (lag_state.get("siblings") or {}).items():
+            sinfo_k["changedFiles"] = [f for f in (sinfo_k.get("changedFiles") or ()) if in_scope(f)]
+            sinfo_k["deletedFiles"] = [f for f in (sinfo_k.get("deletedFiles") or ()) if in_scope(f)]
+        lag_state["lagFiles"] = filtered_lag_files
+        lag_state["totalLagFiles"] = sum(
+            len(si.get("changedFiles") or ()) + len(si.get("deletedFiles") or ())
+            for si in (lag_state.get("siblings") or {}).values()
+        )
+        lag_blind_spots.extend(lag_state.get("blindSpots") or ())
+        raw_focus = set(focus_files or ()) | filtered_lag_files
+        eff_focus_canon = set()
+        for rf in raw_focus:
+            eff_focus_canon.update(_canonical_member_variants(rf, eff_prof, eff_sib))
+    elif focus_files is not None:
+        eff_focus_canon = set()
+        for rf in focus_files:
+            eff_focus_canon.update(_canonical_member_variants(rf, eff_prof, eff_sib))
+
     coverage = _compute_fe_coverage(inv, in_scope, only_repos=only_repos)
 
     # Pre-index all backend response fields per api:* node and per UI consumer node
@@ -1409,12 +1469,35 @@ def run_shape_check(
         cons_list = api_to_consumers.get(api_nid, ())
         if not cons_list:
             continue
-        verified_endpoints.add(api_nid)
+        if eff_focus_canon is None:
+            verified_endpoints.add(api_nid)
         be_nested = _collect_nested_be_children(nodes, api_resp_dto_nids.get(api_nid, []), dto_lookup, max_depth=6)
 
         for client_nid, fns, cons in cons_list:
             client_meta = nodes.get(client_nid) or {}
             client_file = _node_file(nodes, client_nid)
+            pair_endpoint_focused = True
+            if eff_focus_canon is not None:
+                ep_file_chk = str(api_meta.get("file") or "")
+                dto_files_chk = {
+                    str((nodes.get(dn) or {}).get("file") or "")
+                    for dn in api_resp_dto_nids.get(api_nid, ())
+                }
+                imp_ts_files_chk = {
+                    str((nodes.get(oe["target"]) or {}).get("file") or "")
+                    for oe in out_by.get(client_nid, ())
+                    if oe.get("relation") in ("FE_IMPORTS", "DEPENDS_ON")
+                }
+                ep_level_files = ({ep_file_chk, client_file} | dto_files_chk | imp_ts_files_chk) - {""}
+                pair_endpoint_focused = bool(ep_level_files & eff_focus_canon)
+                touched_files_pair = (
+                    ep_level_files
+                    | set(cons.get("uiFiles") or ())
+                    | set(cons.get("hookFiles") or ())
+                ) - {""}
+                if not (touched_files_pair & eff_focus_canon):
+                    continue
+                verified_endpoints.add(api_nid)
 
             # Check A: Endpoint-bound TS response interface check (top-level + recursive nested DTO paths up to 6 levels)
             ts_by_owner: dict[str, set[str]] = collections.defaultdict(set)
@@ -1614,6 +1697,8 @@ def run_shape_check(
                 for ui_nid in ui_and_hook_nids:
                     ui_meta = nodes.get(ui_nid) or {}
                     ui_file = _node_file(nodes, ui_nid)
+                    if eff_focus_canon is not None and not pair_endpoint_focused and ui_file not in eff_focus_canon:
+                        continue
                     groups = ui_meta.get("uiFieldGroups") or {}
                     allowed_union = ui_union_backend_fields.get(ui_nid) or be_fields
                     allowed_lower = {f.lower() for f in allowed_union}
@@ -1683,6 +1768,8 @@ def run_shape_check(
 
     # Check C: Orphan frontend HTTP calls (404 candidates)
     orphan_calls = _compute_orphan_fe_calls(inv, filter_query=filter_query, in_scope_fn=in_scope)
+    if eff_focus_canon is not None:
+        orphan_calls = [o for o in orphan_calls if str(o.get("file") or "") in eff_focus_canon]
 
     # Check D: Frontend inline permission codes absent on backend (with honest coverage caveat for standalone config tables)
     be_perm_codes = {
@@ -1704,6 +1791,8 @@ def run_shape_check(
             fe_perm_checks_in_scope += 1
             code = e["target"][len("perm:"):]
             unique_fe_perm_codes.add(code)
+            if eff_focus_canon is not None and ffile not in eff_focus_canon:
+                continue
             if len(be_perm_codes) >= 3:
                 if code not in be_perm_codes:
                     if fq and fq not in f"{code} {ffile}".lower():
@@ -1739,77 +1828,131 @@ def run_shape_check(
         "warnings": perm_warnings,
     }
 
-    from .guards import (
-        analyze_sibling_symmetry,
-        detect_endpoint_replacements,
-        detect_narrow_call_guards,
-        detect_sequential_write_version_drift,
-        detect_teleport_static_zindex,
-        detect_unconsumed_authority_fields,
-    )
-    eff_prof = prof if prof is not None else ((inv.get("_auditCtx") or {}).get("prof") or {})
     static_guard_findings: list[dict[str, Any]] = []
-    static_guard_findings.extend(
-        detect_unconsumed_authority_fields(
-            nodes, out_by, api_resp_fields, api_to_consumers, prof=eff_prof, filter_query=filter_query
+    if eff_focus_canon is None or eff_focus_canon:
+        static_guard_findings.extend(
+            detect_unconsumed_authority_fields(
+                nodes, out_by, api_resp_fields, api_to_consumers, prof=eff_prof, filter_query=filter_query, focus_files=eff_focus_canon
+            )
         )
-    )
-    sym_audit = analyze_sibling_symmetry(nodes, inv.get("edges") or [], prof=eff_prof, mode="audit")
-    for oa in sym_audit["overrideAsymmetries"]:
-        if fq and fq not in f"{oa['baseClass']} {oa['hookMethod']} {oa['baseFile']}".lower():
-            continue
-        if oa.get("baseFile") and not in_scope(oa["baseFile"]):
-            continue
-        out_lbls = []
-        for o in oa["outliers"][:4]:
-            leg = f" [overrides legacy: {', '.join(o['relatedLegacyHooks'])}]" if o.get("relatedLegacyHooks") else ""
-            out_lbls.append(f"`{o['className']}`={o['effectiveValue']}{leg}")
-        static_guard_findings.append({
-            **oa,
-            "reason": (
-                f"`{oa['baseClass']}#{oa['hookMethod']}`: {oa['majorityCount']}/{oa['totalSubclasses']} concrete subclasses "
-                f"override to `{oa['majorityValue']}`, while outlier(s) remain divergent: {', '.join(out_lbls)}."
-            ),
-        })
-    for pa in sym_audit["patternAsymmetries"]:
-        if fq and fq not in f"{pa['interface']} {pa['patternCall']} {pa['interfaceFile']}".lower():
-            continue
-        if pa.get("interfaceFile") and not in_scope(pa["interfaceFile"]):
-            continue
-        out_lbls = [f"`{o['className']}`" for o in pa["outliers"][:4]]
-        static_guard_findings.append({
-            **pa,
-            "reason": (
-                f"Interface `{pa['interface']}`: {pa['coveredCount']}/{pa['totalImpls']} sibling implementations "
-                f"invoke `{pa['patternCall']}`, while outlier(s) lack this call: {', '.join(out_lbls)}."
-            ),
-        })
-    for eg in sym_audit["enumDispatchGaps"]:
-        if fq and fq not in f"{eg['file']} {eg['enum']}".lower():
-            continue
-        if eg.get("file") and not in_scope(eg["file"]):
-            continue
-        static_guard_findings.append({
-            **eg,
-            "reason": (
-                f"`{eg['file']}:{eg['line']}` dispatches {eg['coveredCount']}/{eg['totalCount']} constants of "
-                f"`{eg['enum']}`; missing: {', '.join(f'`{c}`' for c in eg['missingConstants'])}."
-            ),
-        })
-    static_guard_findings.extend(
-        detect_sequential_write_version_drift(
-            nodes, out_by, in_by, prof=eff_prof, in_scope_fn=in_scope, filter_query=filter_query
+        sym_audit = analyze_sibling_symmetry(
+            nodes, inv.get("edges") or [], prof=eff_prof, changed_files=eff_focus_canon, mode="audit"
         )
-    )
-    static_guard_findings.extend(
-        detect_narrow_call_guards(nodes, in_scope_fn=in_scope, filter_query=filter_query)
-    )
-    static_guard_findings.extend(
-        detect_teleport_static_zindex(nodes, in_scope_fn=in_scope, filter_query=filter_query)
-    )
-    static_guard_findings.extend(
-        detect_endpoint_replacements(nodes, all_api_consumers, prof=eff_prof, filter_query=filter_query)
-    )
+        for oa in sym_audit["overrideAsymmetries"]:
+            if fq and fq not in f"{oa['baseClass']} {oa['hookMethod']} {oa['baseFile']}".lower():
+                continue
+            if oa.get("baseFile") and not in_scope(oa["baseFile"]):
+                continue
+            out_lbls = []
+            for o in oa["outliers"][:4]:
+                leg = f" [overrides legacy: {', '.join(o['relatedLegacyHooks'])}]" if o.get("relatedLegacyHooks") else ""
+                out_lbls.append(f"`{o['className']}`={o['effectiveValue']}{leg}")
+            static_guard_findings.append({
+                **oa,
+                "reason": (
+                    f"`{oa['baseClass']}#{oa['hookMethod']}`: {oa['majorityCount']}/{oa['totalSubclasses']} concrete subclasses "
+                    f"override to `{oa['majorityValue']}`, while outlier(s) remain divergent: {', '.join(out_lbls)}."
+                ),
+            })
+        for pa in sym_audit["patternAsymmetries"]:
+            if fq and fq not in f"{pa['interface']} {pa['patternCall']} {pa['interfaceFile']}".lower():
+                continue
+            if pa.get("interfaceFile") and not in_scope(pa["interfaceFile"]):
+                continue
+            out_lbls = [f"`{o['className']}`" for o in pa["outliers"][:4]]
+            static_guard_findings.append({
+                **pa,
+                "reason": (
+                    f"Interface `{pa['interface']}`: {pa['coveredCount']}/{pa['totalImpls']} sibling implementations "
+                    f"invoke `{pa['patternCall']}`, while outlier(s) lack this call: {', '.join(out_lbls)}."
+                ),
+            })
+        for eg in sym_audit["enumDispatchGaps"]:
+            if fq and fq not in f"{eg['file']} {eg['enum']}".lower():
+                continue
+            if eg.get("file") and not in_scope(eg["file"]):
+                continue
+            static_guard_findings.append({
+                **eg,
+                "reason": (
+                    f"`{eg['file']}:{eg['line']}` dispatches {eg['coveredCount']}/{eg['totalCount']} constants of "
+                    f"`{eg['enum']}`; missing: {', '.join(f'`{c}`' for c in eg['missingConstants'])}."
+                ),
+            })
+        static_guard_findings.extend(
+            detect_frontend_enum_dispatch_gaps(
+                nodes, in_scope_fn=in_scope, filter_query=filter_query, focus_files=eff_focus_canon
+            )
+        )
+        static_guard_findings.extend(
+            detect_sequential_write_version_drift(
+                nodes, out_by, in_by, prof=eff_prof, in_scope_fn=in_scope, filter_query=filter_query, focus_files=eff_focus_canon
+            )
+        )
+        static_guard_findings.extend(
+            detect_narrow_call_guards(nodes, in_scope_fn=in_scope, filter_query=filter_query, focus_files=eff_focus_canon)
+        )
+        static_guard_findings.extend(
+            detect_teleport_static_zindex(nodes, in_scope_fn=in_scope, filter_query=filter_query, focus_files=eff_focus_canon)
+        )
+        static_guard_findings.extend(
+            detect_endpoint_replacements(nodes, all_api_consumers, prof=eff_prof, filter_query=filter_query, focus_files=eff_focus_canon)
+        )
+        static_guard_findings.extend(
+            detect_jackson_format_conflicts(
+                nodes, inv.get("edges") or [], in_scope_fn=in_scope, filter_query=filter_query, focus_files=eff_focus_canon, mode="audit"
+            )
+        )
+        # Reverse coupledTriplets audit over lagging sibling git commit ranges (`lastSyncedSha..HEAD`)
+        if since_watermark and lag_state and eff_prof.get("coupledTriplets"):
+            from .check_diff import _is_log_only_delta, _strip_line_comments_by_ext, collect_diff_deltas
+            lag_deltas: dict[str, dict[str, Any]] = {}
+            for al_l, sinfo_l in sorted((lag_state.get("siblings") or {}).items()):
+                saved_l = str(sinfo_l.get("savedSha") or "")
+                if not saved_l or not (sinfo_l.get("changedFiles") or sinfo_l.get("deletedFiles")):
+                    continue
+                scfg_l = eff_sib.get(al_l) or {}
+                if not scfg_l.get("available") or not scfg_l.get("abs"):
+                    continue
+                s_del = collect_diff_deltas(Path(scfg_l["abs"]), base_ref=f"{saved_l}..HEAD")
+                sb_l = str(scfg_l.get("srcBase") or "").strip("/")
+                pfx_l = (sb_l + "/") if sb_l else ""
+                mp_l = list(scfg_l.get("monitoredPrefixes") or ()) if respect_monitored_prefixes else []
+                for s_rel_l, s_ent_l in s_del.items():
+                    if mp_l and not matches_monitored_prefixes(s_rel_l, sb_l, mp_l):
+                        continue
+                    norm_s_l = s_rel_l[len(pfx_l):] if (pfx_l and s_rel_l.startswith(pfx_l)) else s_rel_l
+                    qkey_l = f"{al_l}:{norm_s_l}"
+                    if not in_scope(qkey_l):
+                        continue
+                    copied_l = dict(s_ent_l)
+                    copied_l["file"] = qkey_l
+                    copied_l["rawSiblingRel"] = f"{al_l}:{s_rel_l}"
+                    lag_deltas[qkey_l] = copied_l
+            if lag_deltas:
+                for tf_l in check_coupled_triplets(
+                    lag_deltas,
+                    eff_prof,
+                    sib_map=eff_sib,
+                    strip_comment_fn=_strip_line_comments_by_ext,
+                    is_log_only_fn=_is_log_only_delta,
+                ):
+                    if fq and fq not in f"{tf_l['editedFile']} {tf_l['missingFile']} {tf_l['tripletId']}".lower():
+                        continue
+                    static_guard_findings.append({
+                        "severity": "MEDIUM",
+                        "code": "READONLY_SIBLING_LAG_TRIPLET_DRIFT",
+                        "tripletId": tf_l["tripletId"],
+                        "editedFile": tf_l["editedFile"],
+                        "missingFile": tf_l["missingFile"],
+                        "editedRole": tf_l["editedRole"],
+                        "missingRole": tf_l["missingRole"],
+                        "reason": (
+                            f"Sibling watermark lag in coupled triplet `{tf_l['tripletId']}`: lagging `{tf_l['editedRole']}` "
+                            f"(`{tf_l['editedFile']}`) changed filter/status/permission logic while `{tf_l['missingRole']}` "
+                            f"(`{tf_l['missingFile']}`) should be cross-checked."
+                        ),
+                    })
 
     mismatches.sort(key=lambda m: (0 if m["severity"] == "HIGH" else 1, m["endpoint"], m["missingField"]))
     total_before_limit = len(mismatches)
@@ -1826,6 +1969,16 @@ def run_shape_check(
     ]
     for w in all_warnings:
         md.append(f"> **WARNING**: {w}")
+    if since_watermark and lag_state is not None:
+        if lag_state["totalLagFiles"] > 0:
+            sib_chips = ", ".join(
+                f"`{al}` (+{info['commitLag']} commits / {len(info.get('changedFiles') or ()) + len(info.get('deletedFiles') or ())} files)"
+                for al, info in sorted((lag_state.get("siblings") or {}).items())
+                if info.get("changedFiles") or info.get("deletedFiles")
+            )
+            md.append(f"- **Incremental Sibling Watermark Lag Mode (`--since-watermark`)**: Scoped to {sib_chips}.")
+        else:
+            md.append("- **Incremental Sibling Watermark Lag Mode (`--since-watermark`)**: `0` lagging sibling files since watermark.")
     if not include_ui_heuristics:
         md.append("- **Mode**: High-signal TypeScript interface/DTO checks only (pass `--include-ui-heuristics` to opt into Vue/React template receiver heuristics).")
     if coverage["excludedByScope"] > 0:
@@ -1894,7 +2047,7 @@ def run_shape_check(
                     p_lbl = f" · perms: {', '.join(f'`{p}`' for p in hc['candidatePermissions'][:2])}" if hc["candidatePermissions"] else ""
                     md.append(f"- **[HEURISTIC]** `{hc['frontendFile']}` → {r_lbl}{p_lbl}")
 
-    sc_blind_spots: list[dict[str, Any]] = []
+    sc_blind_spots: list[dict[str, Any]] = list(lag_blind_spots)
     if any(w.startswith("LOW_FE_EXTRACTION") for w in all_warnings):
         sc_blind_spots.append({
             "kind": "LOW_FE_EXTRACTION",
@@ -1945,6 +2098,13 @@ def run_shape_check(
     }
     if heuristic_fe_cands:
         out_sc["heuristicFrontendCandidates"] = heuristic_fe_cands
+    if since_watermark and lag_state is not None:
+        out_sc["siblingLag"] = {
+            "hasState": lag_state["hasState"],
+            "siblings": lag_state["siblings"],
+            "totalLagCommits": lag_state["totalLagCommits"],
+            "totalLagFiles": lag_state["totalLagFiles"],
+        }
     if sc_blind_spots:
         out_sc["blindSpots"] = sc_blind_spots
     return out_sc

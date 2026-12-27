@@ -23,8 +23,8 @@ from .store import (
 )
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 31
-FILE_RECORDS_FORMAT_VERSION = 23
+CACHE_FORMAT_VERSION = 32
+FILE_RECORDS_FORMAT_VERSION = 24
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".nvue", ".uvue",

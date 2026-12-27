@@ -22,6 +22,7 @@ from .contracts import (
     _JAVA_PRIMITIVE_TYPES,
     _JVM_PKG_FIELD_LINE_RE,
     _LOMBOK_FIELD_ANNOT_RE,
+    _extract_jvm_enum_constants,
     _extract_jvm_fields,
     camel_to_snake,
     snake_to_camel,
@@ -819,6 +820,12 @@ def run_check_diff(
             sub_key = f"{det.get('guardSymbol', '')}->{det.get('targetSymbol', '')}:{det.get('line', '')}"
         elif code in ("LEGACY_STATUS_PREDICATE", "TELEPORT_STATIC_ZINDEX", "DEPRECATED_ENDPOINT_PROJECTION_HINT", "ENUM_DISPATCH_COVERAGE_GAP"):
             sub_key = str(det.get("endpoint") or det.get("line") or det.get("enum") or "")
+        elif code == "ENUM_FRONTEND_GATE_UNTOUCHED":
+            sub_key = f"{det.get('enum', '')}:{det.get('line', '')}:{det.get('gateKind', '')}"
+        elif code in ("JACKSON_FORMAT_DESERIALIZER_CONFLICT", "JACKSON_FORMAT_SERIALIZER_CONFLICT"):
+            sub_key = f"{det.get('targetType', '')}:{det.get('handlerClass', '')}:{det.get('field', '')}"
+        elif code == "READONLY_SIBLING_LAG_OVERLAP":
+            sub_key = f"{det.get('siblingAlias', '')}:{missing_file}"
         else:
             sub_key = ""
         k = (code, source_file, missing_file, sub_key)
@@ -840,7 +847,7 @@ def run_check_diff(
                 "all", "*", code.lower(),
                 m_path.stem.lower(), m_path.name.lower(), missing_file.lower(),
             }
-            for extra_ack_k in ("tripletId", "hookMethod", "enum", "guardSymbol"):
+            for extra_ack_k in ("tripletId", "hookMethod", "enum", "guardSymbol", "handlerClass", "siblingAlias"):
                 if det.get(extra_ack_k):
                     match_keys.add(str(det[extra_ack_k]).lower())
             if file_acks & match_keys:
@@ -1089,8 +1096,9 @@ def run_check_diff(
                     )
 
     # ------------------------------------------------------------------
-    # Rule 4: ENUM_CONSUMER_UNTOUCHED (Enum added/removed constant while coupled jobs/services were untouched)
+    # Rule 4: ENUM_CONSUMER_UNTOUCHED & Cross-Language ENUM_FRONTEND_GATE_UNTOUCHED
     # ------------------------------------------------------------------
+    from .guards import detect_cross_lang_enum_consumers as _detect_fe_enum_consumers
     for rel, delta in deltas.items():
         if delta["isDeleted"]:
             continue
@@ -1100,11 +1108,29 @@ def run_check_diff(
         if not enum_nids:
             continue
         pat_enum = _JAVA_ENUM_CONST_RE if rel.endswith((".java", ".kt")) else _PY_ENUM_CONST_RE
-        eff_add_enum = [_strip_line_comments_by_ext(rel, ln) for ln in delta.get("effectiveAdded", delta["added"])]
-        eff_rem_enum = [_strip_line_comments_by_ext(rel, ln) for ln in delta.get("effectiveRemoved", delta["removed"])]
-        added_consts = {m.group(1) for ln in eff_add_enum for m in [pat_enum.match(ln)] if m}
-        removed_consts = {m.group(1) for ln in eff_rem_enum for m in [pat_enum.match(ln)] if m}
-        delta_consts = sorted((added_consts - removed_consts) | (removed_consts - added_consts))
+        added_consts: set[str] = set()
+        removed_consts: set[str] = set()
+        used_ast_enum_diff = False
+        if rel.endswith((".java", ".kt")):
+            old_e_txt, cur_e_txt = _load_old_new_file_texts(
+                root, sib_map, rel, delta, base_ref=base_ref, staged_only=staged_only
+            )
+            if old_e_txt and cur_e_txt:
+                e_stem = Path(rel).stem
+                old_ec = set(_extract_jvm_enum_constants(strip_comments_preserve_strings(old_e_txt), e_stem))
+                cur_ec = set(_extract_jvm_enum_constants(strip_comments_preserve_strings(cur_e_txt), e_stem))
+                if old_ec or cur_ec:
+                    added_consts = cur_ec - old_ec
+                    removed_consts = old_ec - cur_ec
+                    used_ast_enum_diff = True
+        if not used_ast_enum_diff:
+            eff_add_enum = [_strip_line_comments_by_ext(rel, ln) for ln in delta.get("effectiveAdded", delta["added"])]
+            eff_rem_enum = [_strip_line_comments_by_ext(rel, ln) for ln in delta.get("effectiveRemoved", delta["removed"])]
+            added_consts = {m.group(1) for ln in eff_add_enum for m in [pat_enum.match(ln)] if m}
+            removed_consts = {m.group(1) for ln in eff_rem_enum for m in [pat_enum.match(ln)] if m}
+        added_net = sorted(added_consts - removed_consts)
+        removed_net = sorted(removed_consts - added_consts)
+        delta_consts = sorted(set(added_net) | set(removed_net))
         if not delta_consts:
             continue
 
@@ -1132,7 +1158,7 @@ def run_check_diff(
                     rel,
                     jfile,
                     f"Enum `{_pretty_ent(enid)}` modified constant(s) `{c_lbl}`, while scheduled/async consumer `{_pretty_ent(jnid)}` (`{jfile}`) was untouched.",
-                    {"changedConstants": delta_consts, "consumerKind": "job"},
+                    {"changedConstants": delta_consts, "consumerKind": "job", "enum": _pretty_ent(enid)},
                 )
             if 0 < len(untouched_regular) <= 8:
                 for rnid, rfile in untouched_regular[:3]:
@@ -1142,8 +1168,68 @@ def run_check_diff(
                         rel,
                         rfile,
                         f"Enum `{_pretty_ent(enid)}` modified constant(s) `{c_lbl}`; consumer `{_pretty_ent(rnid)}` (`{rfile}`) was untouched.",
-                        {"changedConstants": delta_consts},
+                        {"changedConstants": delta_consts, "enum": _pretty_ent(enid)},
                     )
+            elif len(untouched_regular) > 8:
+                # High-fanout enum: surface high-signal dispatch consumers targeting THIS enum (not unrelated enums)
+                en_short = _pretty_ent(enid).rsplit(".", 1)[-1]
+                en_const_pool = set((nodes.get(enid) or {}).get("enumConstants") or ()) | set(delta_consts)
+                hi_sig = []
+                for rnid, rfile in untouched_regular:
+                    disps = (nodes.get(rnid) or {}).get("enumDispatches") or ()
+                    if any(
+                        (str(d.get("enum") or "") == en_short)
+                        or (
+                            not d.get("enum")
+                            and len(set(d.get("constants") or ()) & en_const_pool) >= 2
+                        )
+                        for d in disps
+                    ):
+                        hi_sig.append((rnid, rfile))
+                for rnid, rfile in hi_sig[:3]:
+                    emit(
+                        "ENUM_CONSUMER_UNTOUCHED",
+                        "MEDIUM",
+                        rel,
+                        rfile,
+                        (
+                            f"Enum `{_pretty_ent(enid)}` modified constant(s) `{c_lbl}`; dispatch consumer "
+                            f"`{_pretty_ent(rnid)}` (`{rfile}`) was untouched ({len(untouched_regular)} total Java references)."
+                        ),
+                        {
+                            "changedConstants": delta_consts,
+                            "enum": _pretty_ent(enid),
+                            "consumerKind": "dispatch",
+                            "totalUntouchedJavaConsumers": len(untouched_regular),
+                        },
+                    )
+
+            fe_enum_res = _detect_fe_enum_consumers(
+                nodes,
+                enid,
+                added_consts=added_net,
+                removed_consts=removed_net,
+                changed_files=changed_set,
+                mode="diff",
+                limit=8,
+            )
+            for fe_hit in fe_enum_res["findings"]:
+                emit(
+                    "ENUM_FRONTEND_GATE_UNTOUCHED",
+                    "MEDIUM",
+                    rel,
+                    fe_hit["frontendFile"],
+                    fe_hit["reason"],
+                    {
+                        "enum": fe_hit["enum"],
+                        "changedConstants": delta_consts,
+                        "gateKind": fe_hit["gateKind"],
+                        "gateName": fe_hit["gateName"],
+                        "line": fe_hit["line"],
+                        "matchedConstants": fe_hit["matchedConstants"],
+                        "track": fe_hit["track"],
+                    },
+                )
 
     # ------------------------------------------------------------------
     # Rule 5: BYPASS_WRITER_UNTOUCHED (Table write/state logic edited while true bypass writers on same table were untouched)
@@ -2582,9 +2668,12 @@ def run_check_diff(
     # ------------------------------------------------------------------
     from .audit import _collect_dto_fields_for_node, _collect_frontend_consumers
     from .guards import (
+        _canonical_member_variants,
         analyze_sibling_symmetry,
         check_coupled_triplets,
+        collect_sibling_lag_state,
         detect_endpoint_replacements,
+        detect_jackson_format_conflicts,
         detect_narrow_call_guards,
         detect_sequential_write_version_drift,
         detect_teleport_static_zindex,
@@ -2777,6 +2866,7 @@ def run_check_diff(
     diff_api_resp_fields: dict[str, set[str]] = {}
     diff_api_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
     diff_all_api_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
+    rule20_req_api_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] = {}
     api_trigger_file_by_label: dict[str, str] = {}
     affected_ui_files: set[str] = {
         rel_f for rel_f in effective_changed_set if rel_f.endswith((".vue", ".tsx", ".jsx", ".ts", ".js"))
@@ -2787,6 +2877,7 @@ def run_check_diff(
             continue
         ep_file = str(api_meta.get("file") or "")
         dto_hit = ep_file in effective_changed_set
+        req_dto_hit = False
         trigger_f = ep_file if dto_hit else ""
         rfields: set[str] = set()
         for oe in out_edges.get(api_nid, ()):
@@ -2796,6 +2887,10 @@ def run_check_diff(
                     if not trigger_f:
                         trigger_f = str((nodes.get(oe["target"]) or {}).get("file") or "")
                 rfields.update(_collect_dto_fields_for_node(nodes, oe["target"], out_edges))
+            elif oe.get("relation") == "ACCEPTS_DTO" and oe["target"] in changed_dto_or_api_nids:
+                req_dto_hit = True
+                if not trigger_f:
+                    trigger_f = str((nodes.get(oe["target"]) or {}).get("file") or "")
         cons_list: list[tuple[str, list[str], dict[str, Any]]] = []
         ui_touched = False
         for ie in in_edges.get(api_nid, ()):
@@ -2812,19 +2907,22 @@ def run_check_diff(
                     affected_ui_files.update(bound_fe)
                     if not trigger_f:
                         trigger_f = fe_client_f
-        if cons_list and (dto_hit or ui_touched):
+        if cons_list and (dto_hit or ui_touched or req_dto_hit):
             ep_p = str(api_meta.get("path") or api_nid[4:].split(" ", 1)[-1])
             ep_lbl_k = f"{api_meta.get('method', 'ANY')} {ep_p}"
             if trigger_f:
                 api_trigger_file_by_label[ep_lbl_k] = trigger_f
-            diff_all_api_consumers[api_nid] = cons_list
-            if dto_hit:
-                for _, _, c_obj in cons_list:
-                    affected_ui_files.update(c_obj.get("uiFiles") or ())
-                    affected_ui_files.update(c_obj.get("hookFiles") or ())
-            if len(rfields) >= 2:
-                diff_api_resp_fields[api_nid] = rfields
-                diff_api_consumers[api_nid] = cons_list
+            if req_dto_hit and not (dto_hit or ui_touched):
+                rule20_req_api_consumers[api_nid] = cons_list
+            else:
+                diff_all_api_consumers[api_nid] = cons_list
+                if dto_hit:
+                    for _, _, c_obj in cons_list:
+                        affected_ui_files.update(c_obj.get("uiFiles") or ())
+                        affected_ui_files.update(c_obj.get("hookFiles") or ())
+                if len(rfields) >= 2:
+                    diff_api_resp_fields[api_nid] = rfields
+                    diff_api_consumers[api_nid] = cons_list
 
     if diff_api_resp_fields:
         for af in detect_unconsumed_authority_fields(
@@ -2864,6 +2962,114 @@ def run_check_diff(
                 er["reason"],
                 {"endpoint": er["endpoint"], "recommendedEndpoint": er["recommendedEndpoint"]},
             )
+
+    # Rule 19: Jackson @JsonFormat vs Global Non-Contextual Deserializer/Serializer Conflict (MEDIUM)
+    for jf in detect_jackson_format_conflicts(
+        nodes, edges, focus_files=effective_changed_set, mode="diff"
+    ):
+        emit(
+            jf["code"],
+            "MEDIUM",
+            jf.get("editedFile") or changed_files[0],
+            jf.get("missingFile") or jf.get("handlerFile") or jf.get("registrationFile") or "",
+            jf["reason"],
+            {
+                "targetType": jf["targetType"],
+                "handlerClass": jf["handlerClass"],
+                "handlerFile": jf["handlerFile"],
+                "registrationFile": jf["registrationFile"],
+                "registrationLine": jf["registrationLine"],
+                "hasZeroFallbackRisk": jf["hasZeroFallbackRisk"],
+                **({"field": jf["field"], "dtoClass": jf["dtoClass"]} if jf.get("field") else {"affectedCount": jf.get("affectedCount", 0)}),
+            },
+        )
+
+    # Rule 20: Read-Only Sibling Watermark Lag Overlap (non-blocking MEDIUM only on coupled files)
+    sibling_lag_report: dict[str, Any] | None = None
+    has_ro_sib = any(s.get("available") and s.get("readOnly") for s in sib_map.values())
+    if has_ro_sib and graph_dir:
+        ro_lag = collect_sibling_lag_state(
+            root, prof, graph_dir, sib_map, only_read_only=True
+        )
+        lagging_sibs = {
+            al: info for al, info in (ro_lag.get("siblings") or {}).items()
+            if not info.get("aligned") and (
+                info.get("commitLag", 0) > 0
+                or info.get("unreachable")
+                or info.get("changedFiles")
+                or info.get("deletedFiles")
+            )
+        }
+        if lagging_sibs:
+            sibling_lag_report = {
+                "siblings": lagging_sibs,
+                "totalLagCommits": ro_lag["totalLagCommits"],
+                "totalLagFiles": ro_lag["totalLagFiles"],
+                "blindSpots": ro_lag["blindSpots"],
+            }
+            if ro_lag["lagFiles"]:
+                coupled_fe_src: dict[str, tuple[str, str]] = {}
+                for api_nid_l, clist_l in list(diff_all_api_consumers.items()) + list(rule20_req_api_consumers.items()):
+                    ameta_l = nodes.get(api_nid_l) or {}
+                    ep_lbl_l = f"{ameta_l.get('method', 'ANY')} {ameta_l.get('path', api_nid_l[4:].split(' ', 1)[-1])}"
+                    src_be_l = api_trigger_file_by_label.get(ep_lbl_l) or str(ameta_l.get("file") or changed_files[0])
+                    for c_nid_l, _, c_obj_l in clist_l:
+                        fe_cands = [str((nodes.get(c_nid_l) or {}).get("file") or "")]
+                        fe_cands.extend(c_obj_l.get("uiFiles") or ())
+                        fe_cands.extend(c_obj_l.get("hookFiles") or ())
+                        for fe_f in fe_cands:
+                            if not fe_f or ":" not in fe_f:
+                                continue
+                            for cv in _canonical_member_variants(fe_f, prof, sib_map):
+                                coupled_fe_src.setdefault(cv, (src_be_l, f"endpoint `{ep_lbl_l}`"))
+                for trip in (prof.get("coupledTriplets") or ()):
+                    if not isinstance(trip, dict):
+                        continue
+                    tid_l = str(trip.get("id") or "triplet")
+                    t_members = [
+                        str(mf) for fl in (trip.get("members") or {}).values() for mf in (fl or ()) if str(mf).strip()
+                    ]
+                    edited_t = next(
+                        (mf for mf in t_members if _canonical_member_variants(mf, prof, sib_map) & effective_changed_set),
+                        "",
+                    )
+                    if edited_t:
+                        for mf in t_members:
+                            if mf != edited_t and ":" in mf:
+                                for cv in _canonical_member_variants(mf, prof, sib_map):
+                                    coupled_fe_src.setdefault(cv, (edited_t, f"coupled triplet `{tid_l}`"))
+                overlap_emitted = 0
+                for al_l, sinfo_l in sorted(lagging_sibs.items()):
+                    lag_entries_l = list(sinfo_l.get("changedFiles") or ()) + list(sinfo_l.get("deletedFiles") or ())
+                    deleted_set_l = set(sinfo_l.get("deletedFiles") or ())
+                    for lf_norm in lag_entries_l:
+                        if overlap_emitted >= 5:
+                            break
+                        hit_src = None
+                        for cv in _canonical_member_variants(lf_norm, prof, sib_map):
+                            if cv in coupled_fe_src:
+                                hit_src = coupled_fe_src[cv]
+                                break
+                        if hit_src:
+                            src_be, why_coupled = hit_src
+                            verb_l = "deleted" if lf_norm in deleted_set_l else "modified"
+                            emit(
+                                "READONLY_SIBLING_LAG_OVERLAP",
+                                "MEDIUM",
+                                src_be,
+                                lf_norm,
+                                (
+                                    f"Read-only sibling `{al_l}` lags watermark by {sinfo_l.get('commitLag', 0)} commit(s) "
+                                    f"and {verb_l} coupled file `{lf_norm}` ({why_coupled}); run "
+                                    "`cotouch shape-check --since-watermark` to audit lagging contracts."
+                                ),
+                                {
+                                    "siblingAlias": al_l,
+                                    "commitLag": int(sinfo_l.get("commitLag") or 0),
+                                    "coupledVia": why_coupled,
+                                },
+                            )
+                            overlap_emitted += 1
 
     # Suppress generic Rule 6B (`FRONTEND_API_CONTRACT_UNSYNCED`) when Rule 11 emitted a precise per-endpoint break for the same pair
     if rule11_pairs:
@@ -2910,6 +3116,8 @@ def run_check_diff(
         "acknowledgedFindings": acknowledged_findings,
         "affectedTests": affected_tests,
     }
+    if sibling_lag_report:
+        result["siblingLag"] = sibling_lag_report
     result["markdown"] = render_check_diff_markdown(result)
     result["compact"] = render_check_diff_compact(result)
     return result
@@ -2919,11 +3127,26 @@ def render_check_diff_markdown(d: dict[str, Any]) -> str:
     if d.get("changedFileCount", 0) == 0:
         return "# cotouch Post-Edit Diff Check\n- Working tree diff is clean (`0` changed files).\n"
     ack_note = f" (`{d['suppressedCount']}` acknowledged via `cotouch-ack`)" if d.get("suppressedCount") else ""
+    lag_lines: list[str] = []
+    slag = d.get("siblingLag") or {}
+    for al, sinfo in sorted((slag.get("siblings") or {}).items()):
+        if sinfo.get("unreachable"):
+            lag_lines.append(
+                f"> **Sibling Lag Note**: Read-only sibling `{al}` watermark `{str(sinfo.get('savedSha', ''))[:12]}` is unreachable; "
+                f"run `cotouch shape-check --only-repo {al}` and refresh watermark."
+            )
+        elif sinfo.get("commitLag", 0) > 0 or sinfo.get("changedFiles") or sinfo.get("deletedFiles"):
+            n_lag_f = len(sinfo.get("changedFiles") or ()) + len(sinfo.get("deletedFiles") or ())
+            lag_lines.append(
+                f"> **Sibling Lag Note**: Read-only sibling `{al}` lags watermark by `{sinfo.get('commitLag', 0)}` commit(s) "
+                f"(`{n_lag_f}` monitored file(s)); run `cotouch shape-check --since-watermark`."
+            )
     if d.get("clean"):
         lines_ok = [
             f"# cotouch Post-Edit Diff Check — PASS (`0` omissions across `{d['changedFileCount']}` edited file(s)){ack_note}",
             f"- **Checked Files**: {', '.join(f'`{f}`' for f in d['changedFiles'][:10])}",
         ]
+        lines_ok.extend(lag_lines)
         if d.get("affectedTests"):
             lines_ok.append("\n## Affected Tests to Run")
             for at in d["affectedTests"][:6]:
@@ -2932,6 +3155,7 @@ def render_check_diff_markdown(d: dict[str, Any]) -> str:
     lines = [
         f"# cotouch Post-Edit Diff Check (`{d['highCount']}` High Errors · `{d['mediumCount']}` Co-Change Reminders across `{d['changedFileCount']}` edited file(s)){ack_note}",
     ]
+    lines.extend(lag_lines)
     highs = [f for f in d["findings"] if f["severity"] == "HIGH"]
     meds = [f for f in d["findings"] if f["severity"] != "HIGH"]
     if highs:

@@ -147,6 +147,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "bypassWriterTotal": {"type": "integer", "description": "Optional un-truncated count of distinct bypass/async writers across touched tables."},
                 "siblingSymmetry": {"type": "object", "description": "Optional abstract-base hook override asymmetry, interface sibling pattern asymmetry, and enum dispatch coverage gaps."},
                 "multiReadProjections": {"type": "array", "items": {"type": "object"}, "description": "Optional independent read-model / snapshot projections reading tables written by the target."},
+                "crossLanguageEnumGates": {"type": "array", "items": {"type": "object"}, "description": "Optional cross-language TS/Vue hardcoded enum literal gates (`Set`/`Record`/`switch`/`array`) coupled to an enum target."},
                 "invisibleChannels": {"type": "object", "description": "Coupled event/MQ, Spring AOP aspect, cache, distributed lock, permission, and config channels (with channelTotals when truncated)."},
                 "decision": {"type": "object", "description": "Structured pre-edit Decision Gate verdict (`ALLOW`, `WARN`, or `HOLD`) with plain-language reasons."},
                 "affectedTests": {"type": "array", "items": {"type": "object"}, "description": "Targeted test files exercising the edited file(s), coupled collaborators, or touched tables, with run hints."},
@@ -434,6 +435,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "default": False,
                     "description": "When true, includes sibling files outside project-profile monitoredPrefixes. Defaults to false.",
                 },
+                "sinceWatermark": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, runs an incremental contract & rule audit scoped to sibling files changed since graph-state lastSyncedSha..HEAD (including readOnly peers). Defaults to false.",
+                },
                 "openapi": _PROP_OPENAPI,
                 "actuator": _PROP_ACTUATOR,
             },
@@ -468,9 +474,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "mismatches": {"type": "array", "items": {"type": "object"}, "description": "Backend DTO vs frontend TypeScript interface or template field mismatches."},
                 "orphanCalls": {"type": "array", "items": {"type": "object"}, "description": "Frontend HTTP calls missing a backend route (404 candidates)."},
                 "permissionMismatches": {"type": "array", "items": {"type": "object"}, "description": "Frontend RBAC permission codes with no matching backend guard."},
-                "staticGuardFindings": {"type": "array", "items": {"type": "object"}, "description": "MEDIUM static contract & symmetry warnings (authority fields, sibling override asymmetry, sequential write drift, narrow call guards, teleport z-index)."},
+                "staticGuardFindings": {"type": "array", "items": {"type": "object"}, "description": "MEDIUM static contract & symmetry warnings (authority fields, sibling override asymmetry, enum/frontend dispatch gaps, Jackson @JsonFormat codec conflicts, sequential write drift, narrow call guards, teleport z-index, and `--since-watermark` sibling-lag triplet drift)."},
+                "siblingLag": {"type": "object", "description": "Optional sibling watermark lag telemetry returned when `sinceWatermark` is true."},
                 "heuristicFrontendCandidates": {"type": "array", "items": {"type": "object"}, "description": "Optional [HEURISTIC] lexical FE candidate leads when LOW_FE_EXTRACTION triggers."},
-                "blindSpots": {"type": "array", "items": {"type": "object"}, "description": "Optional static-boundary handoff hints (LOW_FE_EXTRACTION, RAW_RESPONSE_WRAPPER) naming files for LLM semantic inspection."},
+                "blindSpots": {"type": "array", "items": {"type": "object"}, "description": "Optional static-boundary handoff hints (LOW_FE_EXTRACTION, RAW_RESPONSE_WRAPPER, SIBLING_WATERMARK_UNREACHABLE, SIBLING_WATERMARK_UNSET, WATERMARK_STATE_MISSING) naming files/repos needing inspection."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown audit report."},
             },
         },
@@ -688,6 +695,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "findings": {"type": "array", "items": {"type": "object"}, "description": "Active omission findings with code, severity, editedFile, missingFile, and message."},
                 "acknowledgedFindings": {"type": "array", "items": {"type": "object"}, "description": "Findings suppressed by inline `cotouch-ack` tokens."},
                 "affectedTests": {"type": "array", "items": {"type": "object"}, "description": "Targeted test files exercising the edited files and touched tables, with run hints."},
+                "siblingLag": {"type": "object", "description": "Optional read-only sibling watermark lag summary when read-only peers lag `lastSyncedSha..HEAD`."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown omission report."},
             },
         },
@@ -760,6 +768,8 @@ def _brief_structured(res: dict[str, Any]) -> dict[str, Any]:
         out["siblingSymmetry"] = dict(res["siblingSymmetry"])
     if res.get("multiReadProjections"):
         out["multiReadProjections"] = list(res["multiReadProjections"])
+    if res.get("crossLanguageEnumGates"):
+        out["crossLanguageEnumGates"] = list(res["crossLanguageEnumGates"])
     if res.get("unmodeledBridgeTerms"):
         out["unmodeledBridgeTerms"] = list(res["unmodeledBridgeTerms"])
     if res.get("blindSpots"):
@@ -816,7 +826,7 @@ def _writers_structured(wres: dict[str, Any], target: str) -> dict[str, Any]:
 
 
 def _check_diff_structured(dres: dict[str, Any]) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "schemaVersion": int(dres.get("schemaVersion", 1)),
         "ok": bool(dres.get("ok", True)),
         "clean": bool(dres.get("clean", True)),
@@ -830,6 +840,9 @@ def _check_diff_structured(dres: dict[str, Any]) -> dict[str, Any]:
         "affectedTests": list(dres.get("affectedTests") or []),
         "markdown": str(dres.get("markdown") or ""),
     }
+    if dres.get("siblingLag"):
+        out["siblingLag"] = dict(dres["siblingLag"])
+    return out
 
 
 def handle_mcp_request(
@@ -976,7 +989,7 @@ def handle_mcp_request(
                 })
             if name == "cotouch_shape_check":
                 from .agent_hooks import record_session_query
-                r_p, _, prof, sib = _ctx(ns, required=False)
+                r_p, g_p, prof, sib = _ctx(ns, required=False)
                 only_r = _as_str_list(targs.get("onlyRepos"))
                 excl_p = _as_str_list(targs.get("exclude"))
                 try:
@@ -995,6 +1008,8 @@ def handle_mcp_request(
                     root=r_p,
                     prof=prof,
                     sib=sib,
+                    since_watermark=bool(targs.get("sinceWatermark", False)),
+                    graph_dir=g_p,
                 )
                 record_session_query(r_p, kind="shape-check")
                 return ok({

@@ -8,10 +8,12 @@ from __future__ import annotations
 import collections
 import fnmatch
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
-from .common import glob_match
+from .common import git_changed, git_head, glob_match, is_git_repo
+from .scan import is_production_source
 
 DEFAULT_AUTHORITY_FIELDS: frozenset[str] = frozenset({
     "actions", "allowedActions", "identity", "roleIdentity",
@@ -549,13 +551,32 @@ def analyze_sibling_symmetry(
         return None
 
     enum_dispatch_gaps: list[dict[str, Any]] = []
+    enum_by_nid: dict[str, tuple[str, str, list[str]]] = {
+        enid: (enid, efile, ec)
+        for elist in enum_entries_by_name.values()
+        for enid, efile, ec in elist
+    }
     for nid, meta in sorted(nodes.items()):
         if not nid.startswith("be:class:") or not meta.get("enumDispatches"):
             continue
         cfile = str(meta.get("file") or "")
         for disp in meta["enumDispatches"]:
             enm = str(disp.get("enum") or "")
-            resolved_e = _resolve_enum_entry(nid, cfile, enm)
+            resolved_e = _resolve_enum_entry(nid, cfile, enm) if enm else None
+            if not resolved_e and not enm:
+                # Resolve unqualified Java `switch (e) { case A: ... }` against enums actually used by this class
+                disp_set = set(disp.get("constants") or ())
+                cand_es: list[tuple[int, tuple[str, str, list[str]]]] = []
+                for used_enid in uses_enum_by_src.get(nid, ()):
+                    entry_e = enum_by_nid.get(used_enid)
+                    if not entry_e:
+                        continue
+                    ov = len(disp_set & set(entry_e[2]))
+                    if ov >= 3 and ov >= len(disp_set) * 0.7:
+                        cand_es.append((ov, entry_e))
+                if len(cand_es) == 1:
+                    resolved_e = cand_es[0][1]
+                    enm = _short_name(resolved_e[0])
             if not resolved_e:
                 continue
             enum_nid, enum_file, all_c = resolved_e
@@ -1412,3 +1433,808 @@ def verify_e2e_harnesses(
                 else:
                     seen_ids.add(gid)
     return errors, warnings
+
+
+# ----------------------------------------------------------------------------- Rule B4: Cross-Language Enum Consumers & Frontend Dispatch Gaps
+
+
+_GENERIC_ENUM_STOPWORDS: frozenset[str] = frozenset({
+    "INIT", "NONE", "NULL", "EMPTY", "DEFAULT", "OTHER", "UNKNOWN", "CUSTOM", "NORMAL", "GENERAL",
+    "ALL", "ANY", "YES", "NO", "TRUE", "FALSE", "OK", "ON", "OFF", "OPEN", "CLOSE", "CLOSED",
+    "NEW", "DRAFT", "PENDING", "WAIT", "WAITING", "RUNNING", "ACTIVE", "INACTIVE", "ENABLED", "DISABLED",
+    "ENABLE", "DISABLE", "PASS", "PASSED", "FAIL", "FAILED", "ERROR", "SUCCESS", "DONE", "FINISHED",
+    "COMPLETED", "COMPLETE", "APPROVED", "APPROVE", "REJECTED", "REJECT", "CANCELLED", "CANCELED", "CANCEL",
+    "DELETED", "DELETE", "REMOVED", "CREATED", "UPDATED", "SUBMITTED", "SUBMIT", "RETURNED", "REVOKED",
+    "IN_PROGRESS", "NOT_STARTED", "TO_DO", "TODO", "READ_ONLY", "READONLY", "NOT_FOUND", "FORBIDDEN",
+    "GET", "POST", "PUT", "PATCH", "HEAD", "OPTIONS",
+    "ASC", "DESC", "INFO", "WARN", "DEBUG", "TRACE", "FATAL",
+    "ADMIN", "USER", "GUEST", "SYSTEM", "PUBLIC", "PRIVATE", "INTERNAL", "EXTERNAL",
+    "START", "END", "BEGIN", "STOP", "PAUSE", "RESUME", "RETRY", "TIMEOUT",
+    "FIRST", "LAST", "NEXT", "PREV", "LEFT", "RIGHT", "TOP", "BOTTOM",
+    "PRIMARY", "SECONDARY", "WARNING", "DANGER", "LIGHT", "DARK",
+})
+
+_FE_ENUM_EXTS = (".ts", ".tsx", ".js", ".jsx", ".vue", ".nvue", ".uvue")
+
+
+def _build_enum_const_df(nodes: dict[str, Any]) -> collections.Counter[str]:
+    df: collections.Counter[str] = collections.Counter()
+    for nid, meta in nodes.items():
+        if nid.startswith("be:class:") and meta.get("enumConstants"):
+            for c in set(meta["enumConstants"]):
+                df[str(c)] += 1
+    return df
+
+
+def _is_distinctive_enum_const(
+    const: str,
+    enum_df: collections.Counter[str],
+    *,
+    current_consts: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """True for repo-unique compound enum constants (e.g. `ARCHIVE_MANAGER`, `OFFICE_DIRECTOR`).
+
+    When `current_consts` is provided (post-edit enum set), computes `other_df` excluding this enum so a constant
+    deleted from EnumA while still owned by EnumB (`other_df >= 1`) is NOT falsely flagged as dead across EnumB.
+    """
+    if const in _GENERIC_ENUM_STOPWORDS or "_" not in const or len(const) < 8:
+        return False
+    if current_consts is not None:
+        other_df = max(0, enum_df.get(const, 0) - (1 if const in current_consts else 0))
+        return other_df == 0
+    return enum_df.get(const, 0) <= 1
+
+
+def _is_semi_distinctive_enum_const(const: str, enum_df: collections.Counter[str]) -> bool:
+    return (
+        const not in _GENERIC_ENUM_STOPWORDS
+        and enum_df.get(const, 0) <= 2
+        and len(const) >= 4
+    )
+
+
+def detect_cross_lang_enum_consumers(
+    nodes: dict[str, Any],
+    enum_nid: str,
+    *,
+    added_consts: set[str] | list[str] | tuple[str, ...] = (),
+    removed_consts: set[str] | list[str] | tuple[str, ...] = (),
+    changed_files: set[str] | None = None,
+    in_scope_fn: Any = None,
+    mode: str = "diff",
+    limit: int = 8,
+    enum_df: collections.Counter[str] | None = None,
+) -> dict[str, Any]:
+    """Rule B4: Detect TS/Vue hardcoded literal gates (`Set`/`Record`/`switch`/`array`) coupled to a backend Enum.
+
+    Dual-track precision:
+      - Track A (multi-constant gate): container matches >=2 prior constants (>=1 semi-distinctive).
+      - Track B (single-element whitelist gate): `set`/`array`/`switch` matches >=1 repo-unique compound constant
+        (df <= 1, contains `_`, len >= 8), catching `new Set(['ARCHIVE_MANAGER'])` when `OFFICE_DIRECTOR` is added.
+      - Track C (dead deleted constant): any gate or file literal still referencing a deleted distinctive constant.
+    """
+    enum_meta = nodes.get(enum_nid) or {}
+    enum_name = _short_name(enum_nid)
+    enum_file = str(enum_meta.get("file") or "")
+    current_consts = {str(c) for c in (enum_meta.get("enumConstants") or ()) if str(c)}
+    added_set = {str(c) for c in added_consts if str(c)}
+    removed_set = {str(c) for c in removed_consts if str(c)}
+    if mode == "diff" and not added_set and not removed_set:
+        return {"findings": [], "totalMatched": 0}
+    prior_consts = (current_consts - added_set) | removed_set if mode == "diff" else current_consts
+    if not prior_consts and not removed_set:
+        return {"findings": [], "totalMatched": 0}
+    df = enum_df if enum_df is not None else _build_enum_const_df(nodes)
+
+    candidates: list[tuple[tuple[int, int, int, str, int], dict[str, Any]]] = []
+    seen_gate: set[tuple[str, int, str]] = set()
+    matched_files_with_gate: set[str] = set()
+
+    for nid, meta in sorted(nodes.items()):
+        if not nid.startswith(("fe:", "be:ts:")):
+            continue
+        ffile = str(meta.get("file") or "")
+        if not ffile or not ffile.lower().endswith(_FE_ENUM_EXTS) or ffile.lower().endswith(".d.ts"):
+            continue
+        raw_sub = ffile.split(":", 1)[-1]
+        if not is_production_source(raw_sub):
+            continue
+        if in_scope_fn is not None and not in_scope_fn(ffile):
+            continue
+        if mode == "diff" and changed_files and ffile in changed_files:
+            continue
+
+        gates = meta.get("enumLiteralGates") or ()
+        for g in gates:
+            g_lits = {str(x) for x in (g.get("literals") or ()) if str(x)}
+            if not g_lits:
+                continue
+            gkind = str(g.get("kind") or "gate")
+            gname = str(g.get("name") or "")
+            gline = int(g.get("line") or 0)
+            matched_prior = sorted(g_lits & prior_consts)
+            still_removed = sorted(g_lits & removed_set) if mode == "diff" else []
+            missing_added = sorted(added_set - g_lits) if mode == "diff" else []
+            if mode == "diff" and not still_removed and not missing_added:
+                continue
+
+            distinctive_hits = [
+                c for c in matched_prior
+                if _is_distinctive_enum_const(c, df, current_consts=current_consts)
+            ]
+            semi_hits = [c for c in matched_prior if _is_semi_distinctive_enum_const(c, df)]
+            track_a = len(matched_prior) >= 2 and bool(semi_hits)
+            track_b = gkind in ("set", "array", "switch") and len(matched_prior) >= 1 and bool(distinctive_hits)
+            track_c = bool(still_removed) and any(
+                _is_distinctive_enum_const(c, df, current_consts=current_consts) for c in still_removed
+            )
+            if not (track_a or track_b or track_c):
+                continue
+
+            gk = (ffile, gline, gkind)
+            if gk in seen_gate:
+                continue
+            seen_gate.add(gk)
+            matched_files_with_gate.add(ffile)
+            track_tag = "removed_ref" if track_c else ("multi_const_gate" if track_a else "distinctive_whitelist_gate")
+            gate_lbl = f"`{gname}` ({gkind})" if gname and gname != gkind else f"`{gkind}`"
+            rec: dict[str, Any] = {
+                "severity": "MEDIUM",
+                "code": "ENUM_FRONTEND_GATE_UNTOUCHED",
+                "enum": enum_name,
+                "enumEntity": enum_nid,
+                "enumFile": enum_file,
+                "frontendEntity": nid,
+                "frontendFile": ffile,
+                "gateKind": gkind,
+                "gateName": gname,
+                "line": gline,
+                "matchedConstants": matched_prior[:10],
+                "track": track_tag,
+            }
+            if mode == "diff":
+                rec["addedConstants"] = sorted(added_set)
+                rec["removedConstants"] = sorted(removed_set)
+                rec["missingAddedConstants"] = missing_added
+                rec["stillReferencedRemoved"] = still_removed
+                if still_removed:
+                    rec["reason"] = (
+                        f"Enum `{enum_name}` removed constant(s) {', '.join(f'`{c}`' for c in still_removed[:4])}, "
+                        f"which are still hardcoded in frontend {gate_lbl} at `{ffile}:{gline}`."
+                    )
+                else:
+                    rec["reason"] = (
+                        f"Enum `{enum_name}` added constant(s) {', '.join(f'`{c}`' for c in missing_added[:4])}; "
+                        f"frontend {gate_lbl} at `{ffile}:{gline}` hardcodes {', '.join(f'`{c}`' for c in matched_prior[:4])} "
+                        f"and was not updated."
+                    )
+            else:
+                rec["reason"] = (
+                    f"Frontend {gate_lbl} at `{ffile}:{gline}` hardcodes `{enum_name}` constant(s) "
+                    f"{', '.join(f'`{c}`' for c in matched_prior[:4])}."
+                )
+            sort_k = (
+                0 if still_removed else 1,
+                -len(distinctive_hits),
+                -len(matched_prior),
+                ffile,
+                gline,
+            )
+            candidates.append((sort_k, rec))
+
+        # Track C fallback: deleted distinctive constant referenced directly in TS/Vue outside structured containers
+        if mode == "diff" and removed_set and ffile not in matched_files_with_gate:
+            file_lits = {str(x) for x in (meta.get("enumStringLiterals") or ()) if str(x)}
+            dead_lits = sorted(
+                c for c in (file_lits & removed_set)
+                if _is_distinctive_enum_const(c, df, current_consts=current_consts)
+            )
+            if dead_lits:
+                rec_dead: dict[str, Any] = {
+                    "severity": "MEDIUM",
+                    "code": "ENUM_FRONTEND_GATE_UNTOUCHED",
+                    "enum": enum_name,
+                    "enumEntity": enum_nid,
+                    "enumFile": enum_file,
+                    "frontendEntity": nid,
+                    "frontendFile": ffile,
+                    "gateKind": "literal",
+                    "gateName": "",
+                    "line": 0,
+                    "matchedConstants": dead_lits[:8],
+                    "removedConstants": sorted(removed_set),
+                    "stillReferencedRemoved": dead_lits[:8],
+                    "track": "removed_ref",
+                    "reason": (
+                        f"Enum `{enum_name}` removed constant(s) {', '.join(f'`{c}`' for c in dead_lits[:4])}, "
+                        f"which still appear as string literal(s) in `{ffile}`."
+                    ),
+                }
+                candidates.append(((0, -len(dead_lits), -len(dead_lits), ffile, 0), rec_dead))
+
+    candidates.sort(key=lambda pair: pair[0])
+    total = len(candidates)
+    top_findings = [r for _, r in candidates[: max(1, limit)]]
+    return {"findings": top_findings, "totalMatched": total}
+
+
+def detect_frontend_enum_dispatch_gaps(
+    nodes: dict[str, Any],
+    in_scope_fn: Any = None,
+    filter_query: str = "",
+    focus_files: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Rule B4-audit: Whole-repo frontend `Record`/`switch` dispatch maps covering >=65% of a backend Enum but missing 1-2 constants."""
+    fq = (filter_query or "").strip().lower()
+    df = _build_enum_const_df(nodes)
+    enums: list[tuple[str, str, str, list[str]]] = []
+    for nid, meta in sorted(nodes.items()):
+        if nid.startswith("be:class:") and meta.get("enumConstants"):
+            ec = [str(c) for c in meta["enumConstants"] if str(c)]
+            if len(ec) >= 4:
+                enums.append((nid, _short_name(nid), str(meta.get("file") or ""), ec))
+    if not enums:
+        return []
+
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str]] = set()
+    for fe_nid, meta in sorted(nodes.items()):
+        if not fe_nid.startswith(("fe:", "be:ts:")):
+            continue
+        ffile = str(meta.get("file") or "")
+        if not ffile or not ffile.lower().endswith(_FE_ENUM_EXTS) or ffile.lower().endswith(".d.ts"):
+            continue
+        if not is_production_source(ffile.split(":", 1)[-1]):
+            continue
+        if in_scope_fn is not None and not in_scope_fn(ffile):
+            continue
+        gates = meta.get("enumLiteralGates") or ()
+        if not gates:
+            continue
+        for g in gates:
+            # Never flag whitelist `set`/`array` in whole-repo audit — only exhaustive `record`/`switch` maps!
+            gkind = str(g.get("kind") or "")
+            if gkind not in ("record", "switch"):
+                continue
+            g_lits = {str(x) for x in (g.get("literals") or ()) if str(x)}
+            if len(g_lits) < 3:
+                continue
+            gline = int(g.get("line") or 0)
+            gname = str(g.get("name") or gkind)
+            # Evaluate ALL enums (including 0-missing exact matches!) before checking missing/focus_files,
+            # so a 100%-complete Record for BaseEnum never falsely matches a superset ExtEnum.
+            best_match: tuple[tuple[float, int, int], tuple[str, str, str, list[str]], set[str], list[str]] | None = None
+            for enid, ename, efile, all_c in enums:
+                used = g_lits & set(all_c)
+                if len(used) < 3:
+                    continue
+                if not any(_is_semi_distinctive_enum_const(c, df) for c in used):
+                    continue
+                ratio = len(used) / len(all_c)
+                if ratio < 0.65:
+                    continue
+                missing = [c for c in all_c if c not in used]
+                score_k = (ratio, len(used), 1 if not missing else 0)
+                if best_match is None or score_k > best_match[0]:
+                    best_match = (score_k, (enid, ename, efile, all_c), used, missing)
+            if best_match is None:
+                continue
+            _, (enid, ename, efile, all_c), used, missing = best_match
+            if not missing or len(missing) > 2:
+                continue
+            if focus_files is not None and ffile not in focus_files and (not efile or efile not in focus_files):
+                continue
+            if fq and fq not in f"{ffile} {ename} {gname}".lower():
+                continue
+            k = (ffile, gline, enid)
+            if k in seen:
+                continue
+            seen.add(k)
+            findings.append({
+                "severity": "MEDIUM",
+                "code": "ENUM_FRONTEND_DISPATCH_GAP",
+                "frontendFile": ffile,
+                "file": ffile,
+                "line": gline,
+                "gateKind": gkind,
+                "gateName": gname,
+                "enum": ename,
+                "enumEntity": enid,
+                "enumFile": efile,
+                "coveredCount": len(used),
+                "totalCount": len(all_c),
+                "missingConstants": missing,
+                "reason": (
+                    f"`{ffile}:{gline}` (`{gname}` {gkind}) covers {len(used)}/{len(all_c)} constants of `{ename}`; "
+                    f"verify missing constant(s): {', '.join(f'`{c}`' for c in missing)}."
+                ),
+            })
+    findings.sort(key=lambda x: (x["frontendFile"], x["line"], x["enum"]))
+    return findings
+
+
+# ----------------------------------------------------------------------------- Rule G: Jackson @JsonFormat vs Non-Contextual Codec Conflict
+
+
+_BUILTIN_CONTEXTUAL_JACKSON_CODECS: frozenset[str] = frozenset({
+    "LocalDateTimeDeserializer", "LocalDateDeserializer", "LocalTimeDeserializer",
+    "InstantDeserializer", "OffsetDateTimeDeserializer", "ZonedDateTimeDeserializer",
+    "DateDeserializer", "TimestampDeserializer",
+    "LocalDateTimeSerializer", "LocalDateSerializer", "LocalTimeSerializer",
+    "InstantSerializer", "OffsetDateTimeSerializer", "ZonedDateTimeSerializer",
+    "DateSerializer", "CalendarSerializer",
+})
+
+_JACKSON_CONTEXTUAL_ANCESTORS: frozenset[str] = frozenset({
+    "ContextualDeserializer", "ContextualSerializer",
+    "JSR310DateTimeDeserializerBase", "LocalDateTimeDeserializer", "LocalDateDeserializer",
+    "LocalTimeDeserializer", "InstantDeserializer", "YearDeserializer", "YearMonthDeserializer",
+    "DateDeserializers", "DateBasedDeserializer", "NumberDeserializers",
+    "JSR310FormattedSerializerBase", "LocalDateTimeSerializer", "LocalDateSerializer",
+    "LocalTimeSerializer", "DateTimeSerializerBase", "DateSerializer", "CalendarSerializer",
+    "NumberSerializers",
+})
+
+_RESP_ONLY_DTO_SUFFIXES = ("RespVO", "ResponseVO", "RespDTO", "ResponseDTO", "Resp", "ResultVO")
+
+
+def detect_jackson_format_conflicts(
+    nodes: dict[str, Any],
+    edges: list[dict[str, Any]],
+    in_scope_fn: Any = None,
+    filter_query: str = "",
+    focus_files: set[str] | None = None,
+    mode: str = "audit",
+) -> list[dict[str, Any]]:
+    """Rule G: Global Jackson `addDeserializer`/`addSerializer` without `Contextual*` silently overrides DTO `@JsonFormat`."""
+    fq = (filter_query or "").strip().lower()
+    by_simple: dict[str, list[str]] = collections.defaultdict(list)
+    out_impls: dict[str, list[str]] = collections.defaultdict(list)
+    for nid, meta in nodes.items():
+        if nid.startswith("be:class:"):
+            by_simple[_short_name(nid)].append(nid)
+    for e in edges:
+        if e.get("relation") == "IMPLEMENTS":
+            out_impls[str(e.get("source") or "")].append(str(e.get("target") or ""))
+
+    def _is_codec_contextual(handler_nid: str) -> bool:
+        seen_s = {handler_nid}
+        q = [(handler_nid, 0)]
+        while q:
+            cur, d = q.pop(0)
+            cmeta = nodes.get(cur) or {}
+            cinfo = cmeta.get("jacksonCodecInfo") or {}
+            if cinfo.get("isContextual"):
+                return True
+            if "createContextual" in set(cmeta.get("functions") or ()):
+                return True
+            sups = set(cmeta.get("implementsTypes") or ()) | set(cmeta.get("extendsTypes") or ())
+            if sups & _JACKSON_CONTEXTUAL_ANCESTORS:
+                return True
+            if d >= 3:
+                continue
+            for nxt in out_impls.get(cur, ()):
+                if nxt not in seen_s:
+                    seen_s.add(nxt)
+                    q.append((nxt, d + 1))
+        return False
+
+    # Step 1: Collect in-repo global/MVC non-contextual codec registrations
+    # Key: (kind, targetType) -> list of registration descriptors
+    bad_regs: dict[tuple[str, str], list[dict[str, Any]]] = collections.defaultdict(list)
+    seen_reg_k: set[tuple[str, str, str, str]] = set()
+    for nid, meta in sorted(nodes.items()):
+        if not nid.startswith("be:class:"):
+            continue
+        rlist = meta.get("jacksonRegistrations") or ()
+        if not rlist:
+            continue
+        reg_file = str(meta.get("file") or "")
+        for reg in rlist:
+            if reg.get("scopeHint") == "scoped_non_mvc":
+                continue
+            rkind = str(reg.get("kind") or "")
+            ttype = str(reg.get("targetType") or "")
+            hcls = str(reg.get("handlerClass") or "")
+            if not rkind or not ttype or not hcls or hcls in _BUILTIN_CONTEXTUAL_JACKSON_CODECS:
+                continue
+            cand_hnids = by_simple.get(hcls) or []
+            if not cand_hnids:
+                # Unknown external jar codec — never guess (0% false-positive invariant)
+                continue
+            # Require at least one resolved in-repo handler class that is confirmed non-contextual
+            resolved_bad: list[tuple[str, dict[str, Any]]] = []
+            for hnid in cand_hnids:
+                hmeta = nodes.get(hnid) or {}
+                hinfo = hmeta.get("jacksonCodecInfo")
+                if not hinfo or hinfo.get("kind") != rkind:
+                    continue
+                if not _is_codec_contextual(hnid):
+                    resolved_bad.append((hnid, hmeta))
+            if not resolved_bad:
+                continue
+            hnid0, hmeta0 = resolved_bad[0]
+            hinfo0 = hmeta0.get("jacksonCodecInfo") or {}
+            rk = (rkind, ttype, hcls, reg_file)
+            if rk in seen_reg_k:
+                continue
+            seen_reg_k.add(rk)
+            bad_regs[(rkind, ttype)].append({
+                "kind": rkind,
+                "targetType": ttype,
+                "handlerClass": hcls,
+                "handlerEntity": hnid0,
+                "handlerFile": str(hmeta0.get("file") or ""),
+                "hasZeroFallbackRisk": bool(hinfo0.get("hasZeroFallbackRisk")),
+                "registrationClass": _short_name(nid),
+                "registrationFile": reg_file,
+                "registrationLine": int(reg.get("line") or 0),
+            })
+    if not bad_regs:
+        return []
+
+    # Step 2: Classify DTO direction (ACCEPTS_DTO / RETURNS_DTO + 4-hop nested refTypes closure)
+    accepts_dtos: set[str] = set()
+    returns_dtos: set[str] = set()
+    for e in edges:
+        rel_e = e.get("relation")
+        tgt = str(e.get("target") or "")
+        if rel_e == "ACCEPTS_DTO":
+            accepts_dtos.add(tgt)
+        elif rel_e == "RETURNS_DTO":
+            returns_dtos.add(tgt)
+
+    def _expand_nested_dtos(seed_set: set[str]) -> set[str]:
+        out = set(seed_set)
+        frontier = list(seed_set)
+        for _ in range(4):
+            nxt_f: list[str] = []
+            for dn in frontier:
+                dmeta = nodes.get(dn) or {}
+                for fobj in (dmeta.get("fields") or ()):
+                    for rt in (fobj.get("refTypes") or ()):
+                        for cnid in by_simple.get(str(rt), ()):
+                            if cnid not in out:
+                                out.add(cnid)
+                                nxt_f.append(cnid)
+            if not nxt_f:
+                break
+            frontier = nxt_f
+        return out
+
+    accepts_dtos = _expand_nested_dtos(accepts_dtos)
+    returns_dtos = _expand_nested_dtos(returns_dtos)
+
+    # Step 3: Match DTO fields annotated with @JsonFormat against non-contextual global registrations
+    grouped: dict[tuple[str, str, str, str], tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+    for nid, meta in sorted(nodes.items()):
+        if not nid.startswith("be:class:") or not meta.get("fields"):
+            continue
+        dto_file = str(meta.get("file") or "")
+        if not dto_file:
+            continue
+        if in_scope_fn is not None and not in_scope_fn(dto_file):
+            continue
+        cls_name = _short_name(nid)
+        is_acc = nid in accepts_dtos
+        is_ret = nid in returns_dtos
+        is_resp_only_name = cls_name.endswith(_RESP_ONLY_DTO_SUFFIXES)
+
+        for fobj in meta["fields"]:
+            jfmt = fobj.get("jsonFormat")
+            if not isinstance(jfmt, dict) or not jfmt:
+                continue
+            raw_ft = str(fobj.get("type") or "").strip()
+            base_ft = raw_ft.split("<", 1)[0].split("[", 1)[0].rsplit(".", 1)[-1].strip()
+            if not base_ft:
+                continue
+            for rkind in ("deserializer", "serializer"):
+                reg_entries = bad_regs.get((rkind, base_ft))
+                if not reg_entries:
+                    continue
+                if rkind == "deserializer":
+                    if fobj.get("hasFieldDeserializer"):
+                        continue
+                    if meta.get("role") == "entity" and not is_acc:
+                        continue
+                    if is_ret and not is_acc:
+                        continue
+                    if not is_acc and not is_ret and is_resp_only_name:
+                        continue
+                else:
+                    if fobj.get("hasFieldSerializer"):
+                        continue
+                    if not is_ret and not (not is_acc and is_resp_only_name):
+                        continue
+                for reg in reg_entries:
+                    if focus_files is not None:
+                        rel_fs = {dto_file, reg["registrationFile"], reg["handlerFile"]} - {""}
+                        if not (rel_fs & focus_files):
+                            continue
+                    if fq and fq not in f"{dto_file} {cls_name} {fobj['name']} {reg['handlerClass']} {base_ft}".lower():
+                        continue
+                    gk = (rkind, base_ft, reg["handlerClass"], reg["registrationFile"])
+                    if gk not in grouped:
+                        grouped[gk] = (reg, [])
+                    grouped[gk][1].append({
+                        "dtoClass": cls_name,
+                        "dtoFile": dto_file,
+                        "field": str(fobj["name"]),
+                        "type": base_ft,
+                        "jsonFormat": jfmt,
+                    })
+
+    findings: list[dict[str, Any]] = []
+    for (rkind, ttype, hcls, reg_file), (reg, hits) in sorted(grouped.items()):
+        code = (
+            "JACKSON_FORMAT_DESERIALIZER_CONFLICT"
+            if rkind == "deserializer"
+            else "JACKSON_FORMAT_SERIALIZER_CONFLICT"
+        )
+        ctx_iface = "ContextualDeserializer" if rkind == "deserializer" else "ContextualSerializer"
+        zero_sfx = (
+            " (uses `getValueAsLong`/`getValueAsInt`, risking silent `0` / `1970-01-01` corruption on date strings)"
+            if reg["hasZeroFallbackRisk"]
+            else ""
+        )
+        if mode == "diff" and focus_files is not None:
+            touched_dtos = [h for h in hits if h["dtoFile"] in focus_files]
+            if touched_dtos:
+                for h in touched_dtos[:6]:
+                    fmt_s = h["jsonFormat"].get("pattern") or h["jsonFormat"].get("shape") or ""
+                    findings.append({
+                        "severity": "MEDIUM",
+                        "code": code,
+                        "dtoFile": h["dtoFile"],
+                        "dtoClass": h["dtoClass"],
+                        "field": h["field"],
+                        "targetType": ttype,
+                        "jsonFormat": h["jsonFormat"],
+                        "handlerClass": hcls,
+                        "handlerFile": reg["handlerFile"],
+                        "registrationFile": reg_file,
+                        "registrationLine": reg["registrationLine"],
+                        "hasZeroFallbackRisk": reg["hasZeroFallbackRisk"],
+                        "editedFile": h["dtoFile"],
+                        "missingFile": reg["handlerFile"] or reg_file,
+                        "reason": (
+                            f"`{h['dtoClass']}.{h['field']}` (`{h['dtoFile']}`) declares `@JsonFormat({fmt_s})` on `{ttype}`, "
+                            f"but global `{hcls}` (registered at `{reg_file}:{reg['registrationLine']}`) does not implement "
+                            f"`{ctx_iface}` and ignores field-level `@JsonFormat`{zero_sfx}."
+                        ),
+                    })
+                continue
+        # Aggregated root-cause finding (audit mode, or diff touching config/codec directly)
+        sample_chips = [
+            f"`{h['dtoClass']}.{h['field']}` ({h['jsonFormat'].get('pattern') or h['jsonFormat'].get('shape') or ''})"
+            for h in hits[:5]
+        ]
+        more_s = f" (+{len(hits) - 5} more)" if len(hits) > 5 else ""
+        findings.append({
+            "severity": "MEDIUM",
+            "code": code,
+            "targetType": ttype,
+            "handlerClass": hcls,
+            "handlerFile": reg["handlerFile"],
+            "registrationFile": reg_file,
+            "registrationLine": reg["registrationLine"],
+            "hasZeroFallbackRisk": reg["hasZeroFallbackRisk"],
+            "affectedCount": len(hits),
+            "affectedFields": hits[:12],
+            "editedFile": reg["handlerFile"] if (focus_files and reg["handlerFile"] in focus_files) else reg_file,
+            "missingFile": hits[0]["dtoFile"],
+            "reason": (
+                f"Global Jackson {rkind} `{hcls}` for `{ttype}` (registered at `{reg_file}:{reg['registrationLine']}`) "
+                f"does not implement `{ctx_iface}`{zero_sfx}, silently overriding `@JsonFormat` on {len(hits)} DTO field(s): "
+                f"{', '.join(sample_chips)}{more_s}."
+            ),
+        })
+    return findings
+
+
+# ----------------------------------------------------------------------------- Sibling Watermark Lag Collector (Read-Only Safe)
+
+
+def matches_monitored_prefixes(
+    rel_path: str,
+    src_base: str,
+    prefixes: list[str] | tuple[str, ...],
+) -> bool:
+    """Boundary-safe prefix match shared by `audit.py` and `guards.py` across both raw and `srcBase`-stripped paths."""
+    mp = [str(p).replace("\\", "/").strip("/") for p in (prefixes or ()) if str(p).strip("/")]
+    if not mp:
+        return True
+    raw_n = rel_path.replace("\\", "/").lstrip("/")
+    sb = str(src_base or "").replace("\\", "/").strip("/")
+    cands = [raw_n]
+    if sb:
+        if raw_n.startswith(sb + "/"):
+            cands.append(raw_n[len(sb) + 1 :])
+        else:
+            cands.append(f"{sb}/{raw_n}")
+    return any(
+        cand == p_clean or cand.startswith(p_clean + "/")
+        for p_clean in mp
+        for cand in cands
+    )
+
+
+def collect_sibling_lag_state(
+    root: Path,
+    prof: dict[str, Any],
+    graph_dir: Path | None,
+    sib: dict[str, dict[str, Any]],
+    *,
+    respect_monitored_prefixes: bool = True,
+    only_read_only: bool = False,
+    include_unset_blindspot: bool = False,
+) -> dict[str, Any]:
+    """Compute per-sibling `lastSyncedSha..HEAD` file lag strictly read-only without touching watermark fingerprints."""
+    from .watermark import load_state
+
+    empty: dict[str, Any] = {
+        "hasState": False,
+        "siblings": {},
+        "lagFiles": set(),
+        "lagFilesByAlias": {},
+        "blindSpots": [],
+        "totalLagCommits": 0,
+        "totalLagFiles": 0,
+    }
+    if not graph_dir:
+        if include_unset_blindspot:
+            empty["blindSpots"].append({
+                "kind": "WATERMARK_STATE_MISSING",
+                "hint": "No graphDir / graph-state.json configured; run full `cotouch shape-check` instead of `--since-watermark`.",
+            })
+        return empty
+    state = load_state(graph_dir)
+    if not isinstance(state, dict):
+        if include_unset_blindspot:
+            empty["blindSpots"].append({
+                "kind": "WATERMARK_STATE_MISSING",
+                "hint": f"No graph-state.json found under `{graph_dir.as_posix()}`; run full `cotouch shape-check` or initialize watermark first.",
+            })
+        return empty
+    if not sib:
+        if include_unset_blindspot:
+            empty["blindSpots"].append({
+                "kind": "NO_SIBLING_REPOS_CONFIGURED",
+                "hint": "No sibling repos configured or selected in scope; run full `cotouch shape-check` or pass `--peer`.",
+            })
+        return empty
+    repos_state = state.get("repos") or {}
+    if not isinstance(repos_state, dict):
+        return empty
+
+    sib_out: dict[str, dict[str, Any]] = {}
+    lag_files: set[str] = set()
+    lag_by_alias: dict[str, list[str]] = {}
+    blind_spots: list[dict[str, Any]] = []
+    total_commits = 0
+    total_files = 0
+
+    for alias, s in sorted(sib.items()):
+        if not s.get("available"):
+            continue
+        is_ro = bool(s.get("readOnly", False))
+        if only_read_only and not is_ro:
+            continue
+        sib_abs = s.get("abs")
+        if not sib_abs or not is_git_repo(Path(sib_abs)):
+            continue
+        sib_path = Path(sib_abs)
+        saved = str((repos_state.get(alias) or {}).get("lastSyncedSha") or "").strip()
+        s_head, _ = git_head(sib_path)
+        if not s_head:
+            continue
+        if not saved:
+            sib_out[alias] = {
+                "readOnly": is_ro,
+                "aligned": False,
+                "savedSha": "",
+                "headSha": s_head,
+                "commitLag": 0,
+                "changedFiles": [],
+                "deletedFiles": [],
+                "note": "watermark_unset",
+            }
+            if include_unset_blindspot:
+                blind_spots.append({
+                    "kind": "SIBLING_WATERMARK_UNSET",
+                    "alias": alias,
+                    "headSha": s_head,
+                    "hint": f"Sibling `{alias}` has no `lastSyncedSha` in graph-state.json; run full `cotouch shape-check --only-repo {alias}` and advance watermark.",
+                })
+            continue
+        if saved == s_head:
+            sib_out[alias] = {
+                "readOnly": is_ro,
+                "aligned": True,
+                "savedSha": saved,
+                "headSha": s_head,
+                "commitLag": 0,
+                "changedFiles": [],
+                "deletedFiles": [],
+            }
+            continue
+        # Verify `saved` is a true ancestor of HEAD (catches branch switches, rollbacks & force-push/rebase divergence)
+        is_anc = False
+        try:
+            anc_p = subprocess.run(
+                ["git", "-C", str(sib_path), "merge-base", "--is-ancestor", saved, "HEAD"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+            )
+            is_anc = anc_p.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            is_anc = False
+        raw_diff = git_changed(sib_path, saved, "HEAD") if is_anc else None
+        if raw_diff is None:
+            sib_out[alias] = {
+                "readOnly": is_ro,
+                "aligned": False,
+                "unreachable": True,
+                "diverged": not is_anc,
+                "savedSha": saved,
+                "headSha": s_head,
+                "commitLag": 0,
+                "changedFiles": [],
+                "deletedFiles": [],
+            }
+            blind_spots.append({
+                "kind": "SIBLING_WATERMARK_UNREACHABLE",
+                "alias": alias,
+                "savedSha": saved,
+                "headSha": s_head,
+                "hint": f"Sibling `{alias}` saved watermark `{saved[:12]}` is unreachable or diverged from HEAD `{s_head[:12]}` (rebase/branch switch); run full `cotouch shape-check --only-repo {alias}` and refresh watermark.",
+            })
+            continue
+        commit_lag = 0
+        try:
+            cnt_p = subprocess.run(
+                ["git", "-C", str(sib_path), "rev-list", "--count", f"{saved}..HEAD"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+            )
+            if cnt_p.returncode == 0 and cnt_p.stdout.strip().isdigit():
+                commit_lag = int(cnt_p.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            commit_lag = 0
+        src_base = str(s.get("srcBase") or "").strip("/")
+        prefixes = list(s.get("monitoredPrefixes") or ()) if respect_monitored_prefixes else []
+        rel_diff = [d for d in raw_diff if matches_monitored_prefixes(d, src_base, prefixes)]
+        pfx_strip = (src_base + "/") if src_base else ""
+        existing_norm: list[str] = []
+        deleted_norm: list[str] = []
+        for raw_f in rel_diff:
+            norm_sub = raw_f[len(pfx_strip):] if (pfx_strip and raw_f.startswith(pfx_strip)) else raw_f
+            qual = f"{alias}:{norm_sub}"
+            lag_files.add(qual)
+            if raw_f != norm_sub:
+                lag_files.add(f"{alias}:{raw_f}")
+            if (sib_path / raw_f).is_file():
+                existing_norm.append(qual)
+            else:
+                deleted_norm.append(qual)
+        lag_by_alias[alias] = existing_norm + deleted_norm
+        total_commits += commit_lag
+        total_files += len(existing_norm) + len(deleted_norm)
+        sib_out[alias] = {
+            "readOnly": is_ro,
+            "aligned": not rel_diff,
+            "savedSha": saved,
+            "headSha": s_head,
+            "commitLag": commit_lag,
+            "changedFiles": existing_norm,
+            "deletedFiles": deleted_norm,
+            "ignoredOutsideMonitoredPrefixes": len(raw_diff) - len(rel_diff),
+        }
+
+    return {
+        "hasState": True,
+        "siblings": sib_out,
+        "lagFiles": lag_files,
+        "lagFilesByAlias": lag_by_alias,
+        "blindSpots": blind_spots,
+        "totalLagCommits": total_commits,
+        "totalLagFiles": total_files,
+    }

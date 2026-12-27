@@ -363,15 +363,127 @@ def classify_jvm_role(name: str, kind: str, clean_txt: str, rel: str, is_control
     return "component", False
 
 
+def _split_top_level_args(text: str) -> list[str]:
+    """Split comma-separated arguments respecting nested parens/brackets/generics and string/char/text-block literals."""
+    parts: list[str] = []
+    cur: list[str] = []
+    d_p = d_b = d_k = d_a = 0
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith('"""', i):
+            end_tb = text.find('"""', i + 3)
+            if end_tb == -1:
+                cur.append(text[i:])
+                break
+            cur.append(text[i:end_tb + 3])
+            i = end_tb + 3
+            continue
+        ch = text[i]
+        if ch in ('"', "'"):
+            start_q = i
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif text[i] == ch:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            cur.append(text[start_q:i])
+            continue
+        if ch == "(":
+            d_p += 1
+        elif ch == ")":
+            d_p = max(0, d_p - 1)
+        elif ch == "{":
+            d_b += 1
+        elif ch == "}":
+            d_b = max(0, d_b - 1)
+        elif ch == "[":
+            d_k += 1
+        elif ch == "]":
+            d_k = max(0, d_k - 1)
+        elif ch == "<" and d_p == 0 and d_b == 0 and d_k == 0:
+            d_a += 1
+        elif ch == ">" and d_p == 0 and d_b == 0 and d_k == 0:
+            d_a = max(0, d_a - 1)
+        elif ch == "," and d_p == 0 and d_b == 0 and d_k == 0 and d_a == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if cur:
+        parts.append("".join(cur).strip())
+    return [p for p in parts if p]
+
+
+def _parse_json_format_body(body: str) -> dict[str, str] | None:
+    if not body:
+        return None
+    out: dict[str, str] = {}
+    pm = re.search(r'\bpattern\s*=\s*(?:"([^"]+)"|([A-Za-z_][\w.]*))', body)
+    if pm:
+        out["pattern"] = pm.group(1) or pm.group(2)
+    sm = re.search(r"\bshape\s*=\s*(?:(?:[\w.]+\.)?JsonFormat\.Shape\.)?([A-Z_]+)", body)
+    if sm:
+        out["shape"] = sm.group(1)
+    tm = re.search(r'\btimezone\s*=\s*(?:"([^"]+)"|([A-Za-z_][\w.]*))', body)
+    if tm:
+        out["timezone"] = tm.group(1) or tm.group(2)
+    return out if ("pattern" in out or "shape" in out) else None
+
+
+def _strip_java_annotations_balanced(raw_p: str) -> str:
+    """Strip `@Ann` and `@Ann(...)` with balanced parens/strings so nested parens in strings don't corrupt record params."""
+    out: list[str] = []
+    i, n = 0, len(raw_p)
+    while i < n:
+        if raw_p[i] == "@":
+            j = i + 1
+            while j < n and (raw_p[j].isalnum() or raw_p[j] in "._"):
+                j += 1
+            k = j
+            while k < n and raw_p[k].isspace():
+                k += 1
+            if k < n and raw_p[k] == "(":
+                _, after_p = _extract_balanced_call_body(raw_p, k)
+                out.append(" ")
+                i = after_p
+                continue
+            out.append(" ")
+            i = j
+            continue
+        out.append(raw_p[i])
+        i += 1
+    return "".join(out)
+
+
 def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[str, Any]]:
     fields: list[dict[str, Any]] = []
     seen: set[str] = set()
     if record_params:
-        for part in record_params.split(","):
-            raw_p = part.strip()
+        for raw_p in _split_top_level_args(record_params):
             req = bool(_JVM_REQUIRED_ANNOT_RE.search(raw_p))
             jm = _JSON_PROP_NAME_RE.search(raw_p)
-            toks = re.sub(r"@\w+(?:\s*\([^)]*\))?", " ", raw_p).split()
+            jfmt: dict[str, str] | None = None
+            jfm_r = re.search(r"@(?:[\w.]+\.)?JsonFormat\s*\(", raw_p)
+            if jfm_r:
+                jf_body, _ = _extract_balanced_call_body(raw_p, jfm_r.end() - 1)
+                jfmt = _parse_json_format_body(jf_body)
+            has_f_deser = False
+            jdm_r = re.search(r"@(?:[\w.]+\.)?JsonDeserialize\s*\(", raw_p)
+            if jdm_r:
+                jd_body, _ = _extract_balanced_call_body(raw_p, jdm_r.end() - 1)
+                has_f_deser = bool(re.search(r"\b(?:using|contentUsing)\s*=", jd_body))
+            has_f_ser = False
+            jsm_r = re.search(r"@(?:[\w.]+\.)?JsonSerialize\s*\(", raw_p)
+            if jsm_r:
+                js_body, _ = _extract_balanced_call_body(raw_p, jsm_r.end() - 1)
+                has_f_ser = bool(re.search(r"\b(?:using|contentUsing)\s*=", js_body))
+            toks = _strip_java_annotations_balanced(raw_p).split()
             if len(toks) >= 2:
                 fname = toks[-1].strip()
                 ftype = " ".join(toks[:-1]).strip()
@@ -387,6 +499,12 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
                         fobj["jsonName"] = jm.group(1)
                     if req:
                         fobj["required"] = True
+                    if jfmt:
+                        fobj["jsonFormat"] = jfmt
+                    if has_f_deser:
+                        fobj["hasFieldDeserializer"] = True
+                    if has_f_ser:
+                        fobj["hasFieldSerializer"] = True
                     refs = unwrap_dto_type_names(ftype)
                     if refs:
                         fobj["refTypes"] = refs
@@ -396,15 +514,26 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
     pending_json: str | None = None
     pending_req = False
     pending_ignore = False
+    pending_json_format: dict[str, str] | None = None
+    pending_field_deser = False
+    pending_field_ser = False
     has_lombok_fields = bool(_LOMBOK_FIELD_ANNOT_RE.search(clean_txt))
     brace_depth = 0
-    for line in clean_txt.splitlines():
+    annot_paren_depth = 0
+    line_off = 0
+    for raw_line in clean_txt.splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n")
+        cur_line_off = line_off
+        line_off += len(raw_line)
         st = line.strip()
         if not st:
             continue
         cur_depth = brace_depth
+        was_in_annot = annot_paren_depth > 0
         masked_line = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", line)
         brace_depth = max(0, brace_depth + masked_line.count("{") - masked_line.count("}"))
+        if st.startswith("@") or was_in_annot:
+            annot_paren_depth = max(0, annot_paren_depth + masked_line.count("(") - masked_line.count(")"))
         if "TableField" in st:
             if _TABLE_FIELD_EXIST_FALSE_RE.search(st):
                 pending_persisted = False
@@ -420,11 +549,31 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
             pending_json = jm.group(1)
         if _JVM_REQUIRED_ANNOT_RE.search(st):
             pending_req = True
-        fm = _JVM_FIELD_LINE_RE.match(line)
+        if "JsonFormat" in st:
+            jfm = re.search(r"@(?:[\w.]+\.)?JsonFormat\s*\(", line)
+            if jfm:
+                jf_body, _ = _extract_balanced_call_body(clean_txt, cur_line_off + jfm.end() - 1)
+                parsed_jf = _parse_json_format_body(jf_body)
+                if parsed_jf:
+                    pending_json_format = parsed_jf
+        if "JsonDeserialize" in st:
+            jdm = re.search(r"@(?:[\w.]+\.)?JsonDeserialize\s*\(", line)
+            if jdm:
+                jd_body, _ = _extract_balanced_call_body(clean_txt, cur_line_off + jdm.end() - 1)
+                if re.search(r"\b(?:using|contentUsing)\s*=", jd_body):
+                    pending_field_deser = True
+        if "JsonSerialize" in st:
+            jsm = re.search(r"@(?:[\w.]+\.)?JsonSerialize\s*\(", line)
+            if jsm:
+                js_body, _ = _extract_balanced_call_body(clean_txt, cur_line_off + jsm.end() - 1)
+                if re.search(r"\b(?:using|contentUsing)\s*=", js_body):
+                    pending_field_ser = True
+        field_probe_line = _strip_java_annotations_balanced(line) if (st.startswith("@") and annot_paren_depth == 0 and ";" in line) else line
+        fm = _JVM_FIELD_LINE_RE.match(field_probe_line)
         if not fm and has_lombok_fields and cur_depth == 1:
-            lhs = line.split("=", 1)[0]
+            lhs = field_probe_line.split("=", 1)[0]
             if "(" not in lhs and "static " not in lhs:
-                cand_fm = _JVM_PKG_FIELD_LINE_RE.match(line)
+                cand_fm = _JVM_PKG_FIELD_LINE_RE.match(field_probe_line)
                 if cand_fm:
                     c_type = cand_fm.group(1).strip()
                     base_t = c_type.split("<", 1)[0].split("[", 1)[0].rsplit(".", 1)[-1].strip()
@@ -446,6 +595,12 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
                     fobj["required"] = True
                 if pending_ignore:
                     fobj["jsonIgnore"] = True
+                if pending_json_format:
+                    fobj["jsonFormat"] = pending_json_format
+                if pending_field_deser:
+                    fobj["hasFieldDeserializer"] = True
+                if pending_field_ser:
+                    fobj["hasFieldSerializer"] = True
                 refs = unwrap_dto_type_names(ftype)
                 if refs:
                     fobj["refTypes"] = refs
@@ -455,6 +610,9 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
             pending_json = None
             pending_req = False
             pending_ignore = False
+            pending_json_format = None
+            pending_field_deser = False
+            pending_field_ser = False
         elif not pending_ignore and _JVM_JACKSON_GETTER_RE.match(line):
             gm = _JVM_JACKSON_GETTER_RE.match(line)
             assert gm is not None
@@ -471,6 +629,12 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
                     }
                     if pending_json and pending_json != gprop:
                         gobj["jsonName"] = pending_json
+                    if pending_json_format:
+                        gobj["jsonFormat"] = pending_json_format
+                    if pending_field_deser:
+                        gobj["hasFieldDeserializer"] = True
+                    if pending_field_ser:
+                        gobj["hasFieldSerializer"] = True
                     refs_g = unwrap_dto_type_names(gtype)
                     if refs_g:
                         gobj["refTypes"] = refs_g
@@ -480,12 +644,18 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
             pending_json = None
             pending_req = False
             pending_ignore = False
-        elif not st.startswith("@") and st.endswith((";", "{", "}")):
+            pending_json_format = None
+            pending_field_deser = False
+            pending_field_ser = False
+        elif not st.startswith("@") and not was_in_annot and annot_paren_depth == 0 and st.endswith((";", "{", "}")):
             pending_col = None
             pending_persisted = True
             pending_json = None
             pending_req = False
             pending_ignore = False
+            pending_json_format = None
+            pending_field_deser = False
+            pending_field_ser = False
     return fields
 
 
@@ -694,12 +864,250 @@ def _extract_jvm_enum_constants(clean: str, stem: str) -> list[str]:
     return out[:80]
 
 
+def _extract_balanced_delim(
+    src: str,
+    open_idx: int,
+    open_ch: str,
+    close_ch: str,
+    support_backtick: bool = False,
+) -> tuple[str, int]:
+    """Extract balanced delimiter body skipping string/char/text-block/template literals."""
+    depth = 1
+    i = open_idx + 1
+    n = len(src)
+    while i < n and depth > 0:
+        if not support_backtick and src.startswith('"""', i):
+            end_q = src.find('"""', i + 3)
+            i = (end_q + 3) if end_q != -1 else n
+            continue
+        ch = src[i]
+        if ch in ('"', "'") or (support_backtick and ch == "`"):
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2
+                elif src[i] == ch:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return src[open_idx + 1:i], i + 1
+        i += 1
+    return src[open_idx + 1:], n
+
+
+_JACKSON_CONTEXTUAL_BASES = frozenset({
+    "ContextualDeserializer", "ContextualSerializer",
+    "JSR310DateTimeDeserializerBase", "LocalDateTimeDeserializer", "LocalDateDeserializer",
+    "LocalTimeDeserializer", "InstantDeserializer", "YearDeserializer", "YearMonthDeserializer",
+    "DateDeserializers", "DateBasedDeserializer", "NumberDeserializers",
+    "JSR310FormattedSerializerBase", "LocalDateTimeSerializer", "LocalDateSerializer",
+    "LocalTimeSerializer", "DateTimeSerializerBase", "DateSerializer", "CalendarSerializer",
+    "NumberSerializers",
+})
+
+_JACKSON_SCOPED_NON_MVC_RE = re.compile(
+    r"(?:redis|cache|kafka|rocketmq|rabbit|amqp|mqtt|elastic|mongo|clickhouse|influx|pulsar|feign|grpc|avro)",
+    re.I,
+)
+_JACKSON_MVC_OR_GLOBAL_RE = re.compile(
+    r"(?:mvc|web|http|jackson.*auto|json.*auto|jsonutils|objectmapperbuilder)",
+    re.I,
+)
+
+
+def _mask_java_literals(clean: str) -> str:
+    """Replace Java text blocks, double-quoted strings, and char literals with spaces while preserving line count."""
+    out: list[str] = []
+    i, n = 0, len(clean)
+    while i < n:
+        if clean.startswith('"""', i):
+            end_q = clean.find('"""', i + 3)
+            seg = clean[i : (end_q + 3 if end_q != -1 else n)]
+            out.append("".join("\n" if c == "\n" else " " for c in seg))
+            i = (end_q + 3) if end_q != -1 else n
+            continue
+        ch = clean[i]
+        if ch in ('"', "'"):
+            j = i + 1
+            while j < n:
+                if clean[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif clean[j] == ch:
+                    j += 1
+                    break
+                else:
+                    j += 1
+            out.append("".join("\n" if c == "\n" else " " for c in clean[i:j]))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_jvm_jackson_info(
+    clean: str,
+    stem: str,
+    extends_types: set[str],
+    implements_types: set[str],
+    super_generics: dict[str, list[str]],
+    methods: list[dict[str, Any]],
+    functions: list[str],
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Extract Jackson global deserializer/serializer registrations and custom codec contextual metadata."""
+    regs: list[dict[str, Any]] = []
+    masked = ""
+    if any(tok in clean for tok in ("addDeserializer", "addSerializer", "deserializerByType", "serializerByType")):
+        masked = _mask_java_literals(clean)
+        # Map simple local/field variable names -> concrete class type for `addDeserializer(T.class, myDeser)`
+        var_types: dict[str, str] = {}
+        for vm in re.finditer(
+            r"\b([a-z_][A-Za-z0-9_]*)\s*=\s*new\s+([A-Za-z_][\w.]*)\s*(?:<[^>]*>)?\s*\(",
+            masked,
+        ):
+            var_types[vm.group(1)] = vm.group(2).rsplit(".", 1)[-1]
+        for vm in re.finditer(
+            r"\b([A-Z][A-Za-z0-9_]*(?:Serializer|Deserializer|Codec)[A-Za-z0-9_]*)\s+([a-z_][A-Za-z0-9_]*)\b",
+            masked,
+        ):
+            var_types.setdefault(vm.group(2), vm.group(1))
+        for rm in re.finditer(
+            r"(?<!\w)(?:add(Deserializer|Serializer)|(deserializer|serializer)ByType)\s*\(",
+            masked,
+        ):
+            rkind = (rm.group(1) or rm.group(2) or "").lower()
+            body, _ = _extract_balanced_call_body(clean, rm.end() - 1)
+            args = _split_top_level_args(body)
+            if len(args) < 2:
+                continue
+            tm = re.search(r"\b([A-Za-z_][\w.]*)\.class\b", args[0])
+            if not tm:
+                continue
+            target_type = tm.group(1).rsplit(".", 1)[-1]
+            arg1 = args[1].strip()
+            handler_cls = ""
+            m_new = re.search(r"\bnew\s+([A-Za-z_][\w.]*)\s*(?:<[^>]*>)?\s*\(", arg1)
+            if m_new:
+                handler_cls = m_new.group(1).rsplit(".", 1)[-1]
+            else:
+                m_inst = re.search(
+                    r"\b([A-Za-z_][\w.]*)\s*\.\s*(?:(?:INSTANCE|DEFAULT|SINGLETON)\b|getInstance\s*\(\s*\))",
+                    arg1,
+                )
+                if m_inst:
+                    handler_cls = m_inst.group(1).rsplit(".", 1)[-1]
+                elif re.fullmatch(r"[a-z_][A-Za-z0-9_]*", arg1) and arg1 in var_types:
+                    handler_cls = var_types[arg1]
+            if not handler_cls:
+                continue
+            ln = clean.count("\n", 0, rm.start()) + 1
+            enc_m = ""
+            for ms in methods:
+                if int(ms.get("startLine") or 0) <= ln <= int(ms.get("endLine") or 0):
+                    enc_m = str(ms.get("name") or "")
+                    break
+            # Check enclosing method name first so `redisObjectMapper()` inside `JacksonAutoConfiguration` is scoped_non_mvc
+            if enc_m and _JACKSON_SCOPED_NON_MVC_RE.search(enc_m) and not _JACKSON_MVC_OR_GLOBAL_RE.search(enc_m):
+                scope_hint = "scoped_non_mvc"
+            elif _JACKSON_SCOPED_NON_MVC_RE.search(stem) and not _JACKSON_MVC_OR_GLOBAL_RE.search(stem):
+                scope_hint = "scoped_non_mvc"
+            else:
+                scope_hint = "global_or_mvc"
+            regs.append({
+                "kind": rkind,
+                "targetType": target_type,
+                "handlerClass": handler_cls,
+                "scopeHint": scope_hint,
+                "enclosingMethod": enc_m,
+                "line": ln,
+            })
+
+    codec_info: dict[str, Any] | None = None
+    deser_bases = {"JsonDeserializer", "StdDeserializer", "StdScalarDeserializer"}
+    ser_bases = {"JsonSerializer", "StdSerializer", "StdScalarSerializer"}
+    all_sup = extends_types | implements_types
+    is_deser_cls = bool(all_sup & deser_bases) or any(s.endswith("Deserializer") for s in extends_types)
+    is_ser_cls = (not is_deser_cls) and (bool(all_sup & ser_bases) or any(s.endswith("Serializer") for s in extends_types))
+    if is_deser_cls or is_ser_cls:
+        ckind = "deserializer" if is_deser_cls else "serializer"
+        target_t = ""
+        for sup_nm, g_args in super_generics.items():
+            if sup_nm.endswith(("Deserializer", "Serializer")) and g_args:
+                cand_t = str(g_args[0]).strip().split("<", 1)[0].rsplit(".", 1)[-1]
+                if cand_t and cand_t not in ("?", "Object", "T"):
+                    target_t = cand_t
+                    break
+        is_ctx = bool(all_sup & _JACKSON_CONTEXTUAL_BASES) or ("createContextual" in functions)
+        if not masked:
+            masked = _mask_java_literals(clean)
+        has_zero_fb = bool(
+            ckind == "deserializer"
+            and re.search(r"\.\s*getValueAs(?:Long|Int|Double)\s*\(", masked)
+        )
+        calls_ffo = bool(re.search(r"\bfindFormatOverrides\s*\(", masked))
+        codec_info = {
+            "kind": ckind,
+            "targetType": target_t,
+            "isContextual": is_ctx,
+            "hasZeroFallbackRisk": has_zero_fb,
+            "callsFindFormatOverrides": calls_ffo,
+        }
+    return regs[:24], codec_info
+
+
+def _extract_java_switch_case_labels(masked_body: str) -> tuple[dict[str, list[str]], list[str]]:
+    """Extract only depth-0 `case` labels from a masked Java switch body (ignores body constants & nested switches)."""
+    by_enum: dict[str, list[str]] = collections.defaultdict(list)
+    bare_csts: list[str] = []
+    i, n = 0, len(masked_body)
+    d_b = 0
+    case_re = re.compile(
+        r"case\s+((?:(?:[A-Z][A-Za-z0-9_]+\.)?[A-Z][A-Z0-9_]{1,48})(?:\s*,\s*(?:[A-Z][A-Za-z0-9_]+\.)?[A-Z][A-Z0-9_]{1,48})*)\s*(?::|->)"
+    )
+    while i < n:
+        ch = masked_body[i]
+        if ch == "{":
+            d_b += 1
+            i += 1
+            continue
+        if ch == "}":
+            d_b = max(0, d_b - 1)
+            i += 1
+            continue
+        if d_b == 0 and masked_body.startswith("case", i) and (i == 0 or not (masked_body[i - 1].isalnum() or masked_body[i - 1] == "_")):
+            cm = case_re.match(masked_body, i)
+            if cm:
+                for part in cm.group(1).split(","):
+                    tok = part.strip()
+                    if not tok:
+                        continue
+                    if "." in tok:
+                        enm, cst = tok.rsplit(".", 1)
+                        if cst not in by_enum[enm]:
+                            by_enum[enm].append(cst)
+                    elif tok not in bare_csts:
+                        bare_csts.append(tok)
+                i = cm.end()
+                continue
+        i += 1
+    return by_enum, bare_csts
+
+
 def _extract_jvm_enum_dispatches(clean: str) -> list[dict[str, Any]]:
-    """Extract `Map.ofEntries(...)` / `Map.of(...)` blocks dispatching over >=3 constants of an `*Enum` class."""
+    """Extract `Map.of`/`Set.of`/`EnumSet.of`/`switch` blocks dispatching over constants of an `*Enum` class."""
+    masked = _mask_java_literals(clean)
     out: list[dict[str, Any]] = []
-    for mm in re.finditer(r"\bMap\s*\.\s*(?:ofEntries|of)\s*\(", clean):
+    for mm in re.finditer(r"\b(Map|Set|EnumSet)\s*\.\s*(?:ofEntries|of)\s*\(", masked):
+        head = mm.group(1)
         open_p = mm.end() - 1
-        body, _ = _extract_balanced_call_body(clean, open_p)
+        body, _ = _extract_balanced_call_body(masked, open_p)
         if not body:
             continue
         by_enum: dict[str, list[str]] = collections.defaultdict(list)
@@ -707,12 +1115,35 @@ def _extract_jvm_enum_dispatches(clean: str) -> list[dict[str, Any]]:
             enm, cst = em.group(1), em.group(2)
             if cst not in by_enum[enm]:
                 by_enum[enm].append(cst)
-        ln = clean.count("\n", 0, mm.start()) + 1
+        ln = masked.count("\n", 0, mm.start()) + 1
+        min_c = 2 if head == "EnumSet" else 3
+        dkind = "map" if head == "Map" else "set"
         for enm, csts in by_enum.items():
-            if len(csts) >= 3:
-                out.append({"enum": enm, "constants": csts, "line": ln, "kind": "map"})
-        if len(out) >= 12:
+            if len(csts) >= min_c:
+                out.append({"enum": enm, "constants": csts, "line": ln, "kind": dkind})
+        if len(out) >= 16:
             break
+    if "switch" in masked and len(out) < 16:
+        for sm in re.finditer(r"\bswitch\s*\(", masked):
+            _, after_p = _extract_balanced_call_body(masked, sm.end() - 1)
+            j = after_p
+            while j < len(masked) and masked[j].isspace():
+                j += 1
+            if j >= len(masked) or masked[j] != "{":
+                continue
+            body, _ = _extract_balanced_delim(masked, j, "{", "}")
+            if not body:
+                continue
+            by_enum_sw, bare_csts = _extract_java_switch_case_labels(body)
+            ln = masked.count("\n", 0, sm.start()) + 1
+            if by_enum_sw:
+                for enm, csts in by_enum_sw.items():
+                    if len(csts) >= 3:
+                        out.append({"enum": enm, "constants": csts[:60], "line": ln, "kind": "switch"})
+            elif len(bare_csts) >= 3:
+                out.append({"enum": "", "constants": bare_csts[:60], "line": ln, "kind": "switch"})
+            if len(out) >= 16:
+                break
     return out
 
 
@@ -741,6 +1172,7 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
     type_params_raw: str | None = None
     record_params: str | None = None
     ext_str, imp_str = "", ""
+    matched_stem_decl = False
     for dm in _JVM_DECL_RE.finditer(clean):
         k, nm, tparams_p, rparams, ext_p, imp_p = (
             dm.group(1), dm.group(2), dm.group(3), dm.group(4), dm.group(5) or "", dm.group(6) or ""
@@ -748,6 +1180,27 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         if nm == stem or decl_name == stem:
             kind, decl_name, type_params_raw, record_params, ext_str, imp_str = k, nm, tparams_p, rparams, ext_p, imp_p
             if nm == stem:
+                matched_stem_decl = True
+                break
+    # Balanced fallback for Java `record` / Kotlin primary constructors whose parameter annotations contain nested `(...)`
+    if not matched_stem_decl and ("record " in clean or "class " in clean):
+        for rm in re.finditer(r"\b(record|class)\s+([A-Za-z_]\w*)(?:\s*<([^{;(]*?)>)?\s*\(", clean):
+            rk, rnm, rtparams = rm.group(1), rm.group(2), rm.group(3)
+            if rnm != stem:
+                continue
+            rbody, after_rp = _extract_balanced_call_body(clean, rm.end() - 1)
+            tail_hdr = clean[after_rp : after_rp + 400]
+            hm_tail = re.match(
+                r"(?:\s+extends\s+([^{;]+?))?(?:\s+implements\s+([^{;]+?))?\s*\{",
+                tail_hdr,
+            )
+            if hm_tail:
+                kind = rk
+                decl_name = rnm
+                type_params_raw = rtparams
+                record_params = rbody
+                ext_str = hm_tail.group(1) or ""
+                imp_str = hm_tail.group(2) or ""
                 break
 
     role, is_constants = classify_jvm_role(stem, kind, clean, rel, is_controller)
@@ -798,7 +1251,11 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
     implements_types = _clean_super_names(imp_str)
     super_types = extends_types | implements_types
     enum_constants = _extract_jvm_enum_constants(clean, stem) if kind == "enum" else []
-    enum_dispatches = _extract_jvm_enum_dispatches(clean) if "Map.of" in clean else []
+    enum_dispatches = (
+        _extract_jvm_enum_dispatches(clean)
+        if any(tok in clean for tok in ("Map.of", "Set.of", "EnumSet.of", "switch"))
+        else []
+    )
 
     tm = _TABLE_NAME_RE.search(clean)
     explicit_table = (tm.group(1) or tm.group(2) or tm.group(3)).lower() if tm else None
@@ -923,6 +1380,9 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
                 if ctype not in _JAVA_IGNORE_COLLAB_TYPES:
                     dst_cp[ctype] = sorted(set(dst_cp.get(ctype, ())) | set(ms))
     ch_data = extract_jvm_channels(clean, stem, super_clause, m_data["methods"])
+    jackson_regs, jackson_codec = _extract_jvm_jackson_info(
+        clean, stem, extends_types, implements_types, super_generics, m_data["methods"], m_data["functions"]
+    )
     fqcn = f"{pkg}.{stem}" if pkg else stem
     return {
         "stem": stem,
@@ -944,6 +1404,8 @@ def analyze_jvm_file(txt: str, rel: str, stem: str, is_controller: bool = False)
         "isAbstract": is_abstract,
         "enumConstants": enum_constants,
         "enumDispatches": enum_dispatches,
+        "jacksonRegistrations": jackson_regs,
+        "jacksonCodecInfo": jackson_codec,
         "guardCallPairs": m_data.get("guardCallPairs", []),
         "managedEntity": managed_entity,
         "mpServiceEntity": mp_service_entity,
@@ -3628,6 +4090,339 @@ def resolve_ts_import(importer_rel: str, spec: str, known_files: set[str]) -> st
     return None
 
 
+_TS_ENUM_QUOTED_LIT_RE = re.compile(r"""(['"])([A-Z][A-Z0-9_]{2,48})\1""")
+_TS_ENUM_COMPOUND_LIT_RE = re.compile(r"""(['"])([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\1""")
+_TS_UNQUOTED_KEY_SKIP = frozenset({
+    "HTTP", "HTTPS", "JSON", "HTML", "UUID", "CORS", "CSRF", "AUTH", "HOST", "PORT", "PATH",
+    "DATA", "CODE", "NAME", "TYPE", "TEXT", "SIZE", "BASE", "TRUE", "FALSE", "NULL", "NONE", "VOID",
+})
+
+
+def _strip_js_comments_preserve_templates(src: str) -> str:
+    """Strip JS/TS `//` and `/* */` comments while preserving `'...'`, `\"...\"`, and backtick template literals (incl. `https://...`)."""
+    out: list[str] = []
+    i, n = 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch in ('"', "'", "`"):
+            q = ch
+            j = i + 1
+            while j < n:
+                if src[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif src[j] == q:
+                    j += 1
+                    break
+                else:
+                    j += 1
+            out.append(src[i:j])
+            i = j
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = src[i + 1]
+            if nxt == "/":
+                j = src.find("\n", i + 2)
+                if j == -1:
+                    out.append(" " * (n - i))
+                    break
+                out.append(" " * (j - i))
+                i = j
+                continue
+            if nxt == "*":
+                j = src.find("*/", i + 2)
+                seg = src[i : (j + 2 if j != -1 else n)]
+                out.append("".join("\n" if c == "\n" else " " for c in seg))
+                i = (j + 2) if j != -1 else n
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _skip_ts_type_annotation_to_eq(src: str, pos: int, max_scan: int = 1200) -> int | None:
+    """From right after a JS/TS variable name, skip optional balanced `: <type>` and return index right after `=`."""
+    n = min(len(src), pos + max_scan)
+    i = pos
+    while i < n and src[i].isspace():
+        i += 1
+    if i >= n:
+        return None
+    if src[i] == ":":
+        i += 1
+        d_a = d_b = d_p = d_k = 0
+        while i < n:
+            ch = src[i]
+            if ch in ('"', "'", "`"):
+                q = ch
+                i += 1
+                while i < n:
+                    if src[i] == "\\" and i + 1 < n:
+                        i += 2
+                    elif src[i] == q:
+                        i += 1
+                        break
+                    else:
+                        i += 1
+                continue
+            if ch == "=" and d_a == 0 and d_b == 0 and d_p == 0 and d_k == 0:
+                if i + 1 < n and src[i + 1] in ("=", ">"):
+                    i += 2
+                    continue
+                return i + 1
+            if ch == ";" and d_a == 0 and d_b == 0 and d_p == 0 and d_k == 0:
+                return None
+            if ch == "<":
+                d_a += 1
+            elif ch == ">":
+                if i > 0 and src[i - 1] == "=":
+                    pass  # arrow `=>` inside function type
+                else:
+                    d_a = max(0, d_a - 1)
+            elif ch == "{":
+                d_b += 1
+            elif ch == "}":
+                d_b = max(0, d_b - 1)
+            elif ch == "(":
+                d_p += 1
+            elif ch == ")":
+                d_p = max(0, d_p - 1)
+            elif ch == "[":
+                d_k += 1
+            elif ch == "]":
+                d_k = max(0, d_k - 1)
+            i += 1
+        return None
+    if src[i] == "=" and not (i + 1 < n and src[i + 1] in ("=", ">")):
+        return i + 1
+    return None
+
+
+def _extract_top_level_record_keys(body: str) -> list[str]:
+    """Extract depth-0 uppercase keys (quoted `'FOO':` or unquoted `FOO_BAR:`/`PROPOSAL:`) from a JS/TS object literal."""
+    keys: list[str] = []
+    seen: set[str] = set()
+    i, n = 0, len(body)
+    d_b = d_p = d_k = 0
+    at_entry_start = True
+    while i < n:
+        ch = body[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if d_b == 0 and d_p == 0 and d_k == 0 and at_entry_start:
+            if ch in ('"', "'"):
+                q = ch
+                j = i + 1
+                while j < n and body[j] != q:
+                    if body[j] == "\\":
+                        j += 2
+                    else:
+                        j += 1
+                if j < n:
+                    cand = body[i + 1 : j]
+                    k = j + 1
+                    while k < n and body[k].isspace():
+                        k += 1
+                    if k < n and body[k] == ":" and re.fullmatch(r"[A-Z][A-Z0-9_]{2,48}", cand):
+                        if cand not in seen:
+                            seen.add(cand)
+                            keys.append(cand)
+                        at_entry_start = False
+                        i = k + 1
+                        continue
+            else:
+                um = re.match(r"([A-Z][A-Z0-9_]{3,48})\s*:", body[i:])
+                if um and um.group(1) not in _TS_UNQUOTED_KEY_SKIP:
+                    cand = um.group(1)
+                    if cand not in seen:
+                        seen.add(cand)
+                        keys.append(cand)
+                    at_entry_start = False
+                    i += um.end()
+                    continue
+        if ch in ('"', "'", "`"):
+            q = ch
+            i += 1
+            while i < n:
+                if body[i] == "\\":
+                    i += 2
+                elif body[i] == q:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            at_entry_start = False
+            continue
+        if ch == "{":
+            d_b += 1
+            at_entry_start = False
+        elif ch == "}":
+            d_b = max(0, d_b - 1)
+            at_entry_start = False
+        elif ch == "(":
+            d_p += 1
+            at_entry_start = False
+        elif ch == ")":
+            d_p = max(0, d_p - 1)
+            at_entry_start = False
+        elif ch == "[":
+            d_k += 1
+            at_entry_start = False
+        elif ch == "]":
+            d_k = max(0, d_k - 1)
+            at_entry_start = False
+        elif ch == "," and d_b == 0 and d_p == 0 and d_k == 0:
+            at_entry_start = True
+        else:
+            at_entry_start = False
+        i += 1
+    return keys
+
+
+def _extract_switch_case_literals(body: str) -> list[str]:
+    """Extract `case 'CONST':` uppercase literals at depth 0 of a JS/TS switch body."""
+    lits: list[str] = []
+    seen: set[str] = set()
+    i, n = 0, len(body)
+    d_b = 0
+    while i < n:
+        ch = body[i]
+        if ch in ('"', "'", "`"):
+            q = ch
+            i += 1
+            while i < n:
+                if body[i] == "\\":
+                    i += 2
+                elif body[i] == q:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if ch == "{":
+            d_b += 1
+            i += 1
+            continue
+        if ch == "}":
+            d_b = max(0, d_b - 1)
+            i += 1
+            continue
+        if d_b == 0 and body.startswith("case", i) and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] == "_")):
+            cm = re.match(r"""case\s+(['"])([A-Z][A-Z0-9_]{2,48})\1\s*:""", body[i:])
+            if cm:
+                val = cm.group(2)
+                if val not in seen:
+                    seen.add(val)
+                    lits.append(val)
+                i += cm.end()
+                continue
+        i += 1
+    return lits
+
+
+def extract_ts_enum_literal_gates(raw_txt: str, rel: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Extract TS/Vue structured enum literal gates (`Set`/`Record`/`switch`/`array`) and compound enum string literals."""
+    is_vue = rel.lower().endswith((".vue", ".nvue", ".uvue"))
+    if is_vue:
+        # Isolate <script> BEFORE stripping JS comments so apostrophes in <template> never swallow <script> comments!
+        no_html = _strip_html_comments_keep_newlines(raw_txt)
+        raw_script = _vue_script_only_keep_newlines(no_html)
+        script_src = _strip_js_comments_preserve_templates(raw_script) if raw_script.strip() else ""
+        tpl_only = _vue_template_only_keep_newlines(raw_txt)
+        lit_scan_src = f"{script_src}\n{tpl_only}"
+    else:
+        script_src = _strip_js_comments_preserve_templates(raw_txt)
+        lit_scan_src = script_src
+
+    gates: list[dict[str, Any]] = []
+    seen_spans: set[tuple[str, int]] = set()
+    claimed_set_starts: set[int] = set()
+
+    def _add_gate(kind: str, name: str, pos: int, lits: list[str]) -> None:
+        if not lits:
+            return
+        ln = script_src.count("\n", 0, pos) + 1
+        k = (kind, ln)
+        if k in seen_spans:
+            return
+        seen_spans.add(k)
+        gates.append({"kind": kind, "name": name, "line": ln, "literals": lits[:60]})
+
+    # 1. Named variable declarations with balanced TS type annotations (`new Set([...])`, flat `[...]`, `Record<...> = { ... }`)
+    for dm in re.finditer(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)", script_src):
+        if len(gates) >= 24:
+            break
+        vname = dm.group(1)
+        eq_end = _skip_ts_type_annotation_to_eq(script_src, dm.end())
+        if eq_end is None:
+            continue
+        j = eq_end
+        while j < len(script_src) and script_src[j].isspace():
+            j += 1
+        if j >= len(script_src):
+            continue
+        if script_src[j] == "{":
+            body, _ = _extract_balanced_delim(script_src, j, "{", "}", support_backtick=True)
+            keys = _extract_top_level_record_keys(body)
+            if len(keys) >= 2:
+                _add_gate("record", vname, dm.start(), keys)
+        elif script_src[j] == "[":
+            body, _ = _extract_balanced_delim(script_src, j, "[", "]", support_backtick=True)
+            if "{" not in body and len(body) <= 4000:
+                lits = list(dict.fromkeys(x.group(2) for x in _TS_ENUM_QUOTED_LIT_RE.finditer(body)))
+                if lits:
+                    _add_gate("array", vname, dm.start(), lits)
+        elif script_src.startswith("new", j):
+            sm_set = re.match(r"new\s+Set\s*(?:<[^>]{1,160}>)?\s*\(\s*\[", script_src[j:])
+            if sm_set:
+                claimed_set_starts.add(j)
+                body, _ = _extract_balanced_delim(script_src, j + sm_set.end() - 1, "[", "]", support_backtick=True)
+                lits = list(dict.fromkeys(x.group(2) for x in _TS_ENUM_QUOTED_LIT_RE.finditer(body)))
+                if lits:
+                    _add_gate("set", vname, dm.start(), lits)
+
+    # 2. Anonymous `new Set([...])` and inline `['A', 'B'].includes(...)` (never property access `map['A'].includes(...)`)
+    if len(gates) < 24:
+        for m in re.finditer(r"\bnew\s+Set\s*(?:<[^>]{1,160}>)?\s*\(\s*\[", script_src):
+            if m.start() in claimed_set_starts:
+                continue
+            body, _ = _extract_balanced_delim(script_src, m.end() - 1, "[", "]", support_backtick=True)
+            lits = list(dict.fromkeys(x.group(2) for x in _TS_ENUM_QUOTED_LIT_RE.finditer(body)))
+            if lits:
+                _add_gate("set", "", m.start(), lits)
+            if len(gates) >= 24:
+                break
+    if len(gates) < 24:
+        for m in re.finditer(r"(?<![A-Za-z0-9_$\])])\[([^\[\]{}]{3,800})\]\s*\.\s*includes\s*\(", script_src):
+            lits = list(dict.fromkeys(x.group(2) for x in _TS_ENUM_QUOTED_LIT_RE.finditer(m.group(1))))
+            if lits:
+                _add_gate("array", "inline.includes", m.start(), lits)
+            if len(gates) >= 24:
+                break
+
+    # 3. `switch (...) { case 'A': ... }`
+    if len(gates) < 24 and "switch" in script_src:
+        for m in re.finditer(r"\bswitch\s*\(", script_src):
+            _, after_p = _extract_balanced_delim(script_src, m.end() - 1, "(", ")", support_backtick=True)
+            j = after_p
+            while j < len(script_src) and script_src[j].isspace():
+                j += 1
+            if j >= len(script_src) or script_src[j] != "{":
+                continue
+            body, _ = _extract_balanced_delim(script_src, j, "{", "}", support_backtick=True)
+            lits = _extract_switch_case_literals(body)
+            if lits:
+                _add_gate("switch", "switch", m.start(), lits)
+            if len(gates) >= 24:
+                break
+
+    file_lits = sorted({
+        m.group(2) for m in _TS_ENUM_COMPOUND_LIT_RE.finditer(lit_scan_src)
+        if len(m.group(2)) >= 6
+    })[:80]
+    return gates[:24], file_lits
+
+
 def analyze_ts_file(
     txt: str,
     rel: str,
@@ -3952,6 +4747,7 @@ def analyze_ts_file(
     ui_authority_signals = extract_ui_authority_signals(txt, clean, rel) if not has_routes else None
     teleport_static_zindex = extract_vue_teleport_static_zindex(txt, clean, rel) if not has_routes else []
     sequential_writes = extract_ts_sequential_writes(clean, ts_ch["methodSpans"], imported_symbols) if not has_routes else []
+    enum_literal_gates, enum_string_literals = extract_ts_enum_literal_gates(txt, rel) if not has_routes else ([], [])
 
     out_ts: dict[str, Any] = {
         "file": rel,
@@ -4016,6 +4812,10 @@ def analyze_ts_file(
         out_ts["teleportStaticZIndex"] = teleport_static_zindex
     if sequential_writes:
         out_ts["sequentialWriteChains"] = sequential_writes
+    if enum_literal_gates:
+        out_ts["enumLiteralGates"] = enum_literal_gates
+    if enum_string_literals:
+        out_ts["enumStringLiterals"] = enum_string_literals
     return out_ts
 
 
@@ -4655,6 +5455,10 @@ def wire_jvm_and_xml_edges(
             node_info["enumConstants"] = list(it["enumConstants"])
         if it.get("enumDispatches"):
             node_info["enumDispatches"] = list(it["enumDispatches"])
+        if it.get("jacksonRegistrations"):
+            node_info["jacksonRegistrations"] = list(it["jacksonRegistrations"])
+        if it.get("jacksonCodecInfo"):
+            node_info["jacksonCodecInfo"] = dict(it["jacksonCodecInfo"])
         if it.get("guardCallPairs"):
             node_info["guardCallPairs"] = list(it["guardCallPairs"])
         aop_anns = sorted({

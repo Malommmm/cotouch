@@ -73,6 +73,17 @@ def _w(p: Path, text: str) -> None:
     p.write_text(text, encoding="utf-8", newline="\n")
 
 
+def _git_init_commit(repo: Path, files: dict[str, str], msg: str = "init") -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test User"], check=True)
+    for rel, content in files.items():
+        _w(repo / rel, content)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", msg], check=True)
+
+
 def build_fixture(tmp: Path) -> Path:
     root = tmp / "app"
     j = root / "svc/src/main/java/demo"
@@ -10110,6 +10121,1020 @@ public class PlanWorkflowController {
         self.assertEqual(parsed_h["mandatory_gates"][0]["required_trace_key"], "badge#parity")
         v_res = verify(ws, prof, ws / "docs/cotouch", {}, stage="strict", inv=inv_warm2)
         self.assertTrue(v_res["ok"], v_res["errors"])
+
+    def test_v311_cross_lang_enum_gates_dual_track_high_fanout_brief_and_audit(self) -> None:
+        """Enhancement 1: Cross-language TS/Vue enum gates (Track A multi-const, Track B single-element whitelist Bug #1, Track C removed ref), >8 Java fanout, brief pinning, and shape-check Record/switch gaps."""
+        from cotouch.audit import run_shape_check
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+
+        ws_parent = Path(self._tmp.name) / "v311_enum_ws"
+        be = ws_parent / "be"
+        web = ws_parent / "web"
+        be.mkdir(parents=True)
+        web.mkdir(parents=True)
+        _git_init_commit(be, {
+            "pom.xml": "<project><artifactId>demo-be</artifactId></project>\n",
+            "src/main/java/demo/EndorsementNodeEnum.java": (
+                "package demo;\n"
+                "public enum EndorsementNodeEnum {\n"
+                "    ARCHIVE_MANAGER(\"ARCHIVE_MANAGER\", \"档案管理员\", ')'),\n"
+                "    RESEARCH_DEPT_LEADER(\"RESEARCH_DEPT_LEADER\", \"\"\"\n"
+                "        科研处负责人; 带分号与长文本块\n"
+                "        \"\"\", 'a'),\n"
+                "    FINANCE_REVIEW(\"FINANCE_REVIEW\", \"财务复核\", 'b'),\n"
+                "    DEAN_APPROVAL(\"DEAN_APPROVAL\", \"院长审批\", 'c');\n"
+                "    EndorsementNodeEnum(String code, String label, char tag) {}\n"
+                "}\n"
+            ),
+            "src/main/java/demo/CommonStatusEnum.java": (
+                "package demo;\n"
+                "public enum CommonStatusEnum {\n"
+                "    DRAFT, PENDING, APPROVED;\n"
+                "}\n"
+            ),
+            # 10 Java consumers (>8 high-fanout) including 1 unqualified Java switch dispatch consumer
+            "src/main/java/demo/NodeSwitchRouter.java": (
+                "package demo;\n"
+                "public class NodeSwitchRouter {\n"
+                "    public String label(EndorsementNodeEnum n) {\n"
+                "        switch (n) {\n"
+                "            case ARCHIVE_MANAGER: return \"a\";\n"
+                "            case RESEARCH_DEPT_LEADER: return \"r\";\n"
+                "            case FINANCE_REVIEW: return \"f\";\n"
+                "            default: return \"?\";\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+            ),
+            **{
+                f"src/main/java/demo/RefConsumer{i}Service.java": (
+                    f"package demo;\npublic class RefConsumer{i}Service {{\n"
+                    f"    public EndorsementNodeEnum get() {{ return EndorsementNodeEnum.ARCHIVE_MANAGER; }}\n"
+                    f"}}\n"
+                )
+                for i in range(1, 10)
+            },
+        })
+        _git_init_commit(web, {
+            "package.json": '{"name": "demo-web"}\n',
+            # Exact Bug #1: single-element Set(['ARCHIVE_MANAGER']) whitelist!
+            "src/views/research/process/_shared/revisionDiffNodeGate.ts": (
+                "export const REVISION_DIFF_PARALLEL_SIGNER_ALLOW_NODES = new Set([\n"
+                "  'ARCHIVE_MANAGER',\n"
+                "])\n"
+            ),
+            # Multiline Record with unquoted compound keys covering 3/4 constants (triggers shape-check gap!)
+            "src/views/research/process/_shared/nodeLabels.ts": (
+                "export const ENDORSEMENT_NODE_LABELS: Record<\n"
+                "  string,\n"
+                "  string\n"
+                "> = {\n"
+                "  ARCHIVE_MANAGER: '档案管理员',\n"
+                "  RESEARCH_DEPT_LEADER: '科研处领导',\n"
+                "  FINANCE_REVIEW: '财务复核',\n"
+                "}\n"
+            ),
+            # Vue SFC with switch + HTML/JS comment negative controls + URL string
+            "src/views/research/process/_shared/NodeBadge.vue": (
+                "<template><!-- 'ARCHIVE_MANAGER' --><div>{{ label }}</div></template>\n"
+                "<script setup lang=\"ts\">\n"
+                "// const FAKE = new Set(['ARCHIVE_MANAGER'])\n"
+                "const docUrl = 'https://example.com//ARCHIVE_MANAGER'\n"
+                "function mapNode(code: string) {\n"
+                "  switch (code) {\n"
+                "    case 'ARCHIVE_MANAGER': return '档案'\n"
+                "    case 'RESEARCH_DEPT_LEADER': return '科研'\n"
+                "    default: return ''\n"
+                "  }\n"
+                "}\n"
+                "</script>\n"
+            ),
+            # Standalone literal reference (tested when FINANCE_REVIEW is removed)
+            "src/views/research/process/_shared/financeCheck.ts": (
+                "export const isFinanceNode = (code: string) => code === 'FINANCE_REVIEW'\n"
+            ),
+            # Negative control: already contains OFFICE_DIRECTOR
+            "src/views/research/process/_shared/alreadySynced.ts": (
+                "export const SYNCED_ALLOW = new Set(['ARCHIVE_MANAGER', 'OFFICE_DIRECTOR'])\n"
+            ),
+            # Negative control: comment only
+            "src/views/research/process/_shared/commentOnly.ts": (
+                "// export const GHOST = new Set(['ARCHIVE_MANAGER'])\n"
+                "/* const GHOST2 = { ARCHIVE_MANAGER: 1, RESEARCH_DEPT_LEADER: 2 } */\n"
+                "export const ok = true\n"
+            ),
+            # Negative control: generic stopwords only
+            "src/views/common/genericStatus.ts": (
+                "export const GENERIC_SET = new Set(['DRAFT', 'PENDING', 'APPROVED'])\n"
+            ),
+        })
+        _w(be / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "demo-enum",
+            "graphDir": "docs/cotouch",
+            "siblingRepos": {
+                "web": {"path": "../web", "readOnly": True, "srcBase": "src"},
+            },
+        }))
+
+        prof = load_profile(be, be / "docs/cotouch", required=True)
+        sib = siblings(be, prof)
+        inv = scan(be, prof, sib, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. Pre-edit `brief` pins single-element whitelist `revisionDiffNodeGate.ts` in mustCheck + crossLanguageEnumGates
+        br = build_brief(be, prof, be / "docs/cotouch", sib, ["EndorsementNodeEnum"], cg=cg)
+        must_files = [x["file"] for x in br["mustCheckTouchpoints"]]
+        self.assertIn("web:views/research/process/_shared/revisionDiffNodeGate.ts", must_files, must_files)
+        fe_gates_br = br.get("crossLanguageEnumGates") or []
+        self.assertTrue(any(g["frontendFile"].endswith("revisionDiffNodeGate.ts") for g in fe_gates_br), fe_gates_br)
+        self.assertIn("Cross-Language Frontend Enum Literal Gates", br["markdown"])
+
+        # 2. Whole-repo `shape-check`: catches frontend 3/4 Record gap + Java unqualified switch gap, NEVER flags 1-element Set whitelist
+        sc = run_shape_check(inv, root=be, prof=prof, sib=sib)
+        fe_gaps = [f for f in sc["staticGuardFindings"] if f["code"] == "ENUM_FRONTEND_DISPATCH_GAP"]
+        self.assertEqual([f["frontendFile"] for f in fe_gaps], ["web:views/research/process/_shared/nodeLabels.ts"], fe_gaps)
+        self.assertEqual(fe_gaps[0]["missingConstants"], ["DEAN_APPROVAL"])
+        java_gaps = [f for f in sc["staticGuardFindings"] if f["code"] == "ENUM_DISPATCH_COVERAGE_GAP"]
+        self.assertEqual([f["file"] for f in java_gaps], ["src/main/java/demo/NodeSwitchRouter.java"], java_gaps)
+        self.assertEqual(java_gaps[0]["missingConstants"], ["DEAN_APPROVAL"])
+
+        # 3. `check-diff` adding multiline OFFICE_DIRECTOR (+ generic CommonStatusEnum REJECTED negative test)
+        _w(be / "src/main/java/demo/EndorsementNodeEnum.java", (
+            "package demo;\n"
+            "public enum EndorsementNodeEnum {\n"
+            "    ARCHIVE_MANAGER(\"ARCHIVE_MANAGER\", \"档案管理员\", ')'),\n"
+            "    RESEARCH_DEPT_LEADER(\"RESEARCH_DEPT_LEADER\", \"\"\"\n"
+            "        科研处负责人; 带分号与长文本块\n"
+            "        \"\"\", 'a'),\n"
+            "    FINANCE_REVIEW(\"FINANCE_REVIEW\", \"财务复核\", 'b'),\n"
+            "    DEAN_APPROVAL(\"DEAN_APPROVAL\", \"院长审批\", 'c'),\n"
+            "    OFFICE_DIRECTOR(\n"
+            "        \"OFFICE_DIRECTOR\",\n"
+            "        \"办公室主任\",\n"
+            "        'd'\n"
+            "    );\n"
+            "    EndorsementNodeEnum(String code, String label, char tag) {}\n"
+            "}\n"
+        ))
+        _w(be / "src/main/java/demo/CommonStatusEnum.java", (
+            "package demo;\npublic enum CommonStatusEnum {\n    DRAFT, PENDING, APPROVED, REJECTED;\n}\n"
+        ))
+        inv2 = scan(be, prof, sib, use_cache=False)
+        cg2 = build_code_graph_payload(inv2)
+        cd = run_check_diff(be, prof, be / "docs/cotouch", cg2)
+        self.assertEqual(cd["highCount"], 0, cd["findings"])
+        fe_untouched = [f for f in cd["findings"] if f["code"] == "ENUM_FRONTEND_GATE_UNTOUCHED"]
+        fe_hit_files = {f["missingFile"] for f in fe_untouched}
+        self.assertIn("web:views/research/process/_shared/revisionDiffNodeGate.ts", fe_hit_files, fe_untouched)
+        self.assertIn("web:views/research/process/_shared/nodeLabels.ts", fe_hit_files, fe_untouched)
+        self.assertIn("web:views/research/process/_shared/NodeBadge.vue", fe_hit_files, fe_untouched)
+        self.assertNotIn("web:views/research/process/_shared/alreadySynced.ts", fe_hit_files)
+        self.assertNotIn("web:views/research/process/_shared/commentOnly.ts", fe_hit_files)
+        self.assertNotIn("web:views/common/genericStatus.ts", fe_hit_files)
+        # Verify >8 high-fanout Java consumers still surface high-signal dispatch consumer instead of silent drop
+        java_untouched = [f for f in cd["findings"] if f["code"] == "ENUM_CONSUMER_UNTOUCHED"]
+        self.assertTrue(
+            any(f["missingFile"].endswith("NodeSwitchRouter.java") and f.get("consumerKind") == "dispatch" for f in java_untouched),
+            java_untouched,
+        )
+
+        # 4. `check-diff` removing FINANCE_REVIEW catches both gate and standalone literal reference
+        _w(be / "src/main/java/demo/EndorsementNodeEnum.java", (
+            "package demo;\n"
+            "public enum EndorsementNodeEnum {\n"
+            "    ARCHIVE_MANAGER(\"ARCHIVE_MANAGER\", \"档案管理员\", ')'),\n"
+            "    RESEARCH_DEPT_LEADER(\"RESEARCH_DEPT_LEADER\", \"科研处负责人\", 'a'),\n"
+            "    DEAN_APPROVAL(\"DEAN_APPROVAL\", \"院长审批\", 'c');\n"
+            "    EndorsementNodeEnum(String code, String label, char tag) {}\n"
+            "}\n"
+        ))
+        inv3 = scan(be, prof, sib, use_cache=False)
+        cg3 = build_code_graph_payload(inv3)
+        cd3 = run_check_diff(be, prof, be / "docs/cotouch", cg3)
+        rm_hits = {
+            f["missingFile"] for f in cd3["findings"]
+            if f["code"] == "ENUM_FRONTEND_GATE_UNTOUCHED" and f.get("track") == "removed_ref"
+        }
+        self.assertIn("web:views/research/process/_shared/nodeLabels.ts", rm_hits, cd3["findings"])
+        self.assertIn("web:views/research/process/_shared/financeCheck.ts", rm_hits, cd3["findings"])
+
+    def test_v311_jackson_jsonformat_vs_non_contextual_deserializer_and_negatives(self) -> None:
+        """Enhancement 2: Global non-ContextualDeserializer vs DTO @JsonFormat + direction/override/Redis/inherited-contextual negatives + warm cache."""
+        from cotouch.audit import run_shape_check
+        from cotouch.check_diff import run_check_diff
+        from cotouch.scan import build_code_graph_payload
+
+        ws = Path(self._tmp.name) / "v311_jackson"
+        ws.mkdir(parents=True)
+        _git_init_commit(ws, {
+            "pom.xml": "<project><artifactId>demo-be</artifactId></project>\n",
+            # Framework module outside monitoredDirs — scan() still walks full primary repo!
+            "platform-framework/src/main/java/fw/TimestampLocalDateTimeDeserializer.java": (
+                "package fw;\n"
+                "import com.fasterxml.jackson.core.JsonParser;\n"
+                "import com.fasterxml.jackson.databind.DeserializationContext;\n"
+                "import com.fasterxml.jackson.databind.JsonDeserializer;\n"
+                "import java.time.LocalDateTime;\n"
+                "public class TimestampLocalDateTimeDeserializer extends JsonDeserializer<LocalDateTime> {\n"
+                "    public static final TimestampLocalDateTimeDeserializer INSTANCE = new TimestampLocalDateTimeDeserializer();\n"
+                "    @Override\n"
+                "    public LocalDateTime deserialize(JsonParser p, DeserializationContext ctxt) {\n"
+                "        long ts = p.getValueAsLong();\n"
+                "        return LocalDateTime.now();\n"
+                "    }\n"
+                "}\n"
+            ),
+            "platform-framework/src/main/java/fw/ContextualBigDecimalDeserializer.java": (
+                "package fw;\n"
+                "import com.fasterxml.jackson.databind.*;\n"
+                "import com.fasterxml.jackson.databind.deser.ContextualDeserializer;\n"
+                "import java.math.BigDecimal;\n"
+                "public class ContextualBigDecimalDeserializer extends JsonDeserializer<BigDecimal> implements ContextualDeserializer {\n"
+                "    public JsonDeserializer<?> createContextual(DeserializationContext c, BeanProperty p) { return this; }\n"
+                "    public BigDecimal deserialize(com.fasterxml.jackson.core.JsonParser p, DeserializationContext c) {\n"
+                "        String note = \"do not call p.getValueAsLong() here\";\n"
+                "        return BigDecimal.ZERO;\n"
+                "    }\n"
+                "}\n"
+            ),
+            "platform-framework/src/main/java/fw/InheritedContextualDeserializer.java": (
+                "package fw;\n"
+                "public class InheritedContextualDeserializer extends ContextualBigDecimalDeserializer {}\n"
+            ),
+            "platform-framework/src/main/java/fw/BadLocalDateDeserializer.java": (
+                "package fw;\n"
+                "import com.fasterxml.jackson.databind.JsonDeserializer;\n"
+                "import java.time.LocalDate;\n"
+                "public class BadLocalDateDeserializer extends JsonDeserializer<LocalDate> {\n"
+                "    public LocalDate deserialize(com.fasterxml.jackson.core.JsonParser p, com.fasterxml.jackson.databind.DeserializationContext c) { return null; }\n"
+                "}\n"
+            ),
+            "platform-framework/src/main/java/fw/PlatformJacksonAutoConfiguration.java": (
+                "package fw;\n"
+                "import com.fasterxml.jackson.databind.module.SimpleModule;\n"
+                "import java.math.BigDecimal;\n"
+                "import java.time.Instant;\n"
+                "import java.time.LocalDateTime;\n"
+                "public class PlatformJacksonAutoConfiguration {\n"
+                "    public SimpleModule javaTimeModule() {\n"
+                "        SimpleModule m = new SimpleModule();\n"
+                "        m.addDeserializer(LocalDateTime.class, TimestampLocalDateTimeDeserializer.INSTANCE);\n"
+                "        m.addDeserializer(BigDecimal.class, new InheritedContextualDeserializer());\n"
+                "        m.addDeserializer(Instant.class, new ExternalJarUnknownDeserializer());\n"
+                "        return m;\n"
+                "    }\n"
+                "}\n"
+            ),
+            # Scoped Redis ObjectMapper negative control (must NOT trigger on MVC DTO LocalDate)
+            "platform-framework/src/main/java/fw/RedisCacheConfig.java": (
+                "package fw;\n"
+                "import com.fasterxml.jackson.databind.module.SimpleModule;\n"
+                "import java.time.LocalDate;\n"
+                "public class RedisCacheConfig {\n"
+                "    public SimpleModule redisObjectMapper() {\n"
+                "        SimpleModule m = new SimpleModule();\n"
+                "        m.addDeserializer(LocalDate.class, new BadLocalDateDeserializer());\n"
+                "        return m;\n"
+                "    }\n"
+                "}\n"
+            ),
+            # Business DTOs & Controller
+            "app-module-review/src/main/java/review/MidReviewOutcomeVO.java": (
+                "package review;\n"
+                "import com.fasterxml.jackson.annotation.JsonFormat;\n"
+                "import java.math.BigDecimal;\n"
+                "import java.time.Instant;\n"
+                "import java.time.LocalDate;\n"
+                "import java.time.LocalDateTime;\n"
+                "public class MidReviewOutcomeVO {\n"
+                "    @JsonFormat(\n"
+                "        pattern = \"yyyy-MM-dd HH:mm:ss\",\n"
+                "        timezone = \"GMT+8\"\n"
+                "    )\n"
+                "    private LocalDateTime instructTime;\n"
+                "    @JsonFormat(pattern = \"yyyy-MM-dd\")\n"
+                "    private LocalDate redisSafeDate;\n"
+                "    @JsonFormat(shape = JsonFormat.Shape.STRING)\n"
+                "    private BigDecimal contextualAmount;\n"
+                "    @JsonFormat(pattern = \"yyyy-MM-dd'T'HH:mm:ss'Z'\")\n"
+                "    private Instant unknownJarInstant;\n"
+                "}\n"
+            ),
+            # Java record with hostile parens inside @JsonFormat string
+            "app-module-review/src/main/java/review/OutcomeRecordReqVO.java": (
+                "package review;\n"
+                "import com.fasterxml.jackson.annotation.JsonFormat;\n"
+                "import java.time.LocalDateTime;\n"
+                "public record OutcomeRecordReqVO(\n"
+                "    @JsonFormat(pattern = \"yyyy-MM-dd (HH:mm)\", timezone = \"GMT+8\") LocalDateTime approvedAt\n"
+                ") {}\n"
+            ),
+            # Negative control: pure response VO (RETURNS_DTO only, not ACCEPTS_DTO)
+            "app-module-review/src/main/java/review/MidReviewRespVO.java": (
+                "package review;\n"
+                "import com.fasterxml.jackson.annotation.JsonFormat;\n"
+                "import java.time.LocalDateTime;\n"
+                "public class MidReviewRespVO {\n"
+                "    @JsonFormat(pattern = \"yyyy-MM-dd HH:mm:ss\")\n"
+                "    private LocalDateTime instructTime;\n"
+                "}\n"
+            ),
+            # Negative control: field-level @JsonDeserialize(using = ...) override
+            "app-module-review/src/main/java/review/OverriddenReqVO.java": (
+                "package review;\n"
+                "import com.fasterxml.jackson.annotation.JsonFormat;\n"
+                "import com.fasterxml.jackson.databind.annotation.JsonDeserialize;\n"
+                "import java.time.LocalDateTime;\n"
+                "public class OverriddenReqVO {\n"
+                "    @JsonFormat(pattern = \"yyyy-MM-dd HH:mm:ss\")\n"
+                "    @JsonDeserialize(using = CustomLocalDateTimeDeserializer.class)\n"
+                "    private LocalDateTime instructTime;\n"
+                "}\n"
+            ),
+            "app-module-review/src/main/java/review/MidReviewController.java": (
+                "package review;\n"
+                "import org.springframework.web.bind.annotation.*;\n"
+                "@RestController\n@RequestMapping(\"/review/mid-review\")\n"
+                "public class MidReviewController {\n"
+                "    @PostMapping(\"/outcome\")\n"
+                "    public MidReviewRespVO save(@RequestBody MidReviewOutcomeVO req) { return null; }\n"
+                "    @PostMapping(\"/outcome-rec\")\n"
+                "    public Boolean saveRec(@RequestBody OutcomeRecordReqVO req) { return true; }\n"
+                "    @PostMapping(\"/override\")\n"
+                "    public Boolean saveOv(@RequestBody OverriddenReqVO req) { return true; }\n"
+                "}\n"
+            ),
+        })
+        _w(ws / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "demo-jackson",
+            "graphDir": "docs/cotouch",
+            "monitoredDirs": ["app-module-review"],
+        }))
+
+        prof = load_profile(ws, ws / "docs/cotouch", required=True)
+        # Verify cold + warm cache roundtrip preserves Jackson codec & @JsonFormat metadata
+        inv1 = scan(ws, prof, {}, use_cache=True, persist_cache=True)
+        inv2 = scan(ws, prof, {}, use_cache=True, persist_cache=True)
+        sc = run_shape_check(inv2, root=ws, prof=prof)
+        jfs = [f for f in sc["staticGuardFindings"] if f["code"] == "JACKSON_FORMAT_DESERIALIZER_CONFLICT"]
+        self.assertEqual(len(jfs), 1, jfs)
+        self.assertEqual(jfs[0]["severity"], "MEDIUM")
+        self.assertEqual(jfs[0]["handlerClass"], "TimestampLocalDateTimeDeserializer")
+        self.assertEqual(jfs[0]["targetType"], "LocalDateTime")
+        self.assertTrue(jfs[0]["hasZeroFallbackRisk"])
+        self.assertEqual(jfs[0]["affectedCount"], 2, jfs[0]["affectedFields"])
+        hit_dtos = {(h["dtoClass"], h["field"]) for h in jfs[0]["affectedFields"]}
+        self.assertEqual(hit_dtos, {("MidReviewOutcomeVO", "instructTime"), ("OutcomeRecordReqVO", "approvedAt")})
+        self.assertIn("1970-01-01", jfs[0]["reason"])
+        self.assertEqual(sc["summary"]["highCount"], 0)
+
+        # Verify `check-diff` when making a real DTO edit fires targeted MEDIUM finding (comment-only edit stays silent)
+        vo_p = ws / "app-module-review/src/main/java/review/MidReviewOutcomeVO.java"
+        orig_vo = vo_p.read_text(encoding="utf-8")
+        _w(vo_p, orig_vo.replace("private LocalDateTime instructTime;", "private LocalDateTime instructTime;\n    private String remark;"))
+        inv3 = scan(ws, prof, {}, use_cache=False)
+        cg3 = build_code_graph_payload(inv3)
+        cd = run_check_diff(ws, prof, ws / "docs/cotouch", cg3)
+        self.assertEqual(cd["highCount"], 0, cd["findings"])
+        jf_diff = [f for f in cd["findings"] if f["code"] == "JACKSON_FORMAT_DESERIALIZER_CONFLICT"]
+        self.assertEqual(len(jf_diff), 1, jf_diff)
+        self.assertEqual(jf_diff[0]["dtoClass"], "MidReviewOutcomeVO")
+        self.assertEqual(jf_diff[0]["field"], "instructTime")
+
+        # Also verify editing the global deserializer itself emits aggregated root-cause MEDIUM finding
+        _w(vo_p, orig_vo)
+        deser_p = ws / "platform-framework/src/main/java/fw/TimestampLocalDateTimeDeserializer.java"
+        _w(deser_p, deser_p.read_text(encoding="utf-8").replace("return LocalDateTime.now();", "if (ts < 0) return null;\n        return LocalDateTime.now();"))
+        cd_deser = run_check_diff(ws, prof, ws / "docs/cotouch", build_code_graph_payload(scan(ws, prof, {}, use_cache=False)))
+        self.assertEqual(cd_deser["highCount"], 0, cd_deser["findings"])
+        jf_deser = [f for f in cd_deser["findings"] if f["code"] == "JACKSON_FORMAT_DESERIALIZER_CONFLICT"]
+        self.assertEqual(len(jf_deser), 1, jf_deser)
+        self.assertEqual(jf_deser[0]["affectedCount"], 2)
+
+    def test_v311_readonly_sibling_lag_incremental_shape_check_and_check_diff_overlap(self) -> None:
+        """Enhancement 3: `shape-check --since-watermark` (CLI + MCP), reverse coupledTriplets on lagging readOnly web repo, `check-diff` overlap alert, and unreachable/aligned/missing watermark blindSpots."""
+        from cotouch.audit import run_shape_check
+        from cotouch.check_diff import run_check_diff
+        from cotouch.mcp_server import handle_mcp_request
+        from cotouch.scan import build_code_graph_payload
+
+        ws_parent = Path(self._tmp.name) / "v311_lag_ws"
+        be = ws_parent / "be"
+        web = ws_parent / "web"
+        be.mkdir(parents=True)
+        web.mkdir(parents=True)
+
+        _git_init_commit(be, {
+            "pom.xml": "<project><artifactId>demo-be</artifactId></project>\n",
+            "src/main/java/demo/ProjectChangeController.java": (
+                "package demo;\n"
+                "import org.springframework.web.bind.annotation.*;\n"
+                "@RestController\n@RequestMapping(\"/demo/change\")\n"
+                "public class ProjectChangeController {\n"
+                "    @GetMapping(\"/page\") public ProjectChangeRespVO page() { return null; }\n"
+                "}\n"
+            ),
+            "src/main/java/demo/ProjectChangeRespVO.java": (
+                "package demo;\npublic class ProjectChangeRespVO { private Long id; private String status; }\n"
+            ),
+            "src/main/java/demo/ProjectChangeMapper.java": (
+                "package demo;\npublic interface ProjectChangeMapper { int selectList(); }\n"
+            ),
+            "src/main/resources/mapper/ProjectChangeMapper.xml": (
+                "<mapper namespace=\"demo.ProjectChangeMapper\">\n"
+                "  <select id=\"selectList\" resultType=\"int\">SELECT 1 FROM project_change WHERE status = #{status}</select>\n"
+                "</mapper>\n"
+            ),
+            "src/main/java/demo/UnrelatedService.java": (
+                "package demo;\npublic class UnrelatedService { public int ping() { return 1; } }\n"
+            ),
+        })
+        _git_init_commit(web, {
+            "package.json": '{"name": "demo-web"}\n',
+            "src/api/request.ts": "export default { get: (u: string) => u, post: (u: string, d?: any) => u }\n",
+            "src/api/change.ts": (
+                "import request from './request'\n"
+                "export const getChangePage = () => request.get('/demo/change/page')\n"
+            ),
+            "src/views/change/ChangeManage.vue": (
+                "<template><div>{{ list }}</div></template>\n"
+                "<script setup lang=\"ts\">\n"
+                "import { getChangePage } from '../../api/change'\n"
+                "const query = { view: 'MINE' }\n"
+                "const list = getChangePage()\n"
+                "</script>\n"
+            ),
+            # Pre-existing legacy issue BEFORE watermark W1 (must be excluded by `--since-watermark`!)
+            "src/views/old/LegacyPage.vue": (
+                "<template><Teleport to=\"body\"><div class=\"old\">x</div></Teleport></template>\n"
+                "<script setup lang=\"ts\">const a = 1</script>\n"
+                "<style scoped>.old { z-index: 3100; }</style>\n"
+            ),
+        })
+
+        w1_sha = subprocess.run(
+            ["git", "-C", str(web), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        ).stdout.strip()
+        be_sha = subprocess.run(
+            ["git", "-C", str(be), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        ).stdout.strip()
+
+        # Make 2 lagging commits on readOnly `web` AFTER W1
+        _w(web / "src/views/change/ChangeManage.vue", (
+            "<template><div>{{ list }}</div></template>\n"
+            "<script setup lang=\"ts\">\n"
+            "import { getChangePage } from '../../api/change'\n"
+            "const query = { view: 'MINE', handling: true, status: 'PENDING' }\n"
+            "const list = getChangePage()\n"
+            "</script>\n"
+        ))
+        _w(web / "src/api/lagging.ts", (
+            "import request from './request'\n"
+            "export const callGhost = () => request.post('/demo/ghost/missing-endpoint')\n"
+        ))
+        _w(web / "src/assets/unmonitored.ts", "export const x = 1\n")
+        subprocess.run(["git", "-C", str(web), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(web), "commit", "-m", "lag commit 1"], check=True, capture_output=True)
+
+        _w(web / "src/views/change/NewOverlay.vue", (
+            "<template><Teleport to=\"body\"><div class=\"pop\">x</div></Teleport></template>\n"
+            "<script setup lang=\"ts\">const v = true</script>\n"
+            "<style scoped>.pop { z-index: 3300; }</style>\n"
+        ))
+        subprocess.run(["git", "-C", str(web), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(web), "commit", "-m", "lag commit 2"], check=True, capture_output=True)
+        w3_sha = subprocess.run(
+            ["git", "-C", str(web), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        ).stdout.strip()
+
+        _w(be / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "demo-lag",
+            "graphDir": "docs/cotouch",
+            "siblingRepos": {
+                "web": {
+                    "path": "../web",
+                    "readOnly": True,
+                    "srcBase": "src",
+                    "monitoredPrefixes": ["src/views/", "src/api/"],
+                },
+            },
+            "coupledTriplets": [{
+                "id": "change-list-filter",
+                "strict": True,
+                "members": {
+                    "listXml": ["src/main/resources/mapper/ProjectChangeMapper.xml"],
+                    "uiPage": ["web:views/change/ChangeManage.vue"],
+                },
+            }],
+        }))
+        state_p = be / "docs/cotouch/_meta/graph-state.json"
+        _w(state_p, json.dumps({
+            "schemaVersion": 2,
+            "primary": {"baseCommitSha": be_sha},
+            "repos": {"web": {"path": "../web", "readOnly": True, "lastSyncedSha": w1_sha}},
+        }))
+
+        prof = load_profile(be, be / "docs/cotouch", required=True)
+        sib = siblings(be, prof)
+        inv = scan(be, prof, sib, use_cache=False)
+
+        # 1. Incremental `shape-check --since-watermark` focuses ONLY on lagging files (excludes pre-existing LegacyPage.vue)
+        sc_lag = run_shape_check(inv, root=be, prof=prof, sib=sib, since_watermark=True, graph_dir=be / "docs/cotouch")
+        self.assertEqual(sc_lag["siblingLag"]["totalLagCommits"], 2, sc_lag["siblingLag"])
+        self.assertEqual(sc_lag["siblingLag"]["totalLagFiles"], 3, sc_lag["siblingLag"])
+        self.assertEqual([o["file"] for o in sc_lag["orphanCalls"]], ["web:api/lagging.ts"])
+        tz_files = [f["frontendFile"] for f in sc_lag["staticGuardFindings"] if f["code"] == "TELEPORT_STATIC_ZINDEX"]
+        self.assertEqual(tz_files, ["web:views/change/NewOverlay.vue"], tz_files)
+        trip_lag = [f for f in sc_lag["staticGuardFindings"] if f["code"] == "READONLY_SIBLING_LAG_TRIPLET_DRIFT"]
+        self.assertEqual(len(trip_lag), 1, sc_lag["staticGuardFindings"])
+        self.assertEqual(trip_lag[0]["severity"], "MEDIUM")
+        self.assertEqual(trip_lag[0]["tripletId"], "change-list-filter")
+
+        # Verify CLI `--since-watermark` & MCP `sinceWatermark: true` parity
+        cli_script = Path(__file__).resolve().parents[1] / "scripts/cotouch_cli.py"
+        cli_proc = subprocess.run(
+            [sys.executable, str(cli_script), "shape-check", "--root", str(be), "--since-watermark", "--format", "json"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        self.assertEqual(cli_proc.returncode, 0, cli_proc.stderr)
+        cli_data = json.loads(cli_proc.stdout)
+        self.assertEqual(cli_data["siblingLag"]["totalLagCommits"], 2)
+        self.assertEqual([o["file"] for o in cli_data["orphanCalls"]], ["web:api/lagging.ts"])
+
+        mcp_resp = handle_mcp_request(
+            {
+                "jsonrpc": "2.0", "id": 42, "method": "tools/call",
+                "params": {"name": "cotouch_shape_check", "arguments": {"root": str(be), "sinceWatermark": True}},
+            },
+            default_root=str(be),
+        )
+        assert mcp_resp is not None
+        self.assertFalse(mcp_resp["result"]["isError"], mcp_resp)
+        self.assertEqual(mcp_resp["result"]["structuredContent"]["siblingLag"]["totalLagCommits"], 2)
+
+        # 2. `check-diff` overlap alert when editing coupled backend XML (MEDIUM only, --strict stays ok!)
+        xml_p = be / "src/main/resources/mapper/ProjectChangeMapper.xml"
+        _w(xml_p, xml_p.read_text(encoding="utf-8").replace("WHERE status = #{status}", "WHERE status = #{status} AND deleted = 0"))
+        cg_lag = build_code_graph_payload(scan(be, prof, sib, use_cache=False))
+        cd_ov = run_check_diff(be, prof, be / "docs/cotouch", cg_lag)
+        self.assertTrue(cd_ov["ok"], cd_ov["findings"])
+        self.assertEqual(cd_ov["highCount"], 0)
+        ov_hits = [f for f in cd_ov["findings"] if f["code"] == "READONLY_SIBLING_LAG_OVERLAP"]
+        self.assertEqual(len(ov_hits), 1, cd_ov["findings"])
+        self.assertEqual(ov_hits[0]["missingFile"], "web:views/change/ChangeManage.vue")
+        self.assertIn("Sibling Lag Note", cd_ov["markdown"])
+
+        # Editing an UNCOUPLED backend file must NOT emit READONLY_SIBLING_LAG_OVERLAP (zero noise!)
+        subprocess.run(["git", "-C", str(be), "checkout", "--", "src/main/resources/mapper/ProjectChangeMapper.xml"], check=True)
+        unrel_p = be / "src/main/java/demo/UnrelatedService.java"
+        _w(unrel_p, unrel_p.read_text(encoding="utf-8").replace("return 1;", "return 2;"))
+        cd_unrel = run_check_diff(be, prof, be / "docs/cotouch", build_code_graph_payload(scan(be, prof, sib, use_cache=False)))
+        self.assertEqual([f for f in cd_unrel["findings"] if f["code"] == "READONLY_SIBLING_LAG_OVERLAP"], [])
+        self.assertIn("Sibling Lag Note", cd_unrel["markdown"])
+
+        # 3. Aligned watermark -> 0 findings, 0 verifiedEndpoints
+        _w(state_p, json.dumps({
+            "schemaVersion": 2,
+            "primary": {"baseCommitSha": be_sha},
+            "repos": {"web": {"path": "../web", "readOnly": True, "lastSyncedSha": w3_sha}},
+        }))
+        sc_aligned = run_shape_check(inv, root=be, prof=prof, sib=sib, since_watermark=True, graph_dir=be / "docs/cotouch")
+        self.assertEqual(sc_aligned["summary"]["verifiedEndpoints"], 0)
+        self.assertEqual(sc_aligned["orphanCalls"], [])
+        self.assertEqual(sc_aligned["staticGuardFindings"], [])
+
+        # 4. Unreachable watermark (rebased SHA) -> explicit SIBLING_WATERMARK_UNREACHABLE blindSpot
+        _w(state_p, json.dumps({
+            "schemaVersion": 2,
+            "primary": {"baseCommitSha": be_sha},
+            "repos": {"web": {"path": "../web", "readOnly": True, "lastSyncedSha": "deadbeef" * 5}},
+        }))
+        sc_unreach = run_shape_check(inv, root=be, prof=prof, sib=sib, since_watermark=True, graph_dir=be / "docs/cotouch")
+        self.assertTrue(
+            any(b["kind"] == "SIBLING_WATERMARK_UNREACHABLE" and b["alias"] == "web" for b in sc_unreach.get("blindSpots") or ()),
+            sc_unreach.get("blindSpots"),
+        )
+
+        # 5. Missing graph-state.json -> explicit WATERMARK_STATE_MISSING blindSpot
+        state_p.unlink()
+        sc_nostate = run_shape_check(inv, root=be, prof=prof, sib=sib, since_watermark=True, graph_dir=be / "docs/cotouch")
+        self.assertTrue(
+            any(b["kind"] == "WATERMARK_STATE_MISSING" for b in sc_nostate.get("blindSpots") or ()),
+            sc_nostate.get("blindSpots"),
+        )
+
+    def test_v311_ast_guards_no_strict_high_heuristics_and_utf8_subprocess(self) -> None:
+        """Permanent AST parity guard: new heuristic rules stay MEDIUM (0% --strict false-block) & subprocess text calls pass utf-8."""
+        import ast
+
+        guards_src = (ENGINE / "cotouch/guards.py").read_text(encoding="utf-8")
+        tree = ast.parse(guards_src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run":
+                kw_names = {kw.arg for kw in node.keywords if kw.arg}
+                if "text" in kw_names:
+                    self.assertIn("encoding", kw_names, "subprocess.run(text=True) in guards.py must specify encoding='utf-8'")
+
+        heuristic_codes = (
+            "ENUM_FRONTEND_GATE_UNTOUCHED",
+            "ENUM_FRONTEND_DISPATCH_GAP",
+            "JACKSON_FORMAT_DESERIALIZER_CONFLICT",
+            "JACKSON_FORMAT_SERIALIZER_CONFLICT",
+            "READONLY_SIBLING_LAG_OVERLAP",
+            "READONLY_SIBLING_LAG_TRIPLET_DRIFT",
+        )
+        for fname in ("guards.py", "check_diff.py", "audit.py"):
+            src = (ENGINE / "cotouch" / fname).read_text(encoding="utf-8")
+            for hcode in heuristic_codes:
+                self.assertNotRegex(
+                    src,
+                    rf'"{hcode}"\s*,\s*"HIGH"|"severity"\s*:\s*"HIGH"[^}}]{{0,120}}"{hcode}"',
+                    f"{fname} must never emit heuristic code {hcode} as HIGH",
+                )
+
+    def test_v311_review_hardening_parsers_warm_brief_scoping_and_fp_guards(self) -> None:
+        """Review hardening: >400-node warm-cache brief, Java switch w/ Boolean.TRUE, TS inline Record/backtick URL/Vue apostrophe, Track C/superset FPs, Jackson .getInstance/SimpleModule/constant pattern/Redis-in-AutoConfig, and --since-watermark scoping/deleted/diverged."""
+        from cotouch.audit import run_shape_check
+        from cotouch.brief import build_brief
+        from cotouch.check_diff import run_check_diff
+        from cotouch.cli import _get_code_graph
+        from cotouch.contracts import (
+            _extract_jvm_enum_dispatches,
+            _extract_jvm_fields,
+            extract_ts_enum_literal_gates,
+        )
+        from cotouch.scan import build_code_graph_payload
+
+        # 1. Hostile parser unit assertions: Java switch w/ Boolean.TRUE & nested switch & string literal
+        java_sw = (
+            'public class Sw {\n'
+            '  String fake = "Map.of(FakeEnum.A, FakeEnum.B, FakeEnum.C)";\n'
+            '  Boolean check(NodeEnum n, int x) {\n'
+            '    switch (n) {\n'
+            '      case ARCHIVE_MANAGER: return Boolean.TRUE;\n'
+            '      case RESEARCH_DEPT_LEADER:\n'
+            '        switch (x) { case INNER_A: break; case INNER_B: break; }\n'
+            '        return BigDecimal.ZERO.signum() == 0;\n'
+            '      case FINANCE_REVIEW: return Boolean.FALSE;\n'
+            '      default: return Boolean.FALSE;\n'
+            '    }\n'
+            '  }\n'
+            '}\n'
+        )
+        disps = _extract_jvm_enum_dispatches(java_sw)
+        self.assertEqual(len(disps), 1, disps)
+        self.assertEqual(disps[0]["kind"], "switch")
+        self.assertEqual(disps[0]["constants"], ["ARCHIVE_MANAGER", "RESEARCH_DEPT_LEADER", "FINANCE_REVIEW"])
+
+        # 2. Hostile TS/Vue parser assertions: inline-object Record, backtick URL template, Vue apostrophe, property `.includes`, unquoted single-word keys
+        ts_complex = (
+            "export const NODE_META: Record<string, { label: string; color: string }> = {\n"
+            "  ARCHIVE_MANAGER: { label: 'a', color: 'red' },\n"
+            "  RESEARCH_DEPT_LEADER: { label: 'r', color: 'blue' },\n"
+            "}\n"
+            "export const STAGE_LABELS: Record<string, string> = {\n"
+            "  PROPOSAL: '立项',\n"
+            "  MIDTERM: '中期',\n"
+            "  CONCLUDE: '结项',\n"
+            "}\n"
+            "function getDocUrl(code: string) {\n"
+            "  switch (code) {\n"
+            "    case 'ARCHIVE_MANAGER': return `https://docs.example.com/a/${code}`\n"
+            "    case 'RESEARCH_DEPT_LEADER': return `https://docs.example.com/r/${code}`\n"
+            "    case 'FINANCE_REVIEW': return 'f'\n"
+            "    case 'DEAN_APPROVAL': return 'd'\n"
+            "  }\n"
+            "}\n"
+            "export const hit = map['ARCHIVE_MANAGER'].includes('x')\n"
+        )
+        gates_ts, _ = extract_ts_enum_literal_gates(ts_complex, "src/views/nodeMeta.ts")
+        by_name_g = {g["name"]: g for g in gates_ts}
+        self.assertIn("NODE_META", by_name_g, gates_ts)
+        self.assertEqual(by_name_g["NODE_META"]["literals"], ["ARCHIVE_MANAGER", "RESEARCH_DEPT_LEADER"])
+        self.assertIn("STAGE_LABELS", by_name_g, gates_ts)
+        self.assertEqual(by_name_g["STAGE_LABELS"]["literals"], ["PROPOSAL", "MIDTERM", "CONCLUDE"])
+        self.assertIn("switch", by_name_g, gates_ts)
+        self.assertEqual(
+            by_name_g["switch"]["literals"],
+            ["ARCHIVE_MANAGER", "RESEARCH_DEPT_LEADER", "FINANCE_REVIEW", "DEAN_APPROVAL"],
+        )
+        self.assertNotIn("inline.includes", by_name_g, gates_ts)
+
+        vue_apostrophe = (
+            "<template><div>Don't click here</div></template>\n"
+            "<script setup lang=\"ts\">\n"
+            "// const GHOST = new Set(['ARCHIVE_MANAGER'])\n"
+            "export const ok = true\n"
+            "</script>\n"
+        )
+        gates_vue, lits_vue = extract_ts_enum_literal_gates(vue_apostrophe, "src/views/Safe.vue")
+        self.assertEqual(gates_vue, [], gates_vue)
+        self.assertEqual(lits_vue, [], lits_vue)
+
+        # 3. Hostile Java fields: multiline `@NotNull(groups = {Create.class})` must NOT wipe `@JsonDeserialize`, constant `pattern = DateUtils.FMT`, and `<` inside record param
+        java_fields_src = (
+            "public class TrickyReqVO {\n"
+            "  @JsonDeserialize(using = SafeDeser.class)\n"
+            "  @NotNull(\n"
+            "    groups = {Create.class}\n"
+            "  )\n"
+            "  @JsonFormat(pattern = DateUtils.FORMAT_YMD_HMS)\n"
+            "  private LocalDateTime safeTime;\n"
+            "  @JsonFormat(pattern = DateUtils.FORMAT_YMD_HMS)\n"
+            "  private LocalDateTime unsafeConstPattern;\n"
+            "}\n"
+        )
+        f_list = {f["name"]: f for f in _extract_jvm_fields(java_fields_src, None)}
+        self.assertTrue(f_list["safeTime"].get("hasFieldDeserializer"), f_list["safeTime"])
+        self.assertEqual(f_list["safeTime"]["jsonFormat"]["pattern"], "DateUtils.FORMAT_YMD_HMS")
+        self.assertEqual(f_list["unsafeConstPattern"]["jsonFormat"]["pattern"], "DateUtils.FORMAT_YMD_HMS")
+        self.assertFalse(f_list["unsafeConstPattern"].get("hasFieldDeserializer", False))
+
+        rec_fields = {
+            f["name"]: f
+            for f in _extract_jvm_fields("", '@Custom(flag = a < b) LocalDateTime firstDt, @JsonFormat(pattern = "yyyy-MM-dd") LocalDateTime secondDt')
+        }
+        self.assertIn("secondDt", rec_fields, rec_fields)
+        self.assertEqual(rec_fields["secondDt"]["jsonFormat"]["pattern"], "yyyy-MM-dd")
+
+        # 4. >400-node warm-cache `brief` on an enum + Track C shared-enum FP + superset-enum FP + Rule 4 unrelated-enum hi_sig + Jackson SimpleModule/.getInstance/Redis-in-AutoConfig/DB-entity
+        ws_big = Path(self._tmp.name) / "v311_harden_big"
+        be_big = ws_big / "be"
+        web_big = ws_big / "web"
+        be_big.mkdir(parents=True)
+        web_big.mkdir(parents=True)
+        bulk_files: dict[str, str] = {
+            "pom.xml": "<project><artifactId>big-demo</artifactId></project>\n",
+            "src/main/java/demo/BaseNodeEnum.java": (
+                "package demo;\npublic enum BaseNodeEnum {\n"
+                "  ARCHIVE_MANAGER, RESEARCH_DEPT_LEADER, FINANCE_REVIEW, DEAN_APPROVAL, SHARED_REVIEW_NODE;\n"
+                "}\n"
+            ),
+            "src/main/java/demo/ExtNodeEnum.java": (
+                "package demo;\npublic enum ExtNodeEnum {\n"
+                "  ARCHIVE_MANAGER, RESEARCH_DEPT_LEADER, FINANCE_REVIEW, DEAN_APPROVAL, SHARED_REVIEW_NODE, EXTRA_SUP_NODE;\n"
+                "}\n"
+            ),
+            "src/main/java/demo/OtherOrderEnum.java": (
+                "package demo;\npublic enum OtherOrderEnum { ALPHA_ONE, BETA_TWO, GAMMA_THREE, DELTA_FOUR; }\n"
+            ),
+            # High-fanout (>8) regular consumer that references BaseNodeEnum but only dispatches on OtherOrderEnum (must NOT fire as BaseNodeEnum dispatch!)
+            "src/main/java/demo/UnrelatedDispatchHelper.java": (
+                "package demo;\nimport java.util.Map;\npublic class UnrelatedDispatchHelper {\n"
+                "  public BaseNodeEnum ref() { return BaseNodeEnum.ARCHIVE_MANAGER; }\n"
+                "  public static final Map<OtherOrderEnum, String> M = Map.of(\n"
+                "    OtherOrderEnum.ALPHA_ONE, \"a\", OtherOrderEnum.BETA_TWO, \"b\", OtherOrderEnum.GAMMA_THREE, \"c\");\n"
+                "}\n"
+            ),
+            # Jackson: SimpleModule bare `addDeserializer` + `.getInstance()` + `redisObjectMapper()` inside `JacksonAutoConfiguration` + DB entity negative
+            "src/main/java/fw/CustomTimeDeser.java": (
+                "package fw;\nimport com.fasterxml.jackson.databind.JsonDeserializer;\nimport java.time.LocalDateTime;\n"
+                "public class CustomTimeDeser extends JsonDeserializer<LocalDateTime> {\n"
+                "  public static CustomTimeDeser getInstance() { return new CustomTimeDeser(); }\n"
+                "  public LocalDateTime deserialize(com.fasterxml.jackson.core.JsonParser p, com.fasterxml.jackson.databind.DeserializationContext c) { return null; }\n"
+                "}\n"
+            ),
+            "src/main/java/fw/CustomLocalDateDeser.java": (
+                "package fw;\nimport com.fasterxml.jackson.databind.JsonDeserializer;\nimport java.time.LocalDate;\n"
+                "public class CustomLocalDateDeser extends JsonDeserializer<LocalDate> {\n"
+                "  public LocalDate deserialize(com.fasterxml.jackson.core.JsonParser p, com.fasterxml.jackson.databind.DeserializationContext c) { return null; }\n"
+                "}\n"
+            ),
+            "src/main/java/fw/CustomTimeModule.java": (
+                "package fw;\nimport com.fasterxml.jackson.databind.module.SimpleModule;\nimport java.time.LocalDateTime;\n"
+                "public class CustomTimeModule extends SimpleModule {\n"
+                "  public CustomTimeModule() {\n"
+                "    addDeserializer(LocalDateTime.class, CustomTimeDeser.getInstance());\n"
+                "  }\n"
+                "}\n"
+            ),
+            "src/main/java/fw/JacksonAutoConfiguration.java": (
+                "package fw;\nimport com.fasterxml.jackson.databind.module.SimpleModule;\nimport java.time.LocalDate;\n"
+                "public class JacksonAutoConfiguration {\n"
+                "  public SimpleModule redisObjectMapper() {\n"
+                "    SimpleModule m = new SimpleModule();\n"
+                "    m.addDeserializer(LocalDate.class, new CustomLocalDateDeser());\n"
+                "    return m;\n"
+                "  }\n"
+                "}\n"
+            ),
+            "src/main/java/demo/OrderDO.java": (
+                "package demo;\nimport com.baomidou.mybatisplus.annotation.TableName;\n"
+                "import com.fasterxml.jackson.annotation.JsonFormat;\nimport java.time.LocalDateTime;\n"
+                "@TableName(\"t_order\")\npublic class OrderDO {\n"
+                "  @JsonFormat(pattern = \"yyyy-MM-dd HH:mm:ss\") private LocalDateTime createTime;\n"
+                "}\n"
+            ),
+            "src/main/java/demo/OrderSaveReqVO.java": (
+                "package demo;\nimport com.fasterxml.jackson.annotation.JsonFormat;\n"
+                "import java.time.LocalDate;\nimport java.time.LocalDateTime;\n"
+                "public class OrderSaveReqVO {\n"
+                "  @JsonFormat(pattern = DateUtils.FORMAT_YMD_HMS) private LocalDateTime orderTime;\n"
+                "  @JsonFormat(pattern = \"yyyy-MM-dd\") private LocalDate redisDate;\n"
+                "}\n"
+            ),
+            "src/main/java/demo/OrderSaveController.java": (
+                "package demo;\nimport org.springframework.web.bind.annotation.*;\n"
+                "@RestController\n@RequestMapping(\"/demo/order\")\npublic class OrderSaveController {\n"
+                "  @PostMapping(\"/save\") public Boolean save(@RequestBody OrderSaveReqVO req) { return true; }\n"
+                "}\n"
+            ),
+        }
+        # Populate >400 nodes so `load_local_code_graph_from_store` warm-cache subgraph threshold (>400) activates!
+        for i in range(410):
+            bulk_files[f"src/main/java/pad/Pad{i}Helper.java"] = f"package pad;\npublic class Pad{i}Helper {{ public int v() {{ return {i}; }} }}\n"
+        for i in range(1, 10):
+            bulk_files[f"src/main/java/demo/BaseRef{i}Service.java"] = (
+                f"package demo;\npublic class BaseRef{i}Service {{ public BaseNodeEnum g() {{ return BaseNodeEnum.ARCHIVE_MANAGER; }} }}\n"
+            )
+        bulk_files["src/main/java/demo/UniqueGateEnum.java"] = (
+            "package demo;\npublic enum UniqueGateEnum { SOLE_ARCHIVE_GATE, SOLE_OFFICE_GATE, SOLE_FINANCE_GATE; }\n"
+        )
+        _git_init_commit(be_big, bulk_files)
+        _git_init_commit(web_big, {
+            "package.json": '{"name": "web-big"}\n',
+            "src/views/uniqueGate.ts": "export const SOLE_SET = new Set(['SOLE_ARCHIVE_GATE'])\n",
+            "src/views/sharedRef.ts": "export const SHARED_SET = new Set(['SHARED_REVIEW_NODE'])\n",
+            # 100%-complete Record for BaseNodeEnum (5/5) — must NOT trigger false gap against superset ExtNodeEnum (5/6)!
+            "src/views/completeBase.ts": (
+                "export const BASE_LABELS: Record<string, string> = {\n"
+                "  ARCHIVE_MANAGER: 'a', RESEARCH_DEPT_LEADER: 'r', FINANCE_REVIEW: 'f', DEAN_APPROVAL: 'd', SHARED_REVIEW_NODE: 's',\n"
+                "}\n"
+            ),
+        })
+        _w(be_big / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "big-demo",
+            "graphDir": "docs/cotouch",
+            "siblingRepos": {"web": {"path": "../web", "readOnly": True, "srcBase": "src"}},
+        }))
+        prof_b = load_profile(be_big, be_big / "docs/cotouch", required=True)
+        sib_b = siblings(be_big, prof_b)
+        # Warm up SQLite cache (>400 nodes)
+        inv_b = scan(be_big, prof_b, sib_b, use_cache=True, persist_cache=True)
+        self.assertGreater(len(inv_b["entityNodes"]), 400)
+        # `_get_code_graph(..., target_hints=["UniqueGateEnum"])` MUST bypass local subgraph for enums so warm-cache `brief` finds `uniqueGate.ts`!
+        cg_warm_b = _get_code_graph(be_big, be_big / "docs/cotouch", prof_b, sib_b, target_hints=["UniqueGateEnum"])
+        br_warm_b = build_brief(be_big, prof_b, be_big / "docs/cotouch", sib_b, ["UniqueGateEnum"], cg=cg_warm_b)
+        self.assertIn("web:views/uniqueGate.ts", [x["file"] for x in br_warm_b["mustCheckTouchpoints"]], br_warm_b["mustCheckTouchpoints"])
+
+        # Whole-repo `shape-check`: 0 false gap on completeBase.ts vs superset ExtNodeEnum; Jackson catches SimpleModule+.getInstance+DateUtils.FORMAT_YMD_HMS while ignoring Redis-in-AutoConfig & OrderDO!
+        sc_b = run_shape_check(inv_b, root=be_big, prof=prof_b, sib=sib_b)
+        fe_gaps_b = [f for f in sc_b["staticGuardFindings"] if f["code"] == "ENUM_FRONTEND_DISPATCH_GAP"]
+        self.assertEqual(fe_gaps_b, [], fe_gaps_b)
+        jf_b = [f for f in sc_b["staticGuardFindings"] if f["code"] == "JACKSON_FORMAT_DESERIALIZER_CONFLICT"]
+        self.assertEqual(len(jf_b), 1, jf_b)
+        self.assertEqual(jf_b[0]["handlerClass"], "CustomTimeDeser")
+        self.assertEqual(jf_b[0]["affectedCount"], 1, jf_b[0]["affectedFields"])
+        self.assertEqual(jf_b[0]["affectedFields"][0]["dtoClass"], "OrderSaveReqVO")
+        self.assertEqual(jf_b[0]["affectedFields"][0]["field"], "orderTime")
+
+        # Shared-enum deletion FP guard + Rule 4 unrelated-enum hi_sig guard: remove SHARED_REVIEW_NODE from BaseNodeEnum (still in ExtNodeEnum!)
+        _w(be_big / "src/main/java/demo/BaseNodeEnum.java", (
+            "package demo;\npublic enum BaseNodeEnum {\n"
+            "  ARCHIVE_MANAGER, RESEARCH_DEPT_LEADER, FINANCE_REVIEW, DEAN_APPROVAL;\n"
+            "}\n"
+        ))
+        cd_b = run_check_diff(be_big, prof_b, be_big / "docs/cotouch", build_code_graph_payload(scan(be_big, prof_b, sib_b, use_cache=False)))
+        self.assertEqual(
+            [f for f in cd_b["findings"] if f["code"] == "ENUM_FRONTEND_GATE_UNTOUCHED" and f["missingFile"] == "web:views/sharedRef.ts"],
+            [],
+            cd_b["findings"],
+        )
+        self.assertEqual(
+            [f for f in cd_b["findings"] if f["code"] == "ENUM_CONSUMER_UNTOUCHED" and f["missingFile"].endswith("UnrelatedDispatchHelper.java")],
+            [],
+            cd_b["findings"],
+        )
+
+        # 5. `--since-watermark` scoping: srcBase-relative monitoredPrefixes, boundary safety, --only-repo, --exclude, deleted file, Request DTO overlap, diverged branch SHA, bare repo blindSpot
+        ws_sc = Path(self._tmp.name) / "v311_harden_scope"
+        be_s = ws_sc / "be"
+        web_s = ws_sc / "web"
+        adm_s = ws_sc / "admin"
+        be_s.mkdir(parents=True)
+        web_s.mkdir(parents=True)
+        adm_s.mkdir(parents=True)
+        _git_init_commit(be_s, {
+            "pom.xml": "<project><artifactId>scope-be</artifactId></project>\n",
+            "src/main/java/demo/ItemReqVO.java": "package demo;\npublic class ItemReqVO { private Long id; }\n",
+            "src/main/java/demo/ItemController.java": (
+                "package demo;\nimport org.springframework.web.bind.annotation.*;\n"
+                "@RestController\n@RequestMapping(\"/demo/item\")\npublic class ItemController {\n"
+                "  @PostMapping(\"/create\") public Boolean create(@RequestBody ItemReqVO req) { return true; }\n"
+                "}\n"
+            ),
+            "src/main/resources/mapper/ExcludedMapper.xml": "<mapper namespace=\"demo.Ex\"><select id=\"s\">SELECT 1</select></mapper>\n",
+        })
+        _git_init_commit(web_s, {
+            "package.json": '{"name": "web-s"}\n',
+            "src/api/request.ts": "export default { post: (u: string, d?: any) => u }\n",
+            "src/api/item.ts": "import request from './request'\nexport const createItem = (d: any) => request.post('/demo/item/create', d)\n",
+            "src/views/excluded/SkipMe.vue": "<template><div/></template>\n<script setup lang=\"ts\">const status = 'A'</script>\n",
+        })
+        _git_init_commit(adm_s, {
+            "package.json": '{"name": "adm-s"}\n',
+            "src/api/adm.ts": "export const a = 1\n",
+        })
+        w1 = subprocess.run(["git", "-C", str(web_s), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+        a1 = subprocess.run(["git", "-C", str(adm_s), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+        b1 = subprocess.run(["git", "-C", str(be_s), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+        # Modify web: edit item.ts, edit excluded/SkipMe.vue, add api-legacy/leak.ts (must NOT match monitoredPrefix "api"!), and delete views/del.vue later
+        _w(web_s / "src/api/item.ts", "import request from './request'\nexport const createItem = (d: any) => request.post('/demo/item/create', d)\nexport const ghost = () => request.post('/demo/item/ghost')\n")
+        _w(web_s / "src/api-legacy/leak.ts", "import request from './request'\nexport const leakGhost = () => request.post('/demo/leak/ghost')\n")
+        _w(web_s / "src/views/excluded/SkipMe.vue", "<template><div/></template>\n<script setup lang=\"ts\">const status = 'PENDING'; const filter = true</script>\n")
+        subprocess.run(["git", "-C", str(web_s), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(web_s), "commit", "-q", "-m", "web lag"], check=True, capture_output=True)
+
+        # Profile uses srcBase-relative `monitoredPrefixes: ["views", "api"]` (NO trailing slash & NO `src/` prefix!)
+        _w(be_s / "docs/cotouch/_meta/project-profile.json", json.dumps({
+            "schemaVersion": 2,
+            "projectName": "scope-demo",
+            "graphDir": "docs/cotouch",
+            "siblingRepos": {
+                "web": {"path": "../web", "readOnly": True, "srcBase": "src", "monitoredPrefixes": ["views", "api"]},
+                "admin": {"path": "../admin", "readOnly": True, "srcBase": "src"},
+            },
+            "coupledTriplets": [{
+                "id": "excluded-trip",
+                "members": {
+                    "xml": ["src/main/resources/mapper/ExcludedMapper.xml"],
+                    "ui": ["web:views/excluded/SkipMe.vue"],
+                },
+            }],
+        }))
+        state_s = be_s / "docs/cotouch/_meta/graph-state.json"
+        _w(state_s, json.dumps({
+            "schemaVersion": 2,
+            "primary": {"baseCommitSha": b1},
+            "repos": {
+                "web": {"path": "../web", "readOnly": True, "lastSyncedSha": w1},
+                "admin": {"path": "../admin", "readOnly": True, "lastSyncedSha": "deadbeef" * 5},
+            },
+        }))
+        prof_s = load_profile(be_s, be_s / "docs/cotouch", required=True)
+        sib_s = siblings(be_s, prof_s)
+        inv_s = scan(be_s, prof_s, sib_s, use_cache=False)
+
+        # `--only-repo web --exclude web:views/excluded/ --since-watermark`:
+        # - Finds `web:api/item.ts` via srcBase-relative `monitoredPrefixes: ["views", "api"]`
+        # - Excludes `src/api-legacy/leak.ts` (boundary-safe prefix check!)
+        # - Excludes `admin` unreachable blindSpot (`--only-repo web` respected!)
+        # - Excludes `web:views/excluded/SkipMe.vue` from reverse coupledTriplets (`--exclude` respected!)
+        sc_s = run_shape_check(
+            inv_s, root=be_s, prof=prof_s, sib=sib_s,
+            only_repos=["web"], exclude_prefixes=["web:views/excluded/"],
+            since_watermark=True, graph_dir=be_s / "docs/cotouch",
+        )
+        self.assertEqual([o["file"] for o in sc_s["orphanCalls"]], ["web:api/item.ts"], sc_s["orphanCalls"])
+        self.assertNotIn("admin", sc_s["siblingLag"]["siblings"])
+        self.assertFalse(any(b.get("alias") == "admin" for b in sc_s.get("blindSpots") or ()), sc_s.get("blindSpots"))
+        self.assertEqual(
+            [f for f in sc_s["staticGuardFindings"] if f["code"] == "READONLY_SIBLING_LAG_TRIPLET_DRIFT"],
+            [],
+            sc_s["staticGuardFindings"],
+        )
+
+        # Request DTO (`ACCEPTS_DTO`) edit triggers Rule 20 READONLY_SIBLING_LAG_OVERLAP on `web:api/item.ts`
+        _w(be_s / "src/main/java/demo/ItemReqVO.java", "package demo;\npublic class ItemReqVO { private Long id; private String title; }\n")
+        cd_req = run_check_diff(be_s, prof_s, be_s / "docs/cotouch", build_code_graph_payload(scan(be_s, prof_s, sib_s, use_cache=False)))
+        self.assertTrue(
+            any(f["code"] == "READONLY_SIBLING_LAG_OVERLAP" and f["missingFile"] == "web:api/item.ts" for f in cd_req["findings"]),
+            cd_req["findings"],
+        )
+
+        # Diverged / rolled-back `savedSha` (exists in git history, NOT an ancestor of HEAD!) -> SIBLING_WATERMARK_UNREACHABLE
+        w2 = subprocess.run(["git", "-C", str(web_s), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+        subprocess.run(["git", "-C", str(web_s), "checkout", "-q", "-b", "alt-branch", w1], check=True)
+        _w(web_s / "src/api/alt.ts", "export const alt = 1\n")
+        subprocess.run(["git", "-C", str(web_s), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(web_s), "commit", "-q", "-m", "alt"], check=True, capture_output=True)
+        _w(state_s, json.dumps({
+            "schemaVersion": 2,
+            "primary": {"baseCommitSha": b1},
+            "repos": {"web": {"path": "../web", "readOnly": True, "lastSyncedSha": w2}},
+        }))
+        sc_div = run_shape_check(inv_s, root=be_s, prof=prof_s, sib=sib_s, only_repos=["web"], since_watermark=True, graph_dir=be_s / "docs/cotouch")
+        self.assertTrue(
+            any(b["kind"] == "SIBLING_WATERMARK_UNREACHABLE" and b["alias"] == "web" for b in sc_div.get("blindSpots") or ()),
+            sc_div.get("blindSpots"),
+        )
+
+        # Bare repo with no siblings + `--since-watermark` emits NO_SIBLING_REPOS_CONFIGURED blindSpot (never silent!)
+        sc_nosib = run_shape_check(inv_s, root=be_s, prof=prof_s, sib={}, since_watermark=True, graph_dir=be_s / "docs/cotouch")
+        self.assertTrue(
+            any(b["kind"] == "NO_SIBLING_REPOS_CONFIGURED" for b in sc_nosib.get("blindSpots") or ()),
+            sc_nosib.get("blindSpots"),
+        )
 
 
 if __name__ == "__main__":

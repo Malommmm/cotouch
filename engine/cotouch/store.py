@@ -667,6 +667,19 @@ def load_local_code_graph_from_store(
         if not seeds:
             return None
 
+        # Cross-language TS/Vue enum literal gates have no static graph edge to backend Java enums,
+        # and exact global enum constant `df` requires all backend enum nodes: fall back to full SQLite load.
+        ph_seed = ",".join("?" for _ in seeds)
+        seed_rows = conn.execute(
+            f"SELECT role, meta_json FROM nodes WHERE node_id IN ({ph_seed})",
+            seeds,
+        ).fetchall()
+        if any(
+            (r_role == "enum") or (r_mj and '"enumConstants"' in r_mj)
+            for r_role, r_mj in seed_rows
+        ):
+            return None
+
         collected_nodes: set[str] = set(seeds)
         edge_map: dict[tuple[str, str, str], tuple[Any, ...]] = {}
 

@@ -37,9 +37,9 @@ Run against any single repo or monorepo (default `root-only` scope), or pass `--
 
 2. **Day-1 whole-repo DTO/Schema <-> Frontend response-shape check (`shape-check`)**:
    ```bash
-   <cotouch> shape-check --root <repo> [--peer <sibling-repo>] [--only-repo <alias>] [--exclude <prefix>] [--include-ui-heuristics] [--limit 100] [--strict]
+   <cotouch> shape-check --root <repo> [--peer <sibling-repo>] [--only-repo <alias>] [--exclude <prefix>] [--since-watermark] [--include-ui-heuristics] [--limit 100] [--strict]
    ```
-   Defaults to high-signal TypeScript interface checks (`TS_INTERFACE_FIELD_MISMATCH`), `ORPHAN_FRONTEND_CALL`, inline `PERMISSION_CODE_MISMATCH`, and zero-false-block `MEDIUM` static contract guards (`LEGACY_STATUS_PREDICATE`, `SIBLING_OVERRIDE_ASYMMETRY`, `SIBLING_IMPL_PATTERN_ASYMMETRY`, `ENUM_DISPATCH_COVERAGE_GAP`, `SEQUENTIAL_WRITE_VERSION_DRIFT`, `NARROW_CALL_GUARD_SUBSET`, `TELEPORT_STATIC_ZINDEX`, `DEPRECATED_ENDPOINT_PROJECTION_HINT`) without needing uncommitted `git diff` changes. Pass `--include-ui-heuristics` only when intentionally auditing Vue/React template receivers (`UI_TEMPLATE_FIELD_MISMATCH`). Respects `project-profile.json` sibling `monitoredPrefixes` automatically (override via `--all-unmonitored`).
+   Defaults to high-signal TypeScript interface checks (`TS_INTERFACE_FIELD_MISMATCH`), `ORPHAN_FRONTEND_CALL`, inline `PERMISSION_CODE_MISMATCH`, and zero-false-block `MEDIUM` static contract guards (`LEGACY_STATUS_PREDICATE`, `SIBLING_OVERRIDE_ASYMMETRY`, `SIBLING_IMPL_PATTERN_ASYMMETRY`, `ENUM_DISPATCH_COVERAGE_GAP`, `ENUM_FRONTEND_DISPATCH_GAP`, `JACKSON_FORMAT_DESERIALIZER_CONFLICT`, `JACKSON_FORMAT_SERIALIZER_CONFLICT`, `SEQUENTIAL_WRITE_VERSION_DRIFT`, `NARROW_CALL_GUARD_SUBSET`, `TELEPORT_STATIC_ZINDEX`, `DEPRECATED_ENDPOINT_PROJECTION_HINT`, plus `--since-watermark` incremental `READONLY_SIBLING_LAG_TRIPLET_DRIFT`) without needing uncommitted `git diff` changes. Pass `--include-ui-heuristics` only when intentionally auditing Vue/React template receivers (`UI_TEMPLATE_FIELD_MISMATCH`). Respects `project-profile.json` sibling `monitoredPrefixes` automatically (override via `--all-unmonitored`).
 
 3. **Pre-change API endpoint risk dossier (`api-impact`)**:
    ```bash

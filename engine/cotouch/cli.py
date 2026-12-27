@@ -761,7 +761,7 @@ def cmd_route_map(a: argparse.Namespace) -> int:
 def cmd_shape_check(a: argparse.Namespace) -> int:
     from .agent_hooks import record_session_query
     from .audit import run_shape_check, scan_for_audit
-    root, _, prof, sib = _ctx(a, required=False)
+    root, gdir, prof, sib = _ctx(a, required=False)
     inv = scan_for_audit(root, prof, sib, use_cache=not a.no_cache, only_repos=a.only_repo)
     res = run_shape_check(
         inv,
@@ -774,6 +774,8 @@ def cmd_shape_check(a: argparse.Namespace) -> int:
         root=root,
         prof=prof,
         sib=sib,
+        since_watermark=bool(getattr(a, "since_watermark", False)),
+        graph_dir=gdir,
     )
     record_session_query(root, kind="shape-check")
     if a.format == "json":
@@ -1137,6 +1139,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--only-repo", action="append", default=[], help="restrict sibling repos included in audit (comma-separated or repeatable; always keeps primary; e.g. --only-repo web)")
     s.add_argument("--exclude", action="append", default=[], help="exclude repo or path prefix/glob (comma-separated or repeatable; e.g. --exclude admin:api/mall/,crm/)")
     s.add_argument("--all-unmonitored", action="store_true", help="include sibling files outside project-profile monitoredPrefixes")
+    s.add_argument("--since-watermark", action="store_true", help="incremental audit scoped to sibling files modified since graph-state lastSyncedSha..HEAD (including readOnly peers)")
     s.add_argument("--include-ui-heuristics", action="store_true", help="opt in to heuristic Vue/React template receiver checks (higher ViewModel false-positive rate)")
     s.add_argument("--limit", type=int, default=100, help="max field mismatches returned (0 = unlimited)")
     s.add_argument("--format", choices=["markdown", "json"], default="markdown")

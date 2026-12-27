@@ -2084,6 +2084,10 @@ def scan(
                     fmeta["teleportStaticZIndex"] = ts_info["teleportStaticZIndex"]
                 if ts_info.get("sequentialWriteChains"):
                     fmeta["sequentialWriteChains"] = ts_info["sequentialWriteChains"]
+                if ts_info.get("enumLiteralGates"):
+                    fmeta["enumLiteralGates"] = ts_info["enumLiteralGates"]
+                if ts_info.get("enumStringLiterals"):
+                    fmeta["enumStringLiterals"] = ts_info["enumStringLiterals"]
                 fe_node_meta[fnode] = fmeta
                 for dr in (s_rec.get("feRoutes") or ()):
                     r_path = dr["path"]
@@ -2585,6 +2589,10 @@ def scan(
                 tmeta["teleportStaticZIndex"] = tinfo["teleportStaticZIndex"]
             if tinfo.get("sequentialWriteChains"):
                 tmeta["sequentialWriteChains"] = tinfo["sequentialWriteChains"]
+            if tinfo.get("enumLiteralGates"):
+                tmeta["enumLiteralGates"] = tinfo["enumLiteralGates"]
+            if tinfo.get("enumStringLiterals"):
+                tmeta["enumStringLiterals"] = tinfo["enumStringLiterals"]
             if tinfo["tables"]:
                 tmeta["table"] = tinfo["tables"][0]
                 ts_entity_tables[tnid] = tinfo["tables"]
