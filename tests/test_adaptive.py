@@ -350,6 +350,70 @@ class AdaptiveKernelTest(unittest.TestCase):
         self.assertEqual(small_hits[0]["consensus"], "6/7")
         self.assertLessEqual(small_hits[0]["pValue"], 0.02)
 
+    def test_cross_repo_peer_edges_not_crushed_and_partial_set_whitelists_ignored(self) -> None:
+        ctrl_file = "svc/src/main/java/demo/OrderController.java"
+        peer_fe = "web:api/order.ts"
+        svc_file = "svc/src/main/java/demo/OrderService.java"
+        xml_file = "svc/src/main/resources/mapper/OrderMapper.xml"
+        helper_file = "svc/src/main/java/demo/OrderHelper.java"
+        cg = {
+            "nodes": {
+                "fe:web:api/order.ts": {"file": peer_fe, "role": "fe_api"},
+                "api:POST /orders": {"file": ctrl_file, "role": "api_endpoint", "method": "POST", "path": "/orders"},
+                "be:class:OrderController": {"file": ctrl_file, "role": "controller"},
+                "be:class:OrderService": {"file": svc_file, "role": "service"},
+                "be:xml:OrderMapper.xml": {"file": xml_file, "role": "mapper_xml"},
+                "be:class:OrderHelper": {"file": helper_file, "role": "service"},
+                "be:class:NodeEnum": {
+                    "file": "svc/src/main/java/demo/NodeEnum.java",
+                    "role": "enum",
+                    "enumConstants": ["NODE_ALPHA", "NODE_BETA", "NODE_GAMMA", "NODE_DELTA", "NODE_OMEGA"],
+                },
+            },
+            "edges": [
+                {"source": "fe:web:api/order.ts", "target": "api:POST /orders", "relation": "CALLS_HTTP"},
+                {"source": "api:POST /orders", "target": "be:class:OrderController", "relation": "HANDLED_BY"},
+                {"source": "be:class:OrderService", "target": "be:xml:OrderMapper.xml", "relation": "BINDS_XML"},
+                {"source": "be:class:OrderService", "target": "be:class:OrderHelper", "relation": "DEPENDS_ON"},
+            ],
+        }
+        # Single-repo evo_idx from primary backend repo (never contains `web:*` paths; helper never co-changes)
+        evo_idx = {
+            "available": True,
+            "fileList": [ctrl_file, svc_file, xml_file, helper_file],
+            "commits": {f"c{i:09d}": [0, 1, 2] for i in range(20)},
+        }
+        res = learn_repo_edge_weights(cg, evo_idx)
+        self.assertTrue(res["calibrated"])
+        # Cross-repo `web:*` CALLS_HTTP must NOT be penalized for being in a separate Git repo
+        self.assertEqual(res["weights"]["CALLS_HTTP"], DEFAULT_PPR_WEIGHTS["CALLS_HTTP"])
+        self.assertGreater(res["weights"]["BINDS_XML"], DEFAULT_PPR_WEIGHTS["BINDS_XML"])
+
+        # Partial 1-element `set` whitelist must NOT enter 1-WL exhaustive enum dispatch cohorts
+        for i in range(5):
+            cg["nodes"][f"fe:web:views/Map{i}.ts"] = {
+                "file": f"web:views/Map{i}.ts",
+                "role": "fe_module",
+                "enumLiteralGates": [{
+                    "kind": "record",
+                    "name": "LABELS",
+                    "line": 1,
+                    "literals": ["NODE_ALPHA", "NODE_BETA", "NODE_GAMMA", "NODE_DELTA", "NODE_OMEGA"],
+                }],
+            }
+        cg["nodes"]["fe:web:views/AllowSet.ts"] = {
+            "file": "web:views/AllowSet.ts",
+            "role": "fe_module",
+            "enumLiteralGates": [{
+                "kind": "set",
+                "name": "ALLOW_SET",
+                "line": 5,
+                "literals": ["NODE_ALPHA"],
+            }],
+        }
+        wl_hits = detect_wl_topological_deviations(cg)
+        self.assertFalse(any(h["file"] == "web:views/AllowSet.ts" for h in wl_hits), wl_hits)
+
 
 if __name__ == "__main__":
     unittest.main()

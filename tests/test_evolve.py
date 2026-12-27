@@ -733,6 +733,16 @@ class EvolveTest(unittest.TestCase):
             ev,
         )
 
+    def test_specific_glob_rejects_bare_wildcards(self) -> None:
+        from cotouch.evolve import _is_specific_glob
+
+        self.assertFalse(_is_specific_glob("*.java"))
+        self.assertFalse(_is_specific_glob("*Controller.java"))
+        self.assertFalse(_is_specific_glob("web:*.vue"))
+        self.assertTrue(_is_specific_glob("src/main/java/**/enums/*Enum.java"))
+        self.assertTrue(_is_specific_glob("web:views/order/*Gate.ts"))
+        self.assertTrue(_is_specific_glob("src/OrderService.java"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

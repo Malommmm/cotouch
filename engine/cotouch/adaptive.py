@@ -85,6 +85,12 @@ def _short_name(nid: str) -> str:
     return nid
 
 
+def _repo_alias_of(fpath: str) -> str:
+    if ":" in fpath and not (len(fpath) >= 2 and fpath[1] == ":"):
+        return fpath.split(":", 1)[0]
+    return ""
+
+
 def _strip_repo_alias(fpath: str) -> str:
     if ":" in fpath and not (len(fpath) >= 2 and fpath[1] == ":"):
         return fpath.split(":", 1)[1]
@@ -246,7 +252,12 @@ def learn_repo_edge_weights(
     for cfiles in focused_commits:
         for rel, adj in rel_adj.items():
             for u in cfiles:
-                nbrs = adj.get(u)
+                raw_nbrs = adj.get(u)
+                if not raw_nbrs:
+                    continue
+                u_alias = _repo_alias_of(u)
+                # Separate sibling Git repos (`web:*`, `admin:*`) cannot co-appear in `root`'s single-repo `evo_idx`
+                nbrs = [v for v in raw_nbrs if _repo_alias_of(v) == u_alias]
                 if not nbrs:
                     continue
                 exposure[rel] += 1.0
@@ -274,7 +285,9 @@ def learn_repo_edge_weights(
             shrink = nr / (nr + shrinkage_tau)
             log_ratio = math.log((p_hat + 1e-4) / (p_bar + 1e-4))
             w_new = w_prior * math.exp(learning_rate * shrink * log_ratio)
-            w_clamped = round(min(max_weight, max(min_weight, w_new)), 4)
+            lo_bound = max(min_weight, round(0.55 * w_prior, 4))
+            hi_bound = min(max_weight, round(1.40 * w_prior, 4))
+            w_clamped = round(min(hi_bound, max(lo_bound, w_new)), 4)
             weights[rel] = w_clamped
             relation_stats[rel] = {
                 "exposure": round(nr, 3),
@@ -775,17 +788,23 @@ def detect_wl_topological_deviations(
         for nid, meta, cfile in prod_consumer_nodes:
             per_enum_hits: dict[str, set[str]] = collections.defaultdict(set)
             for gate in (meta.get("enumLiteralGates") or ()):
+                # Only treat exhaustive dispatch tables (record/switch covering >=50% of enum) as 1-WL enum cohorts;
+                # 1-2 element Set/includes whitelists are partial filters, not exhaustive dispatch maps.
+                if str(gate.get("kind") or "") not in ("record", "switch"):
+                    continue
                 glits = {str(x) for x in (gate.get("literals") or ()) if str(x)}
                 if not glits:
                     continue
                 for enid, (_eshort, econsts) in enum_catalog.items():
                     ov = glits & econsts
-                    if not ov:
+                    if len(ov) * 2 < len(econsts):
                         continue
                     if (len(ov) >= 2 and any(_is_semi_distinctive(c) for c in ov)) or any(_is_distinctive(c) for c in ov):
                         per_enum_hits[enid].update(ov)
 
             for disp in (meta.get("enumDispatches") or ()):
+                if str(disp.get("kind") or "switch") not in ("switch", "map"):
+                    continue
                 dlits = {str(x) for x in (disp.get("constants") or ()) if str(x)}
                 if not dlits:
                     continue
@@ -794,7 +813,7 @@ def detect_wl_topological_deviations(
                 for enid in cand_enids:
                     _eshort, econsts = enum_catalog[enid]
                     ov = dlits & econsts
-                    if not ov:
+                    if len(ov) * 2 < len(econsts):
                         continue
                     if (enm and len(cand_enids) == 1 and len(ov) >= 2) or (
                         len(ov) >= 2 and any(_is_semi_distinctive(c) for c in ov)

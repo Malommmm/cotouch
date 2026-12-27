@@ -11480,6 +11480,94 @@ public class PlanWorkflowController {
         remaining_rules = json.loads(rules_file.read_text(encoding="utf-8"))["rules"]
         self.assertEqual([r["id"] for r in remaining_rules], [exp_rule["id"]])
 
+    def test_v312_real_repo_hardening_long_swagger_aop_and_field_noncontextual_deserializer(self) -> None:
+        from cotouch.audit import run_shape_check
+        from cotouch.scan import build_code_graph_payload
+
+        ws = Path(self._tmp.name) / "ws_field_harden"
+        _w(ws / "pom.xml", "<project><artifactId>field-harden</artifactId></project>\n")
+        _w(ws / "src/main/java/demo/aspect/WriteGuard.java", "package demo.aspect;\npublic @interface WriteGuard {}\n")
+        _w(ws / "src/main/java/demo/aspect/WriteGuardAspect.java", (
+            "package demo.aspect;\n"
+            "import org.aspectj.lang.annotation.Aspect;\n"
+            "import org.aspectj.lang.annotation.Before;\n"
+            "@Aspect\n"
+            "public class WriteGuardAspect {\n"
+            "  @Before(\"@annotation(demo.aspect.WriteGuard)\")\n"
+            "  public void check() {}\n"
+            "}\n"
+        ))
+        long_desc = "Detailed governance specification clause. " * 25  # >1000 chars (>600-char legacy cutoff)
+        _w(ws / "src/main/java/demo/web/OutcomeController.java", (
+            "package demo.web;\n"
+            "import demo.aspect.WriteGuard;\n"
+            "import demo.vo.OutcomeSaveReqVO;\n"
+            "import io.swagger.v3.oas.annotations.Operation;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n@RequestMapping(\"/outcomes\")\n"
+            "public class OutcomeController {\n"
+            "  @PostMapping(\"/bind-approval-file\")\n"
+            "  @WriteGuard\n"
+            f"  @Operation(summary = \"Bind file\", description = \"{long_desc}\")\n"
+            "  public Boolean bindApprovalFile(@RequestBody OutcomeSaveReqVO req) { return true; }\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/demo/json/EpochLocalDateTimeDeserializer.java", (
+            "package demo.json;\n"
+            "import com.fasterxml.jackson.databind.JsonDeserializer;\n"
+            "import java.time.LocalDateTime;\n"
+            "public class EpochLocalDateTimeDeserializer extends JsonDeserializer<LocalDateTime> {}\n"
+        ))
+        _w(ws / "src/main/java/demo/json/JsonConfigA.java", (
+            "package demo.json;\n"
+            "import java.time.LocalDateTime;\n"
+            "public class JsonConfigA {\n"
+            "  public void init(com.fasterxml.jackson.databind.module.SimpleModule m) {\n"
+            "    m.addDeserializer(LocalDateTime.class, new EpochLocalDateTimeDeserializer());\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/demo/json/JsonConfigB.java", (
+            "package demo.json;\n"
+            "import java.time.LocalDateTime;\n"
+            "public class JsonConfigB {\n"
+            "  public void init(com.fasterxml.jackson.databind.module.SimpleModule m) {\n"
+            "    m.addDeserializer(LocalDateTime.class, new EpochLocalDateTimeDeserializer());\n"
+            "  }\n"
+            "}\n"
+        ))
+        _w(ws / "src/main/java/demo/vo/OutcomeSaveReqVO.java", (
+            "package demo.vo;\n"
+            "import com.fasterxml.jackson.annotation.JsonFormat;\n"
+            "import com.fasterxml.jackson.databind.annotation.JsonDeserialize;\n"
+            "import demo.json.EpochLocalDateTimeDeserializer;\n"
+            "import java.time.LocalDateTime;\n"
+            "public class OutcomeSaveReqVO {\n"
+            "  @JsonFormat(pattern = \"yyyy-MM-dd HH:mm:ss\")\n"
+            "  @JsonDeserialize(using = EpochLocalDateTimeDeserializer.class)\n"
+            "  private LocalDateTime instructTime;\n"
+            "}\n"
+        ))
+        prof = load_profile(ws, ws / "docs/cotouch", required=False)
+        inv = scan(ws, prof, {}, use_cache=False)
+        cg = build_code_graph_payload(inv)
+
+        # 1. >1000-char @Operation must NOT drop method-level ADVISES binding
+        adv_edges = [
+            e for e in cg["edges"]
+            if e.get("relation") == "ADVISES" and "OutcomeController" in e.get("target", "")
+        ]
+        self.assertEqual(len(adv_edges), 1, cg["edges"])
+        self.assertIn("bindApprovalFile", adv_edges[0]["advisedPoints"][0]["methods"])
+
+        # 2. @JsonFormat + @JsonDeserialize(using = NonContextual.class) must be caught AND consolidated to 1 finding
+        sc = run_shape_check(inv, root=ws, prof=prof, sib={})
+        j_hits = [g for g in sc["staticGuardFindings"] if g["code"] == "JACKSON_FORMAT_DESERIALIZER_CONFLICT"]
+        self.assertEqual(len(j_hits), 1, j_hits)
+        self.assertEqual(j_hits[0]["affectedCount"], 1)
+        self.assertEqual(j_hits[0]["affectedFields"][0]["field"], "instructTime")
+        self.assertEqual(len(j_hits[0]["allRegistrations"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -1905,8 +1905,20 @@ def detect_jackson_format_conflicts(
     accepts_dtos = _expand_nested_dtos(accepts_dtos)
     returns_dtos = _expand_nested_dtos(returns_dtos)
 
+    # Build lookup of confirmed in-repo non-contextual codec short names so explicit field-level
+    # `@JsonDeserialize(using = NonContextualDeser.class)` + `@JsonFormat` is still flagged!
+    non_contextual_codecs: set[str] = {
+        reg["handlerClass"]
+        for entries in bad_regs.values()
+        for reg in entries
+    }
+    for cnid, cmeta in nodes.items():
+        if cnid.startswith("be:class:") and cmeta.get("jacksonCodecInfo"):
+            if not _is_codec_contextual(cnid):
+                non_contextual_codecs.add(_short_name(cnid))
+
     # Step 3: Match DTO fields annotated with @JsonFormat against non-contextual global registrations
-    grouped: dict[tuple[str, str, str, str], tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+    grouped: dict[tuple[str, str, str, str], tuple[dict[str, Any], list[dict[str, Any]], list[str]]] = {}
     for nid, meta in sorted(nodes.items()):
         if not nid.startswith("be:class:") or not meta.get("fields"):
             continue
@@ -1934,7 +1946,9 @@ def detect_jackson_format_conflicts(
                     continue
                 if rkind == "deserializer":
                     if fobj.get("hasFieldDeserializer"):
-                        continue
+                        f_dcls = str(fobj.get("fieldDeserializerClass") or "")
+                        if not f_dcls or f_dcls not in non_contextual_codecs:
+                            continue
                     if meta.get("role") == "entity" and not is_acc:
                         continue
                     if is_ret and not is_acc:
@@ -1943,7 +1957,9 @@ def detect_jackson_format_conflicts(
                         continue
                 else:
                     if fobj.get("hasFieldSerializer"):
-                        continue
+                        f_scls = str(fobj.get("fieldSerializerClass") or "")
+                        if not f_scls or f_scls not in non_contextual_codecs:
+                            continue
                     if not is_ret and not (not is_acc and is_resp_only_name):
                         continue
                 for reg in reg_entries:
@@ -1953,19 +1969,28 @@ def detect_jackson_format_conflicts(
                             continue
                     if fq and fq not in f"{dto_file} {cls_name} {fobj['name']} {reg['handlerClass']} {base_ft}".lower():
                         continue
-                    gk = (rkind, base_ft, reg["handlerClass"], reg["registrationFile"])
+                    # Consolidate duplicate registrations of the same handlerClass in whole-repo audit mode
+                    reg_key = reg["registrationFile"] if (mode == "diff" and focus_files is not None) else ""
+                    gk = (rkind, base_ft, reg["handlerClass"], reg_key)
+                    loc_str = f"{reg['registrationFile']}:{reg['registrationLine']}"
                     if gk not in grouped:
-                        grouped[gk] = (reg, [])
-                    grouped[gk][1].append({
+                        grouped[gk] = (reg, [], [loc_str])
+                    else:
+                        if loc_str not in grouped[gk][2]:
+                            grouped[gk][2].append(loc_str)
+                    hit_item = {
                         "dtoClass": cls_name,
                         "dtoFile": dto_file,
                         "field": str(fobj["name"]),
                         "type": base_ft,
                         "jsonFormat": jfmt,
-                    })
+                    }
+                    if hit_item not in grouped[gk][1]:
+                        grouped[gk][1].append(hit_item)
 
     findings: list[dict[str, Any]] = []
-    for (rkind, ttype, hcls, reg_file), (reg, hits) in sorted(grouped.items()):
+    for (rkind, ttype, hcls, _reg_key), (reg, hits, all_locs) in sorted(grouped.items()):
+        reg_file = reg["registrationFile"]
         code = (
             "JACKSON_FORMAT_DESERIALIZER_CONFLICT"
             if rkind == "deserializer"
@@ -2010,6 +2035,7 @@ def detect_jackson_format_conflicts(
             for h in hits[:5]
         ]
         more_s = f" (+{len(hits) - 5} more)" if len(hits) > 5 else ""
+        extra_locs = f" (also at {', '.join(all_locs[1:])})" if len(all_locs) > 1 else ""
         findings.append({
             "severity": "MEDIUM",
             "code": code,
@@ -2018,13 +2044,14 @@ def detect_jackson_format_conflicts(
             "handlerFile": reg["handlerFile"],
             "registrationFile": reg_file,
             "registrationLine": reg["registrationLine"],
+            "allRegistrations": all_locs,
             "hasZeroFallbackRisk": reg["hasZeroFallbackRisk"],
             "affectedCount": len(hits),
             "affectedFields": hits[:12],
             "editedFile": reg["handlerFile"] if (focus_files and reg["handlerFile"] in focus_files) else reg_file,
             "missingFile": hits[0]["dtoFile"],
             "reason": (
-                f"Global Jackson {rkind} `{hcls}` for `{ttype}` (registered at `{reg_file}:{reg['registrationLine']}`) "
+                f"Global Jackson {rkind} `{hcls}` for `{ttype}` (registered at `{reg_file}:{reg['registrationLine']}`{extra_locs}) "
                 f"does not implement `{ctx_iface}`{zero_sfx}, silently overriding `@JsonFormat` on {len(hits)} DTO field(s): "
                 f"{', '.join(sample_chips)}{more_s}."
             ),

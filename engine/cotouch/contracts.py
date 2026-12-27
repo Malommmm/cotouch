@@ -515,15 +515,23 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
                 jf_body, _ = _extract_balanced_call_body(raw_p, jfm_r.end() - 1)
                 jfmt = _parse_json_format_body(jf_body)
             has_f_deser = False
+            f_deser_cls = ""
             jdm_r = re.search(r"@(?:[\w.]+\.)?JsonDeserialize\s*\(", raw_p)
             if jdm_r:
                 jd_body, _ = _extract_balanced_call_body(raw_p, jdm_r.end() - 1)
-                has_f_deser = bool(re.search(r"\b(?:using|contentUsing)\s*=", jd_body))
+                m_u = re.search(r"\b(?:using|contentUsing)\s*=\s*([\w.]+)\.class\b", jd_body)
+                has_f_deser = bool(m_u or re.search(r"\b(?:using|contentUsing)\s*=", jd_body))
+                if m_u:
+                    f_deser_cls = m_u.group(1).rsplit(".", 1)[-1]
             has_f_ser = False
+            f_ser_cls = ""
             jsm_r = re.search(r"@(?:[\w.]+\.)?JsonSerialize\s*\(", raw_p)
             if jsm_r:
                 js_body, _ = _extract_balanced_call_body(raw_p, jsm_r.end() - 1)
-                has_f_ser = bool(re.search(r"\b(?:using|contentUsing)\s*=", js_body))
+                m_s = re.search(r"\b(?:using|contentUsing)\s*=\s*([\w.]+)\.class\b", js_body)
+                has_f_ser = bool(m_s or re.search(r"\b(?:using|contentUsing)\s*=", js_body))
+                if m_s:
+                    f_ser_cls = m_s.group(1).rsplit(".", 1)[-1]
             toks = _strip_java_annotations_balanced(raw_p).split()
             if len(toks) >= 2:
                 fname = toks[-1].strip()
@@ -544,8 +552,12 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
                         fobj["jsonFormat"] = jfmt
                     if has_f_deser:
                         fobj["hasFieldDeserializer"] = True
+                        if f_deser_cls:
+                            fobj["fieldDeserializerClass"] = f_deser_cls
                     if has_f_ser:
                         fobj["hasFieldSerializer"] = True
+                        if f_ser_cls:
+                            fobj["fieldSerializerClass"] = f_ser_cls
                     refs = unwrap_dto_type_names(ftype)
                     if refs:
                         fobj["refTypes"] = refs
@@ -557,7 +569,9 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
     pending_ignore = False
     pending_json_format: dict[str, str] | None = None
     pending_field_deser = False
+    pending_field_deser_cls = ""
     pending_field_ser = False
+    pending_field_ser_cls = ""
     has_lombok_fields = bool(_LOMBOK_FIELD_ANNOT_RE.search(scan_txt))
     brace_depth = 0
     annot_paren_depth = 0
@@ -601,14 +615,20 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
             jdm = re.search(r"@(?:[\w.]+\.)?JsonDeserialize\s*\(", line)
             if jdm:
                 jd_body, _ = _extract_balanced_call_body(scan_txt, cur_line_off + jdm.end() - 1)
-                if re.search(r"\b(?:using|contentUsing)\s*=", jd_body):
+                m_ud = re.search(r"\b(?:using|contentUsing)\s*=\s*([\w.]+)\.class\b", jd_body)
+                if m_ud or re.search(r"\b(?:using|contentUsing)\s*=", jd_body):
                     pending_field_deser = True
+                    if m_ud:
+                        pending_field_deser_cls = m_ud.group(1).rsplit(".", 1)[-1]
         if "JsonSerialize" in st:
             jsm = re.search(r"@(?:[\w.]+\.)?JsonSerialize\s*\(", line)
             if jsm:
                 js_body, _ = _extract_balanced_call_body(scan_txt, cur_line_off + jsm.end() - 1)
-                if re.search(r"\b(?:using|contentUsing)\s*=", js_body):
+                m_us = re.search(r"\b(?:using|contentUsing)\s*=\s*([\w.]+)\.class\b", js_body)
+                if m_us or re.search(r"\b(?:using|contentUsing)\s*=", js_body):
                     pending_field_ser = True
+                    if m_us:
+                        pending_field_ser_cls = m_us.group(1).rsplit(".", 1)[-1]
         field_probe_line = _strip_java_annotations_balanced(line) if (st.startswith("@") and annot_paren_depth == 0 and ";" in line) else line
         fm = _JVM_FIELD_LINE_RE.match(field_probe_line)
         if not fm and has_lombok_fields and cur_depth == 1:
@@ -640,8 +660,12 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
                     fobj["jsonFormat"] = pending_json_format
                 if pending_field_deser:
                     fobj["hasFieldDeserializer"] = True
+                    if pending_field_deser_cls:
+                        fobj["fieldDeserializerClass"] = pending_field_deser_cls
                 if pending_field_ser:
                     fobj["hasFieldSerializer"] = True
+                    if pending_field_ser_cls:
+                        fobj["fieldSerializerClass"] = pending_field_ser_cls
                 refs = unwrap_dto_type_names(ftype)
                 if refs:
                     fobj["refTypes"] = refs
@@ -653,7 +677,9 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
             pending_ignore = False
             pending_json_format = None
             pending_field_deser = False
+            pending_field_deser_cls = ""
             pending_field_ser = False
+            pending_field_ser_cls = ""
         elif not pending_ignore and _JVM_JACKSON_GETTER_RE.match(line):
             gm = _JVM_JACKSON_GETTER_RE.match(line)
             assert gm is not None

@@ -350,18 +350,21 @@ def mine_followup_omission_pairs(
         if not c_fix["isFix"]:
             continue
         fix_files = c_fix["files"]
-        if not fix_files or len(fix_files) > 20:
+        if not fix_files or len(fix_files) > 10:
             continue
         fix_sha12 = c_fix["sha"][:12]
         matched_any = False
+        matched_repos_for_fix: set[str] = set()
 
         lo = max(0, idx_fix - max_gap_commits - 1)
         for idx_base in range(idx_fix - 1, lo - 1, -1):
             c_base = timeline[idx_base]
             if c_base["isFix"]:
                 continue
+            if c_base["repoAlias"] in matched_repos_for_fix:
+                continue
             base_files = c_base["files"]
-            if not base_files or len(base_files) > 20:
+            if not base_files or len(base_files) > 12:
                 continue
             dt_hours = (c_fix["ts"] - c_base["ts"]) / 3600.0
             cross_repo = c_base["repoAlias"] != c_fix["repoAlias"]
@@ -378,6 +381,7 @@ def mine_followup_omission_pairs(
 
             fix_file_set = set(fix_files)
             base_sha12 = c_base["sha"][:12]
+            matched_this_base = False
             for src in base_files:
                 if src in fix_file_set:
                     continue
@@ -399,8 +403,10 @@ def mine_followup_omission_pairs(
                         "subject": c_fix["subject"],
                     })
                     matched_any = True
-            if matched_any:
+                    matched_this_base = True
+            if matched_this_base:
                 omission_base_shas.add(base_sha12)
+                matched_repos_for_fix.add(c_base["repoAlias"])
         if matched_any:
             fix_shas.add(fix_sha12)
 
@@ -758,6 +764,23 @@ def _lgg_path_glob(
     return f"{alias_prefix}**/{fn_pat}" if alias_prefix else fn_pat
 
 
+def _is_specific_glob(pat: str) -> bool:
+    """Reject overly broad top-level wildcard globs like `*.java` or `*Controller.java`."""
+    if not pat:
+        return False
+    if "*" not in pat and "?" not in pat:
+        return True
+    _, rel = _strip_alias_prefix(pat)
+    parts = [p for p in rel.replace("\\", "/").split("/") if p]
+    if not parts:
+        return False
+    dir_segs = [d for d in parts[:-1] if "*" not in d and "?" not in d]
+    fname = parts[-1]
+    stem = fname.rsplit(".", 1)[0] if "." in fname else fname
+    concrete_stem = re.sub(r"[*?]+", "", stem)
+    return (len(dir_segs) >= 2) or (len(dir_segs) >= 1 and len(concrete_stem) >= 4)
+
+
 def _replay_candidate(
     trig_role: str,
     trig_glob: str,
@@ -770,8 +793,8 @@ def _replay_candidate(
 ) -> dict[str, Any]:
     # 1. Recall hits from mined omission pairs matched by this rule
     matched_pairs: list[dict[str, Any]] = []
-    matched_bases: set[str] = set()
-    for p in mined_pairs:
+    distinct_events: set[str] = set()
+    for idx_p, p in enumerate(mined_pairs):
         src, dst = p["src"], p["dst"]
         if not (_match_glob(src, trig_glob) and _match_glob(dst, tgt_glob)):
             continue
@@ -781,8 +804,8 @@ def _replay_candidate(
             continue
         if _bridge_matches(src, dst, bridge, ctx):
             matched_pairs.append(p)
-            if p.get("baseSha"):
-                matched_bases.add(str(p["baseSha"]))
+            ev_key = str(p.get("fixSha") or p.get("baseSha") or f"flag_{idx_p}")
+            distinct_events.add(ev_key)
 
     # Pre-filter candidate target files in known universe matching tgt_glob
     tgt_universe = [
@@ -791,7 +814,7 @@ def _replay_candidate(
         and (not tgt_role or ctx["primaryRole"].get(f) == tgt_role)
     ]
 
-    recall_hits = len(matched_pairs)
+    recall_hits = len(distinct_events)
     fp_count = 0
     fp_examples: set[str] = set()
 
@@ -826,7 +849,7 @@ def _replay_candidate(
     trigger_precision = recall_hits / max(1, recall_hits + fp_count)
     sample_commits = sorted({str(p.get("fixSha") or p.get("baseSha") or "") for p in matched_pairs if p.get("fixSha") or p.get("baseSha")})[:6]
     return {
-        "support": len(matched_pairs),
+        "support": len(distinct_events),
         "recallHits": recall_hits,
         "falsePositives": fp_count,
         "evaluatedCommits": eval_count,
@@ -888,11 +911,25 @@ def synthesize_and_verify_rules(
     rejected_rules: list[dict[str, Any]] = []
     seen_rule_ids: set[str] = set()
 
-    def _passes(ev: dict[str, Any]) -> bool:
+    def _passes(ev: dict[str, Any], tg: str, dg: str, br: str) -> bool:
+        has_wild = ("*" in tg or "?" in tg or "*" in dg or "?" in dg)
+        if has_wild:
+            if br in ("exact_pair", "any"):
+                return False
+            if not (_is_specific_glob(tg) and _is_specific_glob(dg)):
+                return False
+        else:
+            if br == "exact_pair":
+                has_aff = any(
+                    _bridge_matches(tg, dg, b_chk, ctx)
+                    for b_chk in ("graph_1hop", "graph_2hop_channel", "shared_enum_family", "shared_stem_token")
+                )
+                if not has_aff and ev["support"] < max(min_support, 3):
+                    return False
         return (
             ev["support"] >= min_support
             and ev["fpRate"] <= max_fp_rate
-            and ev["triggerPrecision"] >= 0.50
+            and ev["triggerPrecision"] >= 0.55
         )
 
     def _build_rule(tr: str, tg: str, dr: str, dg: str, br: str, ev: dict[str, Any]) -> dict[str, Any]:
@@ -923,19 +960,18 @@ def synthesize_and_verify_rules(
         r0_trig_glob = _lgg_path_glob(srcs, broad=True)
         r0_tgt_glob = _lgg_path_glob(dsts, broad=True)
         ev0 = _replay_candidate("", r0_trig_glob, dr, r0_tgt_glob, "any", pairs, clean_commits, ctx)
-        if _passes(ev0):
-            # Prefer tightened Round 1 glob + concrete bridge when it preserves precision
+        if best_bridge != "exact_pair":
             r1_trig_glob = _lgg_path_glob(srcs, broad=False)
             r1_tgt_glob = _lgg_path_glob(dsts, broad=False)
             ev1_check = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx)
-            if _passes(ev1_check):
+            if _passes(ev1_check, r1_trig_glob, r1_tgt_glob, best_bridge):
                 rule = _build_rule(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, ev1_check)
                 if rule["id"] not in seen_rule_ids:
                     seen_rule_ids.add(rule["id"])
                     accepted_rules.append(rule)
                 continue
             ev0_concrete = _replay_candidate(sr, r0_trig_glob, dr, r0_tgt_glob, best_bridge, pairs, clean_commits, ctx)
-            if _passes(ev0_concrete):
+            if _passes(ev0_concrete, r0_trig_glob, r0_tgt_glob, best_bridge):
                 rule = _build_rule(sr, r0_trig_glob, dr, r0_tgt_glob, best_bridge, ev0_concrete)
                 if rule["id"] not in seen_rule_ids:
                     seen_rule_ids.add(rule["id"])
@@ -946,24 +982,24 @@ def synthesize_and_verify_rules(
         r1_trig_glob = _lgg_path_glob(srcs, broad=False, counterexamples=ev0["fpExamples"])
         r1_tgt_glob = _lgg_path_glob(dsts, broad=False)
         r1_bridge = "shared_stem_token" if all(_bridge_matches(p["src"], p["dst"], "shared_stem_token", ctx) for p in g_pairs) else best_bridge
-        ev1 = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, r1_bridge, pairs, clean_commits, ctx)
-        if _passes(ev1):
-            # Upgrade to stronger best_bridge if it also passes with equal or better precision
-            if best_bridge != r1_bridge:
-                ev_best = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx)
-                if _passes(ev_best):
-                    ev1, r1_bridge = ev_best, best_bridge
-            rule = _build_rule(sr, r1_trig_glob, dr, r1_tgt_glob, r1_bridge, ev1)
-            if rule["id"] not in seen_rule_ids:
-                seen_rule_ids.add(rule["id"])
-                accepted_rules.append(rule)
-            continue
+        if r1_bridge != "exact_pair":
+            ev1 = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, r1_bridge, pairs, clean_commits, ctx)
+            if _passes(ev1, r1_trig_glob, r1_tgt_glob, r1_bridge):
+                if best_bridge not in (r1_bridge, "exact_pair"):
+                    ev_best = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx)
+                    if _passes(ev_best, r1_trig_glob, r1_tgt_glob, best_bridge):
+                        ev1, r1_bridge = ev_best, best_bridge
+                rule = _build_rule(sr, r1_trig_glob, dr, r1_tgt_glob, r1_bridge, ev1)
+                if rule["id"] not in seen_rule_ids:
+                    seen_rule_ids.add(rule["id"])
+                    accepted_rules.append(rule)
+                continue
 
         # Round 2: Tighten bridge (graph_1hop -> graph_2hop_channel -> shared_enum_family -> shared_stem_token)
         accepted_r2 = False
-        if best_bridge != r1_bridge:
+        if best_bridge not in (r1_bridge, "exact_pair"):
             ev2 = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx)
-            if _passes(ev2):
+            if _passes(ev2, r1_trig_glob, r1_tgt_glob, best_bridge):
                 rule = _build_rule(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, ev2)
                 if rule["id"] not in seen_rule_ids:
                     seen_rule_ids.add(rule["id"])
@@ -978,7 +1014,7 @@ def synthesize_and_verify_rules(
             by_exact[(p["src"], p["dst"])].append(p)
         for (esrc, edst), epairs in sorted(by_exact.items()):
             ev3 = _replay_candidate(sr, esrc, dr, edst, "exact_pair", epairs, clean_commits, ctx)
-            if _passes(ev3):
+            if _passes(ev3, esrc, edst, "exact_pair"):
                 rule = _build_rule(sr, esrc, dr, edst, "exact_pair", ev3)
                 if rule["id"] not in seen_rule_ids:
                     seen_rule_ids.add(rule["id"])

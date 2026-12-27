@@ -1185,13 +1185,20 @@ def extract_jvm_channels(
             for tok in _extract_key_tokens_from_expr(m.group(1), stem, local_key_vars=local_key_vars, require_namespace_for_literal=req_ns):
                 bucket.append({"token": tok, "method": meth})
 
-    def _annot_target_method(ln_end: int) -> str:
+    def _annot_target_method(ln_end: int, pos_end: int = -1) -> str:
         direct = _enclosing_method_at(ln_end, method_spans)
         if direct:
             return direct
-        # Handle stacked annotations above a method signature (e.g. @RequiresPermissions + @RequiresPermissionsDesc + @GetMapping)
+        if pos_end >= 0:
+            tail_m = _strip_leading_jvm_annotations(clean[pos_end : pos_end + 8000])
+            head_m = tail_m[:260]
+            if not re.match(r"\s*(?:public|protected|private|static|final|abstract|\s)*(?:class|interface|enum|record)\b", head_m):
+                msig_m = re.match(r"[^;{}=)]*?\b([a-zA-Z_]\w*)\s*\(", head_m)
+                if msig_m and msig_m.group(1) not in _JVM_CONTROL_KEYWORDS and msig_m.group(1) != stem:
+                    return msig_m.group(1)
+        # Handle stacked annotations above a method signature (including >15-line multiline @Operation/@Parameter blocks)
         nearest_name = ""
-        nearest_delta = 13
+        nearest_delta = 65
         for sp in method_spans:
             st_ln = int(sp.get("startLine") or 0)
             if ln_end <= st_ln < ln_end + nearest_delta:
@@ -1201,7 +1208,7 @@ def extract_jvm_channels(
 
     for m in _JVM_LOCK_ANNOT_RE.finditer(clean):
         ln = lidx.line_of(m.end())
-        meth = _annot_target_method(ln)
+        meth = _annot_target_method(ln, m.end())
         toks = _extract_key_tokens_from_expr(m.group(1), stem, require_namespace_for_literal=False)
         for tok in toks:
             locks.append({"token": tok, "method": meth})
@@ -1298,8 +1305,8 @@ def extract_jvm_channels(
                         changed_pc = True
                 if not changed_pc:
                     break
-            # Skip stacked annotations (e.g. @Order(1)) after advice before reading method header & parameter types
-            tail = _strip_leading_jvm_annotations(clean[adv_end : adv_end + 600])
+            # Skip stacked annotations (e.g. @Order(1) or long @Operation) after advice before reading method header
+            tail = _strip_leading_jvm_annotations(clean[adv_end : adv_end + 8000])
             sig_m = re.search(r"\b([a-zA-Z_]\w*)\s*\(([^)]{0,320})\)", tail)
             adv_meth = sig_m.group(1) if sig_m else _enclosing_method_at(lidx.line_of(adv_end), method_spans)
             param_types: dict[str, str] = {}
@@ -1340,8 +1347,8 @@ def extract_jvm_channels(
                 is_cls_lvl = False
                 meth = _enclosing_method_at(ln, method_spans)
                 if not meth:
-                    # Forward-scan past stacked annotations (`@AuditAction` + `@Transactional`) to bind exact method name
-                    tail_a = _strip_leading_jvm_annotations(clean[pos_a : pos_a + 600])
+                    # Forward-scan past stacked annotations (including >600-char @Operation + @Parameter blocks) to bind exact method name
+                    tail_a = _strip_leading_jvm_annotations(clean[pos_a : pos_a + 8000])
                     head_a = tail_a[:260]
                     if not re.match(r"\s*(?:public|protected|private|static|final|abstract|\s)*(?:class|interface|enum|record)\b", head_a):
                         msig = re.match(r"[^;{}=)]*?\b([a-zA-Z_]\w*)\s*\(", head_a)
@@ -1351,8 +1358,8 @@ def extract_jvm_channels(
                     # Fallback: nearest method span starting right below stacked annotations ONLY if no `;` or `}` intervenes
                     for ms in method_spans:
                         sl_m = ms.get("startLine", 0)
-                        if ln <= sl_m <= ln + 6:
-                            between = clean[am.end() : lidx.offset_of(sl_m)] if hasattr(lidx, "offset_of") else clean[am.end() : am.end() + 260]
+                        if ln <= sl_m <= ln + 65:
+                            between = clean[am.end() : lidx.offset_of(sl_m)] if hasattr(lidx, "offset_of") else clean[am.end() : am.end() + 8000]
                             if ";" not in between and "}" not in between:
                                 meth = ms["name"]
                             break
