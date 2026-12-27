@@ -1903,6 +1903,19 @@ def run_shape_check(
                 nodes, inv.get("edges") or [], in_scope_fn=in_scope, filter_query=filter_query, focus_files=eff_focus_canon, mode="audit"
             )
         )
+        from .adaptive import detect_wl_topological_deviations
+        wl_cg = {"nodes": nodes, "edges": inv.get("edges") or []}
+        for wf in detect_wl_topological_deviations(wl_cg, eff_prof, focus_files=eff_focus_canon):
+            wfile = str(wf.get("file") or "")
+            if wfile and not in_scope(wfile):
+                continue
+            if fq and fq not in f"{wfile} {wf.get('subject', '')} {wf.get('missingFeature', '')} {wf.get('cohortKey', '')}".lower():
+                continue
+            static_guard_findings.append({
+                **wf,
+                "severity": "MEDIUM",
+                "reason": wf.get("reason") or wf.get("message", ""),
+            })
         # Reverse coupledTriplets audit over lagging sibling git commit ranges (`lastSyncedSha..HEAD`)
         if since_watermark and lag_state and eff_prof.get("coupledTriplets"):
             from .check_diff import _is_log_only_delta, _strip_line_comments_by_ext, collect_diff_deltas

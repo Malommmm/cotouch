@@ -7,13 +7,23 @@ from __future__ import annotations
 import collections
 import datetime
 import json
+import os
 import re
 import secrets
 from pathlib import Path
 from typing import Any
 
-from .common import WIKILINK_RE, anchor_regex, read_text
+from .common import WIKILINK_RE, _git, anchor_regex, is_git_repo, read_text
 from .eval import collect_governance
+from .evolve import (
+    _match_glob,
+    compute_posterior_precision,
+    learned_rules_path,
+    load_learned_rules,
+    normalize_repo_rel_path,
+    save_learned_rules,
+)
+from .store import load_rule_telemetry
 from .verify import extract_review_date, parse_frontmatter, parse_rule_rows, valid_iso_date
 
 VALID_FLAG_KINDS = (
@@ -222,11 +232,55 @@ def _normalize_node_rel(target: str, node_rels: set[str], graph_dir_rel: str = "
     return None, []
 
 
+def _collect_workspace_known_files(
+    root: Path,
+    sib_map: dict[str, dict[str, Any]] | None = None,
+) -> set[str]:
+    """Collect normalized existing repo files within `root` and explicit `sib_map` peers only."""
+    known: set[str] = set()
+    skip_dirs = {".git", ".cotouch", "node_modules", "target", "dist", "build", "__pycache__"}
+
+    def _collect_one(base: Path, alias: str, src_base: str) -> None:
+        if not base.is_dir():
+            return
+        if is_git_repo(base):
+            proc = _git(base, "ls-files", "--cached", "--others", "--exclude-standard")
+            if proc.returncode == 0:
+                for raw in proc.stdout.splitlines():
+                    rel = raw.strip().replace("\\", "/")
+                    if rel and (base / rel).is_file():
+                        known.add(normalize_repo_rel_path(rel, alias, src_base))
+                return
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".")]
+            dp = Path(dirpath)
+            for fn in filenames:
+                fp = dp / fn
+                try:
+                    rel = fp.relative_to(base).as_posix()
+                except ValueError:
+                    continue
+                known.add(normalize_repo_rel_path(rel, alias, src_base))
+
+    _collect_one(root, "", "")
+    if sib_map:
+        for alias, scfg in sorted(sib_map.items()):
+            if not isinstance(scfg, dict) or not scfg.get("available"):
+                continue
+            abs_dir = scfg.get("abs")
+            if abs_dir is None:
+                continue
+            _collect_one(Path(abs_dir), alias, str(scfg.get("srcBase") or ""))
+    return known
+
+
 def run_prune_audit(
     root: Path,
     prof: dict[str, Any],
     graph_dir: Path,
     retire_target: str = "",
+    sib_map: dict[str, dict[str, Any]] | None = None,
+    prune_learned_rules: bool = False,
 ) -> dict[str, Any]:
     """Read-only Knowledge Factory hygiene, anti-hoarding, TTL, and safe-retirement advisor."""
     today = datetime.date.today().isoformat()
@@ -370,6 +424,60 @@ def run_prune_audit(
     flags_res = list_flags(root, graph_dir, include_resolved=False)
     open_flags = flags_res["flags"]
 
+    all_learned = load_learned_rules(root, include_inactive=True)
+    rule_telemetry = load_rule_telemetry(root) if all_learned else {}
+    known_files = _collect_workspace_known_files(root, sib_map=sib_map) if all_learned else set()
+    active_learned: list[dict[str, Any]] = []
+    dampened_learned: list[dict[str, Any]] = []
+    dead_learned: list[dict[str, Any]] = []
+    surviving_learned: list[dict[str, Any]] = []
+    for lr in all_learned:
+        rid = str(lr["id"])
+        st_lr = str(lr.get("status") or "ACTIVE").upper()
+        t_row = rule_telemetry.get(rid)
+        prec = compute_posterior_precision(t_row)
+        is_dampened = (st_lr != "ACTIVE") or (t_row is not None and prec < 0.35)
+        trig_glob = str((lr.get("trigger") or {}).get("pathGlob") or "")
+        tgt_glob = str((lr.get("target") or {}).get("pathGlob") or "")
+        trig_hit = any(_match_glob(f, trig_glob) for f in known_files)
+        tgt_hit = any(_match_glob(f, tgt_glob) for f in known_files)
+        is_dead = (not trig_hit) or (not tgt_hit)
+        info_lr = {
+            "id": rid,
+            "status": st_lr,
+            "bridge": lr.get("bridge", ""),
+            "triggerGlob": trig_glob,
+            "targetGlob": tgt_glob,
+            "posteriorPrecision": round(prec, 4),
+        }
+        if is_dead:
+            info_lr["health"] = "DEAD_GLOB"
+            dead_learned.append(info_lr)
+        elif is_dampened:
+            info_lr["health"] = "DAMPENED"
+            dampened_learned.append(info_lr)
+        else:
+            info_lr["health"] = "ACTIVE"
+            active_learned.append(info_lr)
+            surviving_learned.append(lr)
+
+    pruned_learned_count = 0
+    if prune_learned_rules and (all_learned or learned_rules_path(root).is_file()):
+        pruned_learned_count = len(all_learned) - len(surviving_learned)
+        save_learned_rules(root, surviving_learned, replace=True)
+
+    learned_rule_health = {
+        "total": len(all_learned),
+        "activeCount": len(active_learned),
+        "dampenedCount": len(dampened_learned),
+        "deadGlobCount": len(dead_learned),
+        "prunedCount": pruned_learned_count,
+        "pruned": bool(prune_learned_rules),
+        "active": active_learned,
+        "dampened": dampened_learned,
+        "deadGlob": dead_learned,
+    }
+
     retirement_plan: dict[str, Any] | None = None
     if retire_target:
         grel = graph_dir.relative_to(root).as_posix() if graph_dir.is_relative_to(root) else ""
@@ -439,6 +547,9 @@ def run_prune_audit(
         f"`{sum(1 for x in stale_transient if x['state'] == 'missing_review_date')}` missing `review_by`)",
         f"- **Expired / Invalid Suppressions**: `{len(expired_sups)}`",
         f"- **Open Curator Flags**: `{len(open_flags)}`",
+        f"- **Learned Co-Change Rules**: `{learned_rule_health['total']}` total (`{learned_rule_health['activeCount']}` active · `{learned_rule_health['dampenedCount']}` dampened · `{learned_rule_health['deadGlobCount']}` dead-glob"
+        + (f" · `{pruned_learned_count}` pruned" if prune_learned_rules else "")
+        + ")",
     ]
     if bloated_nodes:
         md_lines.extend(["", "### Bloated / High-Density Nodes (Split or Prune Candidates)"])
@@ -463,6 +574,13 @@ def run_prune_audit(
         md_lines.extend(["", "### Open Working-Agent Flags (For Next Curator Pass)"])
         for fl in open_flags[:20]:
             md_lines.append(f"- **`{fl['id']}`** `[{fl['kind']}]` `{fl['target']}` — {fl['note']}")
+    if dampened_learned or dead_learned:
+        md_lines.extend(["", "### Learned Rule Health (Dampened / Dead-Glob Candidates)"])
+        for dl in (dampened_learned + dead_learned)[:20]:
+            md_lines.append(
+                f"- **[{dl['health']}]** `{dl['id']}` (`{dl['triggerGlob']}` -> `{dl['targetGlob']}`, "
+                f"precision={dl['posteriorPrecision']:.2f})"
+            )
     if retirement_plan:
         md_lines.extend([
             "",
@@ -499,12 +617,17 @@ def run_prune_audit(
             "missingReviewDateItems": sum(1 for x in stale_transient if x["state"] == "missing_review_date"),
             "expiredSuppressions": len(expired_sups),
             "openFlags": len(open_flags),
+            "learnedRulesTotal": learned_rule_health["total"],
+            "learnedRulesActive": learned_rule_health["activeCount"],
+            "learnedRulesDampened": learned_rule_health["dampenedCount"],
+            "learnedRulesDeadGlob": learned_rule_health["deadGlobCount"],
         },
         "bloatedNodes": bloated_nodes,
         "highChurnAckNodes": high_churn_acks,
         "staleTransientItems": stale_transient,
         "expiredSuppressions": expired_sups,
         "openFlags": open_flags,
+        "learnedRuleHealth": learned_rule_health,
         "retirementPlan": retirement_plan,
         "markdown": "\n".join(md_lines),
     }

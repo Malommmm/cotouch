@@ -149,6 +149,41 @@ def _ctx(args: argparse.Namespace, required: bool = True) -> tuple[Path, Path, d
     )
 
 
+def _attach_adaptive_edge_weights(
+    root: Path,
+    cg: dict[str, Any] | None,
+    *,
+    force_retrain: bool = False,
+) -> dict[str, Any] | None:
+    if not isinstance(cg, dict):
+        return cg
+    from .common import git_head
+    from .store import load_adaptive_weights, save_adaptive_weights
+    head_sha, _ = git_head(root)
+    if cg.get("localSubgraph"):
+        if head_sha:
+            cached_w = load_adaptive_weights(root, head_sha)
+            if cached_w and cached_w.get("calibrated") and isinstance(cached_w.get("weights"), dict):
+                cg["learnedEdgeWeights"] = dict(cached_w["weights"])
+        return cg
+    cached_w = None if (force_retrain or not head_sha) else load_adaptive_weights(root, head_sha)
+    if cached_w is not None:
+        if cached_w.get("calibrated") and isinstance(cached_w.get("weights"), dict):
+            cg["learnedEdgeWeights"] = dict(cached_w["weights"])
+        return cg
+    if not head_sha:
+        return cg
+    from .adaptive import learn_repo_edge_weights
+    from .evo import load_or_build_evo_index
+    evo_idx = load_or_build_evo_index(root, need_commits=True)
+    learned = learn_repo_edge_weights(cg, evo_idx)
+    if learned.get("calibrated") or head_sha:
+        save_adaptive_weights(root, head_sha, learned)
+    if learned.get("calibrated") and isinstance(learned.get("weights"), dict):
+        cg["learnedEdgeWeights"] = dict(learned["weights"])
+    return cg
+
+
 def _get_code_graph(
     root: Path,
     gdir: Path,
@@ -159,17 +194,19 @@ def _get_code_graph(
 ) -> dict[str, Any]:
     cg = None if refresh else load_code_graph(gdir)
     if cg is not None:
-        return cg
+        return _attach_adaptive_edge_weights(root, cg, force_retrain=refresh) or cg
     if not refresh and target_hints and not ((gdir / "_meta/project-profile.json").is_file() or gdir.is_dir()):
         from .cache import try_load_local_code_graph
         local_cg = try_load_local_code_graph(root, prof, sib, target_hints)
         if local_cg is not None:
-            return local_cg
+            return _attach_adaptive_edge_weights(root, local_cg, force_retrain=False) or local_cg
     inv = scan(root, prof, sib)
     if (gdir / "_meta/project-profile.json").is_file() or gdir.is_dir():
         write_code_graph(gdir, inv)
-        return load_code_graph(gdir) or build_code_graph_payload(inv)
-    return build_code_graph_payload(inv)
+        cg_out = load_code_graph(gdir) or build_code_graph_payload(inv)
+        return _attach_adaptive_edge_weights(root, cg_out, force_retrain=refresh) or cg_out
+    cg_out = build_code_graph_payload(inv)
+    return _attach_adaptive_edge_weights(root, cg_out, force_retrain=refresh) or cg_out
 
 
 def _verify_out(res: dict[str, Any], report: str | None) -> dict[str, Any]:
@@ -640,10 +677,17 @@ def cmd_auto(a: argparse.Namespace) -> int:
 def cmd_eval(a: argparse.Namespace) -> int:
     from .eval import run_eval
     root, gdir, prof, sib = _ctx(a, required=False)
-    res = run_eval(root, prof, gdir, sib, since=a.since or None, until=a.until or None,
-                   split_at=a.split_at, min_files=a.min_files, max_files=a.max_files,
-                   max_commits=a.max_commits, depth=a.depth, scope=a.scope or None,
-                   include_sql=a.include_sql)
+    res = run_eval(
+        root, prof, gdir, sib,
+        since=a.since or None, until=a.until or None,
+        split_at=a.split_at, min_files=a.min_files, max_files=a.max_files,
+        max_commits=a.max_commits, depth=a.depth, scope=a.scope or None,
+        include_sql=a.include_sql,
+        learn_rules=bool(getattr(a, "learn_rules", False)),
+        apply_rules=bool(getattr(a, "apply_rules", False)),
+        max_fp_rate=float(getattr(a, "max_fp_rate", 0.02)),
+        min_support=int(getattr(a, "min_support", 2)),
+    )
     if a.out:
         out = Path(a.out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -893,8 +937,13 @@ def cmd_flags(a: argparse.Namespace) -> int:
 
 def cmd_prune(a: argparse.Namespace) -> int:
     from .hygiene import run_prune_audit
-    root, gdir, prof, _ = _ctx(a, required=False)
-    res = run_prune_audit(root, prof, gdir, retire_target=a.retire or "")
+    root, gdir, prof, sib = _ctx(a, required=False)
+    res = run_prune_audit(
+        root, prof, gdir,
+        retire_target=a.retire or "",
+        sib_map=sib,
+        prune_learned_rules=bool(getattr(a, "prune_learned_rules", False)),
+    )
     if not res.get("ok"):
         _dump(res)
         return 1
@@ -1102,6 +1151,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--depth", type=int, default=2)
     s.add_argument("--scope", action="append", default=[], help="optional glob(s) narrowing evaluated paths")
     s.add_argument("--include-sql", action="store_true", help="include .sql migration files in co-change sets")
+    s.add_argument("--learn-rules", action="store_true", help="mine historical follow-up omissions and verify candidate rules via CEGIS replay")
+    s.add_argument("--apply-rules", action="store_true", help="persist verified rules to .cotouch/learned-rules.json")
+    s.add_argument("--max-fp-rate", type=float, default=0.02, help="max false-positive commit rate for CEGIS rule acceptance (default 0.02)")
+    s.add_argument("--min-support", type=int, default=2, help="minimum historical omission support count for rule synthesis (default 2)")
     s.add_argument("--out", default="", help="optional JSON report output path")
     s.set_defaults(fn=cmd_eval)
 
@@ -1192,6 +1245,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("prune", help="read-only Knowledge Factory hygiene, TTL, anti-hoarding, and safe node-retirement advisor")
     common(s)
     s.add_argument("--retire", default="", help="optional doc node path (e.g. flows/legacy.md) to compute safe deletion/migration plan")
+    s.add_argument("--prune-learned-rules", action="store_true", help="remove dampened/inactive or dead-glob rules from .cotouch/learned-rules.json")
     s.add_argument("--format", choices=["markdown", "json"], default="markdown")
     s.set_defaults(fn=cmd_prune)
 

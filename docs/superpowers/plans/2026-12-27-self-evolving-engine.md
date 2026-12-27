@@ -59,12 +59,12 @@ Phase 3 (Independent Swarm Adversarial Review & Full Gate Suite):
 
 **Interfaces:**
 - Consumes from `engine/cotouch/contracts.py`:
-  - `_extract_jvm_fields(txt: str, is_lombok_data: bool = False) -> list[dict[str, Any]]`
-  - `_extract_jvm_enum_constants(raw_txt: str) -> list[str]`
-  - `_extract_jvm_enum_dispatches(raw_txt: str) -> list[dict[str, Any]]`
-  - `_extract_jvm_jackson_info(raw_txt: str, class_name: str, super_types: list[str]) -> dict[str, Any]`
-  - `extract_ts_enum_literal_gates(raw_txt: str, rel: str = "") -> dict[str, Any]`
-  - `_extract_ts_obj_prop_expr(obj_body: str, key_name: str) -> str | None`
+  - `_extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[str, Any]]`
+  - `_extract_jvm_enum_constants(clean: str, stem: str) -> list[str]`
+  - `_extract_jvm_enum_dispatches(clean: str) -> list[dict[str, Any]]`
+  - `_extract_jvm_jackson_info(clean: str, stem: str, extends_types: set[str], implements_types: set[str], super_generics: dict[str, list[str]], methods: list[dict[str, Any]], functions: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]`
+  - `extract_ts_enum_literal_gates(raw_txt: str, rel: str) -> tuple[list[dict[str, Any]], list[str]]`
+  - `_extract_ts_obj_prop_expr(obj_str: str, prop_name: str) -> str`
 - Produces in `engine/cotouch/fuzz_harness.py`:
   - `ddmin_shrink(items: list[Any], is_failure: Callable[[list[Any]], bool], max_checks: int = 400) -> list[Any]`
   - `generate_hostile_java_unit(rng: random.Random, idx: int) -> dict[str, Any]`

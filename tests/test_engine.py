@@ -10735,13 +10735,18 @@ public class PlanWorkflowController {
         """Permanent AST parity guard: new heuristic rules stay MEDIUM (0% --strict false-block) & subprocess text calls pass utf-8."""
         import ast
 
-        guards_src = (ENGINE / "cotouch/guards.py").read_text(encoding="utf-8")
-        tree = ast.parse(guards_src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run":
-                kw_names = {kw.arg for kw in node.keywords if kw.arg}
-                if "text" in kw_names:
-                    self.assertIn("encoding", kw_names, "subprocess.run(text=True) in guards.py must specify encoding='utf-8'")
+        for fname_sub in ("guards.py", "adaptive.py", "evolve.py", "fuzz_harness.py"):
+            sub_src = (ENGINE / "cotouch" / fname_sub).read_text(encoding="utf-8")
+            tree = ast.parse(sub_src)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run":
+                    kw_names = {kw.arg for kw in node.keywords if kw.arg}
+                    if "text" in kw_names:
+                        self.assertIn(
+                            "encoding",
+                            kw_names,
+                            f"subprocess.run(text=True) in {fname_sub} must specify encoding='utf-8'",
+                        )
 
         heuristic_codes = (
             "ENUM_FRONTEND_GATE_UNTOUCHED",
@@ -10750,8 +10755,10 @@ public class PlanWorkflowController {
             "JACKSON_FORMAT_SERIALIZER_CONFLICT",
             "READONLY_SIBLING_LAG_OVERLAP",
             "READONLY_SIBLING_LAG_TRIPLET_DRIFT",
+            "WL_TOPOLOGICAL_DEVIATION",
+            "LEARNED_COCHANGE_RULE",
         )
-        for fname in ("guards.py", "check_diff.py", "audit.py"):
+        for fname in ("guards.py", "check_diff.py", "audit.py", "adaptive.py", "evolve.py"):
             src = (ENGINE / "cotouch" / fname).read_text(encoding="utf-8")
             for hcode in heuristic_codes:
                 self.assertNotRegex(
@@ -11135,6 +11142,343 @@ public class PlanWorkflowController {
             any(b["kind"] == "NO_SIBLING_REPOS_CONFIGURED" for b in sc_nosib.get("blindSpots") or ()),
             sc_nosib.get("blindSpots"),
         )
+
+    def test_v312_self_evolving_pipeline_eval_learn_checkdiff_dampen_prune_and_mcp(self) -> None:
+        """End-to-end self-evolving pipeline: zero new subcommands, root-only eval/prune, eval --learn-rules --apply-rules, >400-node warm localSubgraph brief, check-diff LEARNED_COCHANGE_RULE + WL_TOPOLOGICAL_DEVIATION (never HIGH), dampening via flag/commit advances, prune --prune-learned-rules, and MCP outputSchema parity."""
+        import argparse
+        import contextlib
+        import io
+        import os
+
+        from cotouch.cli import _get_code_graph, build_parser
+        from cotouch.mcp_server import handle_mcp_request
+
+        # 1. Zero new top-level CLI subcommands (`eval` and `prune` extended cleanly)
+        parser = build_parser()
+        sub_actions = [a for a in parser._subparsers._actions if isinstance(a, argparse._SubParsersAction)]
+        self.assertEqual(len(sub_actions), 1)
+        cmd_names = set(sub_actions[0].choices.keys())
+        self.assertEqual(
+            cmd_names,
+            {
+                "demo", "scan", "doctor", "init", "draft", "verify", "fix-anchors", "sync",
+                "query", "triage", "brief", "check-diff", "auto", "hook", "install-hooks",
+                "setup", "eval", "export-html", "export", "fingerprint", "vendor",
+                "route-map", "shape-check", "api-impact", "trace", "mesh", "flag",
+                "flags", "prune", "locate", "search", "mcp",
+            },
+        )
+        eval_args = parser.parse_args(["eval", "--learn-rules", "--apply-rules", "--max-fp-rate", "0.02", "--min-support", "2"])
+        self.assertTrue(eval_args.learn_rules)
+        self.assertTrue(eval_args.apply_rules)
+        prune_args = parser.parse_args(["prune", "--prune-learned-rules"])
+        self.assertTrue(prune_args.prune_learned_rules)
+
+        # 2. Build Zero-Doc primary repo `be` (>400 nodes + 1-WL endpoint cohort) & sibling `web` repo
+        ws = Path(self._tmp.name) / "v312_self_evolving_ws"
+        be = ws / "be"
+        web = ws / "web"
+        be.mkdir(parents=True)
+        web.mkdir(parents=True)
+
+        be_init_files: dict[str, str] = {
+            "pom.xml": "<project><artifactId>acme-evolve</artifactId></project>\n",
+            "src/main/java/demo/dispatch/OrderDispatchHandler.java": (
+                "package demo.dispatch;\n"
+                "public class OrderDispatchHandler {\n"
+                "  public String step() { return \"order\"; }\n"
+                "}\n"
+            ),
+            "src/main/java/demo/dispatch/ReviewQuotaHandler.java": (
+                "package demo.dispatch;\n"
+                "public class ReviewQuotaHandler {\n"
+                "  public String step() { return \"review\"; }\n"
+                "}\n"
+            ),
+            "src/main/java/demo/export/BillingSettlementJob.java": (
+                "package demo.export;\n"
+                "public class BillingSettlementJob {\n"
+                "  public String runExport() { return \"billing\"; }\n"
+                "}\n"
+            ),
+            "src/main/java/demo/export/AuditRetentionJob.java": (
+                "package demo.export;\n"
+                "public class AuditRetentionJob {\n"
+                "  public String runExport() { return \"audit\"; }\n"
+                "}\n"
+            ),
+            "src/main/java/demo/aspect/AuditAspect.java": (
+                "package demo.aspect;\n"
+                "import org.aspectj.lang.annotation.*;\n"
+                "@Aspect\n"
+                "public class AuditAspect {\n"
+                "  @Around(\"@annotation(demo.aspect.AuditLog)\")\n"
+                "  public Object log() { return null; }\n"
+                "}\n"
+            ),
+            "src/main/java/demo/order/controller/OrderController.java": (
+                "package demo.order.controller;\n"
+                "import demo.aspect.AuditLog;\n"
+                "import org.springframework.web.bind.annotation.*;\n"
+                "@RestController\n"
+                "@RequestMapping(\"/orders\")\n"
+                "public class OrderController {\n"
+                "  @AuditLog\n"
+                "  @PostMapping(\"/create\")\n"
+                "  public Boolean create() { return true; }\n\n"
+                "  @AuditLog\n"
+                "  @PostMapping(\"/update\")\n"
+                "  public Boolean update() { return true; }\n\n"
+                "  @AuditLog\n"
+                "  @PostMapping(\"/submit\")\n"
+                "  public Boolean submit() { return true; }\n\n"
+                "  @AuditLog\n"
+                "  @PostMapping(\"/approve\")\n"
+                "  public Boolean approve() { return true; }\n\n"
+                "  @AuditLog\n"
+                "  @PostMapping(\"/reject\")\n"
+                "  public Boolean reject() { return true; }\n\n"
+                "  @AuditLog\n"
+                "  @PostMapping(\"/archive\")\n"
+                "  public Boolean archive() { return true; }\n"
+                "}\n"
+            ),
+        }
+        for i in range(20):
+            be_init_files[f"src/main/java/demo/pub/Pub{i}Controller.java"] = (
+                f"package demo.pub;\nimport org.springframework.web.bind.annotation.*;\n"
+                f"@RestController\n@RequestMapping(\"/pub\")\npublic class Pub{i}Controller {{\n"
+                f"  @PostMapping(\"/item{i}\") public Boolean item{i}() {{ return true; }}\n"
+                f"}}\n"
+            )
+        for i in range(405):
+            be_init_files[f"src/main/java/demo/pad/Pad{i}Helper.java"] = (
+                f"package demo.pad;\npublic class Pad{i}Helper {{ public int v() {{ return {i}; }} }}\n"
+            )
+
+        def _commit_at(repo: Path, files: dict[str, str], msg: str, iso_ts: str) -> None:
+            for rel, content in files.items():
+                _w(repo / rel, content)
+            env = dict(os.environ, GIT_AUTHOR_DATE=iso_ts, GIT_COMMITTER_DATE=iso_ts)
+            subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(repo), "add", "--", *files.keys()], check=True, env=env)
+            subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(repo), "commit", "-q", "-m", msg], check=True, env=env)
+
+        _git_init_commit(be, be_init_files, msg="chore: init backend")
+        _git_init_commit(web, {
+            "package.json": '{"name": "acme-web"}\n',
+            "src/views/dispatch/OrderDispatchPage.vue": "<template><div>order v1</div></template>\n",
+            "src/views/dispatch/ReviewQuotaPage.vue": "<template><div>review v1</div></template>\n",
+            "src/views/export/BillingSettlementView.vue": "<template><div>billing v1</div></template>\n",
+            "src/views/export/AuditRetentionView.vue": "<template><div>audit v1</div></template>\n",
+        }, msg="chore: init web")
+
+        # Two historical dispatch omission pairs + two historical export omission pairs
+        _commit_at(be, {"src/main/java/demo/dispatch/OrderDispatchHandler.java": "package demo.dispatch;\npublic class OrderDispatchHandler {\n  public String step() { return \"order-v2\"; }\n}\n"}, "feat: update order dispatch", "2026-12-01T10:00:00Z")
+        _commit_at(web, {"src/views/dispatch/OrderDispatchPage.vue": "<template><div>order v2</div></template>\n"}, "fix: sync order dispatch page", "2026-12-01T10:30:00Z")
+
+        _commit_at(be, {"src/main/java/demo/dispatch/ReviewQuotaHandler.java": "package demo.dispatch;\npublic class ReviewQuotaHandler {\n  public String step() { return \"review-v2\"; }\n}\n"}, "feat: update review quota", "2026-12-02T10:00:00Z")
+        _commit_at(web, {"src/views/dispatch/ReviewQuotaPage.vue": "<template><div>review v2</div></template>\n"}, "fix: sync review quota page", "2026-12-02T10:30:00Z")
+
+        _commit_at(be, {"src/main/java/demo/export/BillingSettlementJob.java": "package demo.export;\npublic class BillingSettlementJob {\n  public String runExport() { return \"billing-v2\"; }\n}\n"}, "feat: update billing settlement job", "2026-12-03T10:00:00Z")
+        _commit_at(web, {"src/views/export/BillingSettlementView.vue": "<template><div>billing v2</div></template>\n"}, "fix: sync billing settlement view", "2026-12-03T10:30:00Z")
+
+        _commit_at(be, {"src/main/java/demo/export/AuditRetentionJob.java": "package demo.export;\npublic class AuditRetentionJob {\n  public String runExport() { return \"audit-v2\"; }\n}\n"}, "feat: update audit retention job", "2026-12-04T10:00:00Z")
+        _commit_at(web, {"src/views/export/AuditRetentionView.vue": "<template><div>audit v2</div></template>\n"}, "fix: sync audit retention view", "2026-12-04T10:30:00Z")
+
+        for k in range(12):
+            _commit_at(
+                be,
+                {f"src/main/java/demo/pad/Pad{k}Helper.java": f"package demo.pad;\npublic class Pad{k}Helper {{ public int v() {{ return {k + 100}; }} }}\n"},
+                f"feat: adjust pad {k}",
+                f"2026-12-05T{10 + k // 2:02d}:{(k % 2) * 30:02d}:00Z",
+            )
+
+        def _run_cli_json(argv: list[str], *, expect_rc: int = 0) -> dict[str, object]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli.main(argv)
+            self.assertEqual(rc, expect_rc, f"CLI {argv} returned {rc}: {buf.getvalue()}")
+            return json.loads(buf.getvalue())
+
+        # 3. Verify root-only invariant on `eval --learn-rules` when no `--peer` is passed
+        eval_root_only = _run_cli_json(["eval", "--root", str(be), "--learn-rules"])
+        self.assertEqual(eval_root_only["ruleSynthesis"]["minedPairsCount"], 0, eval_root_only["ruleSynthesis"])
+        self.assertEqual(eval_root_only["ruleSynthesis"]["acceptedRules"], [], eval_root_only["ruleSynthesis"])
+        self.assertFalse((be / ".cotouch/learned-rules.json").exists())
+
+        # 4. `cotouch eval --peer <web> --learn-rules --apply-rules` writes `<root>/.cotouch/learned-rules.json`
+        eval_res = _run_cli_json(["eval", "--root", str(be), "--peer", str(web), "--learn-rules", "--apply-rules"])
+        synth = eval_res["ruleSynthesis"]
+        self.assertTrue(synth["applied"], synth)
+        rules_file = be / ".cotouch/learned-rules.json"
+        self.assertTrue(rules_file.is_file())
+        saved_rules_doc = json.loads(rules_file.read_text(encoding="utf-8"))
+        saved_rules = saved_rules_doc["rules"]
+        self.assertEqual(len(saved_rules), 2, saved_rules)
+        wf_rule = next(r for r in saved_rules if "Handler" in r["trigger"]["pathGlob"])
+        exp_rule = next(r for r in saved_rules if "Job" in r["trigger"]["pathGlob"])
+        self.assertTrue(wf_rule["target"]["pathGlob"].startswith("web:"), wf_rule)
+        self.assertTrue(exp_rule["target"]["pathGlob"].startswith("web:"), exp_rule)
+
+        # 5. Warm SQLite cache (>400 nodes) and verify `brief` on `localSubgraph` surfaces `learnedRulesMatched` & MCP `outputSchema`
+        prof_w = load_profile(be, be / "docs/cotouch", [str(web)], required=False)
+        sib_w = siblings(be, prof_w)
+        inv_w = scan(be, prof_w, sib_w, use_cache=True, persist_cache=True)
+        self.assertGreater(len(inv_w["entityNodes"]), 400)
+        cg_local = _get_code_graph(
+            be,
+            be / "docs/cotouch",
+            prof_w,
+            sib_w,
+            target_hints=["src/main/java/demo/dispatch/OrderDispatchHandler.java"],
+        )
+        self.assertTrue(cg_local.get("localSubgraph"), "Expected >400-node warm SQLite localSubgraph cache")
+
+        brief_res = _run_cli_json([
+            "brief", "--root", str(be), "--peer", str(web), "--format", "json",
+            "src/main/java/demo/dispatch/OrderDispatchHandler.java",
+        ])
+        self.assertTrue(
+            any(m["ruleId"] == wf_rule["id"] and m["missingFile"] == "web:views/dispatch/OrderDispatchPage.vue" for m in brief_res.get("learnedRulesMatched") or ()),
+            brief_res.get("learnedRulesMatched"),
+        )
+        all_tps = (brief_res.get("mustCheckTouchpoints") or []) + (brief_res.get("extendedTouchpoints") or [])
+        learned_tps = [tp for tp in all_tps if tp.get("file") == "web:views/dispatch/OrderDispatchPage.vue"]
+        self.assertEqual(len(learned_tps), 1, all_tps)
+        self.assertEqual(learned_tps[0]["via"], "LEARNED_COCHANGE_RULE")
+
+        list_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        tool_by_name = {t["name"]: t for t in list_resp["result"]["tools"]}
+
+        def _assert_mcp_schema(tool_name: str, payload: dict[str, object]) -> None:
+            schema = tool_by_name[tool_name]["outputSchema"]
+            props = schema["properties"]
+            type_map = {"boolean": bool, "integer": int, "string": str, "array": list, "object": dict}
+            for req_key in schema["required"]:
+                self.assertIn(req_key, payload, f"{tool_name} missing required key {req_key}")
+                exp_t = props[req_key].get("type")
+                if exp_t in type_map:
+                    if exp_t == "integer":
+                        self.assertTrue(isinstance(payload[req_key], int) and not isinstance(payload[req_key], bool))
+                    else:
+                        self.assertIsInstance(payload[req_key], type_map[exp_t])
+            json.dumps(payload, ensure_ascii=False)
+
+        mcp_brief = handle_mcp_request(
+            {
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "cotouch_brief",
+                    "arguments": {
+                        "root": str(be),
+                        "peers": [str(web)],
+                        "targets": ["src/main/java/demo/dispatch/OrderDispatchHandler.java"],
+                    },
+                },
+            }
+        )["result"]
+        self.assertIs(mcp_brief["isError"], False)
+        _assert_mcp_schema("cotouch_brief", mcp_brief["structuredContent"])
+        self.assertTrue(
+            any(m["ruleId"] == wf_rule["id"] for m in mcp_brief["structuredContent"]["learnedRulesMatched"]),
+            mcp_brief["structuredContent"]["learnedRulesMatched"],
+        )
+
+        # 6. `check-diff` fires LEARNED_COCHANGE_RULE (MEDIUM) and WL_TOPOLOGICAL_DEVIATION (MEDIUM, never blocking --strict)
+        ctrl_path = be / "src/main/java/demo/order/controller/OrderController.java"
+        ctrl_orig = ctrl_path.read_text(encoding="utf-8")
+        ctrl_path.write_text(
+            ctrl_orig.replace(
+                "public Boolean archive() { return true; }\n}\n",
+                "public Boolean archive() { return true; }\n\n  @PostMapping(\"/forceClose\")\n  public Boolean forceClose() { return true; }\n}\n",
+            ),
+            encoding="utf-8",
+        )
+        wf_path = be / "src/main/java/demo/dispatch/OrderDispatchHandler.java"
+        wf_orig = wf_path.read_text(encoding="utf-8")
+        wf_path.write_text(
+            wf_orig.replace("\"order-v2\"", "\"order-v3\""),
+            encoding="utf-8",
+        )
+
+        cd_res = _run_cli_json(["check-diff", "--root", str(be), "--peer", str(web), "--format", "json", "--strict"], expect_rc=0)
+        self.assertTrue(cd_res["ok"])
+        self.assertEqual(cd_res["highCount"], 0)
+        lrn_hits = [f for f in cd_res["findings"] if f["code"] == "LEARNED_COCHANGE_RULE"]
+        wl_hits = [f for f in cd_res["findings"] if f["code"] == "WL_TOPOLOGICAL_DEVIATION"]
+        self.assertEqual(len(lrn_hits), 1, cd_res["findings"])
+        self.assertEqual(lrn_hits[0]["severity"], "MEDIUM")
+        self.assertEqual(lrn_hits[0]["missingFile"], "web:views/dispatch/OrderDispatchPage.vue")
+        self.assertEqual(len(wl_hits), 1, cd_res["findings"])
+        self.assertEqual(wl_hits[0]["severity"], "MEDIUM")
+        self.assertEqual(wl_hits[0]["missingFeature"], "ADVISES:AuditAspect")
+
+        mcp_cd_active = handle_mcp_request(
+            {
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "cotouch_check_diff", "arguments": {"root": str(be), "peers": [str(web)]}},
+            }
+        )["result"]
+        self.assertIs(mcp_cd_active["isError"], False)
+        _assert_mcp_schema("cotouch_check_diff", mcp_cd_active["structuredContent"])
+
+        # Restore OrderController so subsequent check-diff only tests the learned rule dampening & clean==True invariant
+        ctrl_path.write_text(ctrl_orig, encoding="utf-8")
+
+        # 7. Dampen `wf_rule` via `cotouch flag --kind false-positive` + 3 ignored commit advances -> blindSpots & clean == True
+        _run_cli_json([
+            "flag", "--root", str(be), "--kind", "false-positive",
+            "--target", wf_rule["id"], "--note", "workflow service refactor does not need vue change",
+        ])
+        for adv_idx in range(3):
+            _commit_at(
+                be,
+                {f"src/main/java/demo/pad/Pad{20 + adv_idx}Helper.java": f"package demo.pad;\npublic class Pad{20 + adv_idx}Helper {{ public int v() {{ return {adv_idx + 99}; }} }}\n"},
+                f"chore: advance commit {adv_idx}",
+                f"2026-12-06T1{adv_idx}:00:00Z",
+            )
+            _run_cli_json(["check-diff", "--root", str(be), "--peer", str(web), "--format", "json"])
+
+        cd_dampened = _run_cli_json(["check-diff", "--root", str(be), "--peer", str(web), "--format", "json", "--strict"], expect_rc=0)
+        self.assertTrue(cd_dampened["ok"])
+        self.assertTrue(cd_dampened["clean"], cd_dampened)
+        self.assertEqual(cd_dampened["findings"], [])
+        self.assertTrue(
+            any(b.get("ruleId") == wf_rule["id"] for b in cd_dampened.get("blindSpots") or ()),
+            cd_dampened.get("blindSpots"),
+        )
+
+        mcp_cd_dampened = handle_mcp_request(
+            {
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "cotouch_check_diff", "arguments": {"root": str(be), "peers": [str(web)]}},
+            }
+        )["result"]
+        self.assertIs(mcp_cd_dampened["isError"], False)
+        _assert_mcp_schema("cotouch_check_diff", mcp_cd_dampened["structuredContent"])
+        self.assertTrue(mcp_cd_dampened["structuredContent"]["clean"])
+        self.assertTrue(mcp_cd_dampened["structuredContent"].get("blindSpots"))
+
+        # 8. `prune` root-only vs `--peer <web>`, `learnedRuleHealth`, and `--prune-learned-rules`
+        prune_root_only = _run_cli_json(["prune", "--root", str(be), "--format", "json"])
+        # Without --peer, `web:*` files are outside root-only scope so they cannot be verified as live peer targets
+        self.assertEqual(prune_root_only["learnedRuleHealth"]["activeCount"], 0)
+        self.assertEqual(prune_root_only["learnedRuleHealth"]["deadGlobCount"], 2)
+
+        prune_peer = _run_cli_json(["prune", "--root", str(be), "--peer", str(web), "--format", "json"])
+        health = prune_peer["learnedRuleHealth"]
+        self.assertEqual(health["total"], 2, health)
+        self.assertEqual(health["activeCount"], 1, health)
+        self.assertEqual(health["dampenedCount"], 1, health)
+        self.assertEqual(health["deadGlobCount"], 0, health)
+        self.assertEqual(health["active"][0]["id"], exp_rule["id"], health)
+        self.assertEqual(health["dampened"][0]["id"], wf_rule["id"], health)
+
+        prune_clean = _run_cli_json(["prune", "--root", str(be), "--peer", str(web), "--prune-learned-rules", "--format", "json"])
+        self.assertTrue(prune_clean["learnedRuleHealth"]["pruned"])
+        self.assertEqual(prune_clean["learnedRuleHealth"]["prunedCount"], 1)
+        remaining_rules = json.loads(rules_file.read_text(encoding="utf-8"))["rules"]
+        self.assertEqual([r["id"] for r in remaining_rules], [exp_rule["id"]])
 
 
 if __name__ == "__main__":

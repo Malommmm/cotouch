@@ -1353,6 +1353,64 @@ def build_brief(
         must_list.insert(min(len(must_list), 3 + fe_enum_pinned), promoted_g)
         seen_must_files.add(ff_g)
         fe_enum_pinned += 1
+
+    from .evolve import evaluate_learned_rules, load_learned_rules
+    from .store import list_all_store_file_nodes, load_rule_telemetry
+
+    learned_rules_matched: list[dict[str, Any]] = []
+    active_learned_rules = load_learned_rules(root)
+    if active_learned_rules and all_seed_files:
+        lr_tel = load_rule_telemetry(root)
+        all_known_nodes = list_all_store_file_nodes(root) if cg.get("localSubgraph") else None
+        lr_eval = evaluate_learned_rules(
+            cg,
+            all_seed_files,
+            active_learned_rules,
+            lr_tel,
+            all_known_files=all_known_nodes,
+        )
+        known_file_ent: dict[str, tuple[str, str]] = {}
+        for nid_k, meta_k in nodes_meta.items():
+            fk = str((meta_k or {}).get("file") or "")
+            if fk and not nid_k.startswith(("api:", "db:table:", "state:store:", "event:", "cache:", "lock:", "perm:", "config:")):
+                known_file_ent.setdefault(fk, (nid_k, str((meta_k or {}).get("role") or "module")))
+        for nid_k, fk, rk in (all_known_nodes or ()):
+            if fk:
+                known_file_ent.setdefault(fk, (nid_k, rk or "module"))
+
+        by_file_must = {x.get("file", ""): x for x in must_list if x.get("file")}
+        by_file_ext = {x.get("file", ""): x for x in ext_list if x.get("file")}
+        for hit in lr_eval.get("findings") or ():
+            learned_rules_matched.append(hit)
+            dst_f = str(hit.get("missingFile") or "")
+            if not dst_f or dst_f in all_seed_files:
+                continue
+            reason_s = f"Learned rule `{hit['ruleId']}` ({hit.get('bridge', '')}): {hit.get('message', '')}"
+            existing_tp = by_file_must.get(dst_f) or by_file_ext.get(dst_f)
+            if existing_tp is not None:
+                rs = list(existing_tp.get("reasons") or [])
+                if reason_s not in rs:
+                    rs.append(reason_s)
+                    existing_tp["reasons"] = rs
+                continue
+            dst_ent, dst_role = known_file_ent.get(dst_f, (f"file:{dst_f}", "module"))
+            tp_dict = {
+                "entity": dst_ent,
+                "file": dst_f,
+                "role": dst_role,
+                "hop": 2,
+                "via": "LEARNED_COCHANGE_RULE",
+                "confidence": "HEURISTIC",
+                "rrfScore": 0.92,
+                "reasons": [reason_s],
+            }
+            if len(must_list) < 10:
+                must_list.append(tp_dict)
+                by_file_must[dst_f] = tp_dict
+            else:
+                ext_list.insert(0, tp_dict)
+                by_file_ext[dst_f] = tp_dict
+
     if len(must_list) > 10:
         ext_list = must_list[10:] + ext_list
         must_list = must_list[:10]
@@ -1482,6 +1540,7 @@ def build_brief(
         "rules": rules[:15],
         "tlaSpecs": sorted(tla_specs),
         "radarItems": [{"node": n, "line": ln} for n, ln in radars[:15]],
+        "learnedRulesMatched": learned_rules_matched,
     }
     if delivered.get("bypassWriterTotal"):
         data["bypassWriterTotal"] = int(delivered["bypassWriterTotal"])
@@ -1697,6 +1756,10 @@ def render_brief_markdown(d: dict[str, Any]) -> str:
         for ub in d["unmodeledBridgeTerms"][:5]:
             cfiles = ", ".join(f"`{cf}`" for cf in ub.get("candidateFiles", [])[:4])
             lines.append(f"- **`{ub['term']}`** (df={ub.get('df', 0)}) → {cfiles}")
+    if d.get("learnedRulesMatched"):
+        lines.append("\n## Learned Co-Change Rules (`learnedRulesMatched` · `[HEURISTIC]`)")
+        for lm in d["learnedRulesMatched"][:6]:
+            lines.append(f"- **`{lm['ruleId']}`** (`{lm['editedFile']}` -> `{lm['missingFile']}`, via `{lm.get('bridge', '')}`)")
 
     aff_tests = d.get("affectedTests") or []
     if aff_tests:

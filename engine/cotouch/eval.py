@@ -11,7 +11,7 @@ from typing import Any
 
 from .common import _git, anchor_regex, glob_match, is_git_repo, read_text
 from .query import _common_prefix_len, _entity_nodes, build_traversal_index, expand_smart_bfs, rank_coupled_files
-from .scan import is_production_source, scan
+from .scan import build_code_graph_payload, is_production_source, scan
 from .verify import expand_slugs
 from .watermark import STATE_REL, _SQL_TABLE_TOUCH, impacted_nodes, is_monitored_path, load_state, reverse_index
 
@@ -323,7 +323,9 @@ def run_eval(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, d
              since: str | None = None, until: str | None = None, split_at: str = "auto",
              min_files: int = 2, max_files: int = 25, max_commits: int = 500, depth: int = 2,
              scope: list[str] | None = None, include_sql: bool = False,
-             inv: dict[str, Any] | None = None) -> dict[str, Any]:
+             inv: dict[str, Any] | None = None,
+             learn_rules: bool = False, apply_rules: bool = False,
+             max_fp_rate: float = 0.02, min_support: int = 2) -> dict[str, Any]:
     if not is_git_repo(root):
         return {"ok": False, "error": "NOT_A_GIT_REPO: historical replay evaluation requires git commit history"}
     inv = inv or scan(root, prof, sib)
@@ -448,7 +450,7 @@ def run_eval(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, d
         else:
             pre_commits.append(item)
 
-    return {
+    out_eval: dict[str, Any] = {
         "ok": True,
         "config": {
             "since": since,
@@ -467,3 +469,26 @@ def run_eval(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, d
         "preGraph": _summarize_bucket(pre_commits, predict),
         "governance": collect_governance(root, graph_dir, prof),
     }
+    if learn_rules or apply_rules:
+        from .evolve import save_learned_rules, synthesize_and_verify_rules
+        from .hygiene import flags_file_path, load_flags
+        cg_payload = build_code_graph_payload(inv)
+        fp_flags = flags_file_path(root, graph_dir)
+        flags_list = load_flags(fp_flags) if fp_flags.is_file() else []
+        synth = synthesize_and_verify_rules(
+            root,
+            cg_payload,
+            sib_map=sib,
+            flags=flags_list,
+            max_commits=max_commits if max_commits and max_commits > 0 else 400,
+            max_fp_rate=max_fp_rate,
+            min_support=min_support,
+        )
+        if apply_rules:
+            saved_p = save_learned_rules(root, synth.get("acceptedRules") or [], replace=False)
+            synth["applied"] = True
+            synth["savedTo"] = saved_p.relative_to(root).as_posix() if saved_p.is_relative_to(root) else str(saved_p)
+        else:
+            synth["applied"] = False
+        out_eval["ruleSynthesis"] = synth
+    return out_eval

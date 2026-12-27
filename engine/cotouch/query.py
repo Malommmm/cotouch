@@ -377,7 +377,8 @@ def build_traversal_index(cg: dict[str, Any]) -> dict[str, Any]:
                 partners[im].add((iface, "IMPLEMENTS"))
     return {"adj": adj, "deg": deg, "inDeg": in_deg, "outDeg": out_deg, "partners": partners,
             "nodes": cg.get("nodes", {}), "edgeSymbols": edge_symbols, "edgeConf": edge_conf,
-            "rawEdges": cg.get("edges", []), "globalDegrees": gdeg}
+            "rawEdges": cg.get("edges", []), "globalDegrees": gdeg,
+            "learnedEdgeWeights": dict(cg.get("learnedEdgeWeights") or {})}
 
 
 _BFS_BUCKET_QUOTAS: tuple[tuple[str, int], ...] = (
@@ -647,16 +648,23 @@ def _ensure_ppr_index(t_idx: dict[str, Any]) -> tuple[dict[str, dict[str, float]
     if cached is not None:
         return cached
     nodes = t_idx.get("nodes") or {}
+    learned_w = t_idx.get("learnedEdgeWeights") or {}
     w_adj: dict[str, dict[str, float]] = collections.defaultdict(dict)
     for e in t_idx.get("rawEdges", ()):
         s, t, r = e["source"], e["target"], e["relation"]
         if s == t:
             continue
-        w = _PPR_EDGE_WEIGHT.get(r, 0.4)
-        if r in ("DEPENDS_ON", "FE_IMPORTS"):
-            t_role = (nodes.get(t) or {}).get("role", "")
-            if t_role in ("entity", "vo", "fe_api", "fe_store", "fe_view"):
-                w = 0.8
+        if r in learned_w:
+            try:
+                w = float(learned_w[r])
+            except (TypeError, ValueError):
+                w = _PPR_EDGE_WEIGHT.get(r, 0.4)
+        else:
+            w = _PPR_EDGE_WEIGHT.get(r, 0.4)
+            if r in ("DEPENDS_ON", "FE_IMPORTS"):
+                t_role = (nodes.get(t) or {}).get("role", "")
+                if t_role in ("entity", "vo", "fe_api", "fe_store", "fe_view"):
+                    w = 0.8
         if w_adj[s].get(t, 0.0) < w:
             w_adj[s][t] = w
         if w_adj[t].get(s, 0.0) < w:

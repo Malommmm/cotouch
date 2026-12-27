@@ -461,9 +461,50 @@ def _strip_java_annotations_balanced(raw_p: str) -> str:
     return "".join(out)
 
 
+def _mask_java_text_blocks(clean: str) -> str:
+    """Replace Java `\"\"\"...\"\"\"` text blocks with spaces while preserving newlines and single-line literals."""
+    if '"""' not in clean:
+        return clean
+    out: list[str] = []
+    i, n = 0, len(clean)
+    while i < n:
+        if clean.startswith('"""', i):
+            j = i + 3
+            while j < n:
+                if clean[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif clean.startswith('"""', j):
+                    j += 3
+                    break
+                else:
+                    j += 1
+            seg = clean[i:j]
+            out.append("".join("\n" if c == "\n" else " " for c in seg))
+            i = j
+            continue
+        ch = clean[i]
+        if ch in ('"', "'"):
+            j = i + 1
+            while j < n:
+                if clean[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif clean[j] == ch:
+                    j += 1
+                    break
+                else:
+                    j += 1
+            out.append(clean[i:j])
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[str, Any]]:
     fields: list[dict[str, Any]] = []
     seen: set[str] = set()
+    scan_txt = _mask_java_text_blocks(clean_txt)
     if record_params:
         for raw_p in _split_top_level_args(record_params):
             req = bool(_JVM_REQUIRED_ANNOT_RE.search(raw_p))
@@ -517,11 +558,11 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
     pending_json_format: dict[str, str] | None = None
     pending_field_deser = False
     pending_field_ser = False
-    has_lombok_fields = bool(_LOMBOK_FIELD_ANNOT_RE.search(clean_txt))
+    has_lombok_fields = bool(_LOMBOK_FIELD_ANNOT_RE.search(scan_txt))
     brace_depth = 0
     annot_paren_depth = 0
     line_off = 0
-    for raw_line in clean_txt.splitlines(keepends=True):
+    for raw_line in scan_txt.splitlines(keepends=True):
         line = raw_line.rstrip("\r\n")
         cur_line_off = line_off
         line_off += len(raw_line)
@@ -552,20 +593,20 @@ def _extract_jvm_fields(clean_txt: str, record_params: str | None) -> list[dict[
         if "JsonFormat" in st:
             jfm = re.search(r"@(?:[\w.]+\.)?JsonFormat\s*\(", line)
             if jfm:
-                jf_body, _ = _extract_balanced_call_body(clean_txt, cur_line_off + jfm.end() - 1)
+                jf_body, _ = _extract_balanced_call_body(scan_txt, cur_line_off + jfm.end() - 1)
                 parsed_jf = _parse_json_format_body(jf_body)
                 if parsed_jf:
                     pending_json_format = parsed_jf
         if "JsonDeserialize" in st:
             jdm = re.search(r"@(?:[\w.]+\.)?JsonDeserialize\s*\(", line)
             if jdm:
-                jd_body, _ = _extract_balanced_call_body(clean_txt, cur_line_off + jdm.end() - 1)
+                jd_body, _ = _extract_balanced_call_body(scan_txt, cur_line_off + jdm.end() - 1)
                 if re.search(r"\b(?:using|contentUsing)\s*=", jd_body):
                     pending_field_deser = True
         if "JsonSerialize" in st:
             jsm = re.search(r"@(?:[\w.]+\.)?JsonSerialize\s*\(", line)
             if jsm:
-                js_body, _ = _extract_balanced_call_body(clean_txt, cur_line_off + jsm.end() - 1)
+                js_body, _ = _extract_balanced_call_body(scan_txt, cur_line_off + jsm.end() - 1)
                 if re.search(r"\b(?:using|contentUsing)\s*=", js_body):
                     pending_field_ser = True
         field_probe_line = _strip_java_annotations_balanced(line) if (st.startswith("@") and annot_paren_depth == 0 and ";" in line) else line

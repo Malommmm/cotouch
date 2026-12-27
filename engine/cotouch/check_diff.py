@@ -16,8 +16,24 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .adaptive import detect_wl_topological_deviations
 from .channels import extract_permission_codes_from_text
-from .common import is_git_repo, read_text
+from .common import git_changed, git_head, is_git_repo, read_text
+from .evolve import (
+    compute_posterior_precision,
+    evaluate_learned_rules,
+    load_learned_rules,
+    normalize_repo_rel_path,
+    reconcile_rule_telemetry,
+)
+from .hygiene import flags_file_path, load_flags
+from .store import (
+    list_all_store_file_nodes,
+    load_rule_observations,
+    load_rule_telemetry,
+    save_rule_observations,
+    save_rule_telemetry,
+)
 from .contracts import (
     _JAVA_PRIMITIVE_TYPES,
     _JVM_PKG_FIELD_LINE_RE,
@@ -769,6 +785,64 @@ def run_check_diff(
     nodes = cg.get("nodes") or {}
     edges = cg.get("edges") or []
 
+    # Reconcile pending learned-rule observations on HEAD advance & sync false-positive flags
+    head_sha, _ = git_head(root)
+    rule_telemetry = load_rule_telemetry(root)
+    pending_obs = load_rule_observations(root)
+    fp_path = flags_file_path(root, graph_dir)
+    fp_flags = [
+        fl for fl in (load_flags(fp_path) if fp_path.is_file() else ())
+        if str(fl.get("kind", "")).lower() == "false-positive"
+    ]
+    if pending_obs or fp_flags:
+        changed_by_base: dict[str, set[str]] = {}
+        if head_sha and pending_obs:
+            for bsha in {str(o.get("baseSha") or "") for o in pending_obs}:
+                if not bsha or bsha == head_sha:
+                    continue
+                prim_diff = git_changed(root, bsha, head_sha)
+                if prim_diff is None:
+                    continue
+                cset: set[str] = {f.replace("\\", "/") for f in prim_diff}
+                if sib_map:
+                    ts_proc = subprocess.run(
+                        ["git", "-C", str(root), "show", "-s", "--format=%at", bsha],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    )
+                    if ts_proc.returncode == 0 and ts_proc.stdout.strip().isdigit():
+                        since_ts = max(0, int(ts_proc.stdout.strip()) - 60)
+                        for al_p, scfg_p in sorted(sib_map.items()):
+                            if not scfg_p.get("available") or not scfg_p.get("abs"):
+                                continue
+                            peer_abs = Path(scfg_p["abs"])
+                            if not is_git_repo(peer_abs):
+                                continue
+                            s_proc = subprocess.run(
+                                ["git", "-c", "core.quotepath=false", "-C", str(peer_abs),
+                                 "log", "--no-merges", "--name-only", f"--since={since_ts}", "--format="],
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            )
+                            if s_proc.returncode == 0 and s_proc.stdout:
+                                sb_p = str(scfg_p.get("srcBase") or "")
+                                for sln in s_proc.stdout.splitlines():
+                                    srel = sln.strip()
+                                    if srel:
+                                        cset.add(normalize_repo_rel_path(srel, al_p, sb_p))
+                changed_by_base[bsha] = cset
+        updated_tel, remaining_obs = reconcile_rule_telemetry(
+            rule_telemetry,
+            pending_obs,
+            head_sha,
+            changed_by_base,
+            false_positive_flags=fp_flags,
+        )
+        if updated_tel != rule_telemetry:
+            save_rule_telemetry(root, updated_tel)
+        if remaining_obs != pending_obs:
+            save_rule_observations(root, remaining_obs)
+        rule_telemetry = updated_tel
+        pending_obs = remaining_obs
+
     if not changed_files:
         res_empty = {
             "schemaVersion": 1,
@@ -826,6 +900,10 @@ def run_check_diff(
             sub_key = f"{det.get('targetType', '')}:{det.get('handlerClass', '')}:{det.get('field', '')}"
         elif code == "READONLY_SIBLING_LAG_OVERLAP":
             sub_key = f"{det.get('siblingAlias', '')}:{missing_file}"
+        elif code == "LEARNED_COCHANGE_RULE":
+            sub_key = str(det.get("ruleId", ""))
+        elif code == "WL_TOPOLOGICAL_DEVIATION":
+            sub_key = f"{det.get('cohortKey', '')}:{det.get('missingFeature', '')}"
         else:
             sub_key = ""
         k = (code, source_file, missing_file, sub_key)
@@ -847,7 +925,10 @@ def run_check_diff(
                 "all", "*", code.lower(),
                 m_path.stem.lower(), m_path.name.lower(), missing_file.lower(),
             }
-            for extra_ack_k in ("tripletId", "hookMethod", "enum", "guardSymbol", "handlerClass", "siblingAlias"):
+            for extra_ack_k in (
+                "tripletId", "hookMethod", "enum", "guardSymbol", "handlerClass",
+                "siblingAlias", "ruleId", "missingFeature", "cohortKey",
+            ):
                 if det.get(extra_ack_k):
                     match_keys.add(str(det[extra_ack_k]).lower())
             if file_acks & match_keys:
@@ -3071,6 +3152,86 @@ def run_check_diff(
                             )
                             overlap_emitted += 1
 
+    # Rule 21: Learned Git Omission Co-Change Rules & 1-WL Topological Deviations (MEDIUM / dampened -> blindSpots)
+    diff_blind_spots: list[dict[str, Any]] = []
+    learned_rules = load_learned_rules(root)
+    if learned_rules:
+        known_store_nodes = list_all_store_file_nodes(root) if cg.get("localSubgraph") else None
+        lr_eval = evaluate_learned_rules(
+            cg,
+            effective_changed_set,
+            learned_rules,
+            rule_telemetry,
+            all_known_files=known_store_nodes,
+        )
+        for lr_fnd in lr_eval.get("findings") or ():
+            emit(
+                "LEARNED_COCHANGE_RULE",
+                "MEDIUM",
+                lr_fnd["editedFile"],
+                lr_fnd["missingFile"],
+                lr_fnd["message"],
+                {
+                    "ruleId": lr_fnd["ruleId"],
+                    "bridge": lr_fnd.get("bridge", ""),
+                    "confidence": lr_fnd.get("confidence", "HEURISTIC"),
+                },
+            )
+        diff_blind_spots.extend(lr_eval.get("dampenedBlindSpots") or ())
+
+    for wf in detect_wl_topological_deviations(cg, prof, focus_files=effective_changed_set):
+        ck_w = str(wf.get("cohortKey") or "")
+        mf_w = str(wf.get("missingFeature") or "")
+        t_glob = rule_telemetry.get("WL_TOPOLOGICAL_DEVIATION")
+        t_spec = rule_telemetry.get(f"WL_TOPOLOGICAL_DEVIATION:{ck_w}:{mf_w}")
+        is_wl_dampened = (
+            (t_glob is not None and compute_posterior_precision(t_glob) < 0.35)
+            or (t_spec is not None and compute_posterior_precision(t_spec) < 0.35)
+        )
+        if is_wl_dampened:
+            diff_blind_spots.append({
+                **wf,
+                "dampened": True,
+            })
+        else:
+            emit(
+                "WL_TOPOLOGICAL_DEVIATION",
+                "MEDIUM",
+                wf["editedFile"],
+                wf["missingFile"],
+                wf["message"],
+                {
+                    "subject": wf.get("subject", ""),
+                    "missingFeature": mf_w,
+                    "cohortKey": ck_w,
+                    "consensus": wf.get("consensus", ""),
+                    "pValue": wf.get("pValue", 0.0),
+                    "exemplarPeers": wf.get("exemplarPeers", []),
+                    "confidence": wf.get("confidence", "HEURISTIC"),
+                },
+            )
+
+    # Record pending co-change rule observations (never record in-file WL_TOPOLOGICAL_DEVIATION)
+    if head_sha and not base_ref and not staged_only:
+        obs_keys = {(str(o.get("baseSha") or ""), str(o.get("ruleId") or ""), str(o.get("missingFile") or "")) for o in pending_obs}
+        next_obs = list(pending_obs)
+        obs_changed = False
+        for fnd in findings:
+            if fnd.get("code") != "LEARNED_COCHANGE_RULE":
+                continue
+            rid_f = str(fnd.get("ruleId") or "")
+            ed_f = str(fnd.get("editedFile") or "")
+            ms_f = str(fnd.get("missingFile") or "")
+            if not rid_f or not ms_f or ms_f == ed_f:
+                continue
+            okey = (head_sha, rid_f, ms_f)
+            if okey not in obs_keys:
+                obs_keys.add(okey)
+                next_obs.append({"baseSha": head_sha, "ruleId": rid_f, "missingFile": ms_f})
+                obs_changed = True
+        if obs_changed:
+            save_rule_observations(root, next_obs)
+
     # Suppress generic Rule 6B (`FRONTEND_API_CONTRACT_UNSYNCED`) when Rule 11 emitted a precise per-endpoint break for the same pair
     if rule11_pairs:
         findings = [
@@ -3118,6 +3279,8 @@ def run_check_diff(
     }
     if sibling_lag_report:
         result["siblingLag"] = sibling_lag_report
+    if diff_blind_spots:
+        result["blindSpots"] = diff_blind_spots
     result["markdown"] = render_check_diff_markdown(result)
     result["compact"] = render_check_diff_compact(result)
     return result
@@ -3147,6 +3310,11 @@ def render_check_diff_markdown(d: dict[str, Any]) -> str:
             f"- **Checked Files**: {', '.join(f'`{f}`' for f in d['changedFiles'][:10])}",
         ]
         lines_ok.extend(lag_lines)
+        if d.get("blindSpots"):
+            lines_ok.append("\n## Dampened Heuristic Blind Spots (`blindSpots` · Low Historical Precision)")
+            for bs in d["blindSpots"][:8]:
+                lbl = bs.get("ruleId") or bs.get("cohortKey") or bs.get("code", "HEURISTIC")
+                lines_ok.append(f"- **[DAMPENED · `{lbl}`]** {bs.get('message', '')}")
         if d.get("affectedTests"):
             lines_ok.append("\n## Affected Tests to Run")
             for at in d["affectedTests"][:6]:
@@ -3166,6 +3334,11 @@ def render_check_diff_markdown(d: dict[str, Any]) -> str:
         lines.append("\n## Cross-Channel Co-Change Reminders (Non-Blocking in `--strict` · Suppress with `cotouch-ack: <Target>`)")
         for f in meds[:10]:
             lines.append(f"- **[MEDIUM · `{f['code']}`]** {f['message']}")
+    if d.get("blindSpots"):
+        lines.append("\n## Dampened Heuristic Blind Spots (`blindSpots` · Low Historical Precision)")
+        for bs in d["blindSpots"][:8]:
+            lbl = bs.get("ruleId") or bs.get("cohortKey") or bs.get("code", "HEURISTIC")
+            lines.append(f"- **[DAMPENED · `{lbl}`]** {bs.get('message', '')}")
     if d.get("affectedTests"):
         lines.append("\n## Affected Tests to Run")
         for at in d["affectedTests"][:6]:

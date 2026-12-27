@@ -153,6 +153,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "affectedTests": {"type": "array", "items": {"type": "object"}, "description": "Targeted test files exercising the edited file(s), coupled collaborators, or touched tables, with run hints."},
                 "whyContext": {"type": "array", "items": {"type": "object"}, "description": "Zero-doc historical rationale mined from inline WHY/INVARIANT comments, local ADRs, multi-hop anchors, and Git commit history."},
                 "unmodeledBridgeTerms": {"type": "array", "items": {"type": "object"}, "description": "Optional [HEURISTIC] rare cross-file constants/tokens without explicit static graph edges."},
+                "learnedRulesMatched": {"type": "array", "items": {"type": "object"}, "description": "Active learned co-change rules from .cotouch/learned-rules.json matching the brief targets."},
                 "blindSpots": {"type": "array", "items": {"type": "object"}, "description": "Optional static-boundary handoff hints naming files that need LLM semantic inspection."},
                 "rules": {"type": "array", "items": {"type": "object"}, "description": "Applicable domain rules when docs/cotouch/ is present."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown rendering of the brief."},
@@ -696,6 +697,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "acknowledgedFindings": {"type": "array", "items": {"type": "object"}, "description": "Findings suppressed by inline `cotouch-ack` tokens."},
                 "affectedTests": {"type": "array", "items": {"type": "object"}, "description": "Targeted test files exercising the edited files and touched tables, with run hints."},
                 "siblingLag": {"type": "object", "description": "Optional read-only sibling watermark lag summary when read-only peers lag `lastSyncedSha..HEAD`."},
+                "blindSpots": {"type": "array", "items": {"type": "object"}, "description": "Optional dampened heuristic findings diverted to non-blocking blindSpots when precision drops below threshold."},
                 "markdown": {"type": "string", "description": "Human-readable Markdown omission report."},
             },
         },
@@ -772,6 +774,7 @@ def _brief_structured(res: dict[str, Any]) -> dict[str, Any]:
         out["crossLanguageEnumGates"] = list(res["crossLanguageEnumGates"])
     if res.get("unmodeledBridgeTerms"):
         out["unmodeledBridgeTerms"] = list(res["unmodeledBridgeTerms"])
+    out["learnedRulesMatched"] = list(res.get("learnedRulesMatched") or [])
     if res.get("blindSpots"):
         out["blindSpots"] = list(res["blindSpots"])
     return out
@@ -842,6 +845,8 @@ def _check_diff_structured(dres: dict[str, Any]) -> dict[str, Any]:
     }
     if dres.get("siblingLag"):
         out["siblingLag"] = dict(dres["siblingLag"])
+    if dres.get("blindSpots"):
+        out["blindSpots"] = list(dres["blindSpots"])
     return out
 
 

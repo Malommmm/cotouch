@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-STORE_SCHEMA_VERSION = 2
+STORE_SCHEMA_VERSION = 3
 MAX_SCAN_SLOTS = 5
 _VIRT_PREFIXES = ("api:", "event:", "cache:", "lock:", "perm:", "config:")
 _FTS5_PROBE_CACHE: bool | None = None
@@ -172,6 +172,25 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             path_sym_toks TEXT NOT NULL DEFAULT '',
             body_toks TEXT NOT NULL DEFAULT ''
         );
+
+        CREATE TABLE IF NOT EXISTS adaptive_weights (
+            head_sha TEXT PRIMARY KEY,
+            payload_json TEXT NOT NULL,
+            updated_at_ns INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS rule_telemetry (
+            rule_id TEXT PRIMARY KEY,
+            payload_json TEXT NOT NULL,
+            updated_at_ns INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS rule_observations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            base_sha TEXT NOT NULL,
+            rule_id TEXT NOT NULL,
+            missing_file TEXT NOT NULL,
+            created_at_ns INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rule_obs_base ON rule_observations(base_sha);
         """
     )
     if fts5_available():
@@ -1107,6 +1126,181 @@ def save_evo_method_hunks_to_store(
         return True
     except (sqlite3.Error, OSError, TypeError, ValueError):
         return False
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def load_adaptive_weights(root: Path, head_sha: str) -> dict[str, Any] | None:
+    if not head_sha:
+        return None
+    conn = open_store(root, create=False)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM adaptive_weights WHERE head_sha = ?",
+            (head_sha,),
+        ).fetchone()
+        if not row or not row[0]:
+            return None
+        parsed = json.loads(row[0])
+        return parsed if isinstance(parsed, dict) else None
+    except (sqlite3.Error, json.JSONDecodeError, TypeError, ValueError):
+        return None
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def save_adaptive_weights(root: Path, head_sha: str, payload: dict[str, Any]) -> bool:
+    if not head_sha or not isinstance(payload, dict):
+        return False
+    conn = open_store(root, create=True)
+    if conn is None:
+        return False
+    try:
+        now_ns = time.time_ns()
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO adaptive_weights(head_sha, payload_json, updated_at_ns) VALUES (?, ?, ?)",
+                (head_sha, _json_dumps(payload), now_ns),
+            )
+            conn.execute(
+                "DELETE FROM adaptive_weights WHERE head_sha NOT IN ("
+                "SELECT head_sha FROM adaptive_weights ORDER BY updated_at_ns DESC LIMIT 10"
+                ")"
+            )
+        return True
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        return False
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def load_rule_telemetry(root: Path) -> dict[str, dict[str, Any]]:
+    conn = open_store(root, create=False)
+    if conn is None:
+        return {}
+    try:
+        out: dict[str, dict[str, Any]] = {}
+        for rid, pj in conn.execute("SELECT rule_id, payload_json FROM rule_telemetry").fetchall():
+            if not pj:
+                continue
+            row = json.loads(pj)
+            if isinstance(row, dict):
+                out[str(rid)] = row
+        return out
+    except (sqlite3.Error, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def save_rule_telemetry(root: Path, telemetry: dict[str, dict[str, Any]]) -> bool:
+    conn = open_store(root, create=True)
+    if conn is None:
+        return False
+    try:
+        now_ns = time.time_ns()
+        rows = [
+            (str(rid), _json_dumps(row), now_ns)
+            for rid, row in (telemetry or {}).items()
+            if isinstance(row, dict) and str(rid)
+        ]
+        with conn:
+            conn.execute("DELETE FROM rule_telemetry")
+            if rows:
+                conn.executemany(
+                    "INSERT INTO rule_telemetry(rule_id, payload_json, updated_at_ns) VALUES (?, ?, ?)",
+                    rows,
+                )
+        return True
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        return False
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def load_rule_observations(root: Path) -> list[dict[str, str]]:
+    conn = open_store(root, create=False)
+    if conn is None:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT base_sha, rule_id, missing_file FROM rule_observations ORDER BY id"
+        ).fetchall()
+        return [
+            {"baseSha": str(b), "ruleId": str(r), "missingFile": str(m)}
+            for b, r, m in rows
+        ]
+    except sqlite3.Error:
+        return []
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def save_rule_observations(root: Path, observations: list[dict[str, str]]) -> bool:
+    conn = open_store(root, create=True)
+    if conn is None:
+        return False
+    try:
+        now_ns = time.time_ns()
+        rows = [
+            (str(o.get("baseSha") or ""), str(o.get("ruleId") or ""), str(o.get("missingFile") or ""), now_ns)
+            for o in (observations or ())
+            if isinstance(o, dict) and o.get("baseSha") and o.get("ruleId") and o.get("missingFile")
+        ]
+        with conn:
+            conn.execute("DELETE FROM rule_observations")
+            if rows:
+                conn.executemany(
+                    "INSERT INTO rule_observations(base_sha, rule_id, missing_file, created_at_ns) VALUES (?, ?, ?, ?)",
+                    rows,
+                )
+        return True
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        return False
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def list_all_store_file_nodes(root: Path) -> list[tuple[str, str, str]]:
+    """Return all non-virtual (node_id, file, role) tuples persisted in SQLite `nodes`."""
+    conn = open_store(root, create=False)
+    if conn is None:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT node_id, file, role FROM nodes WHERE file != '' ORDER BY node_id"
+        ).fetchall()
+        skip_pfx = _VIRT_PREFIXES + ("db:table:", "state:store:")
+        return [
+            (str(nid), str(fpath), str(role))
+            for nid, fpath, role in rows
+            if fpath and not str(nid).startswith(skip_pfx)
+        ]
+    except sqlite3.Error:
+        return []
     finally:
         try:
             conn.close()

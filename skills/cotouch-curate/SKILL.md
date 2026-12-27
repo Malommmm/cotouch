@@ -44,14 +44,15 @@ When hitting a stale rule, custom HTTP wrapper gap, false positive, or bloated n
 ## 3. Periodic Curator Pass (Subtraction & Hygiene PR)
 
 ```bash
-<cotouch> prune --root <repo>
+<cotouch> prune --root <repo> [--prune-learned-rules]
 <cotouch> flags --root <repo>
-<cotouch> eval  --root <repo>
+<cotouch> eval  --root <repo> [--learn-rules] [--apply-rules] [--max-fp-rate 0.02] [--min-support 2]
 ```
 
 1. **TTL & Truth Separation**: Resolve overdue `PENDING_DEPLOY` / `PROVISIONAL_RULE` / `DEFERRED` items (`review_by: YYYY-MM-DD`) and purge expired `suppressions`.
 2. **Split Bloated / High-Churn Nodes**: Refactor nodes exceeding `250` lines or anchor density `>= 0.85/line` (`fix-anchors --advise-density`).
 3. **Safe Node Retirement**: Run `<cotouch> prune --root <repo> --retire <subdir/node.md>`, migrate remaining unique anchors/rules and inbound `[[wikilinks]]`, then delete cleanly.
-4. **Resolve Flags & Gate**: Close triaged flags (`<cotouch> flags --root <repo> --resolve <FLG-ID> --resolution "..."`), verify with `verify --strict-100`, and hand off for human review.
+4. **Rule Learning & Pruning**: Run `cotouch eval --learn-rules --apply-rules` to mine historical omission pairs and validate rules via CEGIS replay into `.cotouch/learned-rules.json`; use `cotouch prune --prune-learned-rules` to remove dampened or dead-glob rules.
+5. **Resolve Flags & Gate**: Close triaged flags (`<cotouch> flags --root <repo> --resolve <FLG-ID> --resolution "..."`), verify with `verify --strict-100`, and hand off for human review.
 
 References: [Governance Vault Guide](https://github.com/Malommmm/cotouch/blob/main/docs/governance-vault.md) · [Profile & Fingerprint Spec v1](https://github.com/Malommmm/cotouch/blob/main/references/profile-reference.md) · [Node Templates & Anchors](https://github.com/Malommmm/cotouch/blob/main/references/node-templates-and-anchors.md) · [Error Codes](https://github.com/Malommmm/cotouch/blob/main/references/error-codes.md)
