@@ -8,7 +8,7 @@ use crate::extractors::{canonicalize_http_path, is_external_url, is_minified, no
 use crate::{schema::{Confidence, EdgeRelation, EdgeRow, ExtractedUnit, NodeKind, NodeRole, NodeRow, Provenance}, Result};
 
 const HTTP_VERBS: &[&str] = &["get", "post", "put", "delete", "patch", "head", "options", "trace"];
-#[derive(Clone, Default)] struct HandlerSig { accepts: Vec<String>, returns: Vec<String> }
+#[derive(Clone, Default)] struct HandlerSig { body_accepts: Vec<String>, path_accepts: Vec<String>, returns: Vec<String>, untyped_body: bool }
 #[derive(Clone)] struct RawRoute { path: String, method: String, handler: Option<String>, lines: (usize, usize) }
 
 #[allow(clippy::too_many_arguments)]
@@ -40,21 +40,41 @@ fn collect_fns<'a>(items: &'a [Item], out: &mut Vec<&'a ItemFn>, impl_blks: &mut
     for item in items { match item { Item::Fn(f) => out.push(f), Item::Impl(imp) => for it in &imp.items { if let ImplItem::Fn(m) = it { impl_blks.push(&m.block); } }, Item::Mod(m) => if let Some((_, sub)) = &m.content { collect_fns(sub, out, impl_blks); }, _ => {} } }
 }
 fn parse_handler_sig(f: &ItemFn) -> HandlerSig {
-    let mut accepts = Vec::new();
-    for arg in &f.sig.inputs { if let FnArg::Typed(pt) = arg { if let Type::Path(tp) = &*pt.ty { if let Some(PathArguments::AngleBracketed(ab)) = tp.path.segments.last().filter(|s| matches!(s.ident.to_string().as_str(), "Json" | "Query" | "Form" | "Path")).map(|s| &s.arguments) {
-        for ga in &ab.args { if let GenericArgument::Type(inner) = ga { accepts.extend(collect_custom_type_names(inner)); } }
-    } } } }
-    HandlerSig { accepts, returns: match &f.sig.output { ReturnType::Type(_, ty) => collect_return_dto_names(ty), ReturnType::Default => Vec::new() } }
+    let mut sig = HandlerSig { returns: match &f.sig.output { ReturnType::Type(_, ty) => collect_return_dto_names(ty), ReturnType::Default => Vec::new() }, ..Default::default() };
+    for arg in &f.sig.inputs { if let FnArg::Typed(pt) = arg { inspect_handler_arg(&pt.ty, &mut sig); } }
+    sig
+}
+fn inspect_handler_arg(ty: &Type, sig: &mut HandlerSig) {
+    match ty {
+        Type::Reference(r) => inspect_handler_arg(&r.elem, sig), Type::Paren(p) => inspect_handler_arg(&p.elem, sig), Type::Group(g) => inspect_handler_arg(&g.elem, sig),
+        Type::Path(tp) => if let Some(seg) = tp.path.segments.last() {
+            let id = seg.ident.to_string();
+            match id.as_str() {
+                "Option" | "Result" => if let PathArguments::AngleBracketed(ab) = &seg.arguments { if let Some(GenericArgument::Type(inner)) = ab.args.first() { inspect_handler_arg(inner, sig); } },
+                "Path" => if let PathArguments::AngleBracketed(ab) = &seg.arguments { for ga in &ab.args { if let GenericArgument::Type(inner) = ga { sig.path_accepts.extend(collect_custom_type_names(inner)); } } },
+                "Json" | "Form" | "Query" => if let PathArguments::AngleBracketed(ab) = &seg.arguments { for ga in &ab.args { if let GenericArgument::Type(inner) = ga { if id != "Query" && is_untyped_body_inner(inner) { sig.untyped_body = true; } sig.body_accepts.extend(collect_custom_type_names(inner)); } } },
+                "Bytes" | "String" | "Multipart" | "Payload" | "Body" => sig.untyped_body = true, _ => {}
+            }
+        }, _ => {}
+    }
+}
+fn is_untyped_body_inner(ty: &Type) -> bool {
+    match ty {
+        Type::Reference(r) => is_untyped_body_inner(&r.elem), Type::Paren(p) => is_untyped_body_inner(&p.elem), Type::Group(g) => is_untyped_body_inner(&g.elem),
+        Type::Path(tp) => tp.path.segments.last().is_some_and(|s| matches!(s.ident.to_string().as_str(), "Value" | "HashMap" | "BTreeMap" | "IndexMap" | "Map" | "Bytes" | "String") || (s.ident == "Option" && matches!(&s.arguments, PathArguments::AngleBracketed(ab) if ab.args.iter().any(|g| matches!(g, GenericArgument::Type(t) if is_untyped_body_inner(t)))))), _ => false,
+    }
 }
 #[allow(clippy::too_many_arguments)]
 fn emit_route(raw_path: &str, method: &str, handler: Option<&str>, lines: (usize, usize), qfile: &str, sigs: &HashMap<String, HandlerSig>, known_enums: &HashSet<String>, nodes: &mut BTreeMap<String, NodeRow>, edges: &mut BTreeMap<(String, String, EdgeRelation), EdgeRow>, handler_endpoints: &mut HashMap<String, Vec<String>>) {
-    let (m, canon) = (method.to_ascii_uppercase(), canonicalize_http_path(raw_path));
-    let nid = format!("api:{m}:{canon}");
-    nodes.insert(nid.clone(), make_node(nid.clone(), qfile, NodeKind::Endpoint, NodeRole::Controller, format!("{m} {canon}"), lines, Provenance::Syn, json!({"method": m, "canonical_path": canon, "raw_path": raw_path, "handler": handler})));
+    let (m, canon, sig_opt) = (method.to_ascii_uppercase(), canonicalize_http_path(raw_path), handler.and_then(|h| sigs.get(h)));
+    let (nid, mut meta) = (format!("api:{m}:{canon}"), json!({"method": m, "canonical_path": canon, "raw_path": raw_path, "handler": handler}));
+    if sig_opt.is_some_and(|s| s.untyped_body) { meta["accepts_untyped_body"] = json!(true); }
+    nodes.insert(nid.clone(), make_node(nid.clone(), qfile, NodeKind::Endpoint, NodeRole::Controller, format!("{m} {canon}"), lines, Provenance::Syn, meta));
     let Some(h) = handler else { return };
-    let entry = handler_endpoints.entry(h.to_string()).or_default();
-    if !entry.contains(&nid) { entry.push(nid.clone()); }
-    if let Some(sig) = sigs.get(h) { for (dtos, rel) in [(&sig.accepts, EdgeRelation::AcceptsType), (&sig.returns, EdgeRelation::ReturnsType)] { for dto in dtos { push_edge(edges, &nid, &dto_node_id(dto, known_enums), rel, qfile, lines.0, json!({})); } } }
+    let entry = handler_endpoints.entry(h.to_string()).or_default(); if !entry.contains(&nid) { entry.push(nid.clone()); }
+    if let Some(sig) = sig_opt {
+        for (dtos, rel, m) in [(&sig.body_accepts, EdgeRelation::AcceptsType, json!({})), (&sig.path_accepts, EdgeRelation::AcceptsType, json!({"source": "path"})), (&sig.returns, EdgeRelation::ReturnsType, json!({}))] { for dto in dtos { push_edge(edges, &nid, &dto_node_id(dto, known_enums), rel, qfile, lines.0, m.clone()); } }
+    }
 }
 fn parse_actix_route_attrs(attrs: &[Attribute]) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -65,8 +85,7 @@ fn parse_actix_route_attrs(attrs: &[Attribute]) -> Vec<(String, String)> {
             let toks: Vec<TokenTree> = ml.tokens.clone().into_iter().collect();
             if let Some(p) = toks.iter().find_map(|tt| match tt { TokenTree::Literal(l) => syn::parse_str::<syn::LitStr>(&l.to_string()).ok().map(|s| s.value()), _ => None }) {
                 let mut ms: Vec<String> = toks.windows(3).filter_map(|w| match (&w[0], &w[1], &w[2]) { (TokenTree::Ident(id), TokenTree::Punct(pu), TokenTree::Literal(l)) if id == "method" && pu.as_char() == '=' => syn::parse_str::<syn::LitStr>(&l.to_string()).ok().map(|s| s.value().to_ascii_uppercase()), _ => None }).collect();
-                if ms.is_empty() { ms.push("GET".into()); }
-                for mv in ms { out.push((mv, p.clone())); }
+                if ms.is_empty() { ms.push("GET".into()); } for mv in ms { out.push((mv, p.clone())); }
             }
         } }
     }
@@ -142,9 +161,7 @@ impl<'ast> Visit<'ast> for InlineSqlxVisitor {
         visit::visit_macro(self, mac);
     }
     fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
-        if expr_path_str(&c.func).is_some_and(|p| p.starts_with("sqlx::query") || (self.sqlx_in_scope && matches!(p.as_str(), "query" | "query_as" | "query_scalar"))) {
-            if let Some(sql) = c.args.first().and_then(expr_str_lit) { self.queries.push((sql, c.span().start().line.max(1))); }
-        }
+        if expr_path_str(&c.func).is_some_and(|p| p.starts_with("sqlx::query") || (self.sqlx_in_scope && matches!(p.as_str(), "query" | "query_as" | "query_scalar"))) { if let Some(sql) = c.args.first().and_then(expr_str_lit) { self.queries.push((sql, c.span().start().line.max(1))); } }
         visit::visit_expr_call(self, c);
     }
 }
@@ -154,8 +171,7 @@ pub fn ingest_rust_sqlx_and_passive_contracts(ctx: &RepoContext<'_>) -> Result<E
     files.sort();
     let (mut migs, mut sqlxs, mut openapis, mut protos, mut nodes, mut edges) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), BTreeMap::new(), BTreeMap::new());
     for rel in files {
-        let lower = rel.to_ascii_lowercase();
-        let fname = lower.rsplit('/').next().unwrap_or(&lower);
+        let lower = rel.to_ascii_lowercase(); let fname = lower.rsplit('/').next().unwrap_or(&lower);
         if lower.ends_with(".sql") && lower.split('/').any(|s| s == "migrations") && !lower.ends_with(".down.sql") { migs.push(rel); }
         else if (lower.starts_with(".sqlx/") || lower.contains("/.sqlx/")) && fname.starts_with("query-") && fname.ends_with(".json") { sqlxs.push(rel); }
         else if matches!(fname, "openapi.json" | "openapi.yaml" | "openapi.yml" | "swagger.json" | "swagger.yaml" | "swagger.yml") || [".openapi.json", ".openapi.yaml", ".openapi.yml", ".swagger.json", ".swagger.yaml", ".swagger.yml"].iter().any(|s| fname.ends_with(s)) { openapis.push(rel); }
@@ -182,23 +198,21 @@ fn replay_sql_migrations(ctx: &RepoContext<'_>, root: &Path, mig_files: &[String
     for rel in mig_files {
         let Some(raw) = read_lossy(&root.join(rel)) else { continue };
         let (qfile, lcnt) = (ctx.qualify_file(rel), raw.lines().count().max(1));
-        for stmt in parse_sql_multi(&raw, None) {
-            match stmt {
-                Statement::CreateTable(ct) => {
-                    let tname = obj_last_lower(&ct.name); dropped_tables.remove(&tname);
-                    let e = tables.entry(tname).or_insert_with(|| MigTable { qfile: qfile.clone(), lines: (1, lcnt), columns: BTreeMap::new(), dropped: BTreeSet::new() });
-                    (e.qfile, e.lines) = (qfile.clone(), (1, lcnt));
-                    for col in &ct.columns { let cn = col.name.value.to_ascii_lowercase(); e.dropped.remove(&cn); e.columns.insert(cn, col.data_type.to_string()); }
-                }
-                Statement::AlterTable(at) => if let Some(tbl) = tables.get_mut(&obj_last_lower(&at.name)) { for op in &at.operations { match op {
-                    AlterTableOperation::AddColumn { column_def: cd, .. } => { let cn = cd.name.value.to_ascii_lowercase(); tbl.dropped.remove(&cn); tbl.columns.insert(cn, cd.data_type.to_string()); }
-                    AlterTableOperation::DropColumn { column_names, .. } => for id in column_names { let cn = id.value.to_ascii_lowercase(); tbl.columns.remove(&cn); tbl.dropped.insert(cn); },
-                    AlterTableOperation::RenameColumn { old_column_name: o, new_column_name: n } => { let (oc, nc) = (o.value.to_ascii_lowercase(), n.value.to_ascii_lowercase()); let dt = tbl.columns.remove(&oc).unwrap_or_else(|| "UNKNOWN".into()); tbl.dropped.insert(oc); tbl.dropped.remove(&nc); tbl.columns.insert(nc, dt); }
-                    _ => {}
-                } } },
-                Statement::Drop { object_type: ObjectType::Table, names, .. } => for n in &names { let t = obj_last_lower(n); tables.remove(&t); dropped_tables.insert(t); }, _ => {}
+        for stmt in parse_sql_multi(&raw, None) { match stmt {
+            Statement::CreateTable(ct) => {
+                let tname = obj_last_lower(&ct.name); dropped_tables.remove(&tname);
+                let e = tables.entry(tname).or_insert_with(|| MigTable { qfile: qfile.clone(), lines: (1, lcnt), columns: BTreeMap::new(), dropped: BTreeSet::new() });
+                (e.qfile, e.lines) = (qfile.clone(), (1, lcnt));
+                for col in &ct.columns { let cn = col.name.value.to_ascii_lowercase(); e.dropped.remove(&cn); e.columns.insert(cn, col.data_type.to_string()); }
             }
-        }
+            Statement::AlterTable(at) => if let Some(tbl) = tables.get_mut(&obj_last_lower(&at.name)) { for op in &at.operations { match op {
+                AlterTableOperation::AddColumn { column_def: cd, .. } => { let cn = cd.name.value.to_ascii_lowercase(); tbl.dropped.remove(&cn); tbl.columns.insert(cn, cd.data_type.to_string()); }
+                AlterTableOperation::DropColumn { column_names, .. } => for id in column_names { let cn = id.value.to_ascii_lowercase(); tbl.columns.remove(&cn); tbl.dropped.insert(cn); },
+                AlterTableOperation::RenameColumn { old_column_name: o, new_column_name: n } => { let (oc, nc) = (o.value.to_ascii_lowercase(), n.value.to_ascii_lowercase()); let dt = tbl.columns.remove(&oc).unwrap_or_else(|| "UNKNOWN".into()); tbl.dropped.insert(oc); tbl.dropped.remove(&nc); tbl.columns.insert(nc, dt); }
+                _ => {}
+            } } },
+            Statement::Drop { object_type: ObjectType::Table, names, .. } => for n in &names { let t = obj_last_lower(n); tables.remove(&t); dropped_tables.insert(t); }, _ => {}
+        } }
     }
     for (tname, st) in &tables { nodes.insert(format!("table:{tname}"), make_node(format!("table:{tname}"), &st.qfile, NodeKind::Table, NodeRole::DbTable, tname.clone(), st.lines, Provenance::SqlAst, json!({"columns": st.columns.keys().collect::<Vec<_>>(), "column_types": st.columns, "dropped_columns": st.dropped}))); }
     (tables, dropped_tables)
@@ -206,8 +220,7 @@ fn replay_sql_migrations(ctx: &RepoContext<'_>, root: &Path, mig_files: &[String
 #[derive(Default)] struct SqlQueryInfo { reads: BTreeSet<String>, writes: BTreeSet<String>, aliases: HashMap<String, String>, ctes: HashSet<String>, proj_aliases: HashSet<String>, has_derived: bool, col_refs: Vec<(Option<String>, String, Option<char>)> }
 fn ingest_sqlx_query_file(ctx: &RepoContext<'_>, root: &Path, rel: &str, tables: &BTreeMap<String, MigTable>, dropped_tables: &BTreeSet<String>, nodes: &mut BTreeMap<String, NodeRow>, edges: &mut BTreeMap<(String, String, EdgeRelation), EdgeRow>) {
     let Some((lcnt, doc)) = read_lossy(&root.join(rel)).and_then(|r| serde_json::from_str::<Value>(&r).ok().map(|v| (r.lines().count().max(1), v))) else { return };
-    let Some(sql) = doc.get("query").and_then(Value::as_str) else { return };
-    let db_name = doc.get("db_name").and_then(Value::as_str);
+    let (Some(sql), db_name) = (doc.get("query").and_then(Value::as_str), doc.get("db_name").and_then(Value::as_str)) else { return };
     let is_dqs_db = db_name.is_some_and(|s| { let l = s.to_ascii_lowercase(); l.contains("sqlite") || l.contains("mysql") || l.contains("maria") });
     let (qfile, info) = (ctx.qualify_file(rel), analyze_sql_query(sql, db_name));
     let (nid, all_touched) = (format!("sqlx_query:{qfile}"), info.reads.union(&info.writes).cloned().collect::<Vec<_>>());

@@ -7,7 +7,7 @@ use crate::{schema::{Confidence, EdgeRelation, EdgeRow, ExtractedUnit, NodeKind,
 
 const TAURI_INJECTED: &[&str] = &["State", "AppHandle", "Window", "WebviewWindow", "Webview", "Channel", "HeaderMap"];
 const DTO_DERIVES: &[&str] = &["Serialize", "Deserialize", "FromRow", "ToSchema", "JsonSchema", "TS", "Type"];
-const SCALAR_STD_TYPES: &[&str] = &["String", "str", "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "Value", "Bytes", "PathBuf", "Path", "OsString", "OsStr", "StatusCode", "HeaderMap", "HttpResponse", "Response", "Infallible", "Error"];
+const SCALAR_STD_TYPES: &[&str] = &["String", "str", "bool", "char", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "Value", "Bytes", "PathBuf", "Path", "OsString", "OsStr", "StatusCode", "HeaderMap", "HttpResponse", "Response", "Infallible", "Error", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "IndexMap", "Map"];
 const IGNORED_TEST_CALLEES: &[&str] = &["unwrap", "expect", "ok", "err", "some", "none", "clone", "to_string", "to_owned", "into", "from", "default", "new", "as_str", "as_bytes", "len", "is_empty", "iter", "collect", "map", "and_then", "unwrap_or", "unwrap_or_default", "assert", "assert_eq", "assert_ne", "panic", "todo", "unimplemented"];
 
 pub fn discover_rust_crate_roots(repo_root: &Path) -> Vec<PathBuf> {
@@ -216,13 +216,14 @@ fn find_tauri_cmd_attr(attrs: &[Attribute], tauri_in_scope: bool) -> Option<Stri
 }
 fn extract_tauri_cmd(f: &ItemFn, rename_rule: &str, qfile: &str, sc: &FileScope, nodes: &mut BTreeMap<String, NodeRow>, edges: &mut BTreeMap<(String, String, EdgeRelation), EdgeRow>) {
     let (fn_name, lines) = (f.sig.ident.to_string(), fn_span_range(f));
-    let (nid, mut expected_args, mut risks) = (format!("tauri_cmd:{fn_name}"), BTreeSet::new(), BTreeSet::new());
+    let (nid, mut expected_args, mut required_args, mut risks) = (format!("tauri_cmd:{fn_name}"), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for arg in &f.sig.inputs {
         let FnArg::Typed(pt) = arg else { continue };
         if is_tauri_injected_type(&pt.ty) { continue; }
         if let Some(raw_ident) = pat_ident_name(&pt.pat) {
             let wire = rename_field_case(&raw_ident, rename_rule);
             if type_has_js_precision_risk(&pt.ty) { risks.insert(wire.clone()); }
+            if !is_top_level_option(&pt.ty) { required_args.insert(wire.clone()); }
             expected_args.insert(wire);
         }
         for dto in collect_custom_type_names(&pt.ty) { push_edge(edges, &nid, &dto_node_id(&dto, &sc.known_enums), EdgeRelation::AcceptsType, qfile, lines.0, json!({})); }
@@ -231,7 +232,7 @@ fn extract_tauri_cmd(f: &ItemFn, rename_rule: &str, qfile: &str, sc: &FileScope,
         for dto in collect_return_dto_names(ret_ty) { push_edge(edges, &nid, &dto_node_id(&dto, &sc.known_enums), EdgeRelation::ReturnsType, qfile, lines.0, json!({})); }
     }
     let risk_vec: Vec<String> = risks.into_iter().collect();
-    let mut meta = json!({"expected_args": expected_args.into_iter().collect::<Vec<_>>(), "rename_all": rename_rule, "js_precision_risks": risk_vec});
+    let mut meta = json!({"expected_args": expected_args.into_iter().collect::<Vec<_>>(), "required_args": required_args.into_iter().collect::<Vec<_>>(), "rename_all": rename_rule, "js_precision_risks": risk_vec});
     if !meta["js_precision_risks"].as_array().unwrap().is_empty() { meta["precision_code"] = json!("JS_PRECISION_LOSS_RISK"); }
     nodes.insert(nid.clone(), make_syn_node(nid, qfile, NodeKind::TauriCmd, NodeRole::Controller, fn_name, lines, Confidence::Exact, meta));
 }
@@ -247,19 +248,25 @@ fn should_extract_dto(attrs: &[Attribute]) -> bool {
 }
 fn extract_struct_dto(s: &ItemStruct, qfile: &str, sc: &FileScope, nodes: &mut BTreeMap<String, NodeRow>, edges: &mut BTreeMap<(String, String, EdgeRelation), EdgeRow>) {
     let (name, lines, container_rule) = (s.ident.to_string(), span_range(s), parse_serde_container_rename(&s.attrs));
-    let (nid, mut fields, mut field_types, mut risks) = (format!("type:{name}"), BTreeSet::new(), BTreeMap::new(), BTreeSet::new());
+    let (nid, mut fields, mut field_types, mut risks, mut untyped_flatten) = (format!("type:{name}"), BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), false);
     if let Fields::Named(named) = &s.fields {
         for field in &named.named {
             let Some(id) = &field.ident else { continue };
             let (raw, fa) = (id.to_string().trim_start_matches("r#").to_string(), parse_serde_field_attrs(&field.attrs));
             if fa.skip { continue; }
-            if fa.flatten { for inner in collect_custom_type_names(&field.ty) { push_edge(edges, &nid, &dto_node_id(&inner, &sc.known_enums), EdgeRelation::EmbedsStruct, qfile, lines.0, json!({})); } }
             let wire = fa.rename.unwrap_or_else(|| container_rule.as_deref().map_or(raw.clone(), |r| rename_field_case(&raw, r)));
             if !fa.custom_serializer && type_has_js_precision_risk(&field.ty) { risks.insert(wire.clone()); }
+            if fa.flatten {
+                let inners = collect_custom_type_names(&field.ty);
+                if inners.is_empty() { untyped_flatten = true; }
+                for inner in inners { push_edge(edges, &nid, &dto_node_id(&inner, &sc.known_enums), EdgeRelation::EmbedsStruct, qfile, lines.0, json!({})); }
+                continue;
+            }
             field_types.insert(wire.clone(), compact_type_str(&field.ty)); fields.insert(wire);
         }
     }
     let mut meta = json!({"fields": fields.into_iter().collect::<Vec<_>>(), "field_types": field_types, "js_precision_risks": risks.into_iter().collect::<Vec<_>>()});
+    if untyped_flatten { meta["untyped_flatten"] = json!(true); }
     if !meta["js_precision_risks"].as_array().unwrap().is_empty() { meta["precision_code"] = json!("JS_PRECISION_LOSS_RISK"); }
     nodes.insert(nid.clone(), make_syn_node(nid, qfile, NodeKind::TypeContract, NodeRole::Dto, name, lines, Confidence::Exact, meta));
 }
@@ -376,6 +383,7 @@ fn walk_custom_types(ty: &Type, is_ret: bool, out: &mut Vec<String>) {
         }, _ => {}
     }
 }
+fn is_top_level_option(ty: &Type) -> bool { match ty { Type::Paren(p) => is_top_level_option(&p.elem), Type::Group(g) => is_top_level_option(&g.elem), Type::Path(tp) => tp.path.segments.last().is_some_and(|s| s.ident == "Option"), _ => false } }
 fn is_tauri_injected_type(ty: &Type) -> bool {
     match ty {
         Type::Reference(r) => is_tauri_injected_type(&r.elem), Type::Paren(p) => is_tauri_injected_type(&p.elem), Type::Group(g) => is_tauri_injected_type(&g.elem),

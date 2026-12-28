@@ -459,6 +459,20 @@ fn read_existing_last_mined_sha(root: &Path) -> Option<String> {
     .filter(|s| is_safe_git_ref(s))
 }
 
+fn is_reachable_commit(norm_root: &Path, sha: &str) -> bool {
+    is_safe_git_ref(sha)
+        && git_isolated(
+            norm_root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{sha}^{{commit}}"),
+            ],
+        )
+        .is_some()
+}
+
 fn resolve_watermark_git_range(
     root: &Path,
     store: &Store,
@@ -480,7 +494,7 @@ fn resolve_watermark_git_range(
                     .and_then(|p| p.get("baseCommitSha"))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| is_safe_git_ref(s));
+                    .filter(|s| is_reachable_commit(&norm_root, s));
                 if let Some(base) = sha_opt {
                     return Some(format!("{base}..HEAD"));
                 }
@@ -488,8 +502,8 @@ fn resolve_watermark_git_range(
         }
     }
 
-    // 2. Previous `meta('last_mined_sha')` if distinct from current HEAD
-    if let Some(prev) = pre_mined_sha.filter(|s| is_safe_git_ref(s)) {
+    // 2. Previous `meta('last_mined_sha')` if distinct from current HEAD and reachable
+    if let Some(prev) = pre_mined_sha.filter(|s| is_reachable_commit(&norm_root, s)) {
         if head_sha.as_deref() != Some(prev) {
             return Some(format!("{prev}..HEAD"));
         }
@@ -500,14 +514,19 @@ fn resolve_watermark_git_range(
         |r| r.get::<_, String>(0),
     ) {
         let trimmed = cur_meta.trim();
-        if is_safe_git_ref(trimmed) && head_sha.as_deref() != Some(trimmed) {
+        if is_reachable_commit(&norm_root, trimmed) && head_sha.as_deref() != Some(trimmed) {
             return Some(format!("{trimmed}..HEAD"));
         }
     }
 
-    // 3. Fallback to `HEAD~1..HEAD` (or git empty tree on single-commit root repo)
+    // 3. Fallback to `HEAD~1..HEAD` (or git empty tree on single-commit / shallow root repo)
     head_sha.as_ref()?;
-    if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD~1"]).is_some() {
+    if git_isolated(
+        &norm_root,
+        &["rev-parse", "--verify", "--quiet", "HEAD~1^{commit}"],
+    )
+    .is_some()
+    {
         Some("HEAD~1..HEAD".to_string())
     } else {
         Some(format!("{GIT_EMPTY_TREE_SHA1}..HEAD"))
@@ -753,9 +772,9 @@ fn run_timeline_cmd(root: &Path, peers: &[(String, PathBuf)], args: TimelineArgs
             println!("Bound {anc_id} ({req_id} -> {bind_file}::{bind_target})");
         }
         Some(TimelineAction::History { target, max_count }) => {
-            let (clean_file, sl, el) = resolve_history_span(root, &store, &target)?;
+            let (hist_root, clean_file, sl, el) = resolve_history_span(root, &store, &target)?;
             let commits =
-                query_git_region_history_on_demand(root, &clean_file, sl, el, max_count)?;
+                query_git_region_history_on_demand(&hist_root, &clean_file, sl, el, max_count)?;
             if commits.is_empty() {
                 println!("No commits found for {clean_file}[L{sl}-L{el}]");
             } else {
@@ -1176,11 +1195,27 @@ pub(crate) fn rel_segments_under_norm_root(
     Some(segs)
 }
 
+fn lookup_store_peer_root(store: &Store, alias: &str) -> Option<PathBuf> {
+    let raw: String = store
+        .conn()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'active_peers_json'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let peers: Vec<(String, String)> = serde_json::from_str(&raw).ok()?;
+    peers
+        .into_iter()
+        .find(|(a, _)| a == alias)
+        .map(|(_, p)| normalize_disk_path(Path::new(&p)))
+}
+
 pub(crate) fn resolve_history_span(
     root: &Path,
     store: &Store,
     raw_target: &str,
-) -> Result<(String, usize, usize)> {
+) -> Result<(PathBuf, String, usize, usize)> {
     let (file, sel_opt) = parse_file_and_selector(raw_target);
     let trimmed_file = file.trim();
     if trimmed_file.is_empty() || trimmed_file.starts_with('-') {
@@ -1188,60 +1223,72 @@ pub(crate) fn resolve_history_span(
             "invalid file path '{file}'"
         )));
     }
-    let raw_rel = match trimmed_file.split_once(':') {
-        Some((a, rest)) if a.len() > 1 && !a.contains(['/', '\\']) => rest.trim(),
-        _ => trimmed_file,
+    let (alias_opt, raw_rel, eff_root) = match trimmed_file.split_once(':') {
+        Some((a, rest)) if a.len() > 1 && !a.contains(['/', '\\']) => {
+            let peer_root = lookup_store_peer_root(store, a).ok_or_else(|| {
+                CotouchError::Message(format!(
+                    "unauthorized or unknown peer alias '{a}' in '{file}' (escapes repository root)"
+                ))
+            })?;
+            (Some(a), rest.trim(), peer_root)
+        }
+        _ => (None, trimmed_file, normalize_disk_path(root)),
     };
+    if raw_rel.is_empty() || raw_rel.starts_with('-') {
+        return Err(CotouchError::Message(format!(
+            "invalid file path '{file}'"
+        )));
+    }
     let req_p = Path::new(raw_rel);
     if req_p.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(CotouchError::Message(format!(
             "path '{file}' escapes repository root (root-only boundary)"
         )));
     }
-    let norm_root = normalize_disk_path(root);
     let cand = if req_p.is_absolute() {
         req_p.to_path_buf()
     } else {
-        norm_root.join(req_p)
+        eff_root.join(req_p)
     };
     let norm_cand = canonicalize_with_missing_tail(&cand);
-    let clean_rel = rel_under_root(&norm_cand, &norm_root).ok_or_else(|| {
+    let clean_rel = rel_under_root(&norm_cand, &eff_root).ok_or_else(|| {
         CotouchError::Message(format!(
             "path '{file}' escapes repository root (root-only boundary)"
         ))
     })?;
+    let store_file = alias_opt.map_or_else(|| clean_rel.clone(), |a| format!("{a}:{clean_rel}"));
 
     if let Some(sel) = sel_opt {
         if let Some((sl, el)) = parse_explicit_line_range(sel) {
-            return Ok((clean_rel, sl, el));
+            return Ok((eff_root, clean_rel, sl, el));
         }
-        if let Ok(bundle) = slice_region(root, store, &clean_rel, Some(sel), 0) {
+        if let Ok(bundle) = slice_region(root, store, &store_file, Some(sel), 0) {
             if let Some(seed) = bundle
                 .regions
                 .iter()
                 .find(|r| r.region_id == bundle.seed_region_id)
                 .or_else(|| bundle.regions.first())
             {
-                return Ok((clean_rel, seed.start_line, seed.end_line));
+                return Ok((eff_root, clean_rel, seed.start_line, seed.end_line));
             }
         }
         let like_id = format!("%{sel}%");
         if let Ok((sl, el)) = store.conn().query_row(
-            "SELECT start_line, end_line FROM nodes WHERE (file = ?1 OR file LIKE '%:' || ?1) AND (name = ?2 OR node_id = ?2 OR node_id LIKE ?3) AND start_line > 0 ORDER BY start_line ASC LIMIT 1",
-            params![clean_rel, sel, like_id],
+            "SELECT start_line, end_line FROM nodes WHERE (file = ?1 OR (?4 = 1 AND file LIKE '%:' || ?1)) AND (name = ?2 OR node_id = ?2 OR node_id LIKE ?3) AND start_line > 0 ORDER BY start_line ASC LIMIT 1",
+            params![store_file, sel, like_id, i32::from(alias_opt.is_none())],
             |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)),
         ) {
-            return Ok((clean_rel, sl, el.max(sl)));
+            return Ok((eff_root, clean_rel, sl, el.max(sl)));
         }
         return Err(CotouchError::Message(format!(
-            "no region or symbol matching '{sel}' in {clean_rel}"
+            "no region or symbol matching '{sel}' in {store_file}"
         )));
     }
 
     let max_lines = fs::read_to_string(&norm_cand)
         .map(|s| s.lines().count().max(1))
         .unwrap_or(1);
-    Ok((clean_rel, 1, max_lines))
+    Ok((eff_root, clean_rel, 1, max_lines))
 }
 
 fn parse_explicit_line_range(sel: &str) -> Option<(usize, usize)> {

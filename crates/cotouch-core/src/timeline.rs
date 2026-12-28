@@ -272,15 +272,21 @@ fn run_git_isolated(norm_root: &Path, args: &[&str]) -> Result<String> {
 fn sanitize_repo_file(repo_root: &Path, store: Option<&Store>, raw_file: &str) -> Result<(String, String)> {
     let trimmed = raw_file.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') { return Err(format!("invalid file path '{raw_file}'").into()); }
-    let (alias_opt, raw_rel) = match trimmed.split_once(':') {
-        Some((a, rest)) if a.len() > 1 && !a.contains(['/', '\\']) => (Some(a), rest.trim()), _ => (None, trimmed),
+    let (alias_opt, raw_rel, norm_root) = match trimmed.split_once(':') {
+        Some((a, rest)) if a.len() > 1 && !a.contains(['/', '\\']) => {
+            let peer_root = store.and_then(|st| st.conn().query_row("SELECT value FROM meta WHERE key = 'active_peers_json'", [], |r| r.get::<_, String>(0)).ok())
+                .and_then(|s| serde_json::from_str::<Vec<(String, String)>>(&s).ok())
+                .and_then(|ps| ps.into_iter().find(|(pa, _)| pa == a).map(|(_, p)| normalize_disk_path(Path::new(&p))))
+                .ok_or_else(|| CotouchError::Message(format!("unauthorized or unknown peer alias '{a}' in '{raw_file}'")))?;
+            (Some(a), rest.trim(), peer_root)
+        }
+        _ => (None, trimmed, normalize_disk_path(repo_root)),
     };
     if raw_rel.is_empty() || raw_rel.starts_with('-') { return Err(format!("invalid file path '{raw_file}'").into()); }
     let req_path = Path::new(raw_rel);
     if req_path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(format!("path '{raw_file}' escapes repository root (root-only boundary)").into());
     }
-    let norm_root = normalize_disk_path(repo_root);
     let candidate = if req_path.is_absolute() {
         canonicalize_with_missing_tail(req_path)
     } else {

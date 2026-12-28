@@ -1,8 +1,5 @@
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
 pub mod brief_check;
 pub mod extractors;
 pub mod fingerprint_ast;
@@ -95,85 +92,85 @@ impl From<&str> for CotouchError {
 
 pub type Result<T> = std::result::Result<T, CotouchError>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolchainSpikeReport {
-    pub fts5_matched_rows: usize,
-    pub ts_statement_count: usize,
-    pub parse_error_count: usize,
-    pub syn_fn_start_line: usize,
-    pub sql_statement_count: usize,
-    pub sha256_prefix: String,
-}
+#[cfg(test)]
+mod tests {
+    use serde::{Deserialize, Serialize};
+    use sha2::{Digest, Sha256};
 
-/// Step 0 toolchain spike verifying static C bundled SQLite FTS5 (`unicode61`),
-/// Oxc TypeScript parser & resolver, `syn` + `proc-macro2`, `sqlparser`, `serde`, and `sha2`.
-pub fn verify_toolchain_spike() -> std::result::Result<ToolchainSpikeReport, String> {
-    let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
-    conn.execute_batch(
-        "CREATE VIRTUAL TABLE t USING fts5(body, tokenize = 'unicode61');
-         INSERT INTO t VALUES ('订单优惠券');",
-    )
-    .map_err(|e| e.to_string())?;
-    let fts5_matched_rows: usize = conn
-        .query_row(
-            "SELECT COUNT(*) FROM t WHERE t MATCH '\"订单优惠券\"'",
-            [],
-            |row| row.get(0),
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct ToolchainSpikeReport {
+        fts5_matched_rows: usize,
+        ts_statement_count: usize,
+        parse_error_count: usize,
+        syn_fn_start_line: usize,
+        sql_statement_count: usize,
+        sha256_prefix: String,
+    }
+
+    fn verify_toolchain_spike() -> std::result::Result<ToolchainSpikeReport, String> {
+        let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE t USING fts5(body, tokenize = 'unicode61');
+             INSERT INTO t VALUES ('订单优惠券');",
+        )
+        .map_err(|e| e.to_string())?;
+        let fts5_matched_rows: usize = conn
+            .query_row(
+                "SELECT COUNT(*) FROM t WHERE t MATCH '\"订单优惠券\"'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+
+        let alloc = oxc_allocator::Allocator::default();
+        let ret =
+            oxc_parser::Parser::new(&alloc, "const x: number = 1;", oxc_span::SourceType::ts())
+                .parse();
+        let is_var_decl = matches!(
+            ret.program.body.first(),
+            Some(oxc_ast::ast::Statement::VariableDeclaration(_))
+        );
+        if !is_var_decl {
+            return Err("expected TypeScript VariableDeclaration AST node".to_string());
+        }
+
+        let _resolver = oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions::default());
+        let _walker_ty = std::any::type_name::<ignore::WalkBuilder>();
+
+        let tokens: proc_macro2::TokenStream = "fn step0_probe() {}"
+            .parse()
+            .map_err(|e: proc_macro2::LexError| e.to_string())?;
+        let item_fn: syn::ItemFn = syn::parse2(tokens).map_err(|e| e.to_string())?;
+        let syn_fn_start_line = item_fn.sig.ident.span().start().line;
+
+        let sql_stmts = sqlparser::parser::Parser::parse_sql(
+            &sqlparser::dialect::GenericDialect {},
+            "CREATE TABLE orders (id BIGINT PRIMARY KEY);",
         )
         .map_err(|e| e.to_string())?;
 
-    let alloc = oxc_allocator::Allocator::default();
-    let ret = oxc_parser::Parser::new(&alloc, "const x: number = 1;", oxc_span::SourceType::ts())
-        .parse();
-    let is_var_decl = matches!(
-        ret.program.body.first(),
-        Some(oxc_ast::ast::Statement::VariableDeclaration(_))
-    );
-    if !is_var_decl {
-        return Err("expected TypeScript VariableDeclaration AST node".to_string());
+        let digest_hex = format!("{:x}", Sha256::digest(b"cotouch-v5-step0"));
+        let report = ToolchainSpikeReport {
+            fts5_matched_rows,
+            ts_statement_count: ret.program.body.len(),
+            parse_error_count: ret.diagnostics.len(),
+            syn_fn_start_line,
+            sql_statement_count: sql_stmts.len(),
+            sha256_prefix: digest_hex[..12].to_string(),
+        };
+
+        let json = serde_json::to_string(&report).map_err(|e| e.to_string())?;
+        let yaml = serde_yaml::to_string(&report).map_err(|e| e.to_string())?;
+        let decoded_json: ToolchainSpikeReport =
+            serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let decoded_yaml: ToolchainSpikeReport =
+            serde_yaml::from_str(&yaml).map_err(|e| e.to_string())?;
+        if decoded_json != report || decoded_yaml != report {
+            return Err("serde JSON/YAML round-trip mismatch".to_string());
+        }
+
+        Ok(report)
     }
-
-    let _resolver = oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions::default());
-    let _walker_ty = std::any::type_name::<ignore::WalkBuilder>();
-
-    let tokens: proc_macro2::TokenStream = "fn step0_probe() {}"
-        .parse()
-        .map_err(|e: proc_macro2::LexError| e.to_string())?;
-    let item_fn: syn::ItemFn = syn::parse2(tokens).map_err(|e| e.to_string())?;
-    let syn_fn_start_line = item_fn.sig.ident.span().start().line;
-
-    let sql_stmts = sqlparser::parser::Parser::parse_sql(
-        &sqlparser::dialect::GenericDialect {},
-        "CREATE TABLE orders (id BIGINT PRIMARY KEY);",
-    )
-    .map_err(|e| e.to_string())?;
-
-    let digest_hex = format!("{:x}", Sha256::digest(b"cotouch-v5-step0"));
-    let report = ToolchainSpikeReport {
-        fts5_matched_rows,
-        ts_statement_count: ret.program.body.len(),
-        parse_error_count: ret.diagnostics.len(),
-        syn_fn_start_line,
-        sql_statement_count: sql_stmts.len(),
-        sha256_prefix: digest_hex[..12].to_string(),
-    };
-
-    let json = serde_json::to_string(&report).map_err(|e| e.to_string())?;
-    let yaml = serde_yaml::to_string(&report).map_err(|e| e.to_string())?;
-    let decoded_json: ToolchainSpikeReport =
-        serde_json::from_str(&json).map_err(|e| e.to_string())?;
-    let decoded_yaml: ToolchainSpikeReport =
-        serde_yaml::from_str(&yaml).map_err(|e| e.to_string())?;
-    if decoded_json != report || decoded_yaml != report {
-        return Err("serde JSON/YAML round-trip mismatch".to_string());
-    }
-
-    Ok(report)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn test_step0_bundled_sqlite_fts5_and_oxc_static_link_spike() {

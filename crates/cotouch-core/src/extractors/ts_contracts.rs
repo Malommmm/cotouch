@@ -35,7 +35,7 @@ impl LanguageExtractor for TsContractsExtractor {
 #[derive(Default)]
 struct ScopeState {
     imports: HashMap<String, (String, String)>, tauri_idents: HashSet<String>, local_axios: HashMap<String, Option<String>>, local_stores: HashMap<String, StoreSpec>,
-    router_prefixes: HashMap<String, String>, local_obj_keys: HashMap<String, Vec<String>>, store_vars: HashMap<String, String>, store_action_vars: HashMap<String, String>,
+    router_prefixes: HashMap<String, String>, local_obj_keys: HashMap<String, (Vec<String>, bool)>, store_vars: HashMap<String, String>, store_action_vars: HashMap<String, String>,
     store_ref_vars: HashMap<String, String>, nodes: BTreeMap<String, NodeRow>, edges: BTreeMap<(String, String, EdgeRelation), EdgeRow>, test_ids: Vec<String>,
 }
 struct FileExtractCtx<'a> { extractor: &'a TsContractsExtractor, ctx: &'a RepoContext<'a>, rel_path: &'a str, qfile: String, platform_tag: &'a str, file_role: NodeRole, is_test: bool, lines: LineIndex, st: ScopeState }
@@ -81,9 +81,10 @@ impl<'a> FileExtractCtx<'a> {
                     Some(Declaration::VariableDeclaration(vd)) => for d in &vd.declarations {
                         let (Some(vn), Some(init)) = (d.id.get_identifier_name().map(|s| s.to_string()), d.init.as_ref().map(Expression::get_inner_expression)) else { continue };
                         match init {
-                            Expression::ObjectExpression(obj) => { self.st.local_obj_keys.insert(vn, extract_object_keys(obj)); }
+                            Expression::ObjectExpression(obj) => { self.st.local_obj_keys.insert(vn, extract_object_keys_info(obj)); }
                             Expression::NewExpression(ne) => if let Some(Expression::ObjectExpression(obj)) = ne.arguments.first().and_then(Argument::as_expression).map(Expression::get_inner_expression) { if let Some(p) = obj_str(obj, "prefix") { self.st.router_prefixes.insert(vn, p); } },
-                            Expression::CallExpression(call) => if let Some(base) = match_axios_create(call, self.extractor.resolver.env_vars()) { self.st.local_axios.insert(vn, base); }
+                            Expression::CallExpression(call) => if let Some(kv) = extract_json_stringify_obj(call) { self.st.local_obj_keys.insert(vn, kv); }
+                            else if let Some(base) = match_axios_create(call, self.extractor.resolver.env_vars()) { self.st.local_axios.insert(vn, base); }
                             else if let Some((spec, st_keys)) = match_store_def(&vn, call) { self.add_node(spec.store_node_id.clone(), NodeKind::Store, NodeRole::FeStore, vn.clone(), self.lines.span_lines(d.span), json!({ "hook": vn, "state": st_keys, "actions": spec.actions })); self.st.local_stores.insert(vn, spec); },
                             _ => {}
                         }
@@ -135,15 +136,13 @@ impl<'a> FileExtractCtx<'a> {
         }
     }
     fn visit_jsx_el(&mut self, el: &JSXElement<'_>, anchor: &str) {
-        for attr in &el.opening_element.attributes {
-            match attr {
-                JSXAttributeItem::Attribute(a) => match &a.value {
-                    Some(JSXAttributeValue::ExpressionContainer(ec)) => { if let Some(e) = ec.expression.as_expression() { self.visit_expr(e, anchor, false); } }
-                    Some(JSXAttributeValue::Element(ce)) => self.visit_jsx_el(ce, anchor), Some(JSXAttributeValue::Fragment(fr)) => self.visit_jsx_children(&fr.children, anchor), _ => {}
-                },
-                JSXAttributeItem::SpreadAttribute(s) => self.visit_expr(&s.argument, anchor, false),
-            }
-        }
+        for attr in &el.opening_element.attributes { match attr {
+            JSXAttributeItem::Attribute(a) => match &a.value {
+                Some(JSXAttributeValue::ExpressionContainer(ec)) => { if let Some(e) = ec.expression.as_expression() { self.visit_expr(e, anchor, false); } }
+                Some(JSXAttributeValue::Element(ce)) => self.visit_jsx_el(ce, anchor), Some(JSXAttributeValue::Fragment(fr)) => self.visit_jsx_children(&fr.children, anchor), _ => {}
+            },
+            JSXAttributeItem::SpreadAttribute(s) => self.visit_expr(&s.argument, anchor, false),
+        } }
         self.visit_jsx_children(&el.children, anchor);
     }
     fn visit_jsx_children(&mut self, children: &[JSXChild<'_>], anchor: &str) {
@@ -153,7 +152,9 @@ impl<'a> FileExtractCtx<'a> {
         for d in &vd.declarations {
             let Some(init) = &d.init else { continue };
             let raw = init.get_inner_expression();
-            if let (Some(id), Expression::ObjectExpression(obj)) = (d.id.get_identifier_name(), raw) { self.st.local_obj_keys.insert(id.to_string(), extract_object_keys(obj)); }
+            if let Some(id) = d.id.get_identifier_name() {
+                if let Some(kv) = match raw { Expression::ObjectExpression(obj) => Some(extract_object_keys_info(obj)), Expression::CallExpression(c) => extract_json_stringify_obj(c), _ => None } { self.st.local_obj_keys.insert(id.to_string(), kv); } else { self.st.local_obj_keys.remove(id.as_str()); }
+            }
             if !self.try_bind_store(&d.id, raw, anchor) { self.visit_expr(init, anchor, false); }
         }
     }
@@ -262,7 +263,8 @@ impl<'a> FileExtractCtx<'a> {
         };
         let fe_role = match self.file_role { NodeRole::FePage | NodeRole::FeComponent | NodeRole::FeApi => self.file_role, _ if self.ctx.is_node_server_pkg => NodeRole::Service, _ => NodeRole::FeApi };
         if is_tauri { if let Some(cmd) = arg0() {
-            let (cid, meta) = (format!("fe_call:{}:tauri:{cmd}:L{sl}", self.qfile), json!({ "cmd": cmd, "arg_keys": call.arguments.get(1).and_then(Argument::as_expression).map(|e| self.extract_arg_keys(e)).unwrap_or_default() }));
+            let (akeys, aexact) = call.arguments.get(1).map_or((Vec::new(), true), |a| a.as_expression().map_or((Vec::new(), false), |e| self.extract_arg_keys_info(e, false)));
+            let (cid, meta) = (format!("fe_call:{}:tauri:{cmd}:L{sl}", self.qfile), json!({ "cmd": cmd, "arg_keys": akeys, "args_exact": aexact }));
             self.add_node(cid.clone(), NodeKind::FeCall, fe_role, cmd.clone(), span, meta.clone());
             self.push_edge(&cid, &format!("tauri_cmd:{cmd}"), EdgeRelation::TauriInvoke, sl, meta);
             if let Some(rt) = first_generic_dto(call.type_arguments.as_deref()) { self.push_edge(&cid, &format!("type:{rt}"), EdgeRelation::ReturnsType, sl, json!({})); }
@@ -278,15 +280,15 @@ impl<'a> FileExtractCtx<'a> {
                 }
             }
         } }
-        if let Some((m, raw_url, base_ov, pfields)) = self.match_http_call(call) {
+        if let Some((m, raw_url, base_ov, pfields, pexact)) = self.match_http_call(call) {
             let canon = canonicalize_http_path(&self.extractor.resolver.rewrite_url_with_base(&raw_url, base_ov.as_deref()));
-            let (cid, meta) = (format!("fe_call:{}:{m}:{canon}:L{sl}", self.qfile), json!({ "method": m, "raw_path": raw_url, "canonical_path": canon, "payload_fields": pfields }));
+            let (cid, meta) = (format!("fe_call:{}:{m}:{canon}:L{sl}", self.qfile), json!({ "method": m, "raw_path": raw_url, "canonical_path": canon, "payload_fields": pfields, "payload_exact": pexact }));
             self.add_node(cid.clone(), NodeKind::FeCall, fe_role, format!("{m} {canon}"), span, meta.clone());
             self.push_edge(&cid, &format!("api:{m}:{canon}"), EdgeRelation::CallsHttp, sl, meta);
             if let Some(rt) = first_generic_dto(call.type_arguments.as_deref()) { self.push_edge(&cid, &format!("type:{rt}"), EdgeRelation::ReturnsType, sl, json!({})); }
         }
     }
-    fn match_http_call(&self, call: &CallExpression<'_>) -> Option<(String, String, Option<String>, Vec<String>)> {
+    fn match_http_call(&self, call: &CallExpression<'_>) -> Option<(String, String, Option<String>, Vec<String>, bool)> {
         let args = &call.arguments;
         let (obj, prop) = match call.callee.get_inner_expression() {
             Expression::Identifier(id) => (id.name.as_str(), None),
@@ -294,12 +296,12 @@ impl<'a> FileExtractCtx<'a> {
         };
         if obj == "fetch" && prop.is_none() {
             let url = expr_to_url_string(args.first()?.as_expression()?)?;
-            let (mut m, mut f) = ("GET".to_string(), Vec::new());
+            let (mut m, mut f, mut ex) = ("GET".to_string(), Vec::new(), true);
             if let Some(Expression::ObjectExpression(init)) = args.get(1).and_then(Argument::as_expression).map(Expression::get_inner_expression) {
                 if let Some(mv) = obj_str(init, "method") { m = mv.to_ascii_uppercase(); }
-                if let Some(b) = obj_prop(init, "body") { f = self.extract_arg_keys(b); }
-            }
-            return Some((m, url, None, f));
+                if let Some(b) = obj_prop(init, "body") { (f, ex) = self.extract_arg_keys_info(b, true); }
+            } else if args.get(1).is_some() { ex = false; }
+            return Some((m, url, None, f, ex));
         }
         let spec = builtin_seed_spec(obj, prop, self.st.local_axios.get(obj).cloned()).or_else(|| {
             let (raw, mprop) = match self.st.imports.get(obj) {
@@ -310,28 +312,31 @@ impl<'a> FileExtractCtx<'a> {
         })?;
         if let Some(ci) = spec.config_param {
             let Expression::ObjectExpression(o) = args.get(ci)?.as_expression()?.get_inner_expression() else { return None };
-            return Some((obj_str(o, "method").unwrap_or_else(|| "GET".into()).to_ascii_uppercase(), obj_prop(o, "url").and_then(expr_to_url_string)?, spec.base_url, obj_prop(o, "data").or_else(|| obj_prop(o, "params")).map(|e| self.extract_arg_keys(e)).unwrap_or_default()));
+            let (f, ex) = obj_prop(o, "data").or_else(|| obj_prop(o, "params")).map_or((Vec::new(), true), |e| self.extract_arg_keys_info(e, true));
+            return Some((obj_str(o, "method").unwrap_or_else(|| "GET".into()).to_ascii_uppercase(), obj_prop(o, "url").and_then(expr_to_url_string)?, spec.base_url, f, ex));
         }
         let url = match &spec.fixed_url { Some(u) => u.clone(), None => expr_to_url_string(args.get(spec.url_param?)?.as_expression()?)? };
         let m = spec.method.unwrap_or_else(|| spec.method_param.and_then(|i| args.get(i)?.as_expression()).and_then(expr_to_url_string).unwrap_or_else(|| "GET".into()).to_ascii_uppercase());
-        let f = spec.data_param.and_then(|i| args.get(i)?.as_expression()).map(|e| if !spec.is_axios_query_cfg { self.extract_arg_keys(e) } else {
-            match e.get_inner_expression() { Expression::ObjectExpression(o) => obj_prop(o, "params").map_or_else(Vec::new, |p| self.extract_arg_keys(p)), _ => Vec::new() }
-        }).unwrap_or_default();
-        Some((m, url, spec.base_url, f))
+        let (f, ex) = spec.data_param.and_then(|i| args.get(i)).map_or((Vec::new(), true), |arg| match arg.as_expression() {
+            None => (Vec::new(), false), Some(e) if !spec.is_axios_query_cfg => self.extract_arg_keys_info(e, true),
+            Some(e) => match e.get_inner_expression() { Expression::ObjectExpression(o) => obj_prop(o, "params").map_or((Vec::new(), true), |p| self.extract_arg_keys_info(p, true)), _ => (Vec::new(), false) },
+        });
+        Some((m, url, spec.base_url, f, ex))
     }
-    fn extract_arg_keys(&self, expr: &Expression<'_>) -> Vec<String> {
-        match expr.get_inner_expression() { Expression::ObjectExpression(o) => extract_object_keys(o), Expression::Identifier(id) => self.st.local_obj_keys.get(id.name.as_str()).cloned().unwrap_or_default(), _ => Vec::new() }
+    fn extract_arg_keys_info(&self, expr: &Expression<'_>, unwrap_json: bool) -> (Vec<String>, bool) {
+        match expr.get_inner_expression() {
+            Expression::ObjectExpression(o) => extract_object_keys_info(o),
+            Expression::NullLiteral(_) => (Vec::new(), true), Expression::Identifier(id) if id.name == "undefined" => (Vec::new(), true),
+            Expression::Identifier(id) => self.st.local_obj_keys.get(id.name.as_str()).cloned().unwrap_or((Vec::new(), false)),
+            Expression::CallExpression(c) if unwrap_json && c.callee.is_specific_member_access("JSON", "stringify") => c.arguments.first().and_then(Argument::as_expression).map_or((Vec::new(), false), |e| self.extract_arg_keys_info(e, true)),
+            _ => (Vec::new(), false),
+        }
     }
 }
-pub(crate) fn stmt_decl<'a>(stmt: &'a Statement<'a>) -> Option<(&'a Declaration<'a>, bool)> {
-    match stmt { Statement::ExportDeclaration(ed) => Some((&ed.declaration, true)), _ => stmt.as_declaration().map(|d| (d, false)) }
-}
+pub(crate) fn stmt_decl<'a>(stmt: &'a Statement<'a>) -> Option<(&'a Declaration<'a>, bool)> { match stmt { Statement::ExportDeclaration(ed) => Some((&ed.declaration, true)), _ => stmt.as_declaration().map(|d| (d, false)) } }
 enum RawDtoAst<'a> { Iface(&'a TSInterfaceDeclaration<'a>), Alias(&'a TSType<'a>) }
 pub(crate) fn collect_program_dtos(program: &Program<'_>, ext: &dyn Fn(&str) -> Option<BTreeMap<String, String>>) -> Vec<(String, Span, BTreeMap<String, String>)> {
-    let raw: Vec<_> = program.body.iter().filter_map(|s| match stmt_decl(s)?.0 {
-        Declaration::TSInterfaceDeclaration(d) => Some((d.id.name.to_string(), d.span, RawDtoAst::Iface(d))),
-        Declaration::TSTypeAliasDeclaration(d) => Some((d.id.name.to_string(), d.span, RawDtoAst::Alias(&d.type_annotation))), _ => None,
-    }).collect();
+    let raw: Vec<_> = program.body.iter().filter_map(|s| match stmt_decl(s)?.0 { Declaration::TSInterfaceDeclaration(d) => Some((d.id.name.to_string(), d.span, RawDtoAst::Iface(d))), Declaration::TSTypeAliasDeclaration(d) => Some((d.id.name.to_string(), d.span, RawDtoAst::Alias(&d.type_annotation))), _ => None }).collect();
     let map: HashMap<&str, &RawDtoAst<'_>> = raw.iter().map(|(n, _, a)| (n.as_str(), a)).collect();
     raw.iter().filter_map(|(n, sp, _)| { let f = eval_dto_name(n, &map, ext, &mut HashSet::new()); (!f.is_empty()).then(|| (n.clone(), *sp, f)) }).collect()
 }
@@ -430,6 +435,8 @@ pub(crate) fn expr_to_url_string(expr: &Expression<'_>) -> Option<String> {
     }
 }
 fn extract_object_keys(obj: &ObjectExpression<'_>) -> Vec<String> { obj.properties.iter().filter_map(|p| p.key().and_then(key_str)).collect::<BTreeSet<_>>().into_iter().collect() }
+fn extract_object_keys_info(obj: &ObjectExpression<'_>) -> (Vec<String>, bool) { (extract_object_keys(obj), !obj.properties.iter().any(|p| matches!(p, ObjectPropertyKind::SpreadProperty(_)))) }
+fn extract_json_stringify_obj(call: &CallExpression<'_>) -> Option<(Vec<String>, bool)> { call.callee.is_specific_member_access("JSON", "stringify").then(|| match call.arguments.first()?.as_expression()?.get_inner_expression() { Expression::ObjectExpression(o) => Some(extract_object_keys_info(o)), _ => None }).flatten() }
 pub(crate) fn obj_prop<'a>(obj: &'a ObjectExpression<'a>, key: &str) -> Option<&'a Expression<'a>> { obj.find_property(key)?.as_property().map(|p| &p.value) }
 fn obj_str(obj: &ObjectExpression<'_>, key: &str) -> Option<String> { obj_prop(obj, key).and_then(expr_to_url_string) }
 fn first_generic_dto(args: Option<&TSTypeParameterInstantiation<'_>>) -> Option<String> {

@@ -1401,3 +1401,373 @@ fn test_fix_r1_diff_double_minus_plus_hunk_lines_and_sole_parameterized_endpoint
         "Deleting sole parameterized backend route `/api/orders/:id` must trigger HIGH FE_ORPHAN_API: {chk:?}"
     );
 }
+
+#[test]
+fn test_fix_wave_tauri_optional_spread_dynamic_args_and_axum_path_untyped_unresolved_zero_false_blocks() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let tmp = tempfile::tempdir().expect("strict redline repo");
+    let repo = tmp.path().join("strict-app");
+    init_git_repo(&repo);
+
+    write_file(
+        &repo,
+        "src/api/client.ts",
+        concat!(
+            "import axios from 'axios';\n",
+            "import { invoke } from '@tauri-apps/api/core';\n",
+            "export interface KnownFeView { id: string; extraUnresolvedField: string; }\n",
+            "export async function okTauriCalls(base: Record<string, unknown>, dynPayload: any) {\n",
+            "  await invoke('cmd_with_opt', { orderId: 'O-1' });\n",
+            "  await invoke('cmd_all_opt');\n",
+            "  await invoke('cmd_with_opt', { ...base, couponCode: 'VIP' });\n",
+            "  await invoke('cmd_with_opt', dynPayload);\n",
+            "  const spreadLocal = { ...base, couponCode: 'VIP2' };\n",
+            "  await invoke('cmd_with_opt', spreadLocal);\n",
+            "}\n",
+            "export async function okHttpCalls(id: string) {\n",
+            "  await axios.post(`/api/orders/${id}/meta`, { customTag: 'vip', arbitrary: 123 });\n",
+            "  await axios.post(`/api/orders/${id}/cancel`, { cancelReason: 'user' });\n",
+            "  await axios.post('/api/orders/form_map', { anyFormKey: 'abc' });\n",
+            "  await axios.post('/api/orders/raw_bytes', { rawField: 1 });\n",
+            "  await axios.post('/api/orders/raw_string', { strField: 2 });\n",
+            "  await axios.post('/api/orders/ext_unresolved', { extOnlyField: true });\n",
+            "  await axios.post('/api/orders/flat_unresolved', { orderId: '1', flatExtField: 'ok' });\n",
+            "  await axios.get<KnownFeView>('/api/orders/ext_resp');\n",
+            "  await axios.get<KnownFeView>('/api/orders/flat_resp');\n",
+            "}\n",
+            "export async function brokenFetchJsonStringify() {\n",
+            "  await fetch('/api/orders/strict_pay', {\n",
+            "    method: 'POST',\n",
+            "    body: JSON.stringify({ orderId: '1', unknownFetchKey: 'bad' }),\n",
+            "  });\n",
+            "}\n",
+            "export async function brokenTauriCalls(base: Record<string, unknown>) {\n",
+            "  await invoke('cmd_with_opt', { couponCode: 'MISSING_REQUIRED_ORDER_ID' });\n",
+            "  await invoke('cmd_with_opt', { ...base, bogusExtraArg: 1 });\n",
+            "}\n",
+        ),
+    );
+
+    write_file(
+        &repo,
+        "src-tauri/src/lib.rs",
+        concat!(
+            "use axum::{body::Bytes, extract::{Form, Path}, routing::{get, post}, Json, Router};\n",
+            "use serde::{Deserialize, Serialize};\n",
+            "use std::collections::HashMap;\n",
+            "use crate::external_crate::{UnresolvedExternalReq, UnresolvedExternalResp, UnresolvedFlatBase};\n",
+            "\n",
+            "#[tauri::command]\n",
+            "pub fn cmd_with_opt(order_id: String, coupon_code: Option<String>) -> String {\n",
+            "    format!(\"{order_id}:{coupon_code:?}\")\n",
+            "}\n",
+            "#[tauri::command]\n",
+            "pub fn cmd_all_opt(filter: Option<String>) -> String {\n",
+            "    format!(\"{filter:?}\")\n",
+            "}\n",
+            "\n",
+            "#[derive(Serialize, Deserialize)]\n",
+            "#[serde(rename_all = \"camelCase\")]\n",
+            "pub struct OrderPath { pub id: String }\n",
+            "\n",
+            "#[derive(Serialize, Deserialize)]\n",
+            "#[serde(rename_all = \"camelCase\")]\n",
+            "pub struct StrictPayReq { pub order_id: String }\n",
+            "\n",
+            "#[derive(Serialize, Deserialize)]\n",
+            "#[serde(rename_all = \"camelCase\")]\n",
+            "pub struct FlatReqWithUnresolved {\n",
+            "    pub order_id: String,\n",
+            "    #[serde(flatten)]\n",
+            "    pub extra: UnresolvedFlatBase,\n",
+            "}\n",
+            "\n",
+            "#[derive(Serialize, Deserialize)]\n",
+            "#[serde(rename_all = \"camelCase\")]\n",
+            "pub struct FlatRespWithUnresolved {\n",
+            "    pub id: String,\n",
+            "    #[serde(flatten)]\n",
+            "    pub extra: UnresolvedFlatBase,\n",
+            "}\n",
+            "\n",
+            "pub async fn update_meta(Path(_p): Path<OrderPath>, Json(_v): Json<serde_json::Value>) -> &'static str { \"ok\" }\n",
+            "pub async fn cancel_with_path_only(Path(_p): Path<OrderPath>) -> &'static str { \"ok\" }\n",
+            "pub async fn submit_form_map(Form(_m): Form<HashMap<String, String>>) -> &'static str { \"ok\" }\n",
+            "pub async fn upload_bytes(_b: Bytes) -> &'static str { \"ok\" }\n",
+            "pub async fn upload_string(_s: String) -> &'static str { \"ok\" }\n",
+            "pub async fn create_ext(Json(_r): Json<UnresolvedExternalReq>) -> &'static str { \"ok\" }\n",
+            "pub async fn create_flat(Json(_r): Json<FlatReqWithUnresolved>) -> &'static str { \"ok\" }\n",
+            "pub async fn get_ext_resp() -> Json<UnresolvedExternalResp> { todo!() }\n",
+            "pub async fn get_flat_resp() -> Json<FlatRespWithUnresolved> { todo!() }\n",
+            "pub async fn strict_pay(Json(_r): Json<StrictPayReq>) -> &'static str { \"ok\" }\n",
+            "\n",
+            "pub fn router() -> Router {\n",
+            "    Router::new()\n",
+            "        .route(\"/api/orders/:id/meta\", post(update_meta))\n",
+            "        .route(\"/api/orders/:id/cancel\", post(cancel_with_path_only))\n",
+            "        .route(\"/api/orders/form_map\", post(submit_form_map))\n",
+            "        .route(\"/api/orders/raw_bytes\", post(upload_bytes))\n",
+            "        .route(\"/api/orders/raw_string\", post(upload_string))\n",
+            "        .route(\"/api/orders/ext_unresolved\", post(create_ext))\n",
+            "        .route(\"/api/orders/flat_unresolved\", post(create_flat))\n",
+            "        .route(\"/api/orders/ext_resp\", get(get_ext_resp))\n",
+            "        .route(\"/api/orders/flat_resp\", get(get_flat_resp))\n",
+            "        .route(\"/api/orders/strict_pay\", post(strict_pay))\n",
+            "}\n",
+        ),
+    );
+
+    let store = index_workspace(&repo, &[]).expect("index strict redline repo");
+    let chk = run_check(
+        &repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("run_check strict redline");
+
+    let high_findings: Vec<_> = chk
+        .findings
+        .iter()
+        .filter(|f| f.severity == ChecklistSeverity::High)
+        .collect();
+
+    // Must ONLY flag:
+    // 1. fetch JSON.stringify unknownFetchKey on /api/orders/strict_pay
+    // 2. invoke('cmd_with_opt', { couponCode: ... }) missing required orderId
+    // 3. invoke('cmd_with_opt', { ...base, bogusExtraArg: 1 }) unknown arg
+    assert_eq!(
+        high_findings.len(),
+        3,
+        "Expected exactly 3 deterministic HIGH findings (0 false blocks on Option<T>/spread/dynamic/Path<T>/untyped/unresolved), got: {high_findings:#?}"
+    );
+    assert!(
+        high_findings
+            .iter()
+            .any(|f| f.code == "DTO_FIELD_MISSING" && f.message.contains("unknownFetchKey")),
+        "fetch JSON.stringify({{...}}) must extract payload_fields and catch unknownFetchKey: {high_findings:#?}"
+    );
+    assert_eq!(
+        high_findings
+            .iter()
+            .filter(|f| f.code == "TAURI_ARG_MISMATCH")
+            .count(),
+        2,
+        "Expected exactly 2 true-positive TAURI_ARG_MISMATCH breaks: {high_findings:#?}"
+    );
+}
+
+#[test]
+fn test_fix_wave_same_name_fe_vs_be_dto_isolation_catches_response_field_missing() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let tmp = tempfile::tempdir().expect("same-name dto repo");
+    let repo = tmp.path().join("dto-collision-app");
+    init_git_repo(&repo);
+
+    write_file(
+        &repo,
+        "src/types.ts",
+        "export interface OrderResp { id: string; feOnlyDiscountBadge: string; }\n",
+    );
+    write_file(
+        &repo,
+        "src/OrderView.vue",
+        concat!(
+            "<script setup lang=\"ts\">\n",
+            "import axios from 'axios';\n",
+            "import { invoke } from '@tauri-apps/api/core';\n",
+            "import type { OrderResp } from './types';\n",
+            "export const loadViaTauri = () => invoke<OrderResp>('get_order_detail', { orderId: '1' });\n",
+            "export const loadViaHttp = (id: string) => axios.get<OrderResp>(`/api/orders/${id}`);\n",
+            "</script>\n",
+        ),
+    );
+    write_file(
+        &repo,
+        "src-tauri/src/lib.rs",
+        concat!(
+            "use axum::{extract::Path, routing::get, Json, Router};\n",
+            "use serde::{Deserialize, Serialize};\n",
+            "#[derive(Serialize, Deserialize)]\n",
+            "#[serde(rename_all = \"camelCase\")]\n",
+            "pub struct OrderResp {\n",
+            "    pub id: String,\n",
+            "}\n",
+            "#[tauri::command]\n",
+            "pub fn get_order_detail(order_id: String) -> Result<OrderResp, String> {\n",
+            "    Ok(OrderResp { id: order_id })\n",
+            "}\n",
+            "pub async fn http_get_order(Path(id): Path<String>) -> Json<OrderResp> {\n",
+            "    Json(OrderResp { id })\n",
+            "}\n",
+            "pub fn router() -> Router {\n",
+            "    Router::new().route(\"/api/orders/:id\", get(http_get_order))\n",
+            "}\n",
+        ),
+    );
+
+    let store = index_workspace(&repo, &[]).expect("index same-name dto repo");
+    let fe_dto_exists: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM nodes WHERE node_id = 'type:fe:OrderResp' AND file = 'src/types.ts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let be_dto_exists: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM nodes WHERE node_id = 'type:OrderResp' AND file = 'src-tauri/src/lib.rs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fe_dto_exists, 1, "Expected type:fe:OrderResp preserved in Store");
+    assert_eq!(be_dto_exists, 1, "Expected type:OrderResp preserved in Store");
+
+    let chk = run_check(
+        &repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("run_check same-name dto");
+    let resp_breaks: Vec<_> = chk
+        .findings
+        .iter()
+        .filter(|f| {
+            f.severity == ChecklistSeverity::High
+                && f.code == "DTO_FIELD_MISSING"
+                && f.message.contains("feOnlyDiscountBadge")
+        })
+        .collect();
+    assert_eq!(
+        resp_breaks.len(),
+        2,
+        "Expected HIGH response DTO_FIELD_MISSING on both invoke<OrderResp> and axios.get<OrderResp>, got: {:#?}",
+        chk.findings
+    );
+}
+
+#[test]
+fn test_fix_wave_deleted_anchored_file_transitions_to_needs_review_and_global_req_sort() {
+    use cotouch_core::schema::AnchorBindState;
+    use cotouch_core::timeline::list_requirements;
+
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let tmp = tempfile::tempdir().expect("deleted anchor repo");
+    let repo = tmp.path().join("req-del-app");
+    init_git_repo(&repo);
+
+    write_file(&repo, "src/a_legacy.ts", "export const legacyVal = 1;\n");
+    write_file(&repo, "src/b_current.ts", "export const currentVal = 1;\n");
+    write_file(
+        &repo,
+        "src/z_coupon.vue",
+        concat!(
+            "<template><el-dialog v-model=\"open\" title=\"优惠券\">ok</el-dialog></template>\n",
+            "<script setup lang=\"ts\">\nimport { ref } from 'vue';\nconst open = ref(false);\n</script>\n",
+        ),
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "feat: baseline files for req anchor lifecycle"]);
+
+    let mut store = index_workspace(&repo, &[]).expect("index baseline");
+
+    // Anchor two SUPERSEDED v1 requirements on alphabetically-earlier `src/a_legacy.ts`
+    for req_id in ["REQ-AAA-01", "REQ-AAA-02"] {
+        add_requirement_event(
+            &repo,
+            &mut store,
+            &ReqAddInput {
+                req_id: req_id.into(),
+                status: ReqStatus::Active,
+                supersedes_version: None,
+                title: format!("{req_id} 旧版规则"),
+                rule_summary: "已废弃旧逻辑".into(),
+                change_reason: "v1".into(),
+                anchor_targets: vec![("src/a_legacy.ts".into(), "*".into())],
+            },
+        )
+        .unwrap();
+        add_requirement_event(
+            &repo,
+            &mut store,
+            &ReqAddInput {
+                req_id: req_id.into(),
+                status: ReqStatus::Active,
+                supersedes_version: Some(1),
+                title: format!("{req_id} 新版迁移到 b_current"),
+                rule_summary: "迁移至新模块".into(),
+                change_reason: "v2".into(),
+                anchor_targets: vec![("src/b_current.ts".into(), "*".into())],
+            },
+        )
+        .unwrap();
+    }
+
+    // Anchor ACTIVE requirement on alphabetically-later `src/z_coupon.vue`
+    add_requirement_event(
+        &repo,
+        &mut store,
+        &ReqAddInput {
+            req_id: "REQ-ZZZ-99".into(),
+            status: ReqStatus::Active,
+            supersedes_version: None,
+            title: "核心优惠券弹窗强校验".into(),
+            rule_summary: "禁止误删优惠券核销主弹窗".into(),
+            change_reason: "风控红线".into(),
+            anchor_targets: vec![("src/z_coupon.vue".into(), "modal#优惠券".into())],
+        },
+    )
+    .unwrap();
+    drop(store);
+
+    // Delete `src/z_coupon.vue` AND modify `src/a_legacy.ts` (uncommitted multi-file diff!)
+    fs::remove_file(repo.join("src/z_coupon.vue")).unwrap();
+    write_file(&repo, "src/a_legacy.ts", "export const legacyVal = 2;\n");
+
+    // Re-index twice to prove both initial deletion AND subsequent re-index keep `NEEDS_REVIEW`
+    let _ = index_workspace(&repo, &[]).expect("re-index #1 after delete");
+    let mut store2 = index_workspace(&repo, &[]).expect("re-index #2 after delete");
+
+    let reqs = list_requirements(&store2, None).expect("list_requirements");
+    let z_entry = reqs
+        .iter()
+        .find(|e| e.req_id == "REQ-ZZZ-99" && e.version == 1)
+        .expect("REQ-ZZZ-99@v1");
+    assert_eq!(
+        z_entry.anchors[0].bind_state,
+        AnchorBindState::NeedsReview,
+        "Deleted anchored file MUST transition bind_state to NEEDS_REVIEW, got: {:?}",
+        z_entry.anchors
+    );
+
+    let snap = refresh_diff_ledger(&repo, &mut store2, "del-anchor-test").expect("refresh ledger");
+    assert!(
+        snap.active_req_notes
+            .first()
+            .is_some_and(|r| r.context_note.starts_with("[ACTIVE][NEEDS_REVIEW] REQ-ZZZ-99@v1")),
+        "Global requirement sort must place [ACTIVE][NEEDS_REVIEW] ahead of [SUPERSEDED] across multi-file diffs, got: {:#?}",
+        snap.active_req_notes
+    );
+    let footer = format_mcp_ledger_footer(&snap);
+    assert!(
+        footer.contains("[ACTIVE][NEEDS_REVIEW] REQ-ZZZ-99@v1"),
+        "Top-2 footer notes must surface [ACTIVE][NEEDS_REVIEW] REQ-ZZZ-99@v1 instead of being starved by earlier files' [SUPERSEDED] notes:\n{footer}"
+    );
+}

@@ -1,108 +1,95 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Arc;
-use std::time::UNIX_EPOCH;
-
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, fs, path::{Component, Path, PathBuf}, process::Command, sync::Arc, time::UNIX_EPOCH};
 use rusqlite::{params, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-
-use crate::extractors::{
-    ingest_rust_sqlx_and_passive_contracts, is_minified, normalize_disk_path, rel_under_root,
-    LanguageExtractor, RepoContext, RustTauriExtractor, TsContractsExtractor, TsModuleResolver,
-    VueTsxRegionExtractor,
-};
+use crate::extractors::{ingest_rust_sqlx_and_passive_contracts, is_minified, normalize_disk_path, rel_under_root, LanguageExtractor, RepoContext, RustTauriExtractor, TsContractsExtractor, TsModuleResolver, VueTsxRegionExtractor};
 use crate::schema::{Confidence, EdgeRelation, ExtractedUnit, Provenance};
 use crate::timeline::{rebind_anchors_by_fingerprint, sync_external_timeline_to_store};
 use crate::{CotouchError, FileDigest, Result, Store};
 
-pub const INDEXER_PRUNE_DIRS: &[&str] = &[
-    "unpackage", "uni_modules", "nativeplugins", "node_modules", "target", "dist", "build",
-    ".next", ".nuxt", ".svelte-kit", ".git", "__pycache__", ".venv", "venv",
-];
+pub const INDEXER_PRUNE_DIRS: &[&str] = &["unpackage", "uni_modules", "nativeplugins", "node_modules", "target", "dist", "build", ".next", ".nuxt", ".svelte-kit", ".git", "__pycache__", ".venv", "venv"];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] enum FileRoute { VueTsx, TsJs, Rust, Passive }
+#[derive(Debug, Clone, Serialize, Deserialize)] struct RosePair { src: String, dst: String, support: usize, confidence: f64 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileRoute { VueTsx, TsJs, Rust, Passive }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RosePair { src: String, dst: String, support: usize, confidence: f64 }
-
-pub fn index_workspace(root: &Path, peers: &[(String, PathBuf)]) -> Result<Store> {
-    let mut store = Store::open(root)?;
-    index_into_store(&mut store, root, peers)?;
-    Ok(store)
-}
-
-pub fn index_workspace_readonly(root: &Path, peers: &[(String, PathBuf)]) -> Result<Store> {
-    let mut store = Store::open_in_memory()?;
-    index_into_store(&mut store, root, peers)?;
-    Ok(store)
-}
+pub fn index_workspace(root: &Path, peers: &[(String, PathBuf)]) -> Result<Store> { let mut store = Store::open(root)?; index_into_store(&mut store, root, peers)?; Ok(store) }
+pub fn index_workspace_readonly(root: &Path, peers: &[(String, PathBuf)]) -> Result<Store> { let mut store = Store::open_in_memory()?; index_into_store(&mut store, root, peers)?; Ok(store) }
 
 pub fn index_into_store(store: &mut Store, root: &Path, peers: &[(String, PathBuf)]) -> Result<()> {
     let norm_root = normalize_disk_path(root);
-    if !norm_root.is_dir() {
-        return Err(CotouchError::Message(format!("workspace root is not a directory: {}", root.display())));
-    }
-    let mut repos = vec![(String::new(), norm_root.clone())];
-    let mut seen_aliases = HashSet::new();
+    if !norm_root.is_dir() { return Err(CotouchError::Message(format!("workspace root is not a directory: {}", root.display()))); }
+    let (mut repos, mut seen_aliases) = (vec![(String::new(), norm_root.clone())], HashSet::new());
     for (alias, peer_path) in peers {
         let clean = alias.trim();
-        if clean.is_empty() || clean.contains(['/', '\\', ':']) {
-            return Err(CotouchError::Message(format!("invalid peer alias '{alias}'")));
-        }
+        if clean.is_empty() || clean.contains(['/', '\\', ':']) { return Err(CotouchError::Message(format!("invalid peer alias '{alias}'"))); }
         if !seen_aliases.insert(clean.to_string()) { continue; }
         let norm_peer = normalize_disk_path(peer_path);
-        if !norm_peer.is_dir() {
-            return Err(CotouchError::Message(format!("peer '{clean}' is not a directory: {}", peer_path.display())));
-        }
+        if !norm_peer.is_dir() { return Err(CotouchError::Message(format!("peer '{clean}' is not a directory: {}", peer_path.display()))); }
         repos.push((clean.to_string(), norm_peer));
     }
-
     let active_peers: Vec<(&str, String)> = repos.iter().skip(1).map(|(a, p)| (a.as_str(), p.to_string_lossy().into_owned())).collect();
-    store.conn().execute(
-        "INSERT INTO meta (key, value) VALUES ('active_peers_json', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![serde_json::to_string(&active_peers)?],
-    )?;
+    store.conn().execute("INSERT INTO meta (key, value) VALUES ('active_peers_json', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![serde_json::to_string(&active_peers)?])?;
 
-    let existing_digests = load_existing_digests(store)?;
-    let backend_owned_ids = load_backend_owned_contract_ids(store)?;
+    let (existing_digests, backend_owned_ids) = (load_existing_digests(store)?, load_backend_owned_contract_ids(store)?);
     let (mut seen_qfiles, mut mtime_updates, mut changed_units) = (HashSet::new(), Vec::new(), Vec::new());
-
-    for (alias, repo_dir) in &repos {
-        scan_single_repo(store, alias, repo_dir, &existing_digests, &mut seen_qfiles, &mut mtime_updates, &mut changed_units)?;
-    }
+    for (alias, repo_dir) in &repos { scan_single_repo(store, alias, repo_dir, &existing_digests, &mut seen_qfiles, &mut mtime_updates, &mut changed_units)?; }
     let deleted_files: Vec<String> = existing_digests.keys().filter(|qf| !seen_qfiles.contains(*qf)).cloned().collect();
 
     if !mtime_updates.is_empty() {
         let tx = Transaction::new_unchecked(store.conn(), TransactionBehavior::Immediate)?;
-        {
-            let mut stmt = tx.prepare("UPDATE file_digests SET mtime_ns = ?1, size_bytes = ?2 WHERE file = ?3")?;
-            for (qf, mtime_ns, sz) in &mtime_updates { stmt.execute(params![mtime_ns, *sz as i64, qf])?; }
-        }
+        { let mut stmt = tx.prepare("UPDATE file_digests SET mtime_ns = ?1, size_bytes = ?2 WHERE file = ?3")?; for (qf, mtime_ns, sz) in &mtime_updates { stmt.execute(params![mtime_ns, *sz as i64, qf])?; } }
         tx.commit()?;
     }
 
     changed_units.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let active_files: HashSet<String> = changed_units.iter().map(|(_, qf, _, _)| qf.clone()).chain(deleted_files.iter().cloned()).collect();
-    let sync_batch: Vec<(String, FileDigest, ExtractedUnit)> = changed_units
-        .into_iter()
-        .map(|(tier, qf, digest, mut unit)| {
-            if tier == 0 {
-                unit.nodes.retain(|n| backend_owned_ids.get(&n.node_id).is_none_or(|owner| active_files.contains(owner)));
-            }
-            (qf, digest, unit)
-        })
-        .collect();
+    let sync_batch: Vec<(String, FileDigest, ExtractedUnit)> = changed_units.into_iter().map(|(tier, qf, digest, mut unit)| {
+        if tier == 0 { namespace_fe_unit(&mut unit); unit.nodes.retain(|n| backend_owned_ids.get(&n.node_id).is_none_or(|owner| active_files.contains(owner))); }
+        (qf, digest, unit)
+    }).collect();
 
     let mutated = !sync_batch.is_empty() || !deleted_files.is_empty();
     store.sync_incremental(&sync_batch, &deleted_files)?;
     sync_external_timeline_to_store(&norm_root, store)?;
     for (qf, _, _) in &sync_batch { let _ = rebind_anchors_by_fingerprint(store, qf)?; }
+    mark_missing_anchors_needs_review(store, &repos, &deleted_files)?;
     mine_rose_cochanges(&norm_root, store, mutated)
+}
+
+fn rewrite_fe_type_id(id: &str) -> Option<String> {
+    if let Some(rest) = id.strip_prefix("type:").filter(|r| !r.starts_with("fe:")) { Some(format!("type:fe:{rest}")) }
+    else { id.strip_prefix("enum:").filter(|r| !r.starts_with("fe:")).map(|rest| format!("enum:fe:{rest}")) }
+}
+
+fn namespace_fe_unit(unit: &mut ExtractedUnit) {
+    for n in &mut unit.nodes { if let Some(nid) = rewrite_fe_type_id(&n.node_id) { n.node_id = nid; } }
+    for e in &mut unit.edges {
+        if let Some(s) = rewrite_fe_type_id(&e.src_id) { e.src_id = s; }
+        if let Some(d) = rewrite_fe_type_id(&e.dst_id) { e.dst_id = d; }
+    }
+    for r in &mut unit.regions {
+        if r.calls_nodes_json.contains("\"type:") || r.calls_nodes_json.contains("\"enum:") {
+            if let Ok(calls) = serde_json::from_str::<Vec<String>>(&r.calls_nodes_json) {
+                let mapped: Vec<String> = calls.into_iter().map(|c| rewrite_fe_type_id(&c).unwrap_or(c)).collect();
+                if let Ok(s) = serde_json::to_string(&mapped) { r.calls_nodes_json = s; }
+            }
+        }
+    }
+}
+
+fn mark_missing_anchors_needs_review(store: &Store, repos: &[(String, PathBuf)], deleted_files: &[String]) -> Result<()> {
+    let del_set: HashSet<&str> = deleted_files.iter().map(String::as_str).collect();
+    let rows: Vec<(String, String)> = store.conn().prepare(
+        "SELECT a.anchor_id, a.file FROM req_anchors a JOIN req_timeline t ON t.req_id = a.req_id AND t.version = a.req_version WHERE a.bind_state NOT IN ('RETIRED', 'NEEDS_REVIEW') AND t.status != 'PLANNED'",
+    )?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+    for (anc_id, qfile) in rows {
+        let (alias, rel) = match qfile.split_once(':') { Some((a, r)) if a.len() > 1 && !a.contains(['/', '\\']) => (a, r), _ => ("", qfile.as_str()) };
+        let on_disk = !del_set.contains(qfile.as_str())
+            && !Path::new(rel).components().any(|c| matches!(c, Component::ParentDir))
+            && repos.iter().find(|(ra, _)| ra == alias).is_some_and(|(_, dir)| dir.join(rel).is_file());
+        if !on_disk { store.conn().execute("UPDATE req_anchors SET bind_state = 'NEEDS_REVIEW' WHERE anchor_id = ?1", params![anc_id])?; }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

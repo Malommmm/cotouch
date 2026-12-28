@@ -12,36 +12,18 @@ use crate::{Result, Store};
 const HTTP_VERBS: &[&str] = &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BriefHit {
-    pub node_id: String, pub file: String, pub kind: NodeKind, pub role: NodeRole, pub name: String,
-    pub start_line: usize, pub end_line: usize, pub rrf_score: f64, pub ppr_score: f64,
-    pub bm25_rank: Option<usize>, pub via_relations: Vec<EdgeRelation>,
-}
+pub struct BriefHit { pub node_id: String, pub file: String, pub kind: NodeKind, pub role: NodeRole, pub name: String, pub start_line: usize, pub end_line: usize, pub rrf_score: f64, pub ppr_score: f64, pub bm25_rank: Option<usize>, pub via_relations: Vec<EdgeRelation> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableWriterInfo { pub table: String, pub writer_node_id: String, pub file: String, pub start_line: usize, pub is_deferred: bool }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BriefReport {
-    pub query: String, pub seeds: Vec<String>, pub coupled_hits: Vec<BriefHit>, pub path_trace: Vec<String>,
-    pub table_writers: Vec<TableWriterInfo>, pub affected_tests: Vec<NodeRow>,
-    pub active_requirements: Vec<String>, pub blind_spots: Vec<NodeRow>,
-}
+pub struct BriefReport { pub query: String, pub seeds: Vec<String>, pub coupled_hits: Vec<BriefHit>, pub path_trace: Vec<String>, pub table_writers: Vec<TableWriterInfo>, pub affected_tests: Vec<NodeRow>, pub active_requirements: Vec<String>, pub blind_spots: Vec<NodeRow> }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckOptions { pub all: bool, pub git_range: Option<String> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckFinding {
-    pub severity: ChecklistSeverity, pub code: String, pub target_file: String,
-    pub start_line: usize, pub end_line: usize, pub item_key: String,
-    pub message: String, pub related_files: Vec<String>,
-}
+pub struct CheckFinding { pub severity: ChecklistSeverity, pub code: String, pub target_file: String, pub start_line: usize, pub end_line: usize, pub item_key: String, pub message: String, pub related_files: Vec<String> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckReport {
-    pub all_mode: bool, pub touched_files: Vec<String>, pub findings: Vec<CheckFinding>,
-    pub high_count: usize, pub medium_count: usize,
-}
-struct GraphSnap {
-    nodes: BTreeMap<String, NodeRow>, edges: Vec<EdgeRow>,
-    file_nodes: HashMap<String, Vec<String>>, adj: HashMap<String, Vec<(String, Option<EdgeRelation>, f64)>>,
-}
+pub struct CheckReport { pub all_mode: bool, pub touched_files: Vec<String>, pub findings: Vec<CheckFinding>, pub high_count: usize, pub medium_count: usize }
+struct GraphSnap { nodes: BTreeMap<String, NodeRow>, edges: Vec<EdgeRow>, file_nodes: HashMap<String, Vec<String>>, adj: HashMap<String, Vec<(String, Option<EdgeRelation>, f64)>> }
 
 fn mk_finding(sev: ChecklistSeverity, code: &str, loc: (&str, usize, usize), key: String, msg: String, related: Vec<String>) -> CheckFinding {
     CheckFinding { severity: sev, code: code.into(), target_file: loc.0.into(), start_line: loc.1, end_line: loc.2, item_key: key, message: msg, related_files: related }
@@ -140,7 +122,11 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                     }
                     Some(cmd) => {
                         let exp = json_str_set(&cmd.meta_json, "expected_args");
-                        if sent != exp { findings.push(mk_finding(ChecklistSeverity::High, "TAURI_ARG_MISMATCH", cloc, format!("break:TAURI_ARG_MISMATCH:{}", caller.node_id), format!("invoke('{}') sent {:?} != expected {:?} ({})", cmd.name, sent, exp, cmd.file), rel_files)); }
+                        let req = if parse_json(&cmd.meta_json).is_some_and(|v| v.get("required_args").is_some()) { json_str_set(&cmd.meta_json, "required_args") } else { exp.clone() };
+                        let exact = parse_json(&caller.meta_json).and_then(|v| v.get("args_exact")?.as_bool()).unwrap_or(true);
+                        if !(sent.is_subset(&exp) && (!exact || req.is_subset(&sent))) {
+                            findings.push(mk_finding(ChecklistSeverity::High, "TAURI_ARG_MISMATCH", cloc, format!("break:TAURI_ARG_MISMATCH:{}", caller.node_id), format!("invoke('{}') sent {:?} != expected {:?} (required {:?}, {})", cmd.name, sent, exp, req, cmd.file), rel_files));
+                        }
                         check_dto_mismatch(&g, &out_edges, caller, cmd, &sent, true, &touched_set, opts.all, &mut findings);
                     }
                     None => {}
@@ -217,14 +203,15 @@ fn check_dto_mismatch(
 ) {
     let t_outs = out_edges.get(target.node_id.as_str()).map(Vec::as_slice).unwrap_or(&[]);
     let (cloc, mut base_files) = ((&caller.file[..], caller.start_line, caller.end_line), non_empty_files(&[&caller.file, &target.file]));
-    if !is_tauri && !payload.is_empty() {
-        let mut be_fields = BTreeSet::new();
-        for te in t_outs.iter().filter(|e| e.relation == EdgeRelation::AcceptsType) {
-            let (fs, df) = collect_dto_fields(g, out_edges, &te.dst_id, &mut HashSet::new());
-            be_fields.extend(fs);
+    let untyped_body = target.meta_json.contains("\"accepts_untyped_body\":true");
+    if !is_tauri && !payload.is_empty() && !untyped_body {
+        let (mut be_fields, mut req_inc) = (BTreeSet::new(), false);
+        for te in t_outs.iter().filter(|e| e.relation == EdgeRelation::AcceptsType && !e.meta_json.contains("\"source\":\"path\"")) {
+            let (fs, df, inc) = collect_dto_fields(g, out_edges, &te.dst_id, &mut HashSet::new());
+            req_inc |= inc; be_fields.extend(fs);
             for f in df { if !base_files.contains(&f) { base_files.push(f); } }
         }
-        if !be_fields.is_empty() && (all_mode || base_files.iter().any(|f| touched_set.contains(f.as_str()))) {
+        if !req_inc && !be_fields.is_empty() && (all_mode || base_files.iter().any(|f| touched_set.contains(f.as_str()))) {
             let miss: Vec<&String> = payload.difference(&be_fields).collect();
             if !miss.is_empty() {
                 out.push(mk_finding(ChecklistSeverity::High, "DTO_FIELD_MISSING", cloc, format!("break:DTO_FIELD_MISSING:req:{}", caller.node_id), format!("payload fields {:?} missing on backend request DTO for {}", miss, target.name), base_files.clone()));
@@ -232,16 +219,16 @@ fn check_dto_mismatch(
         }
     }
     for ce in out_edges.get(caller.node_id.as_str()).into_iter().flatten().filter(|e| e.relation == EdgeRelation::ReturnsType) {
-        let (fe_ret, fe_files) = collect_dto_fields(g, out_edges, &ce.dst_id, &mut HashSet::new());
+        let (fe_ret, fe_files, _) = collect_dto_fields(g, out_edges, &ce.dst_id, &mut HashSet::new());
         if fe_ret.is_empty() { continue; }
-        let (mut be_ret, mut rfiles) = (BTreeSet::new(), base_files.clone());
+        let (mut be_ret, mut rfiles, mut be_inc) = (BTreeSet::new(), base_files.clone(), false);
         for f in fe_files { if !rfiles.contains(&f) { rfiles.push(f); } }
         for te in t_outs.iter().filter(|e| e.relation == EdgeRelation::ReturnsType && e.dst_id != ce.dst_id) {
-            let (fs, df) = collect_dto_fields(g, out_edges, &te.dst_id, &mut HashSet::new());
-            be_ret.extend(fs);
+            let (fs, df, inc) = collect_dto_fields(g, out_edges, &te.dst_id, &mut HashSet::new());
+            be_inc |= inc; be_ret.extend(fs);
             for f in df { if !rfiles.contains(&f) { rfiles.push(f); } }
         }
-        if !be_ret.is_empty() && (all_mode || rfiles.iter().any(|f| touched_set.contains(f.as_str()))) {
+        if !be_inc && !be_ret.is_empty() && (all_mode || rfiles.iter().any(|f| touched_set.contains(f.as_str()))) {
             let miss: Vec<&String> = fe_ret.difference(&be_ret).collect();
             if !miss.is_empty() {
                 out.push(mk_finding(ChecklistSeverity::High, "DTO_FIELD_MISSING", cloc, format!("break:DTO_FIELD_MISSING:resp:{}:{}", caller.node_id, ce.dst_id), format!("FE DTO {} expects fields {:?} missing on backend {}", ce.dst_id, miss, target.name), rfiles));
@@ -250,15 +237,19 @@ fn check_dto_mismatch(
     }
 }
 
-fn collect_dto_fields(g: &GraphSnap, out_edges: &HashMap<&str, Vec<&EdgeRow>>, id: &str, vis: &mut HashSet<String>) -> (BTreeSet<String>, Vec<String>) {
-    if !vis.insert(id.into()) { return (BTreeSet::new(), Vec::new()); }
-    let Some(n) = g.nodes.get(id).filter(|n| n.kind == NodeKind::TypeContract && !is_unresolved(n)) else { return (BTreeSet::new(), Vec::new()); };
-    let (mut fields, mut files) = (json_str_set(&n.meta_json, "fields"), non_empty_files(&[&n.file]));
+fn collect_dto_fields(g: &GraphSnap, out_edges: &HashMap<&str, Vec<&EdgeRow>>, id: &str, vis: &mut HashSet<String>) -> (BTreeSet<String>, Vec<String>, bool) {
+    if !vis.insert(id.into()) { return (BTreeSet::new(), Vec::new(), false); }
+    let Some(n) = g.nodes.get(id).filter(|n| !is_unresolved(n)) else {
+        let is_enum = id.strip_prefix("type:").and_then(|s| g.nodes.get(&format!("enum:{s}"))).is_some_and(|e| !is_unresolved(e));
+        return (BTreeSet::new(), Vec::new(), !is_enum);
+    };
+    if n.kind != NodeKind::TypeContract { return (BTreeSet::new(), non_empty_files(&[&n.file]), false); }
+    let (mut fields, mut files, mut inc) = (json_str_set(&n.meta_json, "fields"), non_empty_files(&[&n.file]), n.meta_json.contains("\"untyped_flatten\":true"));
     for e in out_edges.get(id).into_iter().flatten().filter(|e| e.relation == EdgeRelation::EmbedsStruct) {
-        let (sf, sfl) = collect_dto_fields(g, out_edges, &e.dst_id, vis);
-        fields.extend(sf); files.extend(sfl);
+        let (sf, sfl, sinc) = collect_dto_fields(g, out_edges, &e.dst_id, vis);
+        fields.extend(sf); files.extend(sfl); inc |= sinc;
     }
-    (fields, files)
+    (fields, files, inc)
 }
 
 fn load_graph(store: &Store) -> Result<GraphSnap> {
@@ -312,6 +303,7 @@ fn query_fts5_bm25(store: &Store, raw_query: &str, g: &GraphSnap) -> Result<Hash
 fn resolve_seeds(raw_query: &str, g: &GraphSnap, bm25_ranks: &HashMap<String, usize>) -> Vec<String> {
     let (q, mut seeds) = (raw_query.trim(), BTreeSet::new());
     if g.nodes.contains_key(q) { seeds.insert(q.into()); }
+    if let Some(tn) = q.strip_prefix("type:") { let fe = format!("type:fe:{tn}"); if g.nodes.contains_key(&fe) { seeds.insert(fe); } }
     if let Some((m, p)) = q.split_once(char::is_whitespace) {
         if HTTP_VERBS.contains(&m.to_ascii_uppercase().as_str()) && p.trim().starts_with('/') {
             let aid = format!("api:{}:{}", m.to_ascii_uppercase(), canonicalize_http_path(p.trim()));
@@ -380,18 +372,21 @@ fn bfs_shortest_path(g: &GraphSnap, starts: &[String], goals: &[String]) -> Vec<
 
 pub(crate) fn query_requirements_for_files(store: &Store, files: &BTreeSet<String>) -> Result<Vec<String>> {
     if files.is_empty() { return Ok(Vec::new()); }
-    let mut stmt = store.conn().prepare("SELECT t.req_id, t.version, t.status, t.superseded_by, t.title, t.rule_summary, a.bind_state FROM req_anchors a JOIN req_timeline t ON t.req_id = a.req_id AND t.version = a.req_version WHERE a.file = ?1 AND a.bind_state != 'RETIRED' AND t.status IN ('ACTIVE', 'SUPERSEDED') ORDER BY CASE t.status WHEN 'ACTIVE' THEN 0 ELSE 1 END, t.req_id ASC, t.version DESC")?;
-    let (mut seen, mut out) = (HashSet::new(), Vec::new());
+    let mut stmt = store.conn().prepare("SELECT t.req_id, t.version, t.status, t.superseded_by, t.title, t.rule_summary, a.bind_state FROM req_anchors a JOIN req_timeline t ON t.req_id = a.req_id AND t.version = a.req_version WHERE a.file = ?1 AND a.bind_state != 'RETIRED' AND t.status IN ('ACTIVE', 'SUPERSEDED')")?;
+    let mut merged: BTreeMap<(String, i64), (u8, bool, String, String, String)> = BTreeMap::new();
     for file in files {
         for row in stmt.query_map(params![file], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)))? {
             let (req_id, ver, st, sup_by, title, summary, bind_st) = row?;
-            if !seen.insert((req_id.clone(), ver)) { continue; }
-            let tag = if st == "ACTIVE" { if bind_st == "NEEDS_REVIEW" { "[ACTIVE][NEEDS_REVIEW]".into() } else { "[ACTIVE]".into() } }
-                else if sup_by.is_empty() { "[SUPERSEDED]".into() } else { format!("[SUPERSEDED by {sup_by}]") };
-            out.push(format!("{tag} {req_id}@v{ver}: {title} — {summary}"));
+            let (rk, rev) = (u8::from(st != "ACTIVE"), bind_st == "NEEDS_REVIEW");
+            merged.entry((req_id, ver)).and_modify(|e| { e.0 = e.0.min(rk); e.1 |= rev; }).or_insert((rk, rev, sup_by, title, summary));
         }
     }
-    Ok(out)
+    let mut items: Vec<_> = merged.into_iter().collect();
+    items.sort_by(|((id_a, va), (ra, rva, _, _, _)), ((id_b, vb), (rb, rvb, _, _, _))| (ra, !*rva, id_a, std::cmp::Reverse(*va)).cmp(&(rb, !*rvb, id_b, std::cmp::Reverse(*vb))));
+    Ok(items.into_iter().map(|((req_id, ver), (rk, rev, sup_by, title, summary))| {
+        let tag = if rk == 0 { if rev { "[ACTIVE][NEEDS_REVIEW]".into() } else { "[ACTIVE]".into() } } else if sup_by.is_empty() { "[SUPERSEDED]".into() } else { format!("[SUPERSEDED by {sup_by}]") };
+        format!("{tag} {req_id}@v{ver}: {title} — {summary}")
+    }).collect())
 }
 
 fn collect_semantic_touched_files(root: &Path, store: &Store, git_range: Option<&str>) -> Result<(Vec<String>, HashMap<String, String>)> {

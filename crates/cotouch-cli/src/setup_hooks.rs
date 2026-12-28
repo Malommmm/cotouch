@@ -430,7 +430,7 @@ fn write_git_pre_commit(
 
     let peer_flags = format_posix_peer_args(peers);
     let managed_block = format!(
-        "{PRE_COMMIT_BEGIN}\n_cotouch_prev_rc=$?\n[ \"$_cotouch_prev_rc\" -ne 0 ] && exit \"$_cotouch_prev_rc\"\ncotouch check --strict{peer_flags} || exit $?\n{PRE_COMMIT_END}\n"
+        "{PRE_COMMIT_BEGIN}\n_cotouch_prev_rc=$?\n[ \"$_cotouch_prev_rc\" -ne 0 ] && exit \"$_cotouch_prev_rc\"\nif command -v cotouch >/dev/null 2>&1; then cotouch check --strict{peer_flags} || exit $?; else echo \"[cotouch] binary not found on PATH; skipping pre-commit check\" >&2; fi\n{PRE_COMMIT_END}\n"
     );
 
     let final_script = if hook_path.is_file() {

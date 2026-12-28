@@ -614,9 +614,10 @@ fn execute_mcp_tool(
                         .get("max_count")
                         .and_then(Value::as_u64)
                         .map_or(10usize, |n| n as usize);
-                    let (clean_file, sl, el) = resolve_history_span(tool_root, store, &combined)?;
+                    let (hist_root, clean_file, sl, el) =
+                        resolve_history_span(tool_root, store, &combined)?;
                     let commits = query_git_region_history_on_demand(
-                        tool_root,
+                        &hist_root,
                         &clean_file,
                         sl,
                         el,

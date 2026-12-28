@@ -1631,3 +1631,277 @@ fn test_fix_r1_ruling_r7_setup_strict_since_watermark_deep_typecheck_and_hidden_
     );
     assert!(cdiff_out.status.success());
 }
+
+#[test]
+fn test_fix_wave_peer_alias_slice_and_timeline_history_plus_escape_rejection() {
+    let ws = tempfile::tempdir().expect("workspace tempdir");
+    let ledger_dir = ws.path().join("ledgers");
+    let fe_repo = ws.path().join("mall-web");
+    let be_repo = ws.path().join("mall-server");
+    write_file(&ws.path(), "outside-peer-secret.vue", "<template><div>secret</div></template>\n");
+
+    init_git_repo(&fe_repo);
+    write_file(
+        &fe_repo,
+        "src/views/PeerCoupon.vue",
+        concat!(
+            "<template>\n",
+            "  <el-dialog v-model=\"couponVisible\" title=\"跨仓优惠券弹窗\">\n",
+            "    <button @click=\"applyNow\">核销</button>\n",
+            "  </el-dialog>\n",
+            "</template>\n",
+            "<script setup lang=\"ts\">\n",
+            "import { ref } from 'vue';\n",
+            "import axios from 'axios';\n",
+            "const couponVisible = ref(false);\n",
+            "async function applyNow() {\n",
+            "  await axios.post('/api/coupons/redeem', { code: 'VIP' });\n",
+            "}\n",
+            "</script>\n",
+        ),
+    );
+    run_git(&fe_repo, &["add", "."]);
+    run_git(&fe_repo, &["commit", "-m", "feat: peer coupon modal initial"]);
+
+    init_git_repo(&be_repo);
+    write_file(
+        &be_repo,
+        "src/routes.rs",
+        concat!(
+            "use axum::{routing::post, Json, Router};\n",
+            "use serde::{Deserialize, Serialize};\n",
+            "#[derive(Serialize, Deserialize)]\n",
+            "pub struct RedeemReq { pub code: String }\n",
+            "pub async fn redeem(Json(_r): Json<RedeemReq>) -> &'static str { \"ok\" }\n",
+            "pub fn app() -> Router { Router::new().route(\"/api/coupons/redeem\", post(redeem)) }\n",
+        ),
+    );
+    run_git(&be_repo, &["add", "."]);
+    run_git(&be_repo, &["commit", "-m", "feat: backend redeem endpoint"]);
+
+    let peer_arg = format!("web={}", fe_repo.to_str().unwrap());
+
+    // 1. `cotouch slice web:src/views/PeerCoupon.vue:coupon` resolves against authorized peer
+    let slice_ok = run_cotouch(
+        &be_repo,
+        &ledger_dir,
+        &[
+            "--root",
+            be_repo.to_str().unwrap(),
+            "--peer",
+            &peer_arg,
+            "slice",
+            "web:src/views/PeerCoupon.vue:coupon",
+        ],
+    );
+    assert!(
+        slice_ok.status.success(),
+        "slice on authorized peer alias failed: stderr={}",
+        String::from_utf8_lossy(&slice_ok.stderr)
+    );
+    let slice_stdout = String::from_utf8_lossy(&slice_ok.stdout);
+    assert!(
+        slice_stdout.contains("# Page Skeleton: web:src/views/PeerCoupon.vue")
+            && slice_stdout.contains("跨仓优惠券弹窗"),
+        "expected peer skeleton & modal content, got:\n{slice_stdout}"
+    );
+
+    // 2. `cotouch timeline history web:src/views/PeerCoupon.vue:coupon` queries peer's git history
+    let hist_ok = run_cotouch(
+        &be_repo,
+        &ledger_dir,
+        &[
+            "--root",
+            be_repo.to_str().unwrap(),
+            "--peer",
+            &peer_arg,
+            "timeline",
+            "history",
+            "web:src/views/PeerCoupon.vue:coupon",
+        ],
+    );
+    assert!(
+        hist_ok.status.success(),
+        "timeline history on authorized peer alias failed: stderr={}",
+        String::from_utf8_lossy(&hist_ok.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&hist_ok.stdout).contains("peer coupon modal initial"),
+        "expected commit from fe_repo git log, got: {}",
+        String::from_utf8_lossy(&hist_ok.stdout)
+    );
+
+    // 3. `web:../outside-peer-secret.vue` and unauthorized `evil:src/views/PeerCoupon.vue` MUST be rejected
+    for bad_target in [
+        "web:../outside-peer-secret.vue",
+        "evil:src/views/PeerCoupon.vue",
+    ] {
+        let bad_slice = run_cotouch(
+            &be_repo,
+            &ledger_dir,
+            &[
+                "--root",
+                be_repo.to_str().unwrap(),
+                "--peer",
+                &peer_arg,
+                "slice",
+                bad_target,
+            ],
+        );
+        assert!(
+            !bad_slice.status.success(),
+            "slice must reject escaped/unauthorized peer target '{bad_target}'"
+        );
+
+        let bad_hist = run_cotouch(
+            &be_repo,
+            &ledger_dir,
+            &[
+                "--root",
+                be_repo.to_str().unwrap(),
+                "--peer",
+                &peer_arg,
+                "timeline",
+                "history",
+                bad_target,
+            ],
+        );
+        assert!(
+            !bad_hist.status.success(),
+            "timeline history must reject escaped/unauthorized peer target '{bad_target}'"
+        );
+    }
+}
+
+#[test]
+fn test_fix_wave_unreachable_watermark_fallback_and_precommit_missing_binary_exit_zero() {
+    let ws = tempfile::tempdir().expect("workspace tempdir");
+    let ledger_dir = ws.path().join("ledgers");
+    let repo = ws.path().join("wm-hook-app");
+    init_git_repo(&repo);
+
+    // Commit 1: clean baseline
+    write_file(
+        &repo,
+        "src/App.vue",
+        concat!(
+            "<script setup lang=\"ts\">\n",
+            "import { invoke } from '@tauri-apps/api/core';\n",
+            "invoke('pay_cmd', { orderId: '1' });\n",
+            "</script>\n",
+        ),
+    );
+    write_file(
+        &repo,
+        "src-tauri/src/lib.rs",
+        "#[tauri::command]\npub fn pay_cmd(order_id: String) -> String { order_id }\n",
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "feat: clean v1"]);
+
+    // Install setup hooks
+    let setup_out = run_cotouch(&repo, &ledger_dir, &["--root", repo.to_str().unwrap(), "setup"]);
+    assert!(setup_out.status.success());
+
+    let hook_path = repo.join(".git/hooks/pre-commit");
+    let hook_text = fs::read_to_string(&hook_path).unwrap();
+    assert!(
+        hook_text.contains("command -v cotouch >/dev/null 2>&1")
+            && hook_text.contains("[cotouch] binary not found on PATH; skipping pre-commit check"),
+        "pre-commit hook must guard missing cotouch binary on PATH:\n{hook_text}"
+    );
+
+    // Commit 2: commit a breaking change + unreachable baseCommitSha in graph-state.json
+    write_file(
+        &repo,
+        "src-tauri/src/lib.rs",
+        "#[tauri::command]\npub fn pay_cmd(order_id: String, required_channel: String) -> String { format!(\"{order_id}:{required_channel}\") }\n",
+    );
+    write_file(
+        &repo,
+        "docs/cotouch/_meta/graph-state.json",
+        r#"{"repos": {"primary": {"baseCommitSha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}}}"#,
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "--no-verify", "-m", "refactor: add required_channel + unreachable watermark"]);
+
+    // 1. `check --since-watermark --strict` MUST NOT crash on unreachable SHA; falls back to HEAD~1..HEAD and exits 1 with TAURI_ARG_MISMATCH
+    let wm_out = run_cotouch(
+        &repo,
+        &ledger_dir,
+        &[
+            "--root",
+            repo.to_str().unwrap(),
+            "check",
+            "--since-watermark",
+            "--strict",
+        ],
+    );
+    assert_eq!(
+        wm_out.status.code(),
+        Some(1),
+        "unreachable watermark must fall back cleanly to HEAD~1..HEAD instead of crashing: stdout={} stderr={}",
+        String::from_utf8_lossy(&wm_out.stdout),
+        String::from_utf8_lossy(&wm_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&wm_out.stdout).contains("TAURI_ARG_MISMATCH")
+            && !String::from_utf8_lossy(&wm_out.stderr).contains("git failed"),
+        "expected TAURI_ARG_MISMATCH without git revision crash: stdout={} stderr={}",
+        String::from_utf8_lossy(&wm_out.stdout),
+        String::from_utf8_lossy(&wm_out.stderr)
+    );
+
+    // 2. Execute pre-commit via `sh` when `cotouch` is NOT on PATH -> MUST print skip notice and exit 0 (never 127!)
+    let empty_bin_dir = ws.path().join("no-cotouch-bin");
+    fs::create_dir_all(&empty_bin_dir).unwrap();
+    // Locate `sh` binary first so we can invoke it with a controlled PATH that excludes `cotouch`
+    if let Ok(which_sh) = Command::new("git").args(["--exec-path"]).output() {
+        let mut sh_dirs = vec![empty_bin_dir.clone()];
+        let git_exec = PathBuf::from(String::from_utf8_lossy(&which_sh.stdout).trim());
+        if let Some(git_root) = git_exec.parent().and_then(|p| p.parent()) {
+            for rel in ["bin", "usr/bin"] {
+                let d = git_root.join(rel);
+                if d.is_dir() {
+                    sh_dirs.push(d);
+                }
+            }
+        }
+        for unix_d in ["/usr/bin", "/bin"] {
+            let p = Path::new(unix_d);
+            if p.is_dir() {
+                sh_dirs.push(p.to_path_buf());
+            }
+        }
+        let sh_bin = sh_dirs
+            .iter()
+            .flat_map(|d| [d.join("sh.exe"), d.join("sh")])
+            .find(|p| p.is_file());
+        if let Some(sh_exe) = sh_bin {
+            let clean_path = std::env::join_paths(
+                sh_dirs
+                    .iter()
+                    .filter(|d| !d.join("cotouch").exists() && !d.join("cotouch.exe").exists()),
+            )
+            .unwrap();
+            let missing_bin_run = Command::new(&sh_exe)
+                .arg(&hook_path)
+                .current_dir(&repo)
+                .env("PATH", &clean_path)
+                .output()
+                .expect("run pre-commit without cotouch on PATH");
+            assert!(
+                missing_bin_run.status.success(),
+                "pre-commit without cotouch on PATH must exit 0 (not 127): code={:?} stderr={}",
+                missing_bin_run.status.code(),
+                String::from_utf8_lossy(&missing_bin_run.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&missing_bin_run.stderr)
+                    .contains("[cotouch] binary not found on PATH; skipping pre-commit check"),
+                "expected stderr notice when cotouch missing on PATH, got: {}",
+                String::from_utf8_lossy(&missing_bin_run.stderr)
+            );
+        }
+    }
+}

@@ -1,15 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
-use std::fs;
-use std::path::{Component, Path};
-use std::sync::Arc;
+use std::{collections::{BTreeMap, BTreeSet, HashSet, VecDeque}, fs, path::{Component, Path, PathBuf}, sync::Arc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-
-use crate::extractors::sfc_vue::VueTsxRegionExtractor;
-use crate::extractors::{
-    normalize_disk_path, rel_under_root, LanguageExtractor, RepoContext, TsContractsExtractor,
-    TsModuleResolver,
-};
+use crate::extractors::{normalize_disk_path, rel_under_root, sfc_vue::VueTsxRegionExtractor, LanguageExtractor, RepoContext, TsContractsExtractor, TsModuleResolver};
 use crate::schema::{Confidence, NodeKind, NodeRole, NodeRow, PageRegionRow, Provenance, RegionKind};
 use crate::{CotouchError, Result, Store};
 
@@ -25,42 +17,18 @@ pub(crate) struct PageSkeletonMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlicedRegionChunk {
-    pub region_id: String,
-    pub kind: RegionKind,
-    pub label: String,
-    pub start_line: usize,
-    pub end_line: usize,
-    pub code: String,
-}
+pub struct SlicedRegionChunk { pub region_id: String, pub kind: RegionKind, pub label: String, pub start_line: usize, pub end_line: usize, pub code: String }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SliceBundle {
-    pub file: String,
-    pub seed_region_id: String,
-    pub total_file_lines: usize,
-    pub skeleton_toc: String,
-    pub sliced_lines: usize,
-    pub regions: Vec<SlicedRegionChunk>,
-    pub coupled_contracts: Vec<NodeRow>,
-    pub active_requirements: Vec<String>,
+    pub file: String, pub seed_region_id: String, pub total_file_lines: usize, pub skeleton_toc: String,
+    pub sliced_lines: usize, pub regions: Vec<SlicedRegionChunk>, pub coupled_contracts: Vec<NodeRow>, pub active_requirements: Vec<String>,
 }
 
-struct ParsedRegion {
-    row: PageRegionRow,
-    reads: BTreeSet<String>,
-    writes: BTreeSet<String>,
-    calls: BTreeSet<String>,
-}
+struct ParsedRegion { row: PageRegionRow, reads: BTreeSet<String>, writes: BTreeSet<String>, calls: BTreeSet<String> }
 
-pub fn slice_region(
-    repo_root: &Path,
-    store: &Store,
-    file: &str,
-    selector: Option<&str>,
-    max_hops: usize,
-) -> Result<SliceBundle> {
-    let (clean_rel, store_file, raw_src) = resolve_and_read_root_only(repo_root, store, file)?;
+pub fn slice_region(repo_root: &Path, store: &Store, file: &str, selector: Option<&str>, max_hops: usize) -> Result<SliceBundle> {
+    let (eff_root, eff_alias, clean_rel, store_file, raw_src) = resolve_and_read_root_only(repo_root, store, file)?;
     let src_lines: Vec<&str> = raw_src.lines().collect();
     let total_file_lines = src_lines.len();
 
@@ -69,10 +37,10 @@ pub fn slice_region(
         all_rows = load_store_regions(store, &clean_rel)?;
     }
     if all_rows.is_empty() {
-        let resolver = Arc::new(TsModuleResolver::discover(repo_root)?);
+        let resolver = Arc::new(TsModuleResolver::discover(&eff_root)?);
         let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
         if vue_ext.supports(&clean_rel) {
-            all_rows = vue_ext.extract(&RepoContext::new("", repo_root), &clean_rel, &raw_src)?.regions;
+            all_rows = vue_ext.extract(&RepoContext::new(&eff_alias, &eff_root), &clean_rel, &raw_src)?.regions;
         }
     }
 
@@ -117,26 +85,36 @@ pub fn slice_region(
     Ok(SliceBundle { file: store_file, seed_region_id, total_file_lines, skeleton_toc, sliced_lines, regions, coupled_contracts, active_requirements })
 }
 
-fn resolve_and_read_root_only(repo_root: &Path, store: &Store, file: &str) -> Result<(String, String, String)> {
+fn lookup_authorized_peer_root(store: &Store, alias: &str) -> Option<PathBuf> {
+    let raw: String = store.conn().query_row("SELECT value FROM meta WHERE key = 'active_peers_json'", [], |r| r.get(0)).ok()?;
+    let peers: Vec<(String, String)> = serde_json::from_str(&raw).ok()?;
+    peers.into_iter().find(|(a, _)| a == alias).map(|(_, p)| normalize_disk_path(Path::new(&p)))
+}
+
+fn resolve_and_read_root_only(repo_root: &Path, store: &Store, file: &str) -> Result<(PathBuf, String, String, String, String)> {
     let trimmed = file.trim();
     if trimmed.is_empty() { return Err("empty file path".into()); }
-    let norm_root = normalize_disk_path(repo_root);
-    let (alias_opt, raw_rel) = match trimmed.split_once(':') {
-        Some((a, rest)) if a.len() > 1 && !a.contains(['/', '\\']) => (Some(a), rest),
-        _ => (None, trimmed),
+    let (alias_opt, raw_rel, base_root) = match trimmed.split_once(':') {
+        Some((a, rest)) if a.len() > 1 && !a.contains(['/', '\\']) => {
+            let peer_root = lookup_authorized_peer_root(store, a)
+                .ok_or_else(|| CotouchError::Message(format!("unauthorized or unknown peer alias '{a}' in '{file}'")))?;
+            (Some(a), rest.trim(), peer_root)
+        }
+        _ => (None, trimmed, normalize_disk_path(repo_root)),
     };
+    if raw_rel.is_empty() || raw_rel.starts_with('-') { return Err(format!("invalid file path '{file}'").into()); }
     let req_path = Path::new(raw_rel);
     if req_path.is_absolute() {
-        let _ = rel_under_root(req_path, repo_root)
-            .or_else(|| rel_under_root(req_path, &norm_root))
+        let _ = (alias_opt.is_none().then(|| rel_under_root(req_path, repo_root)).flatten())
+            .or_else(|| rel_under_root(req_path, &base_root))
             .ok_or_else(|| CotouchError::Message(format!("path '{file}' escapes repository root (root-only boundary)")))?;
     } else if req_path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(format!("path '{file}' escapes repository root (root-only boundary)").into());
     }
-    let full = if req_path.is_absolute() { req_path.to_path_buf() } else { norm_root.join(req_path) };
+    let full = if req_path.is_absolute() { req_path.to_path_buf() } else { base_root.join(req_path) };
     if !full.is_file() { return Err(format!("file not found under repo root: '{file}'").into()); }
     let norm_full = normalize_disk_path(&full);
-    let clean_rel = rel_under_root(&norm_full, &norm_root)
+    let clean_rel = rel_under_root(&norm_full, &base_root)
         .ok_or_else(|| CotouchError::Message(format!("path '{file}' escapes repository root")))?;
     let qualified = alias_opt.map_or_else(|| clean_rel.clone(), |a| format!("{a}:{clean_rel}"));
     let store_file = if has_store_rows(store, &qualified) || alias_opt.is_some() {
@@ -144,7 +122,7 @@ fn resolve_and_read_root_only(repo_root: &Path, store: &Store, file: &str) -> Re
     } else {
         find_aliased_store_file(store, &clean_rel).unwrap_or_else(|| clean_rel.clone())
     };
-    Ok((clean_rel, store_file, String::from_utf8_lossy(&fs::read(&norm_full)?).into_owned()))
+    Ok((base_root, alias_opt.unwrap_or("").to_string(), clean_rel, store_file, String::from_utf8_lossy(&fs::read(&norm_full)?).into_owned()))
 }
 
 fn find_aliased_store_file(store: &Store, clean_rel: &str) -> Option<String> {
