@@ -32,6 +32,11 @@
 | `SEQUENTIAL_WRITE_VERSION_DRIFT` | `MEDIUM` | 前端同一交互链未刷新上下文连续调用两个共用版本递增切面的写接口，易自触发版本冲突 | 前序辅助写接口标记免推版本参数（如 `advanceVersion = false`）或前端两步之间重采上下文 |
 | `NARROW_CALL_GUARD_SUBSET` | `MEDIUM` | 前置布尔守卫检查的键集合是目标规范化/投影函数处理键集合的真子集（`S' ⊂ S`），导致部分字段被守卫误跳过 | 放宽前置守卫覆盖全量处理键或移除过窄短路条件 |
 | `LEGACY_STATUS_PREDICATE` / `TELEPORT_STATIC_ZINDEX` / `DEPRECATED_ENDPOINT_PROJECTION_HINT` | `MEDIUM` | 后端已下发权威动作/身份字段而前端仍用 `status + perm` 兜底；Vue `<Teleport to="body">` 硬编码 `z-index` 缺动态层级；只读弹窗仍调 profile 标记已取代的旧端点 | 改为消费权威字段、接入 `useZIndex().nextZIndex()`、切至全链路只读投影端点 |
+| `ENUM_FRONTEND_GATE_UNTOUCHED` | `MEDIUM` | 后端枚举增删常量，但前端 TS/Vue 中硬编码引用该枚举既有常量的 `Set`/`Array`/`Record`/`switch` 门控文件未同步 | 核对前端枚举白名单或分发表是否需补齐/清理对应常量（无需则 `// cotouch-ack`） |
+| `JACKSON_FORMAT_DESERIALIZER_CONFLICT` / `JACKSON_FORMAT_SERIALIZER_CONFLICT` | `MEDIUM` | 全局或字段级自定义 Jackson 编解码器未实现 `ContextualDeserializer`/`ContextualSerializer`，运行时会静默无视 DTO 字段上的 `@JsonFormat` | 让自定义编解码器实现 `Contextual*` 接口按字段 `@JsonFormat` 派发，或改用标准 JSR-310 编解码器 |
+| `READONLY_SIBLING_LAG_OVERLAP` | `MEDIUM` | `readOnly: true` 兄弟仓水位落后于其 `HEAD`，且滞后提交修改了与当前改动耦合的文件 | 运行 `cotouch shape-check --since-watermark` 核对滞后区间契约并推进水位 |
+| `WL_TOPOLOGICAL_DEVIATION` | `MEDIUM` | 1-WL 结构同群（>=5 个同构兄弟节点且 >=80% 具备同一切面/权限/枚举特征，超几何右尾 `p <= 0.01`）中当前节点缺失该特征 | 核对是否漏挂写守卫切面、权限注解或枚举分支（确属特例则 `// cotouch-ack`） |
+| `LEARNED_COCHANGE_OMISSION` | `MEDIUM` | 命中经本仓 Git 历史 `fix:` 挖掘并通过 200 次提交 CEGIS 回放验证（`fpRate <= 2%`）的演化联动规则（`.cotouch/learned-rules.json` 或 SQLite） | 核对提示的历史强耦合目标文件是否需同步（无需则 `// cotouch-ack` 自动衰减该规则权重） |
 
 ---
 
@@ -44,6 +49,7 @@
 | `UI_TEMPLATE_FIELD_MISMATCH` | `shape-check` | Vue 模板表格列/插值绑定的字段在后端返回 DTO 中缺失（`--include-ui-heuristics`） | 核对接口响应结构与模板绑定字段 |
 | `PERMISSION_CODE_MISMATCH` | `shape-check` | 同一路由前后端 RBAC 权限码不一致 | 对齐前后端权限码 |
 | `LEGACY_STATUS_PREDICATE` / `SIBLING_OVERRIDE_ASYMMETRY` / `SIBLING_IMPL_PATTERN_ASYMMETRY` / `ENUM_DISPATCH_COVERAGE_GAP` / `SEQUENTIAL_WRITE_VERSION_DRIFT` / `NARROW_CALL_GUARD_SUBSET` / `TELEPORT_STATIC_ZINDEX` / `DEPRECATED_ENDPOINT_PROJECTION_HINT` | `shape-check` (`MEDIUM`) | 存量全库扫描检出的静态契约与对称性风险（权威字段未消费、兄弟钩子/接口模式不对称、枚举分发表缺口、连续写版本冲突、窄门控真子集、浮层硬编码 `z-index`、旧端点替换提示） | 逐项核查并对齐（不触发 `--strict` 误拦） |
+| `ENUM_FRONTEND_DISPATCH_GAP` / `JACKSON_FORMAT_DESERIALIZER_CONFLICT` / `JACKSON_FORMAT_SERIALIZER_CONFLICT` / `READONLY_SIBLING_LAG_TRIPLET_DRIFT` / `WL_TOPOLOGICAL_DEVIATION` | `shape-check` (`MEDIUM`) | 存量或 `--since-watermark` 检出的前端枚举分发表缺口、Jackson `@JsonFormat` 被非 `Contextual*` 编解码器覆盖、滞后兄弟仓三元组漂移及 1-WL 结构同群拓扑离群 | 逐项核查契约一致性（不触发 `--strict` 误拦） |
 | `RAW_RESPONSE_WRAPPER` | `blindSpots` | 后端返回无泛型 `Result<?>` / `AjaxResult` / 动态 `Map`，静态规则无法 100% 穷举字段 | 交由 AI 直接打开对应 Controller 方法阅读返回体 |
 | `LOW_FE_EXTRACTION` | `blindSpots` | 前端使用非常规自定义请求工厂导致静态 URL 抽取覆盖率偏低 | 结合附带的 `heuristicFrontendCandidates` 核查，或在 profile 配置 `frontendRequestHelpers` |
 | `AMBIGUOUS_MULTI_BACKEND_ROUTE` | `blindSpots` | 多仓网格中多个后端暴露完全相同的路径且无网关分流规则 | 确认目标后端服务或补充网关重写规则 |
