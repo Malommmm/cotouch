@@ -324,7 +324,8 @@ def run_demo(
             _emit(stream, "git was not found on PATH. Please install git and re-run `cotouch demo`.")
         return 2
 
-    from . import check_diff, cli
+    from . import check_diff
+    from .runtime import _ctx, _get_code_graph
 
     work_dir = Path(tempfile.mkdtemp(prefix="cotouch-demo-", dir=str(base_dir) if base_dir is not None else None))
     try:
@@ -386,8 +387,8 @@ def run_demo(
             peer=[str(fe)],
             discover_peers=False,
         )
-        root, gdir, prof, sib = cli._ctx(ns, required=False)
-        cg = cli._get_code_graph(root, gdir, prof, sib, refresh=True)
+        root, gdir, prof, sib = _ctx(ns, required=False)
+        cg = _get_code_graph(root, gdir, prof, sib, refresh=True)
         res = check_diff.run_check_diff(root, prof, gdir, cg)
 
         high_findings = [f for f in (res.get("findings") or ()) if f.get("severity") == "HIGH"]

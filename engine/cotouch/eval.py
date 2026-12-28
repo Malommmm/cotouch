@@ -471,7 +471,7 @@ def run_eval(root: Path, prof: dict[str, Any], graph_dir: Path, sib: dict[str, d
     }
     if learn_rules or apply_rules:
         from .evolve import _composite_head_signature, save_learned_rules, synthesize_and_verify_rules
-        from .hygiene import flags_file_path, load_flags
+        from .flags_store import flags_file_path, load_flags
         from .store import save_auto_learned_rules_to_store
         cg_payload = build_code_graph_payload(inv)
         fp_flags = flags_file_path(root, graph_dir)

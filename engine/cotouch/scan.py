@@ -59,6 +59,11 @@ from .ts_ast import ast_backend_status
 _TOKEN = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 _STRING = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"')
 _CHAR_LIT = re.compile(r"'(?:\\.|[^'\\])*'")
+_STRING_OR_CHAR = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+
+
+def _mask_java_literals(source: str) -> str:
+    return _STRING_OR_CHAR.sub(lambda m: " " * len(m.group()), source)
 _MAPPINGS = {"GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT",
              "DeleteMapping": "DELETE", "PatchMapping": "PATCH", "RequestMapping": None}
 
@@ -201,7 +206,7 @@ def parse_spring_controller_meta_annotation(source: str) -> dict[str, Any] | Non
     if "@interface" not in source:
         return None
     clean = _without_comments(source)
-    masked = _STRING.sub(lambda m: " " * len(m.group()), clean)
+    masked = _mask_java_literals(clean)
     decl = re.search(r"@interface\s+(\w+)\s*\{", masked)
     if decl is None:
         return None
@@ -258,7 +263,7 @@ def parse_spring_controller_meta_annotation(source: str) -> dict[str, Any] | Non
 
 def _extract_java_top_annotations(source: str) -> list[str]:
     clean = _without_comments(source)
-    masked = _STRING.sub(lambda m: " " * len(m.group()), clean)
+    masked = _mask_java_literals(clean)
     decl = re.search(r"(?<!@)\b(?:class|interface)\s+\w+\s*[^{}]*\{", masked)
     if decl is None:
         return []
@@ -280,6 +285,83 @@ _MYBATIS_PROP_PREFIX_RE = re.compile(r"""^\s*mybatis[-_]?plus\.[^\n=]*table[-_]?
 
 _SPRING_CTX_YAML_RE = re.compile(r"""^\s*context[-_]?[pP]ath\s*:\s*['"]?(/[A-Za-z0-9_./-]+)['"]?\s*(?:#.*)?$""")
 _SPRING_CTX_PROP_RE = re.compile(r"""^\s*server\.servlet\.context-path\s*=\s*(/[A-Za-z0-9_./-]+)\s*$""", re.M)
+_SPRING_JACKSON_WNS_PROP_RE = re.compile(
+    r"^\s*spring\.jackson\.generator\.write-numbers-as-strings\s*=\s*(true|false)\s*(?:#.*)?$",
+    re.I | re.M,
+)
+_SPRING_JACKSON_WNS_YAML_RE = re.compile(
+    r"""^\s*(?:spring\.jackson\.generator\.)?write[-_]numbers[-_]as[-_]strings\s*:\s*['"]?(true|false)['"]?\s*(?:#.*)?$""",
+    re.I,
+)
+
+
+def _extract_spring_jackson_config(repo_file_lists: list[tuple[str, Path, list[Path]]]) -> dict[str, bool]:
+    """Extract Spring Boot `spring.jackson.generator.write-numbers-as-strings` per repo/module scope."""
+    cfg_map: dict[str, bool] = {}
+    base_seen: set[str] = set()
+    for repo_prefix, base_dir, flist in repo_file_lists:
+        for fp in flist:
+            ext = fp.suffix.lower()
+            if ext not in (".yml", ".yaml", ".properties"):
+                continue
+            low_name = fp.name.lower()
+            if not low_name.startswith(("application", "bootstrap")):
+                continue
+            try:
+                rel = fp.relative_to(base_dir).as_posix()
+            except ValueError:
+                rel = fp.name
+            if "/test/" in f"/{rel}" or "/tests/" in f"/{rel}" or rel.startswith(_NON_PROD_TOP_DIRS):
+                continue
+            txt = read_text(fp)
+            if "write-numbers-as-strings" not in txt.lower() and "write_numbers_as_strings" not in txt.lower():
+                continue
+            val_found: bool | None = None
+            if ext == ".properties":
+                m_p = _SPRING_JACKSON_WNS_PROP_RE.search(txt)
+                if m_p:
+                    val_found = m_p.group(1).lower() == "true"
+            else:
+                yaml_stack: list[tuple[int, str]] = []
+                for raw_ln in txt.splitlines():
+                    st = raw_ln.strip()
+                    if not st or st.startswith("#"):
+                        continue
+                    if st == "---":
+                        yaml_stack.clear()
+                        continue
+                    ind = len(raw_ln) - len(raw_ln.lstrip(" \t"))
+                    while yaml_stack and yaml_stack[-1][0] >= ind:
+                        yaml_stack.pop()
+                    m_dotted = re.match(
+                        r"""^spring\.jackson\.generator\.write[-_]numbers[-_]as[-_]strings\s*:\s*['"]?(true|false)['"]?\s*(?:#.*)?$""",
+                        st,
+                        re.I,
+                    )
+                    if m_dotted:
+                        val_found = m_dotted.group(1).lower() == "true"
+                        break
+                    m_key = re.match(r"^([A-Za-z0-9_-]+)\s*:", st)
+                    if m_key:
+                        key_l = m_key.group(1).lower()
+                        path_keys = [k for _, k in yaml_stack]
+                        if key_l in ("write-numbers-as-strings", "write_numbers_as_strings") and path_keys[-3:] == ["spring", "jackson", "generator"]:
+                            m_yv = _SPRING_JACKSON_WNS_YAML_RE.match(raw_ln)
+                            if m_yv:
+                                val_found = m_yv.group(1).lower() == "true"
+                                break
+                        yaml_stack.append((ind, key_l))
+            if val_found is None:
+                continue
+            mod_prefix = rel.split("/src/", 1)[0] + "/" if "/src/" in rel else ""
+            scope_key = f"{repo_prefix}{mod_prefix}"
+            is_base_cfg = low_name in ("application.yml", "application.yaml", "application.properties")
+            if is_base_cfg:
+                cfg_map[scope_key] = val_found
+                base_seen.add(scope_key)
+            elif scope_key not in base_seen:
+                cfg_map[scope_key] = bool(cfg_map.get(scope_key, False) or val_found)
+    return {k: v for k, v in cfg_map.items() if v}
 
 
 def _extract_spring_context_paths(repo_file_lists: list[tuple[str, Path, list[Path]]]) -> dict[str, str]:
@@ -408,31 +490,204 @@ _RAW_RESULT_WRAPPER_NAMES = {
     "Result", "R", "AjaxResult", "CommonResult", "ApiResult",
     "RestResponse", "Response", "ResponseEntity", "TableDataInfo", "Object", "Map",
 }
+_RAW_RESULT_SKIP_TYPES = {
+    "StringBuilder", "StringBuffer", "HttpStatus", "HttpHeaders",
+    "HashMap", "LinkedHashMap", "ArrayList", "LinkedList", "HashSet",
+}
 _RAW_RESULT_RETURN_RE = re.compile(
     r"\breturn\s+(?:"
-    r"(?:[A-Z]\w*\s*\.\s*)?(?:success|ok|data|of|body|getDataTable)\s*(?=\()"
+    r"(?:[A-Z]\w*(?:\s*\.\s*[a-zA-Z_]\w*\s*\([^()]{0,120}\))*\s*\.\s*)?(?:success|ok|data|of|body|getDataTable)\s*(?=\()"
     r"|new\s+(?:ResponseEntity|AjaxResult|Result|R|CommonResult|ApiResult)\s*(?:<[^>]*>)?\s*(?=\()"
     r")"
 )
 _RAW_RESULT_NEW_RE = re.compile(r"\bnew\s+([A-Z][A-Za-z0-9_]*(?:\s*<[^>]*>)?)\s*\(")
 _RAW_RESULT_CAST_RE = re.compile(r"\(\s*([A-Z][A-Za-z0-9_]*(?:\s*<[^>]*>)?)\s*\)")
 _RAW_RESULT_BUILDER_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*\.\s*(?:builder|from|of|valueOf)\s*\(")
+_RAW_RESULT_CLASS_ARG_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\s*\.\s*class\b")
+_RAW_RESULT_CALL_EXPR_RE = re.compile(r"^(?:this\s*\.\s*)?([a-z_][A-Za-z0-9_]*)\s*\(")
+_RAW_RESULT_COLLAB_CALL_RE = re.compile(r"\b([a-z_][A-Za-z0-9_]*)\s*\.\s*([a-zA-Z_]\w*)\s*\(")
 _RAW_RESULT_IDENT_RE = re.compile(r"^[a-z_][A-Za-z0-9_]*$")
+_RAW_RESULT_DECL_RE = re.compile(
+    r"^(?:final\s+)?([A-Za-z_][\w.<>, ?\[\]]*?)\s+([a-z_][A-Za-z0-9_]*)\s*(?:=\s*([\s\S]+))?$"
+)
+_RAW_RESULT_ASSIGN_RE = re.compile(r"^([a-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]+)$")
 
 
-def _infer_raw_result_dto_types(method_body: str, params_inner: str) -> list[str]:
-    """Lightweight local DTO inference for `Result<?>` / raw `Result` / `AjaxResult` Spring handlers."""
+def _split_bounded_statements(body: str, max_stmts: int = 80) -> list[str]:
+    stmts: list[str] = []
+    cur: list[str] = []
+    d_p = 0
+    in_q = ""
+    i, n = 0, len(body)
+    while i < n and len(stmts) < max_stmts:
+        ch = body[i]
+        if in_q:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < n:
+                cur.append(body[i + 1])
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = ""
+            i += 1
+            continue
+        if ch == '"' and body.startswith('"""', i):
+            end_tb = body.find('"""', i + 3)
+            if end_tb == -1:
+                cur.append(body[i:])
+                break
+            cur.append(body[i : end_tb + 3])
+            i = end_tb + 3
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == "(":
+            d_p += 1
+        elif ch == ")":
+            d_p = max(0, d_p - 1)
+        elif ch in (";", "{", "}") and d_p == 0:
+            s = "".join(cur).strip()
+            if s:
+                stmts.append(s)
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if cur and len(stmts) < max_stmts:
+        s = "".join(cur).strip()
+        if s:
+            stmts.append(s)
+    return stmts
+
+
+def _filter_dto_cands(raw_types: list[str]) -> list[str]:
+    return [t for t in raw_types if t and t not in _RAW_RESULT_SKIP_TYPES]
+
+
+def _collect_bounded_local_def_use(
+    method_body: str,
+    params_inner: str,
+    helper_ret_types: dict[str, list[str]] | None = None,
+) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, list[tuple[str, str]]]]:
+    """Bounded single-method local-variable def-use map (`var_types`, `var_aliases`, `var_calls`)."""
+    var_types: dict[str, list[str]] = {}
+    var_aliases: dict[str, list[str]] = collections.defaultdict(list)
+    var_calls: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
+
+    def _add_vt(vn: str, dts: list[str]) -> None:
+        clean_dts = _filter_dto_cands(dts)
+        if not clean_dts:
+            return
+        cur = var_types.setdefault(vn, [])
+        for dt in clean_dts:
+            if dt not in cur:
+                cur.append(dt)
+
+    if params_inner:
+        try:
+            p_args = _split_args(params_inner)
+        except ValueError:
+            p_args = []
+        for p_arg in p_args[:20]:
+            no_ann = re.sub(r"@[\w.]+\s*(?:\([^)]*\))?", " ", p_arg).strip()
+            no_ann = re.sub(r"\b(?:final|val|var)\b", " ", no_ann).strip()
+            if " " in no_ann:
+                pt, pv = [x.strip() for x in no_ann.rsplit(None, 1)]
+                if _RAW_RESULT_IDENT_RE.match(pv):
+                    _add_vt(pv, unwrap_dto_type_names(pt))
+
+    bounded_body = "\n".join(method_body.splitlines()[:120])[:8000]
+    for stmt in _split_bounded_statements(bounded_body, max_stmts=80):
+        st = stmt.strip()
+        if not st or st.startswith(("return ", "if ", "if(", "for ", "for(", "while ", "while(", "switch ", "throw ", "try", "catch")):
+            continue
+        # Strip leading annotations / block prefixes like `else `
+        st = re.sub(r"^(?:else\s+|@[\w.]+\s*(?:\([^)]*\))?\s*)+", "", st).strip()
+        if not st:
+            continue
+        rhs = ""
+        vname = ""
+        dm = _RAW_RESULT_DECL_RE.match(st)
+        if dm and dm.group(1) not in ("return", "throw", "new", "else", "case"):
+            lhs_t, vname, rhs = dm.group(1).strip(), dm.group(2).strip(), (dm.group(3) or "").strip()
+            if lhs_t != "var":
+                _add_vt(vname, unwrap_dto_type_names(lhs_t))
+        else:
+            am = _RAW_RESULT_ASSIGN_RE.match(st)
+            if am:
+                vname, rhs = am.group(1).strip(), am.group(2).strip()
+        if not vname or not rhs or len(var_types) + len(var_aliases) > 40:
+            continue
+        if _RAW_RESULT_IDENT_RE.match(rhs) and rhs not in ("null", "true", "false", "this", "super"):
+            if rhs not in var_aliases[vname]:
+                var_aliases[vname].append(rhs)
+            continue
+        nm = _RAW_RESULT_NEW_RE.search(rhs)
+        if nm:
+            _add_vt(vname, unwrap_dto_type_names(nm.group(1)))
+        cm = _RAW_RESULT_CAST_RE.match(rhs)
+        if cm:
+            _add_vt(vname, unwrap_dto_type_names(cm.group(1)))
+        bm = _RAW_RESULT_BUILDER_RE.search(rhs)
+        if bm:
+            _add_vt(vname, unwrap_dto_type_names(bm.group(1)))
+        clm = _RAW_RESULT_CLASS_ARG_RE.search(rhs)
+        if clm:
+            _add_vt(vname, unwrap_dto_type_names(clm.group(1)))
+        if helper_ret_types:
+            hm = _RAW_RESULT_CALL_EXPR_RE.match(rhs)
+            if hm and hm.group(1) in helper_ret_types:
+                _add_vt(vname, helper_ret_types[hm.group(1)])
+        ccm = _RAW_RESULT_COLLAB_CALL_RE.search(rhs)
+        if ccm and ccm.group(1) not in ("Result", "R", "AjaxResult", "CommonResult", "ApiResult", "ResponseEntity", "BeanUtil", "JSON", "Collections", "Objects"):
+            var_calls[vname].append((ccm.group(1), ccm.group(2)))
+    return var_types, var_aliases, var_calls
+
+
+def _resolve_var_dto_types(
+    ident: str,
+    var_types: dict[str, list[str]],
+    var_aliases: dict[str, list[str]],
+) -> list[str]:
+    out: list[str] = []
+    q: collections.deque[tuple[str, int]] = collections.deque([(ident, 0)])
+    visited: set[str] = {ident}
+    while q and len(visited) <= 20:
+        cur, depth = q.popleft()
+        for dt in var_types.get(cur, ()):
+            if dt not in out:
+                out.append(dt)
+        if depth >= 4:
+            continue
+        for nxt in var_aliases.get(cur, ()):
+            if nxt not in visited:
+                visited.add(nxt)
+                q.append((nxt, depth + 1))
+    return out
+
+
+def _infer_raw_result_dto_types(
+    method_body: str,
+    params_inner: str,
+    helper_ret_types: dict[str, list[str]] | None = None,
+) -> list[str]:
+    """Bounded local-variable def-use fold for `Result<?>` / raw `Result` / `AjaxResult` / `ResponseEntity` Spring handlers."""
     if not method_body:
         return []
+    bounded_body = "\n".join(method_body.splitlines()[:120])[:8000]
+    var_types, var_aliases, _ = _collect_bounded_local_def_use(bounded_body, params_inner, helper_ret_types=helper_ret_types)
     out: list[str] = []
-    search_scope = f"{params_inner}\n{method_body}"
-    for m in _RAW_RESULT_RETURN_RE.finditer(method_body):
+    for m in _RAW_RESULT_RETURN_RE.finditer(bounded_body):
         open_idx = m.end()
-        if open_idx >= len(method_body) or method_body[open_idx] != "(":
+        if open_idx >= len(bounded_body) or bounded_body[open_idx] != "(":
             continue
         try:
-            close_idx = _balanced_end(method_body, open_idx)
-            raw_args = method_body[open_idx + 1 : close_idx - 1].strip()
+            close_idx = _balanced_end(bounded_body, open_idx)
+            raw_args = bounded_body[open_idx + 1 : close_idx - 1].strip()
             if not raw_args:
                 continue
             arg_parts = _split_args(raw_args)
@@ -445,26 +700,75 @@ def _infer_raw_result_dto_types(method_body: str, params_inner: str) -> list[str
             cands: list[str] = []
             nm = _RAW_RESULT_NEW_RE.search(a)
             if nm:
-                cands.extend(unwrap_dto_type_names(nm.group(1)))
+                cands.extend(_filter_dto_cands(unwrap_dto_type_names(nm.group(1))))
             if not cands:
                 cm = _RAW_RESULT_CAST_RE.search(a)
                 if cm:
-                    cands.extend(unwrap_dto_type_names(cm.group(1)))
+                    cands.extend(_filter_dto_cands(unwrap_dto_type_names(cm.group(1))))
             if not cands:
                 bm = _RAW_RESULT_BUILDER_RE.search(a)
                 if bm:
-                    cands.extend(unwrap_dto_type_names(bm.group(1)))
+                    cands.extend(_filter_dto_cands(unwrap_dto_type_names(bm.group(1))))
+            if not cands:
+                clm = _RAW_RESULT_CLASS_ARG_RE.search(a)
+                if clm:
+                    cands.extend(_filter_dto_cands(unwrap_dto_type_names(clm.group(1))))
+            if not cands and helper_ret_types:
+                hm = _RAW_RESULT_CALL_EXPR_RE.match(a)
+                if hm and hm.group(1) in helper_ret_types:
+                    cands.extend(_filter_dto_cands(helper_ret_types[hm.group(1)]))
             if not cands and _RAW_RESULT_IDENT_RE.match(a):
-                dm = re.search(
-                    rf"(?<![.\w])([A-Z][\w.<>, ?\[\]]*?)\s+{re.escape(a)}\b\s*(?:=|;|,|\))",
-                    search_scope,
-                )
-                if dm:
-                    cands.extend(unwrap_dto_type_names(dm.group(1)))
+                cands.extend(_resolve_var_dto_types(a, var_types, var_aliases))
             for dt in cands:
                 if dt not in out:
                     out.append(dt)
     return out[:4]
+
+
+def _infer_raw_result_call_targets(method_body: str, params_inner: str) -> list[list[str]]:
+    """Extract bounded `[collabVar, methodName]` targets returned via `Result.success(svc.getDetail(...))` or local var."""
+    if not method_body:
+        return []
+    bounded_body = "\n".join(method_body.splitlines()[:120])[:8000]
+    _, var_aliases, var_calls = _collect_bounded_local_def_use(bounded_body, params_inner)
+    targets: list[list[str]] = []
+    seen_t: set[tuple[str, str]] = set()
+    for m in _RAW_RESULT_RETURN_RE.finditer(bounded_body):
+        open_idx = m.end()
+        if open_idx >= len(bounded_body) or bounded_body[open_idx] != "(":
+            continue
+        try:
+            close_idx = _balanced_end(bounded_body, open_idx)
+            raw_args = bounded_body[open_idx + 1 : close_idx - 1].strip()
+            arg_parts = _split_args(raw_args) if raw_args else []
+        except ValueError:
+            continue
+        for arg in arg_parts:
+            a = arg.strip()
+            if not a or a.startswith(('"', "'")) or a in ("null", "true", "false"):
+                continue
+            ccm = _RAW_RESULT_COLLAB_CALL_RE.search(a)
+            if ccm:
+                pair = (ccm.group(1), ccm.group(2))
+                if pair not in seen_t:
+                    seen_t.add(pair)
+                    targets.append([pair[0], pair[1]])
+                continue
+            if _RAW_RESULT_IDENT_RE.match(a):
+                q: collections.deque[tuple[str, int]] = collections.deque([(a, 0)])
+                vis = {a}
+                while q:
+                    cur, dp = q.popleft()
+                    for pair in var_calls.get(cur, ()):
+                        if pair not in seen_t:
+                            seen_t.add(pair)
+                            targets.append([pair[0], pair[1]])
+                    if dp < 4:
+                        for nxt in var_aliases.get(cur, ()):
+                            if nxt not in vis:
+                                vis.add(nxt)
+                                q.append((nxt, dp + 1))
+    return targets[:4]
 
 
 _SKIP_ENDPOINT_GUARD_ANNOTS = frozenset({
@@ -474,8 +778,201 @@ _SKIP_ENDPOINT_GUARD_ANNOTS = frozenset({
     "ResponseBody", "ResponseStatus", "Override", "Deprecated", "SuppressWarnings",
     "Valid", "Validated", "Transactional", "Async", "Scheduled", "EventListener",
     "TransactionalEventListener", "Cacheable", "CacheEvict", "CachePut",
-    "Log", "OperateLog", "ApiLog", "DataPermission", "TenantIgnore", "PermitAll",
+    "Log", "OperateLog", "ApiLog", "DataPermission",
 })
+
+
+_PREAUTH_EXEMPT_RE = re.compile(r"\b(?:permitAll|isAnonymous)\s*\(\s*\)")
+_SECURITY_DEV_PROFILES = frozenset({"dev", "test", "local"})
+_SECURITY_MATCHER_CALL_RE = re.compile(r"\.\s*(requestMatchers|antMatchers|mvcMatchers)\s*\(")
+_SECURITY_PERMIT_TAIL_RE = re.compile(r"^\s*\.\s*(?:permitAll|anonymous)\s*\(\s*\)")
+_SECURITY_HTTP_METHOD_RE = re.compile(r"^(?:HttpMethod|RequestMethod)\s*\.\s*(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)$")
+
+
+def _is_dev_test_local_profile(raw_args: str) -> bool:
+    if not raw_args.strip():
+        return False
+    for lit_m in _STRING.finditer(raw_args):
+        raw_s = lit_m.group()
+        try:
+            val = raw_s[3:-3] if raw_s.startswith('"""') and raw_s.endswith('"""') else json.loads(raw_s)
+        except (ValueError, TypeError):
+            val = raw_s.strip('"\'')
+        if str(val).strip().lower() in _SECURITY_DEV_PROFILES:
+            return True
+    return False
+
+
+def _is_broad_security_wildcard(pattern: str) -> bool:
+    p = pattern.strip().lower().rstrip("/") or "/"
+    if p in ("/", "/*", "/**", "/**/*", "/api", "/api/*", "/api/**", "/api/**/*"):
+        return True
+    return bool(re.fullmatch(r"/(?:\*+|api/\*+)", p))
+
+
+def _extract_spring_security_permit_all_rules(source: str, rel: str) -> list[dict[str, str]]:
+    """Extract static literal `.requestMatchers/.antMatchers/.mvcMatchers(...).permitAll()` rules from security `@Configuration` classes."""
+    if (
+        ("@Configuration" not in source and "@EnableWebSecurity" not in source)
+        or ("permitAll" not in source and "anonymous" not in source)
+        or ("requestMatchers" not in source and "antMatchers" not in source and "mvcMatchers" not in source)
+    ):
+        return []
+    try:
+        clean = _without_comments(source)
+        masked = _mask_java_literals(clean)
+    except Exception:
+        return []
+    decl = re.search(r"(?<!@)\bclass\s+\w+\s*[^{}]*\{", masked)
+    if decl is None:
+        return []
+    class_ann: list[tuple[str, str]] = []
+    i = 0
+    while i < decl.start():
+        if clean[i] == "@" and re.match(r"@[\w.]+", clean[i:]):
+            try:
+                ann, i = _annotation(clean, i)
+            except ValueError:
+                break
+            class_ann.append(ann)
+        else:
+            i += 1
+    cls_ann_names = {n for n, _ in class_ann}
+    if not (cls_ann_names & {"Configuration", "EnableWebSecurity"}):
+        return []
+    for n, a_txt in class_ann:
+        if n == "Profile" and _is_dev_test_local_profile(a_txt):
+            return []
+
+    rules: list[dict[str, str]] = []
+    seen_rules: set[tuple[str, str]] = set()
+    i = decl.end()
+    while i < len(clean):
+        while i < len(clean) and clean[i].isspace():
+            i += 1
+        if i >= len(clean) or clean[i] == "}":
+            break
+        m_anns: list[tuple[str, str]] = []
+        while i < len(clean) and clean[i] == "@":
+            try:
+                ann, i = _annotation(clean, i)
+            except ValueError:
+                break
+            m_anns.append(ann)
+            while i < len(clean) and clean[i].isspace():
+                i += 1
+        while i < len(clean) and clean[i] not in "{;}":
+            if clean[i] in "([":
+                try:
+                    i = _balanced_end(clean, i)
+                except ValueError:
+                    return rules
+            elif clean[i] == '"':
+                sm = _STRING.match(clean, i)
+                if not sm:
+                    return rules
+                i = sm.end()
+            elif clean[i] == "'":
+                cm = _CHAR_LIT.match(clean, i)
+                if not cm:
+                    return rules
+                i = cm.end()
+            else:
+                i += 1
+        if i >= len(clean) or clean[i] == "}":
+            break
+        if clean[i] == "{":
+            try:
+                m_end = _balanced_end(clean, i)
+            except ValueError:
+                return rules
+            skip_member = any(n == "Profile" and _is_dev_test_local_profile(a_txt) for n, a_txt in m_anns)
+            if not skip_member:
+                body = clean[i + 1 : m_end - 1]
+                masked_body = _mask_java_literals(body)
+                for mm in _SECURITY_MATCHER_CALL_RE.finditer(masked_body):
+                    open_idx = mm.end() - 1
+                    try:
+                        close_idx = _balanced_end(body, open_idx)
+                    except ValueError:
+                        continue
+                    if not _SECURITY_PERMIT_TAIL_RE.match(body[close_idx : close_idx + 80]):
+                        continue
+                    args_str = body[open_idx + 1 : close_idx - 1].strip()
+                    if not args_str:
+                        continue
+                    try:
+                        raw_args = _split_args(args_str)
+                    except ValueError:
+                        continue
+                    if not raw_args:
+                        continue
+                    verb = "ANY"
+                    pat_args = raw_args
+                    hm_m = _SECURITY_HTTP_METHOD_RE.fullmatch(raw_args[0].strip())
+                    if hm_m:
+                        verb = hm_m.group(1)
+                        pat_args = raw_args[1:]
+                    for pa in pat_args:
+                        try:
+                            lit = _literal(pa).strip()
+                        except ValueError:
+                            continue
+                        if not lit:
+                            continue
+                        pat = "/" + lit.lstrip("/") if lit != "/" else "/"
+                        if _is_broad_security_wildcard(pat):
+                            continue
+                        rk = (verb, pat)
+                        if rk not in seen_rules:
+                            seen_rules.add(rk)
+                            rules.append({"method": verb, "pattern": pat, "file": rel})
+            i = m_end
+        else:
+            i += 1
+    return rules
+
+
+def _ant_path_matches(pattern: str, ep_path: str) -> bool:
+    """Match Spring AntPathMatcher static literal pattern against an endpoint path."""
+    p_norm = "/" + pattern.strip("/") if pattern.strip("/") else "/"
+    e_norm = "/" + ep_path.strip("/") if ep_path.strip("/") else "/"
+    if p_norm == e_norm:
+        return True
+    p_segs = [s for s in p_norm.split("/") if s]
+    e_segs = [s for s in e_norm.split("/") if s]
+
+    def _seg_re(seg: str) -> str:
+        if seg.startswith("{") and seg.endswith("}"):
+            return r"[^/]+"
+        parts: list[str] = []
+        idx = 0
+        while idx < len(seg):
+            if seg[idx] == "*":
+                parts.append(r"[^/]*")
+            elif seg[idx] == "?":
+                parts.append(r"[^/]")
+            else:
+                parts.append(re.escape(seg[idx]))
+            idx += 1
+        return "".join(parts)
+
+    re_parts: list[str] = ["^"]
+    idx = 0
+    while idx < len(p_segs):
+        seg = p_segs[idx]
+        if seg == "**":
+            if idx == len(p_segs) - 1:
+                re_parts.append(r"(?:/.*)?")
+            else:
+                re_parts.append(r"(?:/.*)?")
+        else:
+            re_parts.append("/" + _seg_re(seg))
+        idx += 1
+    if not p_segs:
+        re_parts.append("/")
+    re_parts.append("$")
+    return bool(re.fullmatch("".join(re_parts), e_norm))
 
 
 def _extract_endpoint_guard_annots(anns: list[tuple[str, str]]) -> list[dict[str, Any]]:
@@ -501,7 +998,7 @@ def parse_spring_controller(
 ) -> list[dict[str, Any]]:
     """Endpoints of a @RestController/@Controller (or custom composed controller meta-annotation) class."""
     source = _without_comments(source)
-    masked = _STRING.sub(lambda m: " " * len(m.group()), source)
+    masked = _mask_java_literals(source)
     decl = re.search(r"(?<!@)\b(?:class|interface)\s+(\w+)\s*[^{}]*\{", masked)
     if decl is None:
         return []
@@ -556,6 +1053,14 @@ def parse_spring_controller(
                 break
     else:
         class_paths, class_methods = [""], []
+    class_helper_ret_types: dict[str, list[str]] = {}
+    for hm in re.finditer(
+        r"(?:^|\n)\s*(?:(?:public|protected|private|static|final)\s+)*([A-Za-z_][\w.<>, ?\[\]]+?)\s+([a-z_][A-Za-z0-9_]*)\s*\(",
+        masked[decl.end():],
+    ):
+        r_dts = _filter_dto_cands(unwrap_dto_type_names(hm.group(1)))
+        if r_dts:
+            class_helper_ret_types[hm.group(2)] = r_dts[:4]
     i = decl.end()
     out: list[dict[str, Any]] = []
     while i < len(source):
@@ -574,7 +1079,15 @@ def parse_spring_controller(
             if source[i] in "([":
                 i = _balanced_end(source, i)
             elif source[i] == '"':
-                i = _STRING.match(source, i).end()
+                sm = _STRING.match(source, i)
+                if not sm:
+                    raise ValueError("Unterminated string literal")
+                i = sm.end()
+            elif source[i] == "'":
+                cm = _CHAR_LIT.match(source, i)
+                if not cm:
+                    raise ValueError("Unterminated char literal")
+                i = cm.end()
             else:
                 i += 1
         mm = _mapping(anns)
@@ -592,6 +1105,7 @@ def parse_spring_controller(
             params_inner = source[p_open + 1 : max(p_open + 1, p_close - 1)].strip()
             resp_types = unwrap_dto_type_names(ret_expr)
             inferred_resp_types: list[str] = []
+            raw_call_targets: list[list[str]] = []
             raw_resp_wrapper = False
             if not resp_types and i < len(source) and source[i] == "{":
                 ret_upper = set(re.findall(r"\b([A-Z][A-Za-z0-9_]*)\b", ret_expr))
@@ -599,13 +1113,23 @@ def parse_spring_controller(
                     try:
                         m_end = _balanced_end(source, i)
                         m_body = source[i + 1 : max(i + 1, m_end - 1)]
-                        inferred_resp_types = _infer_raw_result_dto_types(m_body, params_inner)
+                        inferred_resp_types = _infer_raw_result_dto_types(
+                            m_body, params_inner, helper_ret_types=class_helper_ret_types
+                        )
+                        if not inferred_resp_types:
+                            raw_call_targets = _infer_raw_result_call_targets(m_body, params_inner)
                     except ValueError:
                         inferred_resp_types = []
                     if not inferred_resp_types:
                         raw_resp_wrapper = True
             req_types: list[str] = []
             body_types: list[str] = []
+            query_params: list[str] = []
+            _spring_scalar_types = {
+                "String", "Integer", "Long", "Short", "Byte", "Boolean", "Double", "Float",
+                "BigDecimal", "BigInteger", "int", "long", "short", "byte", "boolean",
+                "double", "float", "LocalDate", "LocalDateTime", "LocalTime", "Date",
+            }
             if params_inner:
                 try:
                     param_args = _split_args(params_inner)
@@ -613,19 +1137,44 @@ def parse_spring_controller(
                     param_args = []
                 for p_arg in param_args:
                     is_body = "@RequestBody" in p_arg
+                    is_req_param = "@RequestParam" in p_arg
+                    is_other_bind = any(a in p_arg for a in ("@PathVariable", "@RequestHeader", "@CookieValue"))
                     no_ann = re.sub(r"@[\w.]+\s*(?:\([^)]*\))?", " ", p_arg).strip()
                     no_ann = re.sub(r"\b(?:final|val|var)\b", " ", no_ann).strip()
                     if not no_ann:
                         continue
-                    ptype_s = no_ann.split(":", 1)[1].strip() if ":" in no_ann else (
-                        no_ann.rsplit(None, 1)[0].strip() if " " in no_ann else ""
-                    )
+                    if ":" in no_ann:
+                        pvar_s, ptype_s = [x.strip() for x in no_ann.split(":", 1)]
+                    elif " " in no_ann:
+                        ptype_s, pvar_s = [x.strip() for x in no_ann.rsplit(None, 1)]
+                    else:
+                        ptype_s, pvar_s = "", ""
                     for dt in unwrap_dto_type_names(ptype_s):
                         if dt not in req_types:
                             req_types.append(dt)
                         if is_body and dt not in body_types:
                             body_types.append(dt)
+                    if is_req_param:
+                        rp_m = re.search(r'@RequestParam\s*\(([^)]*)\)', p_arg)
+                        explicit_qp = ""
+                        if rp_m:
+                            attrs_rp = _attributes(rp_m.group(1))
+                            raw_qp = attrs_rp.get("name") or attrs_rp.get("value") or ""
+                            if raw_qp:
+                                explicit_qp = _literal(raw_qp)
+                        qp_name = explicit_qp or pvar_s
+                        if qp_name and qp_name not in query_params:
+                            query_params.append(qp_name)
+                    elif not is_body and not is_other_bind and pvar_s:
+                        base_pt = ptype_s.split("<", 1)[0].split("[", 1)[0].rsplit(".", 1)[-1].rstrip("?").strip()
+                        if base_pt in _spring_scalar_types and pvar_s not in query_params:
+                            query_params.append(pvar_s)
             paths, methods = mm
+            method_preauth = [a_args for a_nm, a_args in anns if a_nm.rsplit(".", 1)[-1] == "PreAuthorize"]
+            eff_preauth = method_preauth if method_preauth else [
+                a_args for a_nm, a_args in class_ann if a_nm.rsplit(".", 1)[-1] == "PreAuthorize"
+            ]
+            ep_auth_exempt = any(_PREAUTH_EXEMPT_RE.search(pa) for pa in eff_preauth if pa)
             ep_guards = _extract_endpoint_guard_annots(class_ann + anns)
             for prefix, suffix, verb in itertools.product(class_paths, paths, methods or class_methods or ["ANY"]):
                 route = "/" + "/".join(p.strip("/") for p in (prefix, suffix) if p.strip("/"))
@@ -639,12 +1188,18 @@ def parse_spring_controller(
                     ep_item["inferredResponseTypes"] = inferred_resp_types
                 elif raw_resp_wrapper:
                     ep_item["rawResponseWrapper"] = True
+                    if raw_call_targets:
+                        ep_item["rawReturnCallTargets"] = raw_call_targets
                 if req_types:
                     ep_item["requestTypes"] = req_types
                 if body_types:
                     ep_item["bodyTypes"] = body_types
+                if query_params:
+                    ep_item["queryParams"] = query_params
                 if ep_guards:
                     ep_item["guardAnnotations"] = ep_guards
+                if ep_auth_exempt:
+                    ep_item["authExempt"] = True
                 out.append(ep_item)
         if i >= len(source) or source[i] == "}":
             break
@@ -658,6 +1213,7 @@ _FASTAPI_PREFIX_RE = re.compile(r'APIRouter\s*\([^)]*\bprefix\s*=\s*["\']([^"\']
 _FASTAPI_RE = re.compile(r'@(?:app|router|\w+_router)\.(get|post|put|delete|patch)\(\s*["\']([^"\']*)["\']', re.I)
 _NEST_CTRL_RE = re.compile(r'@Controller\(\s*(?:["\']([^"\']*)["\'])?\s*\)')
 _NEST_METHOD_RE = re.compile(r'@(Get|Post|Put|Delete|Patch)\(\s*(?:["\']([^"\']*)["\'])?\s*\)')
+_NEST_AUTH_EXEMPT_RE = re.compile(r"@(Public|SkipAuth|AllowAnonymous|IgnoreAuth)\s*(?:\([^)]*\))?")
 _GO_ROUTE_RE = re.compile(
     r'(?:\.\s*(GET|POST|PUT|DELETE|PATCH|Get|Post|Put|Delete|Patch)\(\s*"([^"]+)"'
     r'|HandleFunc\(\s*"(GET|POST|PUT|DELETE|PATCH)\s+([^"]+)")'
@@ -1429,6 +1985,7 @@ def scan(
     test_index: list[dict[str, Any]] = []
     raw_meta_ctrls: list[dict[str, Any]] = []
     custom_ctrl_candidates: list[tuple[Path, str, list[str], dict[str, Any]]] = []
+    security_permit_all_rules: list[tuple[str, dict[str, str]]] = []
     go_group_calls_by_repo: dict[str, dict[str, list[str]]] = collections.defaultdict(lambda: collections.defaultdict(list))
     go_router_func_defs_by_repo: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
     node_srv_pkg_cache: dict[Path, bool] = {}
@@ -1517,6 +2074,7 @@ def scan(
                             cls_anns = _extract_java_top_annotations(txt)
                         except (ValueError, AttributeError):
                             cls_anns = []
+                    sec_rules = _extract_spring_security_permit_all_rules(txt, rel) if ext == ".java" else []
                     rec = {
                         "kind": "jvm",
                         "hotspot": rec_hotspot,
@@ -1528,6 +2086,7 @@ def scan(
                         "grpcRefs": grefs,
                         "metaCtrl": meta_ctrl,
                         "classAnns": cls_anns,
+                        "securityPermitAll": sec_rules,
                     }
             elif ext == ".py" and is_production_source(rel) and not fp.stem.startswith("test_"):
                 pinfo = analyze_python_file(txt, rel)
@@ -1582,11 +2141,21 @@ def scan(
                 eps_ts: list[dict[str, Any]] = []
                 if in_ep_scope:
                     if ext == ".ts" and "@Controller" in txt:
-                        cm = _NEST_CTRL_RE.search(txt)
+                        clean_nest = strip_comments_preserve_strings(txt)
+                        cm = _NEST_CTRL_RE.search(clean_nest)
                         base = (cm.group(1) or "") if cm else ""
-                        for m in _NEST_METHOD_RE.finditer(txt):
+                        cls_exempt: list[str] = []
+                        if cm is not None:
+                            cls_hdr_m = re.search(r"\bclass\s+\w+[^{]*\{", clean_nest[cm.start():])
+                            hdr_end = cm.start() + cls_hdr_m.start() if cls_hdr_m else cm.end()
+                            hdr_start = max(0, cm.start() - 400)
+                            for dm in _NEST_AUTH_EXEMPT_RE.finditer(clean_nest[hdr_start:hdr_end]):
+                                if dm.group(1) not in cls_exempt:
+                                    cls_exempt.append(dm.group(1))
+                        prev_nest_end = 0
+                        for m in _NEST_METHOD_RE.finditer(clean_nest):
                             path = "/" + "/".join(p.strip("/") for p in (base, m.group(2) or "") if p.strip("/"))
-                            sig_tail = txt[m.end() : m.end() + 280].split("{", 1)[0]
+                            sig_tail = clean_nest[m.end() : m.end() + 280].split("{", 1)[0]
                             hm_n = re.search(r"\b(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*(?::\s*(.+))?", sig_tail, re.S)
                             ep_nest: dict[str, Any] = {"method": m.group(1).upper(), "path": path, "controller": fp.stem, "file": rel, "parser": "heuristic"}
                             if hm_n:
@@ -1599,6 +2168,19 @@ def scan(
                                     ep_nest["requestTypes"] = n_req
                                     if "@Body" in (hm_n.group(2) or ""):
                                         ep_nest["bodyTypes"] = n_req
+                            above_chunk = clean_nest[max(prev_nest_end, m.start() - 400) : m.start()]
+                            for sep_ch in ("}", ";", "{"):
+                                s_pos = above_chunk.rfind(sep_ch)
+                                if s_pos != -1:
+                                    above_chunk = above_chunk[s_pos + 1 :]
+                            exempt_decs = list(cls_exempt)
+                            for dm in _NEST_AUTH_EXEMPT_RE.finditer(above_chunk + "\n" + sig_tail):
+                                if dm.group(1) not in exempt_decs:
+                                    exempt_decs.append(dm.group(1))
+                            if exempt_decs:
+                                ep_nest["guardAnnotations"] = [{"name": d, "args": {}} for d in exempt_decs]
+                                ep_nest["authExempt"] = True
+                            prev_nest_end = m.end()
                             eps_ts.append(ep_nest)
                     m_next_app = _NEXT_APP_ROUTE_RE.search(rel)
                     if m_next_app:
@@ -1634,12 +2216,15 @@ def scan(
                     ts_hcalls = tinfo.get("httpCalls") or ()
                     if ts_hcalls:
                         for hc in ts_hcalls:
-                            rec_fe_calls.append({
+                            c_obj_p: dict[str, Any] = {
                                 "srcNode": tnid, "repo": "primary", "file": rel,
                                 "verb": hc["verb"], "raw": hc["raw"], "norm": normalize_url(hc["raw"], strip),
                                 "fnName": hc.get("fnName", ""), "dtoTypes": hc.get("dtoTypes") or [],
                                 "responseDtoTypes": hc.get("responseDtoTypes") or [],
-                            })
+                            }
+                            if hc.get("boundParams"):
+                                c_obj_p["boundParams"] = hc["boundParams"]
+                            rec_fe_calls.append(c_obj_p)
                     else:
                         for m in _FE_API_CALL_RE.finditer(txt):
                             raw_u = m.group(2)
@@ -1732,6 +2317,8 @@ def scan(
                 raw_meta_ctrls.append(dict(rec["metaCtrl"]))
             if rec.get("classAnns") and not rec.get("endpoints"):
                 custom_ctrl_candidates.append((fp, rel, list(rec["classAnns"]), jinfo_hyd))
+            for sr in (rec.get("securityPermitAll") or ()):
+                security_permit_all_rules.append(("primary", dict(sr)))
             if jinfo_hyd["role"] == "service":
                 services[rec["stem"]] = rel
             elif jinfo_hyd["role"] == "mapper":
@@ -1922,10 +2509,12 @@ def scan(
                             s_cls_anns = _extract_java_top_annotations(ftxt)
                         except (ValueError, AttributeError):
                             s_cls_anns = []
+                    s_sec_rules = _extract_spring_security_permit_all_rules(ftxt, qual_rel) if s_ext == ".java" else []
                     s_rec = {
                         "kind": "jvm", "stem": p.stem, "endpoints": seps,
                         "jvm": _serialize_jvm_record(sjinfo), "grpcRefs": extract_grpc_refs(ftxt, s_ext),
                         "metaCtrl": s_meta_ctrl, "classAnns": s_cls_anns,
+                        "securityPermitAll": s_sec_rules,
                     }
                 elif s_ext == ".xml" and is_production_source(frel):
                     ftxt = read_text(p)
@@ -1972,12 +2561,15 @@ def scan(
                     sib_hcalls = ts_info.get("httpCalls") or ()
                     if sib_hcalls:
                         for hc in sib_hcalls:
-                            rec_sib_calls.append({
+                            c_obj_s: dict[str, Any] = {
                                 "srcNode": fnode, "repo": alias, "file": frel,
                                 "verb": hc["verb"], "raw": hc["raw"], "norm": normalize_url(hc["raw"], strip),
                                 "fnName": hc.get("fnName", ""), "dtoTypes": hc.get("dtoTypes") or [],
                                 "responseDtoTypes": hc.get("responseDtoTypes") or [],
-                            })
+                            }
+                            if hc.get("boundParams"):
+                                c_obj_s["boundParams"] = hc["boundParams"]
+                            rec_sib_calls.append(c_obj_s)
                     else:
                         for m in _FE_API_CALL_RE.finditer(ftxt):
                             raw_u = m.group(2)
@@ -2017,6 +2609,8 @@ def scan(
                     raw_meta_ctrls.append(dict(s_rec["metaCtrl"]))
                 if s_rec.get("classAnns") and not seps_h:
                     custom_ctrl_candidates.append((p, qual_rel, list(s_rec["classAnns"]), sj_hyd))
+                for sr in (s_rec.get("securityPermitAll") or ()):
+                    security_permit_all_rules.append((alias, dict(sr)))
                 if s_rec.get("grpcRefs") and (s_rec["grpcRefs"].get("clients") or s_rec["grpcRefs"].get("servers")):
                     grpc_refs_by_node.append((f"be:class:{s_rec['stem']}", s_rec["grpcRefs"], qual_rel))
             elif sk == "xml":
@@ -2137,6 +2731,17 @@ def scan(
             )
             if extra_sib_calls:
                 fe_calls.extend(extra_sib_calls)
+            sib_bp_by_key: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+            for fn, _, _, ti in sib_repo_ts:
+                for hc in (ti.get("httpCalls") or ()):
+                    if hc.get("boundParams"):
+                        sib_bp_by_key[(fn, hc.get("verb", "ANY"), hc.get("raw", ""), hc.get("fnName", ""))] = hc["boundParams"]
+            if sib_bp_by_key:
+                for fc in fe_calls:
+                    if fc.get("repo") == alias:
+                        bp_hit = sib_bp_by_key.get((fc["srcNode"], fc.get("verb", "ANY"), fc.get("raw", ""), fc.get("fnName", "")))
+                        if bp_hit:
+                            fc["boundParams"] = bp_hit
             for fn, _, _, ti in sib_repo_ts:
                 fm = fe_node_meta.get(fn)
                 if fm is not None:
@@ -2213,6 +2818,16 @@ def scan(
         )
         if extra_prim_calls:
             primary_fe_calls.extend(extra_prim_calls)
+        prim_bp_by_key: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+        for tnid, tinfo in ts_parsed:
+            for hc in (tinfo.get("httpCalls") or ()):
+                if hc.get("boundParams"):
+                    prim_bp_by_key[(tnid, hc.get("verb", "ANY"), hc.get("raw", ""), hc.get("fnName", ""))] = hc["boundParams"]
+        if prim_bp_by_key:
+            for fc in primary_fe_calls:
+                bp_hit = prim_bp_by_key.get((fc["srcNode"], fc.get("verb", "ANY"), fc.get("raw", ""), fc.get("fnName", "")))
+                if bp_hit:
+                    fc["boundParams"] = bp_hit
 
     # Extract MyBatis-Plus global table-prefix & Spring Boot `server.servlet.context-path` across primary + siblings
     mb_file_lists: list[tuple[Path, list[Path]]] = [(root, files)]
@@ -2224,7 +2839,71 @@ def scan(
             ctx_file_lists.append((f"{alias}:", src_root_s, sib_walked[alias]))
     mybatis_table_prefixes = _extract_mybatis_table_prefixes(mb_file_lists)
     spring_context_paths = _extract_spring_context_paths(ctx_file_lists)
+    spring_jackson_wns = _extract_spring_jackson_config(ctx_file_lists)
     router_mount_prefixes: dict[str, list[str]] = collections.defaultdict(list)
+
+    # Resolve Django urls.py `viewRef` auth-exempt markers from target views.py symbols
+    if py_items:
+        py_info_by_rel = {prel: pi for prel, pi in py_items}
+        py_mod_by_repo: dict[str, dict[str, str]] = collections.defaultdict(dict)
+        for prel, _ in py_items:
+            rk = prel.split(":", 1)[0] if (":" in prel and not Path(prel).drive) else "primary"
+            raw_p = prel.split(":", 1)[1] if rk != "primary" and prel.startswith(rk + ":") else prel
+            if raw_p.endswith(".py"):
+                py_mod_by_repo[rk][raw_p[:-3].replace("/", ".")] = prel
+            if raw_p.endswith("/__init__.py"):
+                py_mod_by_repo[rk][raw_p[:-12].replace("/", ".")] = prel
+        for ep in endpoints:
+            vref = ep.get("viewRef")
+            if not vref or ep.get("authExempt"):
+                continue
+            ef = ep.get("file", "")
+            pinfo = py_info_by_rel.get(ef)
+            if not pinfo:
+                continue
+            rk = ef.split(":", 1)[0] if (":" in ef and not Path(ef).drive) else "primary"
+            sym_ref = vref[:-8] if vref.endswith(".as_view") else vref
+            matched_guards: list[dict[str, Any]] | None = None
+            same_exempt = pinfo.get("authExemptSymbols") or {}
+            if sym_ref in same_exempt:
+                matched_guards = list(same_exempt[sym_ref])
+            else:
+                mod_map_r = py_mod_by_repo.get(rk) or {}
+                by_loc = {b["local"]: b for b in (pinfo.get("importedBindings") or ()) if b.get("local")}
+                target_syms: list[tuple[str, str]] = []
+                if "." in sym_ref:
+                    head, attr = sym_ref.rsplit(".", 1)
+                    b_h = by_loc.get(head)
+                    if b_h:
+                        cands_m = [f"{b_h['module']}.{b_h['symbol']}" if b_h["module"] and b_h["symbol"] != "*" else b_h["module"], b_h["module"]]
+                        for cm in cands_m:
+                            if cm in mod_map_r:
+                                target_syms.append((mod_map_r[cm], attr))
+                            else:
+                                for mk, r_hit in mod_map_r.items():
+                                    if mk.endswith("." + cm):
+                                        target_syms.append((r_hit, attr))
+                else:
+                    b_l = by_loc.get(sym_ref)
+                    if b_l:
+                        cands_m = [f"{b_l['module']}.{b_l['symbol']}" if b_l["module"] and b_l["symbol"] != "*" else b_l["module"], b_l["module"]]
+                        sym_t = b_l["symbol"] if b_l["symbol"] != "*" else sym_ref
+                        for cm in cands_m:
+                            if cm in mod_map_r:
+                                target_syms.append((mod_map_r[cm], sym_t))
+                            else:
+                                for mk, r_hit in mod_map_r.items():
+                                    if mk.endswith("." + cm):
+                                        target_syms.append((r_hit, sym_t))
+                for tgt_rel, tgt_sym in target_syms:
+                    tgt_pi = py_info_by_rel.get(tgt_rel) or {}
+                    tgt_ex = tgt_pi.get("authExemptSymbols") or {}
+                    if tgt_sym in tgt_ex:
+                        matched_guards = list(tgt_ex[tgt_sym])
+                        break
+            if matched_guards:
+                ep["guardAnnotations"] = matched_guards
+                ep["authExempt"] = True
 
     # Apply Spring Boot `server.servlet.context-path` to matching Spring controller endpoints
     if spring_context_paths:
@@ -2454,6 +3133,8 @@ def scan(
             xinfo["paramProps"] = xi["paramProps"]
         if xi.get("sqlFragments"):
             xinfo["sqlFragments"] = xi["sqlFragments"]
+        if xi.get("xmlPredicates"):
+            xinfo["xmlPredicates"] = xi["xmlPredicates"]
         entity_nodes[f"be:xml:{key}"] = xinfo
     entity_nodes.update(fe_node_meta)
 
@@ -2474,6 +3155,8 @@ def scan(
             pmeta["methodSpans"] = pinfo["methodSpans"]
         if pinfo.get("functionCalls"):
             pmeta["functionCalls"] = {k: list(v) for k, v in pinfo["functionCalls"].items()}
+        if pinfo.get("methodPredicates"):
+            pmeta["methodPredicates"] = pinfo["methodPredicates"]
         if pinfo.get("classes"):
             pmeta["classes"] = pinfo["classes"]
         if pinfo["tables"]:
@@ -2833,6 +3516,8 @@ def scan(
             api_meta["requestTypes"] = ep["requestTypes"]
         if ep.get("bodyTypes"):
             api_meta["bodyTypes"] = ep["bodyTypes"]
+        if ep.get("queryParams"):
+            api_meta["queryParams"] = ep["queryParams"]
         if ep.get("schemaResponseFields"):
             api_meta["schemaResponseFields"] = ep["schemaResponseFields"]
         if ep.get("schemaRequestFields"):
@@ -2841,7 +3526,13 @@ def scan(
             api_meta["schemaRequiredFields"] = ep["schemaRequiredFields"]
         if ep.get("guardAnnotations"):
             api_meta["guardAnnotations"] = ep["guardAnnotations"]
+        if ep.get("authExempt"):
+            api_meta["authExempt"] = True
         entity_nodes.setdefault(api_nid, api_meta)
+        if ep.get("authExempt"):
+            entity_nodes[api_nid]["authExempt"] = True
+        if ep.get("guardAnnotations") and not entity_nodes[api_nid].get("guardAnnotations"):
+            entity_nodes[api_nid]["guardAnnotations"] = ep["guardAnnotations"]
         add(
             api_nid,
             cnid,
@@ -2853,6 +3544,25 @@ def scan(
         for r_dt in (ep.get("responseTypes") or ()):
             for dto_nid in _pick_dto_nodes(r_dt, ep["file"]):
                 add(api_nid, dto_nid, "RETURNS_DTO", "EXTRACTED", ep_ev, [r_dt])
+        if not ep.get("responseTypes") and not ep.get("inferredResponseTypes") and ep.get("rawReturnCallTargets"):
+            ctrl_collab_types: set[str] = {
+                e["target"]
+                for e in edges
+                if e["source"] == cnid and e["relation"] in ("DEPENDS_ON", "USES_CONVERT")
+            }
+            resolved_dts: list[str] = []
+            for _var_nm, call_mn in ep["rawReturnCallTargets"]:
+                for tgt_nid in ctrl_collab_types:
+                    t_mrets = (entity_nodes.get(tgt_nid) or {}).get("methodReturnTypes") or {}
+                    for rdt in (t_mrets.get(call_mn) or ()):
+                        if rdt not in resolved_dts:
+                            resolved_dts.append(rdt)
+            if resolved_dts:
+                ep["inferredResponseTypes"] = resolved_dts[:4]
+                ep.pop("rawResponseWrapper", None)
+                api_meta["inferredResponseTypes"] = ep["inferredResponseTypes"]
+                api_meta.pop("rawResponseWrapper", None)
+                entity_nodes[api_nid].pop("rawResponseWrapper", None)
         if not ep.get("responseTypes") and ep.get("inferredResponseTypes"):
             inferred_linked = False
             for ir_dt in ep["inferredResponseTypes"]:
@@ -2864,6 +3574,38 @@ def scan(
         for q_dt in (ep.get("requestTypes") or ()):
             for dto_nid in _pick_dto_nodes(q_dt, ep["file"]):
                 add(api_nid, dto_nid, "ACCEPTS_DTO", "EXTRACTED", ep_ev, [q_dt])
+
+    # Apply Spring Security `@Configuration` static `.requestMatchers/.antMatchers/.mvcMatchers(...).permitAll()`
+    if security_permit_all_rules:
+        for ep in endpoints:
+            if ep.get("authExempt"):
+                continue
+            ef = str(ep.get("file") or "")
+            ep_repo = ef.split(":", 1)[0] if (":" in ef and not Path(ef).drive) else "primary"
+            ep_method = str(ep.get("method") or "ANY").upper()
+            ep_path = str(ep.get("path") or "")
+            ctx_p = _spring_context_path_for_file(ef, spring_context_paths) if (spring_context_paths and ep.get("parser") == "spring") else ""
+            cand_paths = [ep_path]
+            if ctx_p and ep_path.startswith(ctx_p + "/"):
+                cand_paths.append(ep_path[len(ctx_p):])
+            elif ctx_p and ep_path == ctx_p:
+                cand_paths.append("/")
+            matched_sec = False
+            for r_repo, srule in security_permit_all_rules:
+                if r_repo != ep_repo:
+                    continue
+                rm = str(srule.get("method") or "ANY").upper()
+                if rm != "ANY" and ep_method not in (rm, "ANY"):
+                    continue
+                rpat = str(srule.get("pattern") or "")
+                if any(_ant_path_matches(rpat, cp) for cp in cand_paths):
+                    matched_sec = True
+                    break
+            if matched_sec:
+                ep["authExempt"] = True
+                api_nid_sec = f"api:{ep_method} {ep_path}"
+                if api_nid_sec in entity_nodes:
+                    entity_nodes[api_nid_sec]["authExempt"] = True
 
     def _ep_repo_key(ep: dict[str, Any]) -> str:
         ef = str(ep.get("file") or "")
@@ -2886,6 +3628,24 @@ def scan(
         ]
         return matched_h or eps_pool
 
+    def _merge_bound_params(e_rec: dict[str, Any], raw_bps: Any) -> None:
+        if not raw_bps:
+            return
+        cur = list(e_rec.get("boundParams") or ())
+        seen_bp = {
+            (str(b.get("fnName") or ""), str(b.get("field") or ""), str(b.get("op") or ""), str(b.get("value")), int(b.get("line") or 0))
+            for b in cur
+        }
+        for bp in raw_bps:
+            if not isinstance(bp, dict) or not bp.get("field"):
+                continue
+            bk = (str(bp.get("fnName") or ""), str(bp.get("field") or ""), str(bp.get("op") or ""), str(bp.get("value")), int(bp.get("line") or 0))
+            if bk not in seen_bp:
+                seen_bp.add(bk)
+                cur.append(bp)
+        if cur:
+            e_rec["boundParams"] = cur
+
     unmatched_fe_calls: list[dict[str, Any]] = []
     for call in fe_calls:
         src = call["srcNode"]
@@ -2893,6 +3653,7 @@ def scan(
         c_syms = [call["fnName"]] if call.get("fnName") else None
         c_dtos = [d for d in (call.get("dtoTypes") or ()) if d]
         c_resp_dtos = [d for d in (call.get("responseDtoTypes") or ()) if d]
+        c_bps = call.get("boundParams") or ()
         raw_u = call["raw"]
         rich_cands = rewrite_url_candidates_rich(
             raw_u,
@@ -2944,6 +3705,8 @@ def scan(
                             e_rec["dtoTypes"] = sorted(set(e_rec.get("dtoTypes") or ()) | set(c_dtos))
                         if c_resp_dtos:
                             e_rec["responseDtoTypes"] = sorted(set(e_rec.get("responseDtoTypes") or ()) | set(c_resp_dtos))
+                        if c_bps:
+                            _merge_bound_params(e_rec, c_bps)
         else:
             shaped: list[dict[str, Any]] = []
             for cand_norm, rw_label, rhints in exact_cands:
@@ -2981,6 +3744,8 @@ def scan(
                             e_rec["dtoTypes"] = sorted(set(e_rec.get("dtoTypes") or ()) | set(c_dtos))
                         if c_resp_dtos:
                             e_rec["responseDtoTypes"] = sorted(set(e_rec.get("responseDtoTypes") or ()) | set(c_resp_dtos))
+                        if c_bps:
+                            _merge_bound_params(e_rec, c_bps)
             elif not endpoints:
                 ext_api = f"api:{c_verb} {call['norm']}"
                 entity_nodes.setdefault(ext_api, {"file": call["file"], "role": "external_api"})
@@ -3065,6 +3830,7 @@ def scan(
         "testIndex": sorted(test_index, key=lambda x: x["file"]),
         "customControllerAnnotations": custom_ctrl_anns,
         "springContextPaths": spring_context_paths,
+        "springJacksonWriteNumbersAsStrings": spring_jackson_wns,
         "routerMountPrefixes": dict(router_mount_prefixes),
         "warnings": warnings,
     }
@@ -3133,6 +3899,7 @@ def build_code_graph_payload(inv: dict[str, Any]) -> dict[str, Any]:
         "testIndex": inv.get("testIndex", []),
         "customControllerAnnotations": inv.get("customControllerAnnotations", {}),
         "springContextPaths": inv.get("springContextPaths", {}),
+        "springJacksonWriteNumbersAsStrings": inv.get("springJacksonWriteNumbersAsStrings", {}),
         "routerMountPrefixes": inv.get("routerMountPrefixes", {}),
     }
 

@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import collections
 import fnmatch
+import json
 import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from .common import git_changed, git_head, glob_match, is_git_repo
+from .contracts_common import camel_to_snake, snake_to_camel
 from .scan import is_production_source, is_test_source
 
 DEFAULT_AUTHORITY_FIELDS: frozenset[str] = frozenset({
@@ -30,6 +32,12 @@ _NON_VERSION_GUARD_RE = re.compile(
     r"(?:Log|Audit|Trace|Metric|Cache|Rate|Limit|Throttle|Idempotent|Repeat|Swagger|Operation|Permission|Auth|Role)",
     re.I,
 )
+
+_AUTH_EXEMPT_ANNOT_NAMES: frozenset[str] = frozenset({
+    "permitall", "anonymous", "anonymousaccess", "saignore", "tenantignore",
+    "ignoreauth", "noauth", "public", "allowanonymous", "skipauth",
+    "loginexempt", "authexempt", "allowany",
+})
 
 _CHILD_ACTION_DELEGATE_RE = re.compile(r"(?:RowAction|ActionBar|TableAction|CellAction|ActionCell|OpCol)", re.I)
 
@@ -909,6 +917,9 @@ def _endpoint_version_guards(
         if not isinstance(ga, dict) or not ga.get("name"):
             continue
         anm = str(ga["name"])
+        norm_anm = re.sub(r"[^a-z0-9]", "", anm.rsplit(".", 1)[-1].strip().lower())
+        if norm_anm in _AUTH_EXEMPT_ANNOT_NAMES:
+            continue
         if anm not in cfg_guards and _NON_VERSION_GUARD_RE.search(anm):
             continue
         is_ver_guard = (anm in cfg_guards) or (anm in advised_annots and bool(_VERSION_GUARD_HINT_RE.search(anm))) or bool(
@@ -2098,8 +2109,6 @@ def collect_sibling_lag_state(
     include_unset_blindspot: bool = False,
 ) -> dict[str, Any]:
     """Compute per-sibling `lastSyncedSha..HEAD` file lag strictly read-only without touching watermark fingerprints."""
-    from .watermark import load_state
-
     empty: dict[str, Any] = {
         "hasState": False,
         "siblings": {},
@@ -2116,7 +2125,15 @@ def collect_sibling_lag_state(
                 "hint": "No graphDir / graph-state.json configured; run full `cotouch shape-check` instead of `--since-watermark`.",
             })
         return empty
-    state = load_state(graph_dir)
+    state: dict[str, Any] | None = None
+    state_fp = graph_dir / "_meta/graph-state.json"
+    if state_fp.is_file():
+        try:
+            loaded = json.loads(state_fp.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state = loaded
+        except (OSError, json.JSONDecodeError):
+            state = None
     if not isinstance(state, dict):
         if include_unset_blindspot:
             empty["blindSpots"].append({
@@ -2266,3 +2283,1058 @@ def collect_sibling_lag_state(
         "totalLagCommits": total_commits,
         "totalLagFiles": total_files,
     }
+
+
+# ----------------------------------------------------------------------------- P4: Cross-Stack Predicate Filter Mismatch (MEDIUM / HEURISTIC)
+
+
+_PRED_PAGINATION_PARAMS: frozenset[str] = frozenset({
+    "page", "pagenum", "pageno", "pagesize", "current", "size", "limit", "offset", "sort", "order",
+})
+
+
+def _norm_pred_field(name: str) -> str:
+    return re.sub(r"_+", "", str(name or "").strip()).lower()
+
+
+def _is_sentinel_neg_one(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and val == -1
+
+
+def _pred_val_in(fe_val: Any, be_vals: list[Any]) -> bool:
+    for bv in be_vals:
+        if isinstance(fe_val, bool) or isinstance(bv, bool):
+            if isinstance(fe_val, bool) and isinstance(bv, bool) and fe_val is bv:
+                return True
+            continue
+        if isinstance(fe_val, (int, float)) and isinstance(bv, (int, float)):
+            if float(fe_val) == float(bv):
+                return True
+            continue
+        if isinstance(fe_val, (int, float)) and isinstance(bv, str):
+            try:
+                if float(fe_val) == float(bv.strip()):
+                    return True
+            except ValueError:
+                pass
+            continue
+        if isinstance(fe_val, str) and isinstance(bv, (int, float)):
+            try:
+                if float(fe_val.strip()) == float(bv):
+                    return True
+            except ValueError:
+                pass
+            continue
+        if str(fe_val) == str(bv):
+            return True
+    return False
+
+
+def _pred_contradicts(fe_val: Any, op: str, be_vals: list[Any]) -> bool:
+    if not be_vals:
+        return False
+    in_vals = _pred_val_in(fe_val, be_vals)
+    if op in ("eq", "override_eq", "in", "guard_eq"):
+        return not in_vals
+    if op in ("ne", "guard_ne", "not_in"):
+        return in_vals
+    return False
+
+
+def detect_predicate_filter_mismatches(
+    nodes: dict[str, Any],
+    out_by: dict[str, list[dict[str, Any]]],
+    in_by: dict[str, list[dict[str, Any]]],
+    prof: dict[str, Any] | None = None,
+    in_scope_fn: Any = None,
+    filter_query: str = "",
+    focus_files: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """P4: Detect FE constant/literal argument bindings contradicting unconditional BE SQL/ORM/setter predicates.
+
+    Strictly emits `severity="MEDIUM"` and `confidence="HEURISTIC"` (0.0% `--strict` false-block invariant).
+    """
+    fq = (filter_query or "").strip().lower()
+    # Pre-index table -> entity stems for collision-safe setter alignment
+    table_to_entity_stems: dict[str, set[str]] = collections.defaultdict(set)
+    for nid, meta in nodes.items():
+        if not isinstance(meta, dict):
+            continue
+        tbl = str(meta.get("table") or "").strip().lower()
+        if tbl:
+            table_to_entity_stems[tbl].add(_short_name(nid))
+            for cls_n in (meta.get("classes") or ()):
+                table_to_entity_stems[tbl].add(str(cls_n))
+
+    def _collect_accepts_dto_fields_and_stems(api_nid: str) -> tuple[set[str], set[str]]:
+        norm_fields: set[str] = set()
+        dto_stems: set[str] = set()
+        api_meta = nodes.get(api_nid) or {}
+        for qp in (api_meta.get("queryParams") or ()):
+            nf = _norm_pred_field(qp)
+            if nf:
+                norm_fields.add(nf)
+        for rt in (api_meta.get("requestTypes") or ()):
+            if rt:
+                dto_stems.add(str(rt))
+        visited_d: set[str] = set()
+        queue_d: list[tuple[str, int]] = []
+        for oe in out_by.get(api_nid, ()):
+            if oe.get("relation") == "ACCEPTS_DTO":
+                tgt = str(oe.get("target") or "")
+                if tgt and tgt not in visited_d:
+                    visited_d.add(tgt)
+                    queue_d.append((tgt, 0))
+                    dto_stems.add(_short_name(tgt))
+        while queue_d:
+            dnid, ddepth = queue_d.pop(0)
+            dmeta = nodes.get(dnid) or {}
+            for f in (dmeta.get("fields") or ()):
+                if isinstance(f, dict):
+                    for fk in ("name", "jsonName", "alias", "column"):
+                        fv = str(f.get(fk) or "").strip()
+                        if fv:
+                            norm_fields.add(_norm_pred_field(fv))
+                elif isinstance(f, str) and f.strip():
+                    norm_fields.add(_norm_pred_field(f))
+            if ddepth < 1:
+                for oe in out_by.get(dnid, ()):
+                    if oe.get("relation") in ("DEPENDS_ON", "EXTENDS", "IMPLEMENTS"):
+                        ntgt = str(oe.get("target") or "")
+                        t_role = str((nodes.get(ntgt) or {}).get("role") or "")
+                        if ntgt and ntgt not in visited_d and t_role in ("vo", "dto", "entity", "model", "do", ""):
+                            visited_d.add(ntgt)
+                            queue_d.append((ntgt, ddepth + 1))
+        return norm_fields, dto_stems
+
+    def _trace_endpoint_predicates(api_nid: str) -> tuple[list[tuple[str, dict[str, Any]]], set[str], set[str]]:
+        """Walk HANDLED_BY -> Controller -> Service -> Mapper/XML (1-4 hops) directly over out_by/in_by."""
+        api_meta = nodes.get(api_nid) or {}
+        handler_fn = str(api_meta.get("handler") or "")
+        init_scope: frozenset[str] | None = frozenset({handler_fn}) if handler_fn else None
+        q: collections.deque[tuple[str, int, frozenset[str] | None]] = collections.deque()
+        seen_states: set[tuple[str, frozenset[str] | None]] = set()
+        chain_files: set[str] = set()
+        ep_file = str(api_meta.get("file") or "")
+        if ep_file:
+            chain_files.add(ep_file)
+        for oe_d in out_by.get(api_nid, ()):
+            if oe_d.get("relation") == "ACCEPTS_DTO":
+                df = str((nodes.get(str(oe_d.get("target") or "")) or {}).get("file") or "")
+                if df:
+                    chain_files.add(df)
+        for oe in out_by.get(api_nid, ()):
+            if oe.get("relation") == "HANDLED_BY":
+                tgt = str(oe.get("target") or "")
+                if tgt and (tgt, init_scope) not in seen_states:
+                    seen_states.add((tgt, init_scope))
+                    q.append((tgt, 0, init_scope))
+
+        collected: list[tuple[str, dict[str, Any]]] = []
+        read_entity_stems: set[str] = set()
+
+        while q:
+            cur, depth, scoped_ms = q.popleft()
+            cmeta = nodes.get(cur) or {}
+            cfile = str(cmeta.get("file") or "")
+            if cfile:
+                chain_files.add(cfile)
+
+            allowed_syms: set[str] = set()
+            collab_methods: dict[str, set[str]] = collections.defaultdict(set)
+            is_scoped = False
+            is_xml_scoped = False
+            is_mapper_scoped = False
+
+            if cur.startswith("be:xml:"):
+                xml_preds = cmeta.get("xmlPredicates") or {}
+                if scoped_ms:
+                    is_scoped = True
+                    is_xml_scoped = True
+                    for sid in sorted(scoped_ms):
+                        for pr in (xml_preds.get(sid) or ()):
+                            collected.append((cfile, pr))
+                elif len(xml_preds) == 1:
+                    sole_preds = next(iter(xml_preds.values()))
+                    for pr in sole_preds:
+                        collected.append((cfile, pr))
+            elif cur.startswith("be:class:") and cmeta.get("role") == "mapper":
+                if scoped_ms:
+                    is_scoped = True
+                    is_mapper_scoped = True
+                mpreds = cmeta.get("methodPredicates") or {}
+                if mpreds:
+                    if scoped_ms:
+                        for mn in sorted(scoped_ms):
+                            for pr in (mpreds.get(mn) or ()):
+                                collected.append((cfile, pr))
+                    elif len(mpreds) <= 2:
+                        for plist in mpreds.values():
+                            for pr in plist:
+                                collected.append((cfile, pr))
+            else:
+                # Controller, Service, or Python module
+                mpreds = cmeta.get("methodPredicates") or {}
+                fn_calls = cmeta.get("functionCalls") or {}
+                m_collabs = cmeta.get("methodCollabCalls") or {}
+                m_mappers = cmeta.get("methodMapperCalls") or {}
+                if scoped_ms:
+                    known_fns = (
+                        set(cmeta.get("functions") or ())
+                        | set(fn_calls.keys())
+                        | set(m_collabs.keys())
+                        | set(m_mappers.keys())
+                        | set(mpreds.keys())
+                    )
+                    matched_ms = {m for m in scoped_ms if m in known_fns}
+                    if matched_ms:
+                        is_scoped = True
+                        expanded_ms = set(matched_ms)
+                        for _ in range(4):
+                            added_any = False
+                            for mn in list(expanded_ms):
+                                for sym in (fn_calls.get(mn) or ()):
+                                    if sym in known_fns and sym not in expanded_ms:
+                                        expanded_ms.add(sym)
+                                        added_any = True
+                            if not added_any:
+                                break
+                        for mn in sorted(expanded_ms):
+                            for pr in (mpreds.get(mn) or ()):
+                                collected.append((cfile, pr))
+                            allowed_syms.update(fn_calls.get(mn) or ())
+                            for ct, cms in (m_collabs.get(mn) or {}).items():
+                                allowed_syms.add(ct)
+                                collab_methods[ct].update(cms)
+                            for mt, mms in (m_mappers.get(mn) or {}).items():
+                                allowed_syms.add(mt)
+                                collab_methods[mt].update(mms)
+                elif mpreds:
+                    for plist in mpreds.values():
+                        for pr in plist:
+                            collected.append((cfile, pr))
+
+            if cmeta.get("mpServiceTable"):
+                mp_tbl = str(cmeta["mpServiceTable"]).lower()
+                read_entity_stems.update(table_to_entity_stems.get(mp_tbl, ()))
+
+            for oe in out_by.get(cur, ()):
+                rel = oe.get("relation")
+                tgt = str(oe.get("target") or "")
+                if rel == "READS_TABLE" and tgt.startswith("db:table:"):
+                    tbl = tgt[9:].lower()
+                    if is_xml_scoped and scoped_ms:
+                        e_sids = {str(s) for s in (oe.get("symbols") or ()) if s}
+                        if e_sids and not (e_sids & scoped_ms):
+                            continue
+                    read_entity_stems.update(table_to_entity_stems.get(tbl, ()))
+                elif rel == "MANAGES_ENTITY" and tgt:
+                    read_entity_stems.add(_short_name(tgt))
+                elif depth < 6 and rel in (
+                    "DEPENDS_ON", "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO", "CALLS_REPO_WRITE",
+                    "CALLS_REPO_READ", "IMPLEMENTS", "IMPL_OF", "BINDS_XML",
+                ):
+                    if tgt.startswith(("db:table:", "api:", "state:")):
+                        continue
+                    if is_xml_scoped and rel == "DEPENDS_ON" and tgt.startswith("be:xml:"):
+                        continue
+                    if is_mapper_scoped and rel == "BINDS_XML":
+                        b_syms = {str(s) for s in (oe.get("symbols") or ()) if s}
+                        if b_syms and scoped_ms and not (b_syms & scoped_ms):
+                            continue
+                    tgt_short = _short_name(tgt)
+                    tgt_tail = tgt_short.rsplit(".", 1)[-1]
+                    if is_scoped and rel in (
+                        "DEPENDS_ON", "CALLS", "CALLS_WRITE_SERVICE", "CALLS_REPO", "CALLS_REPO_WRITE", "CALLS_REPO_READ"
+                    ):
+                        if cur.startswith("be:py:"):
+                            # Python DEPENDS_ON carries imported symbols; check if any imported symbol is called by scoped method
+                            e_syms = {str(s) for s in (oe.get("symbols") or ()) if s}
+                            if e_syms and allowed_syms and not (e_syms & allowed_syms) and "*" not in e_syms:
+                                continue
+                        elif tgt_short not in allowed_syms and tgt_tail not in allowed_syms:
+                            continue
+
+                    next_scope: frozenset[str] | None = None
+                    if is_mapper_scoped and rel == "BINDS_XML":
+                        next_scope = scoped_ms
+                    elif is_scoped and rel in ("IMPLEMENTS", "IMPL_OF"):
+                        next_scope = scoped_ms
+                    elif is_scoped:
+                        ncms = collab_methods.get(tgt_short) or collab_methods.get(tgt_tail)
+                        if ncms:
+                            next_scope = frozenset(ncms)
+                        elif cur.startswith("be:py:"):
+                            e_syms = {str(s) for s in (oe.get("symbols") or ()) if s}
+                            called_in_tgt = e_syms & allowed_syms
+                            if called_in_tgt:
+                                next_scope = frozenset(called_in_tgt)
+
+                    st_k = (tgt, next_scope)
+                    if st_k not in seen_states:
+                        seen_states.add(st_k)
+                        q.append((tgt, depth + 1, next_scope))
+
+                    if tgt.startswith("be:class:") and rel not in ("IMPLEMENTS", "IMPL_OF"):
+                        for ie in in_by.get(tgt, ()):
+                            if ie.get("relation") in ("IMPLEMENTS", "IMPL_OF") and ie.get("source") != cur:
+                                impl_src = str(ie.get("source") or "")
+                                if impl_src and (impl_src, next_scope) not in seen_states:
+                                    seen_states.add((impl_src, next_scope))
+                                    q.append((impl_src, depth + 1, next_scope))
+
+        return collected, chain_files, read_entity_stems
+
+    findings: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, str, str, str, str, str]] = set()
+    ep_cache: dict[str, tuple[set[str], set[str], list[tuple[str, dict[str, Any]]], set[str], set[str]]] = {}
+
+    for src_nid, edge_list in sorted(out_by.items()):
+        for e in edge_list:
+            if e.get("relation") != "CALLS_HTTP":
+                continue
+            bps = e.get("boundParams") or ()
+            if not bps:
+                continue
+            api_nid = str(e.get("target") or "")
+            if not api_nid.startswith("api:"):
+                continue
+            api_meta = nodes.get(api_nid) or {}
+            if api_meta.get("role") == "external_api":
+                continue
+            fe_file = str((nodes.get(src_nid) or {}).get("file") or "")
+            if not fe_file:
+                continue
+            if api_nid not in ep_cache:
+                acc_fields, dto_stems = _collect_accepts_dto_fields_and_stems(api_nid)
+                be_preds, chain_files, read_ent_stems = _trace_endpoint_predicates(api_nid)
+                ep_cache[api_nid] = (acc_fields, dto_stems, be_preds, chain_files, read_ent_stems)
+            acc_fields, dto_stems, be_preds, chain_files, read_ent_stems = ep_cache[api_nid]
+            if not be_preds:
+                continue
+            if focus_files is not None:
+                if fe_file not in focus_files and not (chain_files & focus_files):
+                    continue
+
+            api_path = str(api_meta.get("path") or api_nid[4:].split(" ", 1)[-1])
+            api_label = f"{api_meta.get('method', 'ANY')} {api_path}"
+
+            for bp in bps:
+                if not isinstance(bp, dict):
+                    continue
+                field = str(bp.get("field") or "").strip()
+                if not field:
+                    continue
+                fe_norm = _norm_pred_field(field)
+                if not fe_norm or fe_norm in _PRED_PAGINATION_PARAMS:
+                    continue
+                if "value" not in bp:
+                    continue
+                fe_val = bp["value"]
+                if fe_val is None or _is_sentinel_neg_one(fe_val):
+                    continue
+                fn_name = str(bp.get("fnName") or "")
+                line = int(bp.get("line") or 0)
+
+                for be_file, pred in be_preds:
+                    if pred.get("conditional", False) is not False:
+                        continue
+                    be_field = str(pred.get("field") or "").strip()
+                    if not be_field or _norm_pred_field(be_field) != fe_norm:
+                        continue
+                    # Confirm field is accepted by endpoint (ACCEPTS_DTO / queryParams) OR referenced in downstream predicate
+                    if acc_fields and fe_norm not in acc_fields and _norm_pred_field(be_field) != fe_norm:
+                        continue
+                    src_kind = str(pred.get("source") or "")
+                    if src_kind == "java_setter":
+                        ttype = str(pred.get("targetType") or "")
+                        is_pvar = bool(pred.get("isParamVar"))
+                        if not (ttype in dto_stems or is_pvar or (ttype and ttype in read_ent_stems)):
+                            continue
+                    elif src_kind in ("java_wrapper", "py_orm"):
+                        dyn_norms = {_norm_pred_field(d) for d in (pred.get("dynamicBindings") or ())}
+                        if fe_norm in dyn_norms:
+                            continue
+
+                    op = str(pred.get("op") or "")
+                    be_vals = list(pred.get("values") or ())
+                    if not _pred_contradicts(fe_val, op, be_vals):
+                        continue
+
+                    eff_be_file = be_file or str(api_meta.get("file") or "")
+                    if in_scope_fn is not None and not (in_scope_fn(fe_file) or (eff_be_file and in_scope_fn(eff_be_file))):
+                        continue
+                    if fq and fq not in f"{api_label} {fe_file} {eff_be_file} {field} {fn_name}".lower():
+                        continue
+
+                    if focus_files is not None:
+                        if fe_file in focus_files:
+                            edited_f, missing_f = fe_file, (eff_be_file or fe_file)
+                        elif eff_be_file and eff_be_file in focus_files:
+                            edited_f, missing_f = eff_be_file, fe_file
+                        else:
+                            touched_chain = sorted(chain_files & focus_files)
+                            edited_f = touched_chain[0] if touched_chain else (eff_be_file or fe_file)
+                            missing_f = fe_file
+                    else:
+                        edited_f, missing_f = fe_file, (eff_be_file or fe_file)
+
+                    dedup_k = (
+                        fe_file,
+                        eff_be_file,
+                        api_label,
+                        fe_norm,
+                        fn_name,
+                        op,
+                        ",".join(str(x) for x in be_vals),
+                    )
+                    if dedup_k in seen_keys:
+                        continue
+                    seen_keys.add(dedup_k)
+
+                    fn_sfx = f"#{fn_name}" if fn_name else ""
+                    line_sfx = f":{line}" if line else ""
+                    vals_disp = be_vals[0] if len(be_vals) == 1 else be_vals
+                    findings.append({
+                        "severity": "MEDIUM",
+                        "confidence": "HEURISTIC",
+                        "code": "IMPLICIT_PREDICATE_FILTER_MISMATCH",
+                        "endpoint": api_label,
+                        "frontendFile": fe_file,
+                        "backendFile": eff_be_file,
+                        "editedFile": edited_f,
+                        "missingFile": missing_f,
+                        "field": field,
+                        "fnName": fn_name,
+                        "line": line,
+                        "frontendValue": fe_val,
+                        "backendOp": op,
+                        "backendValues": be_vals,
+                        "backendSource": src_kind,
+                        "reason": (
+                            f"`{fe_file}{line_sfx}`{fn_sfx} passes constant `{field}={fe_val!r}` to `{api_label}`, "
+                            f"which contradicts unconditional backend predicate `{be_field} {op} {vals_disp!r}` "
+                            f"({src_kind}) in `{eff_be_file}`."
+                        ),
+                    })
+
+    findings.sort(key=lambda x: (x["frontendFile"], x["line"], x["endpoint"], x["field"]))
+    return findings
+
+
+# ----------------------------------------------------------------------------- M6.3: Lombok Wire, JS Precision & Spring Self-Invocation Guards (MEDIUM / HEURISTIC)
+
+
+_PRECISION_SENSITIVE_JAVA_TYPES: frozenset[str] = frozenset({"Long", "long", "BigInteger", "BigDecimal"})
+_PRECISION_EXCLUDE_EXACT: frozenset[str] = frozenset({
+    "total", "count", "size", "sort", "duration", "page", "pagenum", "pageno", "pagesize",
+    "current", "limit", "offset", "version", "revision", "seq", "index", "rank", "level",
+    "depth", "ordernum", "rownum", "sortorder", "width", "height", "length", "bytes",
+    "timeout", "ttl", "expire", "expiresin", "retries", "retrycount", "age",
+})
+_PRECISION_EXCLUDE_TRAIL_TOKENS: frozenset[str] = frozenset({
+    "total", "count", "size", "sort", "duration", "page", "limit", "offset",
+    "version", "seq", "index", "num", "length", "width", "height", "timeout", "ttl",
+})
+_PRECISION_INCLUDE_TOKENS: frozenset[str] = frozenset({
+    "amount", "price", "balance", "fee", "money", "cost", "discount", "tax",
+    "salary", "wage", "income", "profit", "revenue", "principal", "interest",
+    "budget", "freight", "commission", "deposit", "withdraw", "snowflake",
+})
+_PRECISION_NO_PREFIXES: frozenset[str] = frozenset({
+    "order", "trade", "pay", "bill", "serial", "batch", "flow", "biz",
+    "trace", "account", "voucher", "invoice", "receipt", "waybill", "tracking",
+})
+_TS_NUMBER_TYPE_RE = re.compile(r"\bnumber\b")
+_TS_STRING_OR_BIGINT_RE = re.compile(r"\b(?:string|bigint)\b")
+_TS_REQ_NAME_RE = re.compile(r"(?:Req|Param|Query|Request|Form|Input|Filter)$", re.I)
+
+
+def _is_precision_sensitive_field_name(fname: str) -> bool:
+    low = str(fname or "").strip().lower()
+    if not low or low in _PRECISION_EXCLUDE_EXACT:
+        return False
+    toks = [t.lower() for seg in str(fname).split("_") for t in _CAMEL_SPLIT_RE.findall(seg) if t]
+    if not toks:
+        return False
+    last_tok = toks[-1]
+    if last_tok in _PRECISION_EXCLUDE_TRAIL_TOKENS:
+        return False
+    if low == "id" or last_tok == "id" or low.endswith("_id"):
+        return True
+    if any(t in _PRECISION_INCLUDE_TOKENS for t in toks):
+        return True
+    if last_tok == "no" and len(toks) >= 2 and toks[-2] in _PRECISION_NO_PREFIXES:
+        return True
+    return False
+
+
+def _collect_ts_owners_for_client(
+    client_nid: str,
+    nodes: dict[str, Any],
+    out_by: dict[str, list[dict[str, Any]]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Collect local + imported TS interface/type field descriptors grouped by `owner`."""
+    by_owner: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    client_meta = nodes.get(client_nid) or {}
+    for fobj in (client_meta.get("fields") or ()):
+        if isinstance(fobj, dict) and fobj.get("name"):
+            own = str(fobj.get("owner") or "TsResponse")
+            by_owner[own].append(fobj)
+    frontier: list[tuple[str, int]] = [(client_nid, 0)]
+    visited: set[str] = {client_nid}
+    while frontier:
+        cur, d = frontier.pop(0)
+        if d >= 5:
+            continue
+        for oe in out_by.get(cur, ()):
+            if oe.get("relation") not in ("FE_IMPORTS", "DEPENDS_ON"):
+                continue
+            tgt = str(oe.get("target") or "")
+            if not tgt or tgt in visited:
+                continue
+            visited.add(tgt)
+            frontier.append((tgt, d + 1))
+            imp_syms = set(oe.get("symbols") or ())
+            tmeta = nodes.get(tgt) or {}
+            per_file: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+            for fobj in (tmeta.get("fields") or ()):
+                if isinstance(fobj, dict) and fobj.get("name") and fobj.get("owner"):
+                    per_file[str(fobj["owner"])].append(fobj)
+            for own_i, objs_i in sorted(per_file.items(), key=lambda kv: (0 if kv[0] in imp_syms else 1, kv[0])):
+                if own_i not in by_owner:
+                    by_owner[own_i] = objs_i
+    return dict(by_owner)
+
+
+def _fallback_endpoint_consumers(
+    api_nid: str,
+    nodes: dict[str, Any],
+    in_by: dict[str, list[dict[str, Any]]],
+    out_by: dict[str, list[dict[str, Any]]],
+) -> list[tuple[str, list[str], dict[str, Any]]]:
+    """L5-safe consumer collector when `api_to_consumers` is not pre-supplied by `audit.py`."""
+    cons_list: list[tuple[str, list[str], dict[str, Any]]] = []
+    for e in in_by.get(api_nid, ()):
+        if e.get("relation") != "CALLS_HTTP":
+            continue
+        src = str(e.get("source") or "")
+        if not src:
+            continue
+        fns = list(e.get("symbols") or ())
+        ui_nodes: set[str] = set()
+        hook_nodes: set[str] = set()
+        s_file = str((nodes.get(src) or {}).get("file") or "")
+        if s_file.endswith((".vue", ".tsx", ".jsx")):
+            ui_nodes.add(src)
+        frontier: list[tuple[str, int]] = [(src, 0)]
+        vis: set[str] = {src}
+        while frontier:
+            cur, d = frontier.pop(0)
+            if d >= 2:
+                continue
+            for ie in in_by.get(cur, ()):
+                if ie.get("relation") not in ("FE_IMPORTS", "DEPENDS_ON"):
+                    continue
+                if d == 0 and fns and ie.get("symbols") and not (set(fns) & set(ie["symbols"])):
+                    continue
+                usrc = str(ie.get("source") or "")
+                if not usrc or usrc in vis:
+                    continue
+                vis.add(usrc)
+                umeta = nodes.get(usrc) or {}
+                ufile = str(umeta.get("file") or "")
+                urole = str(umeta.get("role") or "")
+                if ufile.endswith((".vue", ".tsx", ".jsx")) or urole in ("fe_view", "fe_component", "page"):
+                    ui_nodes.add(usrc)
+                elif "hook" in ufile.lower() or "composable" in ufile.lower() or urole in ("fe_store", "store"):
+                    hook_nodes.add(usrc)
+                    frontier.append((usrc, d + 1))
+                else:
+                    frontier.append((usrc, d + 1))
+        cons_list.append((src, fns, {
+            "uiNodes": sorted(ui_nodes),
+            "hookNodes": sorted(hook_nodes),
+            "edgeDtoTypes": list(e.get("dtoTypes") or ()),
+            "edgeResponseDtoTypes": list(e.get("responseDtoTypes") or ()),
+            "boundParams": list(e.get("boundParams") or ()),
+        }))
+    return cons_list
+
+
+def _collect_endpoint_dto_nodes(
+    api_nid: str,
+    nodes: dict[str, Any],
+    out_by: dict[str, list[dict[str, Any]]],
+    by_simple: dict[str, list[str]],
+    relations: tuple[str, ...] = ("RETURNS_DTO", "ACCEPTS_DTO"),
+) -> list[tuple[str, str]]:
+    """Collect `(dto_nid, relation)` for an endpoint plus 2-hop nested `refTypes` DTOs."""
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    q: collections.deque[tuple[str, str, int]] = collections.deque()
+    for oe in out_by.get(api_nid, ()):
+        rel = str(oe.get("relation") or "")
+        tgt = str(oe.get("target") or "")
+        if rel in relations and tgt and tgt not in seen:
+            seen.add(tgt)
+            found.append((tgt, rel))
+            q.append((tgt, rel, 0))
+    while q:
+        cur, rel, d = q.popleft()
+        if d >= 2:
+            continue
+        cmeta = nodes.get(cur) or {}
+        for fobj in (cmeta.get("fields") or ()):
+            if not isinstance(fobj, dict):
+                continue
+            for rt in (fobj.get("refTypes") or ()):
+                for cnid in by_simple.get(str(rt), ()):
+                    if cnid not in seen:
+                        seen.add(cnid)
+                        found.append((cnid, rel))
+                        q.append((cnid, rel, d + 1))
+    return found
+
+
+def detect_lombok_wire_risks(
+    nodes: dict[str, Any],
+    out_by: dict[str, list[dict[str, Any]]],
+    in_by: dict[str, list[dict[str, Any]]],
+    prof: dict[str, Any] | None = None,
+    api_to_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] | None = None,
+    in_scope_fn: Any = None,
+    filter_query: str = "",
+    focus_files: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """M6.3: Detect Lombok `boolean isXxx` wire-name drift vs TS/Vue consumers & `@Accessors(chain|fluent)` Jackson risks.
+
+    Strictly emits `severity="MEDIUM"` and `confidence="HEURISTIC"` (`0.0%` `--strict` false-block invariant).
+    """
+    fq = (filter_query or "").strip().lower()
+    by_simple: dict[str, list[str]] = collections.defaultdict(list)
+    dto_linked_apis: dict[str, set[str]] = collections.defaultdict(set)
+    for nid, meta in nodes.items():
+        if nid.startswith("be:class:"):
+            by_simple[_short_name(nid)].append(nid)
+    for src_nid, edge_list in out_by.items():
+        if not src_nid.startswith("api:"):
+            continue
+        for oe in edge_list:
+            if oe.get("relation") in ("RETURNS_DTO", "ACCEPTS_DTO"):
+                dto_linked_apis[str(oe.get("target") or "")].add(src_nid)
+
+    findings: list[dict[str, Any]] = []
+    seen_is: set[tuple[str, str, str, str]] = set()
+    seen_acc: set[str] = set()
+
+    # Part 1: Lombok `boolean isXxx` (Jackson strips `is` -> `xxx`) vs FE consumer referencing `isXxx`
+    for api_nid, api_meta in sorted(nodes.items()):
+        if not api_nid.startswith("api:") or not isinstance(api_meta, dict) or api_meta.get("role") == "external_api":
+            continue
+        ep_file = str(api_meta.get("file") or "")
+        if ep_file and in_scope_fn is not None and not in_scope_fn(ep_file):
+            continue
+        dto_pairs = _collect_endpoint_dto_nodes(api_nid, nodes, out_by, by_simple)
+        if not dto_pairs:
+            continue
+        is_fields: list[tuple[str, str, str, dict[str, Any]]] = []
+        for dnid, _rel in dto_pairs:
+            dmeta = nodes.get(dnid) or {}
+            dfile = str(dmeta.get("file") or "")
+            for fobj in (dmeta.get("fields") or ()):
+                if isinstance(fobj, dict) and fobj.get("lombokJsonStripped") and fobj.get("jsonName"):
+                    is_fields.append((dnid, dfile, _short_name(dnid), fobj))
+        if not is_fields:
+            continue
+
+        cons_list = (
+            api_to_consumers.get(api_nid, ())
+            if api_to_consumers is not None
+            else _fallback_endpoint_consumers(api_nid, nodes, in_by, out_by)
+        )
+        if not cons_list:
+            continue
+        api_label = f"{api_meta.get('method', 'ANY')} {api_meta.get('path', api_nid[4:].split(' ', 1)[-1])}"
+        bound_params_by_src: dict[str, set[str]] = collections.defaultdict(set)
+        for ce in in_by.get(api_nid, ()):
+            if ce.get("relation") == "CALLS_HTTP":
+                for bp in (ce.get("boundParams") or ()):
+                    if isinstance(bp, dict) and bp.get("field"):
+                        bound_params_by_src[str(ce.get("source") or "")].add(str(bp["field"]))
+
+        for client_nid, _fns, cons in cons_list:
+            client_file = str((nodes.get(client_nid) or {}).get("file") or "")
+            if client_file and in_scope_fn is not None and not in_scope_fn(client_file):
+                continue
+            ts_owners = _collect_ts_owners_for_client(client_nid, nodes, out_by)
+            # Collect FE field refs per file (TS interfaces + UI templates/destructured + boundParams)
+            fe_refs_by_file: dict[str, set[str]] = collections.defaultdict(set)
+            if client_file:
+                fe_refs_by_file[client_file].update(bound_params_by_src.get(client_nid, ()))
+                for fobj_t in ((nodes.get(client_nid) or {}).get("fields") or ()):
+                    if isinstance(fobj_t, dict) and fobj_t.get("name"):
+                        fe_refs_by_file[client_file].add(str(fobj_t["name"]))
+                for own_nm, fobjs_o in ts_owners.items():
+                    for fobj_t in fobjs_o:
+                        if fobj_t.get("name"):
+                            fe_refs_by_file[client_file].add(str(fobj_t["name"]))
+            for node_k in ("uiNodes", "hookNodes"):
+                for unid in (cons.get(node_k) or ()):
+                    umeta = nodes.get(unid) or {}
+                    ufile = str(umeta.get("file") or "")
+                    if not ufile or (in_scope_fn is not None and not in_scope_fn(ufile)):
+                        continue
+                    fe_refs_by_file[ufile].update(str(x) for x in (umeta.get("uiFields") or ()) if x)
+                    for gflds in (umeta.get("uiFieldGroups") or {}).values():
+                        fe_refs_by_file[ufile].update(str(x) for x in (gflds or ()) if x)
+
+            for dnid, dfile, dcls, fobj in is_fields:
+                java_nm = str(fobj["name"])
+                wire_nm = str(fobj["jsonName"])
+                for fe_f, ref_names in sorted(fe_refs_by_file.items()):
+                    if java_nm not in ref_names or wire_nm in ref_names:
+                        continue
+                    if focus_files is not None and not ({fe_f, dfile, ep_file} & focus_files):
+                        continue
+                    if fq and fq not in f"{api_label} {dcls} {java_nm} {wire_nm} {fe_f} {dfile}".lower():
+                        continue
+                    dk = (api_nid, dnid, fe_f, java_nm)
+                    if dk in seen_is:
+                        continue
+                    seen_is.add(dk)
+                    findings.append({
+                        "severity": "MEDIUM",
+                        "confidence": "HEURISTIC",
+                        "code": "LOMBOK_BOOLEAN_IS_WIRE_DRIFT",
+                        "endpoint": api_label,
+                        "dtoClass": dcls,
+                        "backendFile": dfile,
+                        "frontendFile": fe_f,
+                        "editedFile": fe_f if (focus_files and fe_f in focus_files) else dfile,
+                        "missingFile": dfile if (focus_files and fe_f in focus_files) else fe_f,
+                        "javaField": java_nm,
+                        "wireField": wire_nm,
+                        "reason": (
+                            f"Lombok `@Data`/`@Getter` on primitive `boolean {java_nm}` in `{dcls}` (`{dfile}`) "
+                            f"generates `{java_nm}()`, which Jackson serializes as `{wire_nm}` (stripping `is`), "
+                            f"but `{fe_f}` references `{java_nm}` on `{api_label}` (add `@JsonProperty(\"{java_nm}\")` or align frontend to `{wire_nm}`)."
+                        ),
+                    })
+
+    # Part 2: `@Accessors(chain=true|fluent=true)` altering Jackson bean conventions
+    for nid, meta in sorted(nodes.items()):
+        if not nid.startswith("be:class:") or not isinstance(meta, dict):
+            continue
+        acc = meta.get("lombokAccessors")
+        field_acc_names: list[str] = []
+        for fobj in (meta.get("fields") or ()):
+            if isinstance(fobj, dict) and isinstance(fobj.get("accessors"), dict):
+                if fobj["accessors"].get("chain") or fobj["accessors"].get("fluent"):
+                    field_acc_names.append(str(fobj.get("name") or ""))
+        has_chain = bool((acc or {}).get("chain")) or any(
+            bool((f.get("accessors") or {}).get("chain")) for f in (meta.get("fields") or ()) if isinstance(f, dict)
+        )
+        has_fluent = bool((acc or {}).get("fluent")) or any(
+            bool((f.get("accessors") or {}).get("fluent")) for f in (meta.get("fields") or ()) if isinstance(f, dict)
+        )
+        if not (has_chain or has_fluent):
+            continue
+        is_contract_dto = meta.get("role") in ("vo", "entity") or nid in dto_linked_apis
+        if not is_contract_dto:
+            continue
+        dfile = str(meta.get("file") or "")
+        if not dfile or (in_scope_fn is not None and not in_scope_fn(dfile)):
+            continue
+        if focus_files is not None:
+            rel_fs = {dfile}
+            for a_nid in dto_linked_apis.get(nid, ()):
+                af = str((nodes.get(a_nid) or {}).get("file") or "")
+                if af:
+                    rel_fs.add(af)
+            if not (rel_fs & focus_files):
+                continue
+        cls_nm = _short_name(nid)
+        if fq and fq not in f"{cls_nm} {dfile} accessors chain fluent".lower():
+            continue
+        if nid in seen_acc:
+            continue
+        seen_acc.add(nid)
+        flags_lbl = ", ".join(x for x in ("fluent=true" if has_fluent else "", "chain=true" if has_chain else "") if x)
+        fld_sfx = f" (on fields: {', '.join(f'`{x}`' for x in field_acc_names[:4])})" if field_acc_names and not (acc or {}).get("classLevel") else ""
+        findings.append({
+            "severity": "MEDIUM",
+            "confidence": "HEURISTIC",
+            "code": "LOMBOK_ACCESSORS_JACKSON_RISK",
+            "dtoClass": cls_nm,
+            "backendFile": dfile,
+            "editedFile": dfile,
+            "missingFile": dfile,
+            "chain": has_chain,
+            "fluent": has_fluent,
+            "reason": (
+                f"`{cls_nm}` (`{dfile}`) uses Lombok `@Accessors({flags_lbl})`{fld_sfx}, "
+                f"which breaks standard JavaBean `get`/`set`/`void` conventions expected by Jackson/BeanUtils/MapStruct unless explicitly configured."
+            ),
+        })
+
+    findings.sort(key=lambda x: (x["code"], x.get("backendFile", ""), x.get("frontendFile", ""), x.get("javaField", "")))
+    return findings
+
+
+def detect_js_precision_loss_risks(
+    nodes: dict[str, Any],
+    out_by: dict[str, list[dict[str, Any]]],
+    in_by: dict[str, list[dict[str, Any]]],
+    inv: dict[str, Any] | None = None,
+    prof: dict[str, Any] | None = None,
+    api_to_consumers: dict[str, list[tuple[str, list[str], dict[str, Any]]]] | None = None,
+    in_scope_fn: Any = None,
+    filter_query: str = "",
+    focus_files: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """M6.3: Detect precision-sensitive Java `Long`/`BigInteger`/`BigDecimal` fields mapped to TS `number` without string serialization.
+
+    Strictly emits `severity="MEDIUM"` and `confidence="HEURISTIC"` (`0.0%` `--strict` false-block invariant).
+    """
+    fq = (filter_query or "").strip().lower()
+    by_simple: dict[str, list[str]] = collections.defaultdict(list)
+    for nid in nodes:
+        if nid.startswith("be:class:"):
+            by_simple[_short_name(nid)].append(nid)
+
+    # Global Jackson ToStringSerializer / WRITE_NUMBERS_AS_STRINGS registrations (global/MVC only)
+    global_string_types: set[str] = set()
+    for nid, meta in nodes.items():
+        if not nid.startswith("be:class:") or not isinstance(meta, dict):
+            continue
+        for reg in (meta.get("jacksonRegistrations") or ()):
+            if reg.get("scopeHint") == "scoped_non_mvc":
+                continue
+            hcls = str(reg.get("handlerClass") or "")
+            if hcls == "WRITE_NUMBERS_AS_STRINGS" or "ToString" in hcls or "StringSerializer" in hcls:
+                tt = str(reg.get("targetType") or "")
+                if tt in ("*", "Number"):
+                    global_string_types.update(_PRECISION_SENSITIVE_JAVA_TYPES)
+                elif tt:
+                    global_string_types.add(tt)
+
+    wns_scopes = (inv or {}).get("springJacksonWriteNumbersAsStrings") or {}
+
+    def _has_global_wns_for_file(fpath: str) -> bool:
+        if not wns_scopes:
+            return False
+        best_k = None
+        best_v = False
+        is_sib = ":" in fpath and not Path(fpath).drive
+        sib_pfx = fpath.split(":", 1)[0] + ":" if is_sib else ""
+        for sk, sv in wns_scopes.items():
+            if is_sib:
+                if sk.startswith(sib_pfx) and fpath.startswith(sk) and (best_k is None or len(sk) >= len(best_k)):
+                    best_k, best_v = sk, bool(sv)
+            else:
+                if ":" not in sk and (sk == "" or fpath.startswith(sk)) and (best_k is None or len(sk) >= len(best_k)):
+                    best_k, best_v = sk, bool(sv)
+        return best_v
+
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+
+    for api_nid, api_meta in sorted(nodes.items()):
+        if not api_nid.startswith("api:") or not isinstance(api_meta, dict) or api_meta.get("role") == "external_api":
+            continue
+        ep_file = str(api_meta.get("file") or "")
+        if ep_file and in_scope_fn is not None and not in_scope_fn(ep_file):
+            continue
+        dto_pairs = _collect_endpoint_dto_nodes(api_nid, nodes, out_by, by_simple)
+        if not dto_pairs:
+            continue
+
+        # Index precision-sensitive, unserialized numeric BE fields per direction
+        be_candidates_by_dir: dict[str, list[tuple[str, str, str, dict[str, Any], str]]] = {
+            "RETURNS_DTO": [],
+            "ACCEPTS_DTO": [],
+        }
+        be_all_field_names_by_dir: dict[str, set[str]] = {
+            "RETURNS_DTO": set(),
+            "ACCEPTS_DTO": set(),
+        }
+        for dnid, drel in dto_pairs:
+            dmeta = nodes.get(dnid) or {}
+            dfile = str(dmeta.get("file") or "")
+            dcls = _short_name(dnid)
+            file_wns = _has_global_wns_for_file(dfile)
+            for fobj in (dmeta.get("fields") or ()):
+                if not isinstance(fobj, dict) or not fobj.get("name"):
+                    continue
+                fname = str(fobj["name"])
+                wname = str(fobj.get("jsonName") or fname)
+                be_all_field_names_by_dir[drel].add(wname.lower())
+                be_all_field_names_by_dir[drel].add(fname.lower())
+                raw_ft = str(fobj.get("type") or "").strip()
+                base_ft = raw_ft.split("<", 1)[0].split("[", 1)[0].rsplit(".", 1)[-1].strip()
+                if base_ft not in _PRECISION_SENSITIVE_JAVA_TYPES:
+                    continue
+                if not _is_precision_sensitive_field_name(fname):
+                    continue
+                jfmt = fobj.get("jsonFormat") or {}
+                if str(jfmt.get("shape") or "").upper() == "STRING":
+                    continue
+                fser_cls = str(fobj.get("fieldSerializerClass") or "")
+                if fobj.get("hasFieldSerializer") and ("ToString" in fser_cls or "StringSerializer" in fser_cls):
+                    continue
+                if base_ft in global_string_types or file_wns:
+                    continue
+                be_candidates_by_dir[drel].append((dnid, dfile, dcls, fobj, base_ft))
+
+        if not be_candidates_by_dir["RETURNS_DTO"] and not be_candidates_by_dir["ACCEPTS_DTO"]:
+            continue
+
+        cons_list = (
+            api_to_consumers.get(api_nid, ())
+            if api_to_consumers is not None
+            else _fallback_endpoint_consumers(api_nid, nodes, in_by, out_by)
+        )
+        if not cons_list:
+            continue
+        api_label = f"{api_meta.get('method', 'ANY')} {api_meta.get('path', api_nid[4:].split(' ', 1)[-1])}"
+
+        for client_nid, _fns, cons in cons_list:
+            client_file = str((nodes.get(client_nid) or {}).get("file") or "")
+            if not client_file or (in_scope_fn is not None and not in_scope_fn(client_file)):
+                continue
+            ts_owners = _collect_ts_owners_for_client(client_nid, nodes, out_by)
+            if not ts_owners:
+                continue
+            edge_resp_dtos = set(cons.get("edgeResponseDtoTypes") or ())
+            edge_req_dtos = set(cons.get("edgeDtoTypes") or ()) - edge_resp_dtos
+
+            for drel, cands in be_candidates_by_dir.items():
+                if not cands:
+                    continue
+                be_lower_set = be_all_field_names_by_dir[drel]
+                dto_stems = {re.sub(r"(?:resp|req|dto|vo|bo|entity|model)$", "", dcls.lower()) for _, _, dcls, _, _ in cands}
+                # Select TS owners aligned with this endpoint direction
+                matched_owners: list[str] = []
+                explicit_set = edge_resp_dtos if drel == "RETURNS_DTO" else edge_req_dtos
+                for own_nm in explicit_set:
+                    if own_nm in ts_owners:
+                        matched_owners.append(own_nm)
+                if not matched_owners:
+                    for own_nm, fobjs_o in ts_owners.items():
+                        if drel == "RETURNS_DTO" and _TS_REQ_NAME_RE.search(own_nm) and own_nm not in edge_resp_dtos:
+                            continue
+                        ostem = re.sub(r"(?:resp|req|dto|vo|bo|entity|model)$", "", own_nm.lower())
+                        f_lowers = {str(x.get("name") or "").lower() for x in fobjs_o if isinstance(x, dict)}
+                        if (ostem and ostem in dto_stems and (f_lowers & be_lower_set)) or len(f_lowers & be_lower_set) >= 2:
+                            matched_owners.append(own_nm)
+                if not matched_owners:
+                    continue
+
+                for own_nm in matched_owners:
+                    ts_by_name = {
+                        str(tf["name"]).lower(): tf
+                        for tf in ts_owners.get(own_nm, ())
+                        if isinstance(tf, dict) and tf.get("name")
+                    }
+                    for dnid, dfile, dcls, be_fobj, base_ft in cands:
+                        wname = str(be_fobj.get("jsonName") or be_fobj["name"])
+                        tf = ts_by_name.get(wname.lower()) or ts_by_name.get(str(be_fobj["name"]).lower())
+                        if not tf:
+                            continue
+                        ts_type = str(tf.get("type") or "").strip()
+                        if not ts_type or not _TS_NUMBER_TYPE_RE.search(ts_type) or _TS_STRING_OR_BIGINT_RE.search(ts_type):
+                            continue
+                        if focus_files is not None and not ({client_file, dfile, ep_file} & focus_files):
+                            continue
+                        if fq and fq not in f"{api_label} {dcls} {wname} {client_file} {dfile}".lower():
+                            continue
+                        dk = (api_nid, client_file, dcls, wname)
+                        if dk in seen:
+                            continue
+                        seen.add(dk)
+                        findings.append({
+                            "severity": "MEDIUM",
+                            "confidence": "HEURISTIC",
+                            "code": "JS_PRECISION_LOSS_RISK",
+                            "endpoint": api_label,
+                            "dtoClass": dcls,
+                            "backendFile": dfile,
+                            "frontendFile": client_file,
+                            "editedFile": client_file if (focus_files and client_file in focus_files) else dfile,
+                            "missingFile": dfile if (focus_files and client_file in focus_files) else client_file,
+                            "consumerSymbol": own_nm,
+                            "field": wname,
+                            "backendType": base_ft,
+                            "frontendType": ts_type,
+                            "reason": (
+                                f"`{dcls}.{be_fobj['name']}` (`{base_ft}` in `{dfile}`) maps to TS `{own_nm}.{tf['name']}: {ts_type}` "
+                                f"in `{client_file}` on `{api_label}` without `@JsonFormat(shape = JsonFormat.Shape.STRING)` / "
+                                f"`ToStringSerializer` / `write-numbers-as-strings`, risking IEEE-754 precision loss (>2^53-1 or decimals)."
+                            ),
+                        })
+
+    findings.sort(key=lambda x: (x["frontendFile"], x["endpoint"], x["field"]))
+    return findings
+
+
+def detect_spring_self_invocation_bypasses(
+    nodes: dict[str, Any],
+    in_scope_fn: Any = None,
+    filter_query: str = "",
+    focus_files: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """M6.3: Detect Spring bean same-class `this.m(...)`/bare `m(...)` calls bypassing AOP proxy advice.
+
+    Strictly emits `severity="MEDIUM"` and `confidence="HEURISTIC"` (`0.0%` `--strict` false-block invariant).
+    """
+    fq = (filter_query or "").strip().lower()
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, int]] = set()
+    for nid, meta in sorted(nodes.items()):
+        if not nid.startswith("be:class:") or not isinstance(meta, dict):
+            continue
+        sinvs = meta.get("springSelfInvocations") or ()
+        if not sinvs:
+            continue
+        cfile = str(meta.get("file") or "")
+        if cfile and in_scope_fn is not None and not in_scope_fn(cfile):
+            continue
+        if focus_files is not None and cfile not in focus_files:
+            continue
+        cls_nm = _short_name(nid)
+        for inv_item in sinvs:
+            caller_m = str(inv_item.get("callerMethod") or "")
+            target_m = str(inv_item.get("targetMethod") or "")
+            annots = list(inv_item.get("targetAnnotations") or ())
+            line = int(inv_item.get("line") or 0)
+            if not caller_m or not target_m or not annots:
+                continue
+            if fq and fq not in f"{cls_nm} {cfile} {caller_m} {target_m} {' '.join(annots)}".lower():
+                continue
+            dk = (cfile, caller_m, target_m, line)
+            if dk in seen:
+                continue
+            seen.add(dk)
+            ann_str = "/".join(f"@{a}" for a in annots)
+            call_disp = f"this.{target_m}(...)" if inv_item.get("viaThis") else f"{target_m}(...)"
+            findings.append({
+                "severity": "MEDIUM",
+                "confidence": "HEURISTIC",
+                "code": "SPRING_PROXY_SELF_INVOCATION",
+                "className": cls_nm,
+                "entity": nid,
+                "file": cfile,
+                "editedFile": cfile,
+                "missingFile": cfile,
+                "callerMethod": caller_m,
+                "targetMethod": target_m,
+                "targetAnnotations": annots,
+                "line": line,
+                "reason": (
+                    f"`{cfile}:{line}` in `{cls_nm}#{caller_m}` invokes same-class `{call_disp}` directly, "
+                    f"bypassing Spring AOP proxy for {ann_str} on `{target_m}` (extract to another bean or invoke via injected self-proxy)."
+                ),
+            })
+    findings.sort(key=lambda x: (x["file"], x["line"], x["callerMethod"], x["targetMethod"]))
+    return findings

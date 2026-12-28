@@ -4,8 +4,10 @@ import collections
 import hashlib
 import math
 import re
+from pathlib import Path
 from typing import Any
 
+from .common import _git, is_git_repo
 from .scan import is_production_source, is_test_source
 
 DEFAULT_PPR_WEIGHTS: dict[str, float] = {
@@ -60,6 +62,12 @@ _PERM_GUARD_ANNOT_RE = re.compile(
     r"(?:PreAuthorize|PostAuthorize|Secured|RolesAllowed|SaCheckPermission|SaCheckRole|Auth|Perm|Role|Guard|Access|Security)",
     re.I,
 )
+_AUTH_EXEMPT_ANNOT_NAMES: frozenset[str] = frozenset({
+    "permitall", "anonymous", "anonymousaccess", "saignore", "tenantignore",
+    "ignoreauth", "noauth", "public", "allowanonymous", "skipauth",
+    "loginexempt", "authexempt", "allowany",
+})
+_PREAUTH_EXEMPT_RE = re.compile(r"\b(?:permitAll|isAnonymous)\s*\(\s*\)")
 _WRITE_ONLY_ASPECT_RE = re.compile(
     r"(?:Write(?:Aspect|Guard|Interceptor)|Mutation(?:Aspect|Guard)|RepeatSubmit|Idempotent)",
     re.I,
@@ -157,13 +165,47 @@ def _classify_endpoint_effect_kind(
     return "MUTATION"
 
 
+def _norm_annot_simple_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name or "").rsplit(".", 1)[-1].strip().lower())
+
+
 def _is_perm_guard_annot(ga: Any) -> bool:
     if not isinstance(ga, dict):
         return False
     name = str(ga.get("name") or "").rsplit(".", 1)[-1].strip()
     if not name or name in _NON_PERM_GUARD_ANNOTS:
         return False
+    norm = _norm_annot_simple_name(name)
+    if norm in _AUTH_EXEMPT_ANNOT_NAMES:
+        return False
+    if norm == "preauthorize":
+        args = ga.get("args") or {}
+        if any(_PREAUTH_EXEMPT_RE.search(str(v)) for v in args.values()):
+            return False
     return bool(_PERM_GUARD_ANNOT_RE.search(name))
+
+
+def _is_auth_exempt_endpoint(meta: dict[str, Any]) -> bool:
+    if meta.get("authExempt"):
+        return True
+    for ga in (meta.get("guardAnnotations") or ()):
+        if isinstance(ga, dict):
+            name = str(ga.get("name") or "")
+            norm = _norm_annot_simple_name(name)
+            if norm in _AUTH_EXEMPT_ANNOT_NAMES:
+                return True
+            if norm == "authenticationclasses":
+                args = ga.get("args") or {}
+                if str(args.get("empty") or "").lower() == "true":
+                    return True
+            if norm == "preauthorize":
+                args = ga.get("args") or {}
+                if any(_PREAUTH_EXEMPT_RE.search(str(v)) for v in args.values()):
+                    return True
+        elif isinstance(ga, str):
+            if _norm_annot_simple_name(ga) in _AUTH_EXEMPT_ANNOT_NAMES:
+                return True
+    return False
 
 
 def _is_virtual_nid(nid: str) -> bool:
@@ -240,16 +282,99 @@ def hypergeom_upper_tail_p(pop_n: int, pop_k: int, sample_n: int, hits_k: int) -
     return min(1.0, max(0.0, total))
 
 
+def _normalize_sib_rel_path(rel: str, alias: str, src_base: str) -> str:
+    norm = rel.replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    if not alias:
+        return norm
+    pfx = f"{alias}:"
+    if norm.startswith(pfx):
+        norm = norm[len(pfx):].lstrip("/")
+    sb = src_base.replace("\\", "/").strip("/")
+    if sb:
+        if norm == sb:
+            norm = ""
+        elif norm.startswith(sb + "/"):
+            norm = norm[len(sb) + 1:]
+    return f"{pfx}{norm}"
+
+
+def _read_git_ts_commits(
+    repo: Path,
+    alias: str = "",
+    src_base: str = "",
+    max_commits: int = 240,
+) -> list[dict[str, Any]]:
+    if not is_git_repo(repo):
+        return []
+    proc = _git(
+        repo,
+        "log",
+        "--no-merges",
+        "--no-renames",
+        "--name-only",
+        "--format=@@COMMIT@@%H\t%at\t%an\t%ae",
+        f"-n{max_commits}",
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+    commits: list[dict[str, Any]] = []
+    cur_sha = ""
+    cur_ts = 0
+    cur_author = ""
+    cur_files: set[str] = set()
+
+    def _flush() -> None:
+        if not cur_sha or not cur_files:
+            return
+        if 1 <= len(cur_files) <= 12:
+            commits.append({
+                "sha": cur_sha[:12],
+                "ts": cur_ts,
+                "author": cur_author,
+                "alias": alias,
+                "files": sorted(cur_files),
+            })
+
+    for raw_ln in proc.stdout.splitlines():
+        if raw_ln.startswith("@@COMMIT@@"):
+            _flush()
+            parts = raw_ln[10:].split("\t")
+            cur_sha = parts[0].strip() if len(parts) > 0 else ""
+            try:
+                cur_ts = int(parts[1].strip()) if len(parts) > 1 and parts[1].strip() else 0
+            except ValueError:
+                cur_ts = 0
+            an = parts[2].strip().lower() if len(parts) > 2 else ""
+            ae = parts[3].strip().lower() if len(parts) > 3 else ""
+            cur_author = ae or an
+            cur_files = set()
+        else:
+            rel = raw_ln.strip().replace("\\", "/")
+            if not rel:
+                continue
+            qual_rel = _normalize_sib_rel_path(rel, alias, src_base)
+            if _is_prod_file(qual_rel):
+                cur_files.add(qual_rel)
+    _flush()
+    return commits
+
+
 def learn_repo_edge_weights(
     cg: dict[str, Any],
     evo_idx: dict[str, Any] | None,
     prior_weights: dict[str, float] | None = None,
+    sib_map: dict[str, dict[str, Any]] | None = None,
     *,
+    root: Path | None = None,
     max_train_commits: int = 120,
     shrinkage_tau: float = 12.0,
     learning_rate: float = 0.45,
     min_weight: float = 0.12,
     max_weight: float = 1.35,
+    max_cross_repo_gap_hours: float = 4.0,
 ) -> dict[str, Any]:
     """Calibrate per-relation PPR conductance weights from focused co-change commits."""
     weights = dict(DEFAULT_PPR_WEIGHTS)
@@ -260,14 +385,7 @@ def learn_repo_edge_weights(
             except (TypeError, ValueError):
                 continue
 
-    if (
-        not isinstance(cg, dict)
-        or cg.get("localSubgraph") is True
-        or not evo_idx
-        or not evo_idx.get("available")
-        or not evo_idx.get("fileList")
-        or not evo_idx.get("commits")
-    ):
+    if not isinstance(cg, dict) or cg.get("localSubgraph") is True:
         return {
             "calibrated": False,
             "commitsUsed": 0,
@@ -275,22 +393,126 @@ def learn_repo_edge_weights(
             "relationStats": {},
         }
 
-    file_list = evo_idx["fileList"]
-    n_files = len(file_list)
+    active_sibs: list[tuple[str, dict[str, Any]]] = []
+    if sib_map:
+        for alias, scfg in sorted(sib_map.items()):
+            if isinstance(scfg, dict) and scfg.get("available"):
+                active_sibs.append((str(alias), scfg))
+
+    active_aliases: set[str] = {""} | {al for al, _ in active_sibs}
     focused_commits: list[set[str]] = []
-    # Preserve evo_idx["commits"] insertion order (newest-first); never sort hex SHAs.
-    for _sha, idxs in evo_idx["commits"].items():
-        if not isinstance(idxs, (list, tuple)):
-            continue
-        cfiles = {
-            str(file_list[i])
-            for i in idxs
-            if isinstance(i, int) and 0 <= i < n_files and file_list[i]
-        }
-        if 2 <= len(cfiles) <= 12:
-            focused_commits.append(cfiles)
-            if len(focused_commits) >= max_train_commits:
-                break
+
+    if active_sibs:
+        eff_root = root or (Path(evo_idx["root"]) if isinstance(evo_idx, dict) and evo_idx.get("root") else None)
+        prim_commits: list[dict[str, Any]] = []
+        if eff_root is not None:
+            prim_commits = _read_git_ts_commits(eff_root, "", "", max_commits=max(max_train_commits * 3, 240))
+        elif evo_idx and evo_idx.get("fileList") and evo_idx.get("commits"):
+            file_list = evo_idx["fileList"]
+            n_files = len(file_list)
+            ts_map = evo_idx.get("commitTimestamps") or {}
+            auth_map = evo_idx.get("commitAuthors") or {}
+            for sha, idxs in evo_idx["commits"].items():
+                if not isinstance(idxs, (list, tuple)):
+                    continue
+                cfiles = sorted({
+                    str(file_list[i])
+                    for i in idxs
+                    if isinstance(i, int) and 0 <= i < n_files and file_list[i]
+                })
+                if 1 <= len(cfiles) <= 12:
+                    prim_commits.append({
+                        "sha": str(sha)[:12],
+                        "ts": int(ts_map.get(sha, 0) or 0),
+                        "author": str(auth_map.get(sha, "") or "").lower(),
+                        "alias": "",
+                        "files": cfiles,
+                    })
+
+        sib_commits: list[dict[str, Any]] = []
+        for alias, scfg in active_sibs:
+            pre_c = scfg.get("commits")
+            src_base = str(scfg.get("srcBase") or "")
+            if isinstance(pre_c, list):
+                for item in pre_c:
+                    if not isinstance(item, dict):
+                        continue
+                    sfiles = sorted({
+                        _normalize_sib_rel_path(str(f), alias, src_base)
+                        for f in (item.get("files") or ())
+                        if f
+                    })
+                    if 1 <= len(sfiles) <= 12:
+                        sib_commits.append({
+                            "sha": str(item.get("sha") or "")[:12],
+                            "ts": int(item.get("ts") or 0),
+                            "author": str(item.get("author") or "").lower(),
+                            "alias": alias,
+                            "files": sfiles,
+                        })
+            elif scfg.get("abs") is not None:
+                sib_commits.extend(
+                    _read_git_ts_commits(Path(scfg["abs"]), alias, src_base, max_commits=max(max_train_commits * 3, 240))
+                )
+
+        gap_sec = max(0.0, float(max_cross_repo_gap_hours)) * 3600.0
+        used_sib_idxs: set[int] = set()
+        for pc in prim_commits:
+            merged = set(pc["files"])
+            pts = int(pc.get("ts") or 0)
+            pauth = str(pc.get("author") or "")
+            if pts > 0:
+                for s_idx, sc in enumerate(sib_commits):
+                    sts = int(sc.get("ts") or 0)
+                    if sts <= 0 or abs(sts - pts) > gap_sec:
+                        continue
+                    sauth = str(sc.get("author") or "")
+                    if pauth and sauth and pauth != sauth:
+                        continue
+                    merged.update(sc["files"])
+                    used_sib_idxs.add(s_idx)
+            if 2 <= len(merged) <= 12:
+                focused_commits.append(merged)
+                if len(focused_commits) >= max_train_commits:
+                    break
+        if len(focused_commits) < max_train_commits:
+            for s_idx, sc in enumerate(sib_commits):
+                if s_idx in used_sib_idxs:
+                    continue
+                sfiles = set(sc["files"])
+                if 2 <= len(sfiles) <= 12:
+                    focused_commits.append(sfiles)
+                    if len(focused_commits) >= max_train_commits:
+                        break
+    else:
+        if (
+            not evo_idx
+            or not evo_idx.get("available")
+            or not evo_idx.get("fileList")
+            or not evo_idx.get("commits")
+        ):
+            return {
+                "calibrated": False,
+                "commitsUsed": 0,
+                "weights": weights,
+                "relationStats": {},
+            }
+
+        file_list = evo_idx["fileList"]
+        n_files = len(file_list)
+        # Preserve evo_idx["commits"] insertion order (newest-first); never sort hex SHAs.
+        for _sha, idxs in evo_idx["commits"].items():
+            if not isinstance(idxs, (list, tuple)):
+                continue
+            cfiles = {
+                str(file_list[i])
+                for i in idxs
+                if isinstance(i, int) and 0 <= i < n_files and file_list[i]
+            }
+            if 2 <= len(cfiles) <= 12:
+                focused_commits.append(cfiles)
+                if len(focused_commits) >= max_train_commits:
+                    break
 
     if len(focused_commits) < 5:
         return {
@@ -352,8 +574,12 @@ def learn_repo_edge_weights(
                 if not raw_nbrs:
                     continue
                 u_alias = _repo_alias_of(u)
-                # Separate sibling Git repos (`web:*`, `admin:*`) cannot co-appear in `root`'s single-repo `evo_idx`
-                nbrs = [v for v in raw_nbrs if _repo_alias_of(v) == u_alias]
+                # Separate sibling Git repos (`web:*`, `admin:*`) cannot co-appear in `root`'s single-repo `evo_idx`;
+                # when explicit `sib_map` commits are ingested, allow cross-repo neighbors in `active_aliases`.
+                if active_sibs:
+                    nbrs = [v for v in raw_nbrs if _repo_alias_of(v) in active_aliases]
+                else:
+                    nbrs = [v for v in raw_nbrs if _repo_alias_of(v) == u_alias]
                 if not nbrs:
                     continue
                 exposure[rel] += 1.0
@@ -410,26 +636,87 @@ def _wl_2iter_colors(
     subjects: list[dict[str, Any]],
     init_key: str,
     exclude_feature: str,
+    *,
+    bipartite_key: str = "bipartiteNeighbors",
 ) -> dict[str, str]:
-    """Run 2 iterations of 1-WL color refinement excluding the tested feature."""
-    colors: dict[str, str] = {}
+    """Run 2-iteration bipartite 1-WL color refinement excluding the tested feature."""
+    u_colors: dict[str, str] = {s["sid"]: _wl_hash(str(s[init_key])) for s in subjects}
+    u_to_v: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
+    v_to_u: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
+    v_colors: dict[str, str] = {}
+
+    is_perm_excl = exclude_feature == "CHECKS_PERMISSION"
+    adv_excl = exclude_feature.startswith("ADVISES:")
+
     for s in subjects:
-        colors[s["sid"]] = _wl_hash(str(s[init_key]))
+        sid = s["sid"]
+        seen_edge: set[tuple[str, str]] = set()
+        for tag, val in s.get("structNeighbors", ()):
+            if val == exclude_feature:
+                continue
+            if is_perm_excl and tag == "FEAT" and val == "CHECKS_PERMISSION":
+                continue
+            vid = f"attr:{tag}:{val}"
+            if vid not in v_colors:
+                v_colors[vid] = _wl_hash(f"{tag}:{val}")
+            ek = (vid, tag)
+            if ek not in seen_edge:
+                seen_edge.add(ek)
+                u_to_v[sid].append(ek)
+                v_to_u[vid].append((sid, tag))
+        for vid, vlabel, rtag in s.get(bipartite_key, ()):
+            if vlabel == exclude_feature or vid == exclude_feature:
+                continue
+            if is_perm_excl and (rtag in ("CHECKS_PERMISSION", "PERM") or vid.startswith("perm:")):
+                continue
+            if adv_excl and rtag == "ADVISES" and vlabel == exclude_feature:
+                continue
+            if vid not in v_colors:
+                v_colors[vid] = _wl_hash(vlabel)
+            ek = (vid, rtag)
+            if ek not in seen_edge:
+                seen_edge.add(ek)
+                u_to_v[sid].append(ek)
+                v_to_u[vid].append((sid, rtag))
 
     for _ in range(2):
-        next_colors: dict[str, str] = {}
+        if v_to_u:
+            next_v: dict[str, str] = {}
+            for vid, inc in v_to_u.items():
+                v_sig = [v_colors[vid]]
+                v_sig.extend(sorted(f"{rtag}:{u_colors[sid]}" for sid, rtag in inc))
+                next_v[vid] = _wl_hash("|".join(v_sig))
+            v_colors = next_v
+
+        next_u: dict[str, str] = {}
         for s in subjects:
             sid = s["sid"]
-            sig_parts = [colors[sid]]
-            for tag, val in s.get("structNeighbors", ()):
-                if val == exclude_feature:
-                    continue
-                sig_parts.append(f"{tag}:{val}")
-            # Sort multiset of neighborhood labels for canonical 1-WL aggregation
-            sig_parts[1:] = sorted(sig_parts[1:])
-            next_colors[sid] = _wl_hash("|".join(sig_parts))
-        colors = next_colors
-    return colors
+            u_sig = [u_colors[sid]]
+            u_sig.extend(sorted(f"{rtag}:{v_colors[vid]}" for vid, rtag in u_to_v.get(sid, ())))
+            next_u[sid] = _wl_hash("|".join(u_sig))
+        u_colors = next_u
+
+    return u_colors
+
+
+def _compute_cohort_p_value(
+    pop_n: int,
+    pop_k: int,
+    cohort_n: int,
+    cohort_k: int,
+) -> float:
+    p_val = hypergeom_upper_tail_p(pop_n, pop_k, cohort_n, cohort_k)
+    if (
+        pop_n <= cohort_n + 3
+        and cohort_n >= 6
+        and cohort_k >= 5
+        and (cohort_k / cohort_n) >= 0.83
+        and (cohort_k / max(1, cohort_n)) >= (pop_k / max(1, pop_n))
+    ):
+        binom_p = 0.5 ** cohort_k
+        if binom_p < p_val:
+            return binom_p
+    return p_val
 
 
 def _eval_cohort_significance(
@@ -445,20 +732,9 @@ def _eval_cohort_significance(
         return None
     if (cohort_k / cohort_n) < min_consensus_ratio:
         return None
-    p_val = hypergeom_upper_tail_p(pop_n, pop_k, cohort_n, cohort_k)
+    p_val = _compute_cohort_p_value(pop_n, pop_k, cohort_n, cohort_k)
     if p_val <= max_p_value:
         return p_val
-    # Small-repo exhaustive consensus fallback when cohort covers nearly all same-role entities
-    if (
-        pop_n <= cohort_n + 3
-        and cohort_n >= 6
-        and cohort_k >= 5
-        and (cohort_k / cohort_n) >= 0.83
-        and (cohort_k / max(1, cohort_n)) >= (pop_k / max(1, pop_n))
-    ):
-        binom_p = 0.5 ** cohort_k
-        if binom_p <= max_p_value:
-            return binom_p
     return None
 
 
@@ -482,6 +758,219 @@ def _perm_matches_handler(edge: dict[str, Any], ctrl_file: str, handler: str) ->
     return ev == f"{ctrl_file}#{handler}" or ev.endswith(f"#{handler}")
 
 
+def _extract_api_bipartite_topology(
+    api_nid: str,
+    ctrl_nid: str,
+    ctrl_meta: dict[str, Any],
+    handler: str,
+    nodes: dict[str, dict[str, Any]],
+    out_by: dict[str, list[dict[str, Any]]],
+    in_by: dict[str, list[dict[str, Any]]],
+) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]], list[str]]:
+    """Extract 2-hop bipartite topology (`api <-> controller/dto <-> service/mapper <-> db:table`) excluding target governance edges."""
+    bip_nbrs: list[tuple[str, str, str]] = []
+    bip_broad: list[tuple[str, str, str]] = []
+    seen_nbrs: set[tuple[str, str, str]] = set()
+    seen_broad: set[tuple[str, str, str]] = set()
+    touched_tables: set[str] = set()
+
+    def _add_nbr(vid: str, vlabel: str, rtag: str) -> None:
+        item = (vid, vlabel, rtag)
+        if item not in seen_nbrs:
+            seen_nbrs.add(item)
+            bip_nbrs.append(item)
+
+    def _add_table(raw_t: str, rtag: str) -> None:
+        tname = str(raw_t or "").removeprefix("db:table:").strip()
+        if tname:
+            touched_tables.add(tname)
+            _add_nbr(f"tbl:{tname}", "DB_TABLE", rtag)
+            b_item = (f"tbl:{tname}", "DB_TABLE", "DB_TABLE")
+            if b_item not in seen_broad:
+                seen_broad.add(b_item)
+                bip_broad.append(b_item)
+
+    if ctrl_nid:
+        _add_nbr(f"ctrl:{ctrl_nid}", f"CTRL:{ctrl_meta.get('role') or 'controller'}", "HANDLED_BY")
+
+    # 1-hop shared DTO / contract edges & 2-hop entity / table links
+    for oe in out_by.get(api_nid, ()):
+        rel = str(oe.get("relation") or "")
+        if rel not in ("ACCEPTS_DTO", "RETURNS_DTO"):
+            continue
+        dto_nid = str(oe.get("target") or "")
+        if not dto_nid:
+            continue
+        dto_meta = nodes.get(dto_nid) or {}
+        dto_role = str(dto_meta.get("role") or "vo")
+        dto_shared = sum(
+            1 for ie in in_by.get(dto_nid, ())
+            if ie.get("relation") in ("ACCEPTS_DTO", "RETURNS_DTO")
+        ) >= 2
+        if dto_shared:
+            _add_nbr(f"dto:{dto_nid}", f"DTO:{rel}:{dto_role}", rel)
+        if dto_meta.get("table"):
+            _add_table(str(dto_meta["table"]), "DTO_TABLE")
+        for de in out_by.get(dto_nid, ()):
+            drel = str(de.get("relation") or "")
+            dtgt = str(de.get("target") or "")
+            if not dtgt:
+                continue
+            if drel == "MAPS_TABLE" and dtgt.startswith("db:table:"):
+                _add_table(dtgt, "DTO_TABLE")
+            elif drel in ("USES_ENTITY", "CONVERTS_TYPE"):
+                dmeta = nodes.get(dtgt) or {}
+                _add_nbr(f"ent:{dtgt}", f"ENT:{dmeta.get('role') or 'entity'}", drel)
+                if dmeta.get("table"):
+                    _add_table(str(dmeta["table"]), "MAPS_TABLE")
+                for ee in out_by.get(dtgt, ()):
+                    etgt = str(ee.get("target") or "")
+                    if ee.get("relation") == "MAPS_TABLE" and etgt.startswith("db:table:"):
+                        _add_table(etgt, "MAPS_TABLE")
+
+    # 2-hop controller -> service/mapper -> mapper_xml -> db:table
+    if ctrl_nid:
+        called_syms = set((ctrl_meta.get("functionCalls") or {}).get(handler) or ()) if handler else set()
+        ctrl_mwt = ctrl_meta.get("methodWriteTables") or {}
+        if isinstance(ctrl_mwt, dict) and handler:
+            for t in (ctrl_mwt.get(handler) or ()):
+                _add_table(str(t), "WRITES_TABLE")
+
+        for oe in out_by.get(ctrl_nid, ()):
+            rel = str(oe.get("relation") or "")
+            tgt = str(oe.get("target") or "")
+            if not tgt or rel == "CHECKS_PERMISSION" or tgt.startswith("perm:"):
+                continue
+            if rel in ("WRITES_TABLE", "LOCKS_TABLE", "READS_TABLE", "MAPS_TABLE") and tgt.startswith("db:table:"):
+                _add_table(tgt, rel)
+                continue
+            if rel not in ("DEPENDS_ON", "CALLS_REPO", "CALLS_REPO_WRITE"):
+                continue
+            if called_syms:
+                ev = str(oe.get("evidence") or "")
+                e_syms = set(oe.get("symbols") or ())
+                tgt_short = _short_name(tgt)
+                if ev.startswith("calls:"):
+                    ev_calls = {x.strip() for x in ev[6:].split(",") if x.strip()}
+                    if ev_calls and not (ev_calls & called_syms):
+                        continue
+                elif rel == "CALLS_REPO_WRITE" and e_syms and "*" not in e_syms and not (e_syms & called_syms):
+                    continue
+                elif e_syms and "*" not in e_syms and e_syms != {tgt_short} and not (e_syms & called_syms):
+                    continue
+
+            cand_svcs = [tgt] + [
+                str(ie["source"])
+                for ie in in_by.get(tgt, ())
+                if ie.get("relation") == "IMPLEMENTS" and ie.get("source")
+            ]
+            for svc_nid in cand_svcs:
+                smeta = nodes.get(svc_nid) or {}
+                srole = str(smeta.get("role") or "service")
+                _add_nbr(f"svc:{svc_nid}", f"SVC:{srole}", rel)
+                smwt = smeta.get("methodWriteTables") or {}
+                if isinstance(smwt, dict):
+                    if called_syms:
+                        for fn in called_syms:
+                            fn_short = fn.rsplit(".", 1)[-1]
+                            for t in (smwt.get(fn) or smwt.get(fn_short) or ()):
+                                _add_table(str(t), "WRITES_TABLE")
+                    else:
+                        for tbls in smwt.values():
+                            for t in (tbls or ()):
+                                _add_table(str(t), "WRITES_TABLE")
+                for se in out_by.get(svc_nid, ()):
+                    srel = str(se.get("relation") or "")
+                    stgt = str(se.get("target") or "")
+                    if not stgt:
+                        continue
+                    if srel in ("WRITES_TABLE", "LOCKS_TABLE", "READS_TABLE", "MAPS_TABLE") and stgt.startswith("db:table:"):
+                        _add_table(stgt, srel)
+                    elif srel in ("CALLS_REPO", "CALLS_REPO_WRITE", "BINDS_XML"):
+                        mmeta = nodes.get(stgt) or {}
+                        mrole = str(mmeta.get("role") or ("mapper_xml" if stgt.startswith("be:xml:") else "mapper"))
+                        _add_nbr(f"svc:{stgt}", f"SVC:{mrole}", srel)
+                        for me in out_by.get(stgt, ()):
+                            mrel = str(me.get("relation") or "")
+                            mtgt = str(me.get("target") or "")
+                            if mrel in ("WRITES_TABLE", "LOCKS_TABLE", "READS_TABLE", "MAPS_TABLE") and mtgt.startswith("db:table:"):
+                                _add_table(mtgt, mrel)
+                            elif mrel == "BINDS_XML":
+                                for xe in out_by.get(mtgt, ()):
+                                    xrel = str(xe.get("relation") or "")
+                                    xtgt = str(xe.get("target") or "")
+                                    if xrel in ("WRITES_TABLE", "LOCKS_TABLE", "READS_TABLE", "MAPS_TABLE") and xtgt.startswith("db:table:"):
+                                        _add_table(xtgt, xrel)
+
+    return bip_nbrs, bip_broad, sorted(touched_tables)
+
+
+def _build_witness_diff(
+    outlier: dict[str, Any],
+    with_feat: list[dict[str, Any]],
+    feat: str,
+    cohort_k: int,
+    cohort_n: int,
+) -> str:
+    """Build a concise 1-line counterfactual diff contrasting the outlier against its closest 1-WL peer."""
+    out_file = str(outlier.get("file") or "")
+    out_nbrs = {vid for vid, _vl, _rt in (outlier.get("bipartiteNeighbors") or ())}
+    out_tbls = set(outlier.get("touchedTables") or ())
+
+    def _peer_rank(p: dict[str, Any]) -> tuple[int, int, int, str, str]:
+        p_nbrs = {vid for vid, _vl, _rt in (p.get("bipartiteNeighbors") or ())}
+        p_tbls = set(p.get("touchedTables") or ())
+        tbl_ov = len(out_tbls & p_tbls)
+        nbr_ov = len(out_nbrs & p_nbrs)
+        same_f = 0 if str(p.get("file") or "") == out_file else 1
+        return (-tbl_ov, -nbr_ov, same_f, str(p.get("file") or ""), str(p.get("label") or ""))
+
+    closest = min(with_feat, key=_peer_rank)
+    shared_tbls = sorted(out_tbls & set(closest.get("touchedTables") or ()))
+
+    ctx_phrase = ""
+    if shared_tbls:
+        ctx_phrase = f" on db:table:{shared_tbls[0]}"
+    elif outlier.get("tableName"):
+        ctx_phrase = f" on db:table:{outlier['tableName']}"
+    elif outlier.get("enumName"):
+        ctx_phrase = f" on enum {outlier['enumName']}"
+    elif outlier.get("verbKind"):
+        verb_lbl = str(outlier.get("httpMethod") or "").strip()
+        vk = str(outlier["verbKind"])
+        ctx_phrase = f" on {vk} {verb_lbl}".rstrip()
+
+    ev_detail = ""
+    if feat == "CHECKS_PERMISSION":
+        pevs = closest.get("permEvidence") or ()
+        if pevs:
+            ev_detail = f" ({pevs[0]})"
+    elif feat.startswith("ADVISES:"):
+        ev_detail = f" ({feat.split(':', 1)[1]})"
+    else:
+        fev = (closest.get("featureEvidence") or {}).get(feat) or ()
+        if fev:
+            ev_detail = f" ({fev[0]})"
+
+    peer_lbl = str(closest.get("label") or closest.get("file") or "peer")
+    out_lbl = str(outlier.get("label") or outlier.get("file") or "outlier")
+    if feat.startswith("ENUM_CONST:"):
+        const_short = feat.split(":", 1)[1]
+        line = (
+            f"{cohort_k}/{cohort_n} peers{ctx_phrase} handle {const_short} "
+            f"(e.g. {peer_lbl}); outlier {out_lbl} lacks {const_short}"
+        )
+    else:
+        line = (
+            f"{cohort_k}/{cohort_n} peers{ctx_phrase} carry {feat}{ev_detail}; "
+            f"outlier {out_lbl} lacks {feat}"
+        )
+    line = " ".join(line.splitlines()).strip()
+    if len(line) > 220:
+        line = line[:217].rstrip() + "..."
+    return line
+
+
 def detect_wl_topological_deviations(
     cg: dict[str, Any],
     prof: dict[str, Any] | None = None,
@@ -490,8 +979,9 @@ def detect_wl_topological_deviations(
     min_cohort_size: int = 5,
     min_consensus_ratio: float = 0.80,
     max_p_value: float = 0.02,
+    fdr_alpha: float = 0.05,
 ) -> list[dict[str, Any]]:
-    """Detect missing governance/structural invariants via 1-WL cohorts + exact hypergeometric test."""
+    """Detect missing governance/structural invariants via 2-hop bipartite 1-WL cohorts + BH-FDR."""
     _ = prof  # Reserved for profile-aware cohort extensions without breaking caller contract
     if not isinstance(cg, dict):
         return []
@@ -509,34 +999,50 @@ def detect_wl_topological_deviations(
             out_by[s].append(e)
             in_by[t].append(e)
 
-    raw_candidates: list[tuple[tuple[int, float, str, str, str, str], dict[str, Any]]] = []
+    all_hypotheses_by_domain: dict[str, dict[tuple[str, frozenset[str]], float]] = collections.defaultdict(dict)
+    raw_candidates: list[tuple[tuple[int, float, str, str, str, str], dict[str, Any], tuple[str, str, frozenset[str]]]] = []
 
     def _collect_cohort_outliers(
         subjects: list[dict[str, Any]],
         pop_n: int,
         cohort_label_fn: Any,
         *,
+        domain_tag: str = "cohort",
+        pop_k_by_feat: dict[str, int] | None = None,
         use_wl_scales: bool = False,
         max_missing_per_subject: int | None = None,
+        filter_auth_exempt: bool = False,
     ) -> None:
         if len(subjects) < min_cohort_size:
             return
         all_feats = sorted({f for s in subjects for f in s["features"]})
         if not all_feats:
             return
-        feat_pop_k = {f: sum(1 for s in subjects if f in s["features"]) for f in all_feats}
+        if pop_k_by_feat is None:
+            feat_pop_k = {f: sum(1 for s in subjects if f in s["features"]) for f in all_feats}
+        else:
+            feat_pop_k = pop_k_by_feat
 
         scale_keys = ("cohortKey", "cohortKeyBroad") if use_wl_scales else ("cohortKey",)
         subj_missing_counts: collections.Counter[str] = collections.Counter()
-        per_feat_hits: list[tuple[int, dict[str, Any], str]] = []
+        per_feat_hits: list[tuple[int, dict[str, Any], str, tuple[str, str, frozenset[str]]]] = []
+        scale0_tested_by_feat: dict[str, list[frozenset[str]]] = collections.defaultdict(list)
 
         for scale_idx, skey in enumerate(scale_keys):
             for feat in all_feats:
-                pop_k = feat_pop_k[feat]
-                if pop_k < min_cohort_size - 1:
+                is_perm_feat = filter_auth_exempt and (feat == "CHECKS_PERMISSION")
+                if is_perm_feat:
+                    eff_subjects = [s for s in subjects if not s.get("authExempt")]
+                    eff_pop_n = len(eff_subjects)
+                    eff_pop_k = sum(1 for s in eff_subjects if feat in s["features"])
+                else:
+                    eff_pop_n = pop_n
+                    eff_pop_k = feat_pop_k.get(feat, 0)
+                if eff_pop_n < min_cohort_size or eff_pop_k < min_cohort_size - 1:
                     continue
                 if use_wl_scales:
-                    colors = _wl_2iter_colors(subjects, skey, feat)
+                    b_key = "bipartiteNeighborsBroad" if scale_idx > 0 else "bipartiteNeighbors"
+                    colors = _wl_2iter_colors(subjects, skey, feat, bipartite_key=b_key)
                     groups: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
                     for s in subjects:
                         groups[f"{s[skey]}@{colors[s['sid']]}"].append(s)
@@ -546,25 +1052,51 @@ def detect_wl_topological_deviations(
                         groups[str(s[skey])].append(s)
 
                 for gkey, members in sorted(groups.items()):
-                    cohort_n = len(members)
+                    eff_members = [m for m in members if not m.get("authExempt")] if is_perm_feat else members
+                    cohort_n = len(eff_members)
                     if cohort_n < min_cohort_size:
                         continue
-                    with_feat = [m for m in members if feat in m["features"]]
-                    without_feat = [m for m in members if feat not in m["features"]]
+                    with_feat = [m for m in eff_members if feat in m["features"]]
+                    without_feat = [m for m in eff_members if feat not in m["features"]]
                     cohort_k = len(with_feat)
+                    if cohort_k < 1 or cohort_k >= cohort_n:
+                        continue
+                    member_sids = frozenset(str(m["sid"]) for m in eff_members)
+                    dom_hyps = all_hypotheses_by_domain[domain_tag]
+                    if scale_idx == 0:
+                        scale0_tested_by_feat[feat].append(member_sids)
+                        hyp_sids = member_sids
+                        dom_hyps.setdefault(
+                            (feat, hyp_sids),
+                            _compute_cohort_p_value(eff_pop_n, eff_pop_k, cohort_n, cohort_k),
+                        )
+                    else:
+                        # Avoid double-counting overlapping scale-0/scale-1 views of the same cohort in BH-FDR
+                        overlap_s0 = next(
+                            (s0 for s0 in scale0_tested_by_feat.get(feat, ()) if s0 == member_sids or s0.issubset(member_sids) or member_sids.issubset(s0)),
+                            None,
+                        )
+                        hyp_sids = overlap_s0 if overlap_s0 is not None else member_sids
+                        if overlap_s0 is None:
+                            dom_hyps.setdefault(
+                                (feat, hyp_sids),
+                                _compute_cohort_p_value(eff_pop_n, eff_pop_k, cohort_n, cohort_k),
+                            )
+                    hyp_key = (domain_tag, feat, hyp_sids)
                     p_val = _eval_cohort_significance(
-                        pop_n, pop_k, cohort_n, cohort_k,
+                        eff_pop_n, eff_pop_k, cohort_n, cohort_k,
                         min_cohort_size, min_consensus_ratio, max_p_value,
                     )
                     if p_val is None:
                         continue
                     peer_files = sorted({m["file"] for m in with_feat if m["file"]})
-                    ck_label = cohort_label_fn(members[0], gkey)
+                    ck_label = cohort_label_fn(eff_members[0], gkey)
                     for outlier in without_feat:
                         ofile = outlier["file"]
                         if focus_files is not None and ofile not in focus_files:
                             continue
                         ex_peers = [f for f in peer_files if f != ofile][:2] or peer_files[:2]
+                        witness_diff = _build_witness_diff(outlier, with_feat, feat, cohort_k, cohort_n)
                         msg = (
                             f"{outlier['label']} lacks `{feat}` present in {cohort_k}/{cohort_n} "
                             f"topological peers (cohort `{ck_label}`, p={p_val:.4g})."
@@ -582,109 +1114,23 @@ def detect_wl_topological_deviations(
                             "consensus": f"{cohort_k}/{cohort_n}",
                             "pValue": round(p_val, 5),
                             "exemplarPeers": ex_peers,
+                            "witnessDiff": witness_diff,
                             "message": msg,
                         }
-                        per_feat_hits.append((scale_idx, finding, outlier["sid"]))
+                        per_feat_hits.append((scale_idx, finding, outlier["sid"], hyp_key))
 
         if max_missing_per_subject is not None:
-            for _sidx, fnd, sid in per_feat_hits:
+            for _sidx, fnd, sid, _hk in per_feat_hits:
                 subj_missing_counts[sid] += 1
-            for sidx, fnd, sid in per_feat_hits:
+            for sidx, fnd, sid, hk in per_feat_hits:
                 if subj_missing_counts[sid] > max_missing_per_subject:
                     continue
                 sort_k = (sidx, fnd["pValue"], fnd["file"], fnd["cohortKey"], fnd["missingFeature"], fnd["subject"])
-                raw_candidates.append((sort_k, fnd))
+                raw_candidates.append((sort_k, fnd, hk))
         else:
-            for sidx, fnd, _sid in per_feat_hits:
+            for sidx, fnd, _sid, hk in per_feat_hits:
                 sort_k = (sidx, fnd["pValue"], fnd["file"], fnd["cohortKey"], fnd["missingFeature"], fnd["subject"])
-                raw_candidates.append((sort_k, fnd))
-
-    def _collect_cohort_outliers_with_pop(
-        subjects: list[dict[str, Any]],
-        pop_n: int,
-        pop_k_by_feat: dict[str, int],
-        cohort_label_fn: Any,
-        *,
-        use_wl_scales: bool = False,
-        max_missing_per_subject: int | None = None,
-    ) -> None:
-        if len(subjects) < min_cohort_size:
-            return
-        all_feats = sorted({f for s in subjects for f in s["features"]})
-        if not all_feats:
-            return
-        scale_keys = ("cohortKey", "cohortKeyBroad") if use_wl_scales else ("cohortKey",)
-        subj_missing_counts: collections.Counter[str] = collections.Counter()
-        per_feat_hits: list[tuple[int, dict[str, Any], str]] = []
-
-        for scale_idx, skey in enumerate(scale_keys):
-            for feat in all_feats:
-                pop_k = pop_k_by_feat.get(feat, 0)
-                if pop_k < min_cohort_size - 1:
-                    continue
-                if use_wl_scales:
-                    colors = _wl_2iter_colors(subjects, skey, feat)
-                    groups: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
-                    for s in subjects:
-                        groups[f"{s[skey]}@{colors[s['sid']]}"].append(s)
-                else:
-                    groups = collections.defaultdict(list)
-                    for s in subjects:
-                        groups[str(s[skey])].append(s)
-
-                for gkey, members in sorted(groups.items()):
-                    cohort_n = len(members)
-                    if cohort_n < min_cohort_size:
-                        continue
-                    with_feat = [m for m in members if feat in m["features"]]
-                    without_feat = [m for m in members if feat not in m["features"]]
-                    cohort_k = len(with_feat)
-                    p_val = _eval_cohort_significance(
-                        pop_n, pop_k, cohort_n, cohort_k,
-                        min_cohort_size, min_consensus_ratio, max_p_value,
-                    )
-                    if p_val is None:
-                        continue
-                    peer_files = sorted({m["file"] for m in with_feat if m["file"]})
-                    ck_label = cohort_label_fn(members[0], gkey)
-                    for outlier in without_feat:
-                        ofile = outlier["file"]
-                        if focus_files is not None and ofile not in focus_files:
-                            continue
-                        ex_peers = [f for f in peer_files if f != ofile][:2] or peer_files[:2]
-                        msg = (
-                            f"{outlier['label']} lacks `{feat}` present in {cohort_k}/{cohort_n} "
-                            f"topological peers (cohort `{ck_label}`, p={p_val:.4g})."
-                        )
-                        finding = {
-                            "code": "WL_TOPOLOGICAL_DEVIATION",
-                            "severity": "MEDIUM",
-                            "confidence": "HEURISTIC",
-                            "file": ofile,
-                            "editedFile": ofile,
-                            "missingFile": ofile,
-                            "subject": outlier["label"],
-                            "missingFeature": feat,
-                            "cohortKey": ck_label,
-                            "consensus": f"{cohort_k}/{cohort_n}",
-                            "pValue": round(p_val, 5),
-                            "exemplarPeers": ex_peers,
-                            "message": msg,
-                        }
-                        per_feat_hits.append((scale_idx, finding, outlier["sid"]))
-
-        if max_missing_per_subject is not None:
-            for _sidx, fnd, sid in per_feat_hits:
-                subj_missing_counts[sid] += 1
-            for sidx, fnd, sid in per_feat_hits:
-                if subj_missing_counts[sid] > max_missing_per_subject:
-                    continue
-                sort_k = (sidx, fnd["pValue"], fnd["file"], fnd["cohortKey"], fnd["missingFeature"], fnd["subject"])
-                raw_candidates.append((sort_k, fnd))
-        else:
-            for sidx, fnd, _sid in per_feat_hits:
-                sort_k = (sidx, fnd["pValue"], fnd["file"], fnd["cohortKey"], fnd["missingFeature"], fnd["subject"])
-                raw_candidates.append((sort_k, fnd))
+                raw_candidates.append((sort_k, fnd, hk))
 
     # ------------------------------------------------------------------
     # 1. Handler-level API endpoint subjects (stratified READ vs MUTATION)
@@ -732,12 +1178,20 @@ def detect_wl_topological_deviations(
                     struct_nbrs.append(("FEAT", adv_feat))
 
         # Method-scoped CHECKS_PERMISSION on endpoint or controller, or auth/perm guardAnnotations
-        has_perm = any(_is_perm_guard_annot(ga) for ga in (meta.get("guardAnnotations") or ()))
-        if not has_perm:
-            for oe in out_by.get(nid, ()):
-                if oe.get("relation") == "CHECKS_PERMISSION":
-                    has_perm = True
-                    break
+        perm_ev_items: list[str] = []
+        for ga in (meta.get("guardAnnotations") or ()):
+            if _is_perm_guard_annot(ga):
+                g_name = str(ga.get("name") or "").rsplit(".", 1)[-1].strip()
+                if g_name:
+                    perm_ev_items.append(f"@{g_name}")
+        has_perm = bool(perm_ev_items)
+        for oe in out_by.get(nid, ()):
+            if oe.get("relation") == "CHECKS_PERMISSION":
+                has_perm = True
+                ptgt = str(oe.get("target") or "").removeprefix("perm:")
+                if ptgt:
+                    perm_ev_items.append(ptgt)
+                break
         if not has_perm and ctrl_nid:
             fn_syms = set((ctrl_meta.get("functionCalls") or {}).get(handler, ())) if handler else set()
             for oe in out_by.get(ctrl_nid, ()):
@@ -746,10 +1200,17 @@ def detect_wl_topological_deviations(
                 e_syms = set(oe.get("symbols") or ())
                 if _perm_matches_handler(oe, ctrl_file, handler) or (fn_syms and e_syms and (fn_syms & e_syms)):
                     has_perm = True
+                    ptgt = str(oe.get("target") or "").removeprefix("perm:")
+                    if ptgt:
+                        perm_ev_items.append(ptgt)
                     break
         if has_perm:
             feats.add("CHECKS_PERMISSION")
             struct_nbrs.append(("FEAT", "CHECKS_PERMISSION"))
+
+        bip_nbrs, bip_broad, touched_tables = _extract_api_bipartite_topology(
+            nid, ctrl_nid, ctrl_meta, handler, nodes, out_by, in_by
+        )
 
         dir1 = _dir_bucket(api_file, 1)
         dir2 = _dir_bucket(api_file, 2)
@@ -761,18 +1222,26 @@ def detect_wl_topological_deviations(
             "file": api_file,
             "label": ep_label,
             "verbKind": verb_kind,
+            "httpMethod": verb,
             "dirBucket": dir1,
             "cohortKey": f"api:{verb_kind}:{dir1}",
             "cohortKeyBroad": f"api:{verb_kind}:{dir2}",
             "structNeighbors": struct_nbrs,
+            "bipartiteNeighbors": bip_nbrs,
+            "bipartiteNeighborsBroad": bip_broad,
+            "touchedTables": touched_tables,
+            "permEvidence": perm_ev_items[:2],
             "features": feats,
+            "authExempt": _is_auth_exempt_endpoint(meta),
         })
 
     _collect_cohort_outliers(
         api_subjects,
         max(1, len(api_subjects)),
         lambda m, gkey: f"api:{m['verbKind']}:{m['dirBucket']}#{gkey.rsplit('@', 1)[-1][:6]}",
+        domain_tag="api",
         use_wl_scales=True,
+        filter_auth_exempt=True,
     )
 
     # ------------------------------------------------------------------
@@ -793,13 +1262,20 @@ def detect_wl_topological_deviations(
     for nid, meta, wfile in writer_nodes:
         role = str(meta.get("role") or "")
         feats_node: set[str] = set()
+        feat_ev: dict[str, list[str]] = collections.defaultdict(list)
         for oe in out_by.get(nid, ()):
             rel = str(oe.get("relation") or "")
             if rel in ("LOCKS_KEY", "EVICTS_KEY", "PUBLISHES_EVENT"):
                 feats_node.add(rel)
+                tgt_lbl = str(oe.get("target") or "").split(":", 1)[-1]
+                if tgt_lbl:
+                    feat_ev[rel].append(tgt_lbl)
         for ie in in_by.get(nid, ()):
             if ie.get("relation") == "ADVISES":
-                feats_node.add(f"ADVISES:{_short_name(str(ie.get('source') or ''))}")
+                asp_s = _short_name(str(ie.get("source") or ""))
+                af = f"ADVISES:{asp_s}"
+                feats_node.add(af)
+                feat_ev[af].append(asp_s)
         for fn in feats_node:
             writer_feat_counts[fn] += 1
 
@@ -840,13 +1316,15 @@ def detect_wl_topological_deviations(
                 "roleName": role,
                 "cohortKey": f"writer:{role}:db:table:{tbl}",
                 "features": feats_node,
+                "featureEvidence": {k: v[:2] for k, v in feat_ev.items()},
             })
 
-    _collect_cohort_outliers_with_pop(
+    _collect_cohort_outliers(
         table_subjects,
         max(len(writer_nodes), 1),
-        dict(writer_feat_counts),
         lambda m, _gkey: f"writer:{m['roleName']}:db:table:{m['tableName']}",
+        domain_tag="writer",
+        pop_k_by_feat=dict(writer_feat_counts),
         use_wl_scales=False,
     )
 
@@ -949,24 +1427,44 @@ def detect_wl_topological_deviations(
                 f"ENUM_CONST:{eshort}.{c}": raw_const_node_df.get(c, 0)
                 for c in econsts
             }
-            _collect_cohort_outliers_with_pop(
+            _collect_cohort_outliers(
                 subj_list,
                 pop_n_enum,
-                pop_k_map,
                 lambda m, _gkey: f"enum:{m['enumName']}",
+                domain_tag="enum",
+                pop_k_by_feat=pop_k_map,
                 use_wl_scales=False,
                 max_missing_per_subject=3,
             )
+
+    # Benjamini-Hochberg FDR control (q <= fdr_alpha) per domain across evaluated (cohort, feature) hypotheses
+    q_by_hkey: dict[tuple[str, str, frozenset[str]], float] = {}
+    for dtag, dom_hyps in all_hypotheses_by_domain.items():
+        m_hyp = len(dom_hyps)
+        if m_hyp <= 0:
+            continue
+        sorted_hyps = sorted(dom_hyps.items(), key=lambda kv: (kv[1], kv[0][0]))
+        running_min = 1.0
+        for rank_rev in range(m_hyp - 1, -1, -1):
+            (feat_k, sids_k), pv = sorted_hyps[rank_rev]
+            rank = rank_rev + 1
+            bh_q = min(1.0, (pv * m_hyp) / rank)
+            running_min = min(running_min, bh_q)
+            q_by_hkey[(dtag, feat_k, sids_k)] = running_min
 
     # Deduplicate by (file, subject, missingFeature), preferring tightest scale & lowest pValue
     raw_candidates.sort(key=lambda item: item[0])
     seen_keys: set[tuple[str, str, str]] = set()
     findings: list[dict[str, Any]] = []
-    for _sk, fnd in raw_candidates:
+    for _sk, fnd, hk in raw_candidates:
+        q_val = q_by_hkey.get(hk, 1.0)
+        if q_val > fdr_alpha:
+            continue
         dk = (fnd["file"], fnd["subject"], fnd["missingFeature"])
         if dk in seen_keys:
             continue
         seen_keys.add(dk)
+        fnd["qValue"] = round(q_val, 5)
         findings.append(fnd)
 
     return findings

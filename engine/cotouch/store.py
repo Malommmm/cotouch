@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-STORE_SCHEMA_VERSION = 3
+STORE_SCHEMA_VERSION = 4
 MAX_SCAN_SLOTS = 5
 _VIRT_PREFIXES = ("api:", "event:", "cache:", "lock:", "perm:", "config:")
 _FTS5_PROBE_CACHE: bool | None = None
@@ -81,118 +81,169 @@ def _node_short_name(nid: str, file_path: str = "") -> str:
     return nid.rsplit(":", 1)[-1].lower()
 
 
-def _init_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS file_records (
-            rel_key TEXT PRIMARY KEY,
-            sig TEXT NOT NULL,
-            rec_json TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS nodes (
-            node_id TEXT PRIMARY KEY,
-            file TEXT NOT NULL DEFAULT '',
-            role TEXT NOT NULL DEFAULT '',
-            short_name TEXT NOT NULL DEFAULT '',
-            deg INTEGER NOT NULL DEFAULT 0,
-            in_deg INTEGER NOT NULL DEFAULT 0,
-            out_deg INTEGER NOT NULL DEFAULT 0,
-            ppr_deg INTEGER NOT NULL DEFAULT 0,
-            meta_json TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes(file);
-        CREATE INDEX IF NOT EXISTS idx_nodes_short ON nodes(short_name);
-        CREATE INDEX IF NOT EXISTS idx_nodes_role ON nodes(role);
-
-        CREATE TABLE IF NOT EXISTS edges (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source TEXT NOT NULL,
-            target TEXT NOT NULL,
-            relation TEXT NOT NULL,
-            confidence TEXT NOT NULL DEFAULT 'INFERRED',
-            evidence TEXT NOT NULL DEFAULT '',
-            symbols_json TEXT NOT NULL DEFAULT '[]',
-            extra_json TEXT NOT NULL DEFAULT '{}'
-        );
-        CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(source);
-        CREATE INDEX IF NOT EXISTS idx_edges_tgt ON edges(target);
-        CREATE INDEX IF NOT EXISTS idx_edges_rel_tgt ON edges(relation, target);
-
-        CREATE TABLE IF NOT EXISTS inv_sections (
-            section TEXT PRIMARY KEY,
-            data_json TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS scan_slots (
-            profile_digest TEXT PRIMARY KEY,
-            meta_json TEXT NOT NULL,
-            inv_json TEXT NOT NULL,
-            updated_at_ns INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_scan_slots_lru ON scan_slots(updated_at_ns);
-
-        CREATE TABLE IF NOT EXISTS evo_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS evo_partners (
-            src_file TEXT PRIMARY KEY,
-            commit_count INTEGER NOT NULL,
-            partners_json TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS evo_method_hunks (
-            seed_file TEXT PRIMARY KEY,
-            hunks_json TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS lex_docs (
-            doc_key TEXT PRIMARY KEY,
-            doc_kind TEXT NOT NULL,
-            file TEXT NOT NULL,
-            title TEXT NOT NULL DEFAULT '',
-            sig TEXT NOT NULL DEFAULT '',
-            distinct_terms TEXT NOT NULL DEFAULT '',
-            preview TEXT NOT NULL DEFAULT ''
-        );
-        CREATE INDEX IF NOT EXISTS idx_lex_docs_file ON lex_docs(file);
-        CREATE INDEX IF NOT EXISTS idx_lex_docs_kind ON lex_docs(doc_kind);
-
-        CREATE TABLE IF NOT EXISTS lex_df (
-            term TEXT PRIMARY KEY,
-            df INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS lex_fallback (
-            doc_key TEXT PRIMARY KEY,
-            doc_kind TEXT NOT NULL,
-            title_toks TEXT NOT NULL DEFAULT '',
-            path_sym_toks TEXT NOT NULL DEFAULT '',
-            body_toks TEXT NOT NULL DEFAULT ''
-        );
-
-        CREATE TABLE IF NOT EXISTS adaptive_weights (
-            head_sha TEXT PRIMARY KEY,
-            payload_json TEXT NOT NULL,
-            updated_at_ns INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS rule_telemetry (
-            rule_id TEXT PRIMARY KEY,
-            payload_json TEXT NOT NULL,
-            updated_at_ns INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS rule_observations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            base_sha TEXT NOT NULL,
-            rule_id TEXT NOT NULL,
-            missing_file TEXT NOT NULL,
-            created_at_ns INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_rule_obs_base ON rule_observations(base_sha);
-        """
+_SCHEMA_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
     )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS file_records (
+        rel_key TEXT PRIMARY KEY,
+        sig TEXT NOT NULL,
+        rec_json TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS nodes (
+        node_id TEXT PRIMARY KEY,
+        file TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT '',
+        short_name TEXT NOT NULL DEFAULT '',
+        deg INTEGER NOT NULL DEFAULT 0,
+        in_deg INTEGER NOT NULL DEFAULT 0,
+        out_deg INTEGER NOT NULL DEFAULT 0,
+        ppr_deg INTEGER NOT NULL DEFAULT 0,
+        meta_json TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes(file)",
+    "CREATE INDEX IF NOT EXISTS idx_nodes_short ON nodes(short_name)",
+    "CREATE INDEX IF NOT EXISTS idx_nodes_role ON nodes(role)",
+    """
+    CREATE TABLE IF NOT EXISTS edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        target TEXT NOT NULL,
+        relation TEXT NOT NULL,
+        confidence TEXT NOT NULL DEFAULT 'INFERRED',
+        evidence TEXT NOT NULL DEFAULT '',
+        symbols_json TEXT NOT NULL DEFAULT '[]',
+        extra_json TEXT NOT NULL DEFAULT '{}'
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(source)",
+    "CREATE INDEX IF NOT EXISTS idx_edges_tgt ON edges(target)",
+    "CREATE INDEX IF NOT EXISTS idx_edges_rel_tgt ON edges(relation, target)",
+    """
+    CREATE TABLE IF NOT EXISTS inv_sections (
+        section TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS scan_slots (
+        profile_digest TEXT PRIMARY KEY,
+        meta_json TEXT NOT NULL,
+        inv_json TEXT NOT NULL,
+        updated_at_ns INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_scan_slots_lru ON scan_slots(updated_at_ns)",
+    """
+    CREATE TABLE IF NOT EXISTS evo_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS evo_partners (
+        src_file TEXT PRIMARY KEY,
+        commit_count INTEGER NOT NULL,
+        partners_json TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS evo_method_hunks (
+        seed_file TEXT PRIMARY KEY,
+        hunks_json TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS lex_docs (
+        doc_key TEXT PRIMARY KEY,
+        doc_kind TEXT NOT NULL,
+        file TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        sig TEXT NOT NULL DEFAULT '',
+        distinct_terms TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_lex_docs_file ON lex_docs(file)",
+    "CREATE INDEX IF NOT EXISTS idx_lex_docs_kind ON lex_docs(doc_kind)",
+    """
+    CREATE TABLE IF NOT EXISTS lex_df (
+        term TEXT PRIMARY KEY,
+        df INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS lex_fallback (
+        doc_key TEXT PRIMARY KEY,
+        doc_kind TEXT NOT NULL,
+        title_toks TEXT NOT NULL DEFAULT '',
+        path_sym_toks TEXT NOT NULL DEFAULT '',
+        body_toks TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS adaptive_weights (
+        head_sha TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        updated_at_ns INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS rule_telemetry (
+        rule_id TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        updated_at_ns INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS rule_observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        base_sha TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        missing_file TEXT NOT NULL,
+        created_at_ns INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_rule_obs_base ON rule_observations(base_sha)",
+    """
+    CREATE TABLE IF NOT EXISTS evo_mining_cursors (
+        repo_key TEXT PRIMARY KEY,
+        last_mined_sha TEXT NOT NULL,
+        baseline_depth INTEGER NOT NULL DEFAULT 0,
+        is_shallow INTEGER NOT NULL DEFAULT 0,
+        commits_mined INTEGER NOT NULL DEFAULT 0,
+        updated_at_ns INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS evo_mined_commits (
+        repo_key TEXT NOT NULL,
+        sha TEXT NOT NULL,
+        seq_idx INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        author TEXT NOT NULL DEFAULT '',
+        subject TEXT NOT NULL DEFAULT '',
+        is_fix INTEGER NOT NULL DEFAULT 0,
+        files_json TEXT NOT NULL,
+        PRIMARY KEY (repo_key, sha)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_evo_mc_seq ON evo_mined_commits(repo_key, seq_idx)",
+)
+
+
+def _init_schema(conn: sqlite3.Connection) -> None:
+    # Execute individual DDL statements (never executescript, which issues an implicit COMMIT)
+    # so schema creation and schema_version commit atomically inside the caller's transaction.
+    for stmt in _SCHEMA_DDL:
+        conn.execute(stmt)
     if fts5_available():
         try:
             conn.execute(
@@ -215,58 +266,154 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:
+    """In-place additive schema migration from v3 to v4 preserving all existing tables."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS evo_mining_cursors (
+            repo_key TEXT PRIMARY KEY,
+            last_mined_sha TEXT NOT NULL,
+            baseline_depth INTEGER NOT NULL DEFAULT 0,
+            is_shallow INTEGER NOT NULL DEFAULT 0,
+            commits_mined INTEGER NOT NULL DEFAULT 0,
+            updated_at_ns INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS evo_mined_commits (
+            repo_key TEXT NOT NULL,
+            sha TEXT NOT NULL,
+            seq_idx INTEGER NOT NULL,
+            ts INTEGER NOT NULL,
+            author TEXT NOT NULL DEFAULT '',
+            subject TEXT NOT NULL DEFAULT '',
+            is_fix INTEGER NOT NULL DEFAULT 0,
+            files_json TEXT NOT NULL,
+            PRIMARY KEY (repo_key, sha)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_evo_mc_seq ON evo_mined_commits(repo_key, seq_idx)"
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+        ("schema_version", str(STORE_SCHEMA_VERSION)),
+    )
+
+
+def _is_lock_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
 def open_store(root: Path, create: bool = True) -> sqlite3.Connection | None:
-    """Open the repo's single-file SQLite store, auto-recovering from corrupt or schema-mismatched DBs."""
+    """Open the repo's single-file SQLite store, auto-recovering from corrupt or legacy-schema DBs."""
     db_p = sqlite_db_path(root)
     if not create and not db_p.is_file():
         return None
-    for attempt in range(2):
+    max_attempts = 8 if create else 5
+    for attempt in range(max_attempts):
         conn: sqlite3.Connection | None = None
         try:
             if create:
                 db_p.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(db_p), timeout=2.5)
+            conn = sqlite3.connect(str(db_p), timeout=10.0)
+            conn.execute("PRAGMA busy_timeout = 10000")
             conn.execute("PRAGMA journal_mode = DELETE")
             conn.execute("PRAGMA synchronous = NORMAL")
             conn.execute("PRAGMA temp_store = MEMORY")
-            row = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"
-            ).fetchone()
-            if row is None:
-                if not create:
+
+            if not create:
+                row = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"
+                ).fetchone()
+                if row is None:
                     conn.close()
                     return None
-                with conn:
-                    _init_schema(conn)
+                sv_row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+                sv_val = str(sv_row[0]) if sv_row is not None else ""
+                if sv_val == "3":
+                    try:
+                        with conn:
+                            _migrate_v3_to_v4(conn)
+                    except sqlite3.Error:
+                        pass
+                    return conn
+                if sv_val != str(STORE_SCHEMA_VERSION):
+                    conn.close()
+                    return None
                 return conn
-            sv_row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            if sv_row is None or sv_row[0] != str(STORE_SCHEMA_VERSION):
+
+            if conn.in_transaction:
+                conn.commit()
+            orig_iso = conn.isolation_level
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            need_unlink_recreate = False
+            try:
+                row = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"
+                ).fetchone()
+                if row is None:
+                    _init_schema(conn)
+                else:
+                    sv_row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+                    sv_val = str(sv_row[0]) if sv_row is not None else ""
+                    if sv_val == "3":
+                        _migrate_v3_to_v4(conn)
+                    elif sv_val == "":
+                        _init_schema(conn)
+                    elif sv_val != str(STORE_SCHEMA_VERSION):
+                        need_unlink_recreate = True
+                    if not need_unlink_recreate and fts5_available():
+                        has_fts = conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table' AND name='lex_fts'"
+                        ).fetchone()
+                        if has_fts is None:
+                            _init_schema(conn)
+                if need_unlink_recreate:
+                    conn.execute("ROLLBACK")
+                else:
+                    conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            finally:
+                conn.isolation_level = orig_iso
+
+            if need_unlink_recreate:
                 conn.close()
                 conn = None
-                if not create:
-                    return None
-                db_p.unlink(missing_ok=True)
+                try:
+                    db_p.unlink(missing_ok=True)
+                except OSError:
+                    time.sleep(0.03 * (attempt + 1))
                 continue
-            if create and fts5_available():
-                has_fts = conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='lex_fts'"
-                ).fetchone()
-                if has_fts is None:
-                    with conn:
-                        _init_schema(conn)
             return conn
-        except (sqlite3.Error, OSError):
+        except (sqlite3.Error, OSError) as exc:
             if conn is not None:
                 try:
                     conn.close()
                 except sqlite3.Error:
                     pass
-            if not create or attempt >= 1:
+            if _is_lock_error(exc) and attempt < max_attempts - 1:
+                time.sleep(min(0.2, 0.02 * (attempt + 1)))
+                continue
+            if not create or attempt >= max_attempts - 1:
                 return None
-            try:
-                db_p.unlink(missing_ok=True)
-            except OSError:
-                return None
+            if isinstance(exc, sqlite3.DatabaseError) and not _is_lock_error(exc):
+                try:
+                    db_p.unlink(missing_ok=True)
+                except OSError:
+                    time.sleep(0.03 * (attempt + 1))
+            else:
+                time.sleep(0.03 * (attempt + 1))
     return None
 
 
@@ -1352,6 +1499,165 @@ def save_auto_learned_rules_to_store(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                 ("auto_learned_rules_json", _json_dumps(clean_rules)),
             )
+        return True
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        return False
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def load_evo_mining_cursor(root: Path, repo_key: str = "") -> dict[str, Any] | None:
+    """Load the incremental Git mining cursor (`lastMinedSha`, depth, shallow flag) for `repo_key`."""
+    conn = open_store(root, create=False)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT repo_key, last_mined_sha, baseline_depth, is_shallow, commits_mined, updated_at_ns "
+            "FROM evo_mining_cursors WHERE repo_key = ?",
+            (str(repo_key),),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "repoKey": str(row[0]),
+            "lastMinedSha": str(row[1]),
+            "baselineDepth": int(row[2] or 0),
+            "isShallow": bool(row[3]),
+            "commitsMined": int(row[4] or 0),
+            "updatedAtNs": int(row[5] or 0),
+        }
+    except sqlite3.Error:
+        return None
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def load_evo_mined_commits(root: Path, repo_key: str = "") -> list[dict[str, Any]]:
+    """Load persisted Git commits for `repo_key` in oldest-first `seq_idx` order."""
+    conn = open_store(root, create=False)
+    if conn is None:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT sha, seq_idx, ts, author, subject, is_fix, files_json "
+            "FROM evo_mined_commits WHERE repo_key = ? ORDER BY seq_idx ASC",
+            (str(repo_key),),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        rk = str(repo_key)
+        for sha, seq_idx, ts, author, subject, is_fix, files_j in rows:
+            files = json.loads(files_j) if files_j else []
+            out.append({
+                "sha": str(sha),
+                "seqIdx": int(seq_idx),
+                "ts": int(ts),
+                "author": str(author or ""),
+                "subject": str(subject or ""),
+                "repoAlias": rk,
+                "isFix": bool(is_fix),
+                "files": [str(f) for f in files] if isinstance(files, list) else [],
+            })
+        return out
+    except (sqlite3.Error, json.JSONDecodeError, TypeError, ValueError):
+        return []
+    finally:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def append_evo_mined_commits(
+    root: Path,
+    repo_key: str,
+    head_sha: str,
+    new_commits: list[dict[str, Any]],
+    baseline_depth: int = 0,
+    is_shallow: bool = False,
+    reset: bool = False,
+) -> bool:
+    """Atomically append (or reset) mined commits and upsert `evo_mining_cursors` under a single IMMEDIATE transaction."""
+    if not head_sha:
+        return False
+    conn = open_store(root, create=True)
+    if conn is None:
+        return False
+    rk = str(repo_key)
+    try:
+        if conn.in_transaction:
+            conn.commit()
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if reset:
+                conn.execute("DELETE FROM evo_mined_commits WHERE repo_key = ?", (rk,))
+                conn.execute("DELETE FROM evo_mining_cursors WHERE repo_key = ?", (rk,))
+                prev_depth = 0
+            else:
+                p_row = conn.execute(
+                    "SELECT baseline_depth FROM evo_mining_cursors WHERE repo_key = ?",
+                    (rk,),
+                ).fetchone()
+                prev_depth = int(p_row[0] or 0) if p_row else 0
+
+            seq_row = conn.execute(
+                "SELECT COALESCE(MAX(seq_idx), -1) FROM evo_mined_commits WHERE repo_key = ?",
+                (rk,),
+            ).fetchone()
+            next_seq = (int(seq_row[0]) if seq_row and seq_row[0] is not None else -1) + 1
+
+            for c in (new_commits or ()):
+                if not isinstance(c, dict):
+                    continue
+                sha = str(c.get("sha") or "").strip()
+                if not sha:
+                    continue
+                files = [str(f) for f in (c.get("files") or ()) if f]
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO evo_mined_commits "
+                    "(repo_key, sha, seq_idx, ts, author, subject, is_fix, files_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        rk,
+                        sha,
+                        next_seq,
+                        int(c.get("ts") or 0),
+                        str(c.get("author") or ""),
+                        str(c.get("subject") or ""),
+                        1 if c.get("isFix") else 0,
+                        _json_dumps(files),
+                    ),
+                )
+                if cur.rowcount and cur.rowcount > 0:
+                    next_seq += 1
+
+            cnt_row = conn.execute(
+                "SELECT COUNT(*) FROM evo_mined_commits WHERE repo_key = ?",
+                (rk,),
+            ).fetchone()
+            commits_mined = int(cnt_row[0] or 0) if cnt_row else 0
+            eff_depth = int(baseline_depth) if reset else max(prev_depth, int(baseline_depth))
+            now_ns = time.time_ns()
+            conn.execute(
+                "INSERT OR REPLACE INTO evo_mining_cursors "
+                "(repo_key, last_mined_sha, baseline_depth, is_shallow, commits_mined, updated_at_ns) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (rk, str(head_sha), eff_depth, 1 if is_shallow else 0, commits_mined, now_ns),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
         return True
     except (sqlite3.Error, OSError, TypeError, ValueError):
         return False

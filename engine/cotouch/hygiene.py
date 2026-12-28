@@ -28,50 +28,11 @@ from .store import (
     load_rule_telemetry,
     save_auto_learned_rules_to_store,
 )
+from .flags_store import VALID_FLAG_KINDS, _load_flags_with_meta, flags_file_path, load_flags
 from .verify import extract_review_date, parse_frontmatter, parse_rule_rows, valid_iso_date
 
-VALID_FLAG_KINDS = (
-    "gap",
-    "stale-rule",
-    "false-positive",
-    "custom-factory",
-    "bypass",
-    "bloat",
-    "other",
-)
 TRANSIENT_STATUSES = ("PENDING_DEPLOY", "PROVISIONAL_RULE", "DEFERRED", "BLOCKED_EXTERNAL")
 DRIFT_OR_TRANSIENT_STATUSES = TRANSIENT_STATUSES + ("CONTRACT_DRIFT",)
-
-
-def flags_file_path(root: Path, graph_dir: Path) -> Path:
-    if (graph_dir / "_meta/project-profile.json").is_file() or (graph_dir / "ledgers").is_dir():
-        return graph_dir / "ledgers/flags.jsonl"
-    return root / ".cotouch/flags.jsonl"
-
-
-def _load_flags_with_meta(path: Path) -> tuple[list[dict[str, Any]], int]:
-    if not path.is_file():
-        return [], 0
-    out: list[dict[str, Any]] = []
-    malformed = 0
-    for raw in read_text(path).splitlines():
-        s = raw.strip()
-        if not s:
-            continue
-        try:
-            obj = json.loads(s)
-            if isinstance(obj, dict) and obj.get("id"):
-                out.append(obj)
-            else:
-                malformed += 1
-        except json.JSONDecodeError:
-            malformed += 1
-    return out, malformed
-
-
-def load_flags(path: Path) -> list[dict[str, Any]]:
-    items, _ = _load_flags_with_meta(path)
-    return items
 
 
 def _write_flags(path: Path, items: list[dict[str, Any]]) -> None:

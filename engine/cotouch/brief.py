@@ -22,6 +22,7 @@ from .query import (
     run_query,
     run_writers_query,
 )
+from .audit_core import _test_run_hint, collect_method_downstream, find_affected_tests
 from .triage import triage
 from .watermark import reverse_index
 
@@ -657,138 +658,6 @@ def _collect_brief_aop_channels(
     return rows[:10], advising_total
 
 
-def _test_run_hint(trec: dict[str, Any], sibling_scopes: dict[str, Any] | None = None) -> str:
-    f = trec.get("file", "")
-    lang = trec.get("lang", "")
-    sib_alias = ""
-    raw_f = f
-    if ":" in f and not Path(f).drive:
-        sib_alias, raw_f = f.split(":", 1)
-        src_base = str(((sibling_scopes or {}).get(sib_alias) or {}).get("srcBase") or "").strip("/")
-        if src_base and not raw_f.startswith(src_base + "/"):
-            raw_f = f"{src_base}/{raw_f}"
-    if lang == "java":
-        cmd = f"mvn test -Dtest={trec.get('testName') or Path(raw_f).stem}"
-    elif lang == "python":
-        cmd = f"pytest {raw_f}"
-    elif lang == "ts":
-        cmd = f"npx vitest run {raw_f}"
-    elif lang == "go":
-        parent = Path(raw_f).parent.as_posix()
-        cmd = f"go test ./{parent}/..." if parent and parent != "." else "go test ./..."
-    else:
-        cmd = raw_f
-    return f"[{sib_alias}] {cmd}" if sib_alias else cmd
-
-
-def find_affected_tests(
-    cg: dict[str, Any],
-    seed_entities: list[str],
-    seed_files: set[str],
-    hop1_entities: list[str] | set[str] = (),
-    touched_tables: list[str] | set[str] = (),
-    limit: int = 8,
-) -> list[dict[str, Any]]:
-    """Identify test files that exercise the edited target(s), their direct interfaces/callers, or touched DB tables."""
-    test_idx = cg.get("testIndex") or []
-    if not test_idx or (not seed_entities and not seed_files):
-        return []
-    nodes = cg.get("nodes") or {}
-    sib_scopes = cg.get("siblingScopes") or {}
-
-    def _stem_variants(ent: str, fpath: str) -> set[str]:
-        out: set[str] = set()
-        if fpath:
-            raw_f = fpath.split(":", 1)[1] if (":" in fpath and not Path(fpath).drive) else fpath
-            st = Path(raw_f).stem
-            if st and st.lower() not in _GENERIC_MODULE_STEMS:
-                out.add(st)
-                if st.endswith("Impl") and len(st) > 6:
-                    out.add(st[:-4])
-        if ent:
-            if ent.startswith("be:class:"):
-                short = ent[len("be:class:"):].rsplit(".", 1)[-1]
-            else:
-                short = ent.rsplit(":", 1)[-1].rsplit("/", 1)[-1].rsplit(".", 1)[0]
-            if short and len(short) >= 3 and short.lower() not in _GENERIC_MODULE_STEMS:
-                out.add(short)
-                if short.endswith("Impl") and len(short) > 6:
-                    out.add(short[:-4])
-        return {x for x in out if len(x) >= 3 and x.lower() not in _GENERIC_MODULE_STEMS}
-
-    primary_stems: set[str] = set()
-    for s in seed_entities:
-        primary_stems.update(_stem_variants(s, (nodes.get(s) or {}).get("file", "")))
-    for sf in seed_files:
-        primary_stems.update(_stem_variants("", sf))
-    primary_low = {x.lower() for x in primary_stems}
-
-    hop1_stems: set[str] = set()
-    for h in hop1_entities:
-        if h in seed_entities:
-            continue
-        hop1_stems.update(_stem_variants(h, (nodes.get(h) or {}).get("file", "")))
-    hop1_stems -= primary_stems
-    hop1_low = {x.lower() for x in hop1_stems}
-    tbl_low = {t.lower() for t in touched_tables if t and len(t) >= 3}
-
-    scored: list[tuple[int, str, dict[str, Any]]] = []
-    for trec in test_idx:
-        tf = trec.get("file", "")
-        if not tf or tf in seed_files:
-            continue
-        tstem = (trec.get("targetStem") or "").strip()
-        tstem_low = tstem.lower()
-        refs = trec.get("refs") or []
-        refs_low = {r.lower(): r for r in refs if r.lower() not in _GENERIC_MODULE_STEMS}
-        sql_low = set(trec.get("sqlTokens") or ())
-
-        score = 0
-        conf = "INFERRED"
-        reasons: list[str] = []
-
-        if tstem_low and tstem_low not in _GENERIC_MODULE_STEMS:
-            if tstem_low in primary_low:
-                score += 100
-                conf = "EXACT"
-                reasons.append(f"naming match for `{tstem}`")
-            elif len(tstem_low) >= 6 and any(
-                (p.startswith(tstem_low) or tstem_low.startswith(p))
-                for p in primary_low
-                if len(p) >= 6
-            ):
-                score += 45
-                reasons.append(f"prefix naming match for `{tstem}`")
-
-        direct_hits = sorted({refs_low[p] for p in primary_low if p in refs_low})
-        if direct_hits:
-            score += 70 + min(20, 5 * len(direct_hits))
-            conf = "EXACT"
-            reasons.append(f"references {', '.join(f'`{h}`' for h in direct_hits[:3])}")
-
-        hop1_hits = sorted({refs_low[h] for h in hop1_low if h in refs_low})
-        if hop1_hits:
-            score += 30 + min(15, 5 * len(hop1_hits))
-            reasons.append(f"exercises coupled {', '.join(f'`{h}`' for h in hop1_hits[:2])}")
-
-        tbl_hits = sorted(tbl_low & sql_low)
-        if tbl_hits:
-            score += 20
-            reasons.append(f"touches table `{tbl_hits[0]}`")
-
-        if score > 0:
-            scored.append((score, tf, {
-                "file": tf,
-                "lang": trec.get("lang", "other"),
-                "confidence": conf,
-                "reasons": reasons[:3],
-                "runHint": _test_run_hint(trec, sibling_scopes=sib_scopes),
-            }))
-
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    return [x[2] for x in scored[:limit]]
-
-
 def compute_brief_decision(data: dict[str, Any]) -> dict[str, Any]:
     """Structured pre-edit Decision Gate (ALLOW / WARN / HOLD) summarizing highest-impact guardrails."""
     hold_reasons: list[str] = []
@@ -1084,7 +953,7 @@ def build_brief(
     # Zero-seed auto-fallback: when caller passed a natural-language phrase or unmodeled term, locate code seeds via FTS5
     locate_fallback_files: list[str] = []
     if resolved_targets and not all_matched_seeds and not all_seed_files and include_lexical_bridges:
-        from .lexical import run_search
+        from .lexical_core import run_search
         sres = run_search(root, prof, sib, query=" ".join(resolved_targets[:4]), kinds=["code"], limit=3)
         for h in sres.get("hits") or ():
             hf = h.get("file") or ""
@@ -1110,7 +979,7 @@ def build_brief(
     )
     lex_bundle: dict[str, Any] = {"bridgeTerms": [], "candidates": []}
     if include_lexical_bridges and all_seed_files:
-        from .lexical import retrieve_bridge_candidates
+        from .lexical_core import retrieve_bridge_candidates
         seed_spans = {sf: sp for sf, (_, sp) in seed_methods_map.items() if sp is not None}
         lex_bundle = retrieve_bridge_candidates(
             root,
@@ -1142,7 +1011,6 @@ def build_brief(
                 confirmed_write_tables.update(mwt.get(active_sym, ()))
         backend_method_seeds = [s for s in all_matched_seeds if s.startswith(("api:", "be:class:", "be:mod:"))]
         if backend_method_seeds:
-            from .audit import collect_method_downstream
             ds_m = collect_method_downstream(cg, backend_method_seeds, active_sym)
             confirmed_ds_services.update(ds_m.get("serviceNodes") or ())
             if ds_m.get("writeTables"):
@@ -1168,7 +1036,6 @@ def build_brief(
         touched_tables.update(ranked_bundle["touchedTables"])
         api_seeds = [s for s in all_matched_seeds if s.startswith("api:")]
         if api_seeds:
-            from .audit import collect_method_downstream
             ds_api = collect_method_downstream(cg, api_seeds, None)
             confirmed_ds_services.update(ds_api.get("serviceNodes") or ())
             if ds_api.get("writeTables"):

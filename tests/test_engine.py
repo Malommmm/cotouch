@@ -342,7 +342,12 @@ class EngineTest(unittest.TestCase):
         banned_in_engine = ("yu" + "dao", "io" + "coder", "jee" + "cg", "macro" + "zheng", "dro" + "mara", "pure-" + "admin")
         for fp in repo_root.rglob("*"):
             rel_parts = fp.relative_to(repo_root).parts
-            if not fp.is_file() or ".git" in rel_parts or "__pycache__" in rel_parts:
+            if (
+                not fp.is_file()
+                or ".git" in rel_parts
+                or "__pycache__" in rel_parts
+                or any(p.endswith(".egg-info") for p in rel_parts)
+            ):
                 continue
             if rel_parts and rel_parts[0] in ("engine", "gates", "schemas", "skills"):
                 low_eng = fp.read_text(encoding="utf-8", errors="ignore").lower()

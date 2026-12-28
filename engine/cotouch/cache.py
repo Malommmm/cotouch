@@ -23,8 +23,8 @@ from .store import (
 )
 from .ts_ast import ast_backend_status
 
-CACHE_FORMAT_VERSION = 34
-FILE_RECORDS_FORMAT_VERSION = 26
+CACHE_FORMAT_VERSION = 36
+FILE_RECORDS_FORMAT_VERSION = 28
 RACY_WINDOW_NS = 2_000_000_000  # 2 seconds (Git index racy-clean rule)
 _SCAN_EXTS = {
     ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".nvue", ".uvue",
@@ -246,6 +246,7 @@ def _serialize_inv(inv: dict[str, Any]) -> dict[str, Any]:
         "testIndex": inv.get("testIndex", []),
         "customControllerAnnotations": inv.get("customControllerAnnotations", {}),
         "springContextPaths": inv.get("springContextPaths", {}),
+        "springJacksonWriteNumbersAsStrings": inv.get("springJacksonWriteNumbersAsStrings", {}),
         "routerMountPrefixes": inv.get("routerMountPrefixes", {}),
         "warnings": inv["warnings"],
     }
@@ -284,6 +285,7 @@ def _deserialize_inv(data: dict[str, Any], sib: dict[str, dict[str, Any]]) -> di
         "testIndex": data.get("testIndex", []),
         "customControllerAnnotations": data.get("customControllerAnnotations", {}),
         "springContextPaths": data.get("springContextPaths", {}),
+        "springJacksonWriteNumbersAsStrings": data.get("springJacksonWriteNumbersAsStrings", {}),
         "routerMountPrefixes": data.get("routerMountPrefixes", {}),
         "astBackend": data.get("astBackend") or ast_backend_status(),
         "cacheHit": True,

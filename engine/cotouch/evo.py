@@ -2,11 +2,8 @@
 from __future__ import annotations
 
 import collections
-import hashlib
-import json
 import re
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -47,22 +44,6 @@ _EVO_EXCLUDED_DIRS = (
     "locales/", "i18n/", ".vscode/", ".idea/", ".claude/", ".cotouch/",
     "node_modules/", "dist/", "build/", "target/", ".git/", ".github/",
 )
-
-
-def _evo_cache_path(root: Path) -> Path:
-    git_dir = root / ".git"
-    if git_dir.is_dir():
-        return git_dir / "cotouch-evo-cache.json"
-    key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"cotouch-evo-{key}.json"
-
-
-def _evo_method_cache_path(root: Path) -> Path:
-    git_dir = root / ".git"
-    if git_dir.is_dir():
-        return git_dir / "cotouch-evo-methods.json"
-    key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"cotouch-evo-m-{key}.json"
 
 
 def _is_evo_candidate(rel: str) -> bool:
@@ -614,7 +595,7 @@ def mine_file_why_context(
 
     # 4. Multi-hop anchor retrieval via SQLite FTS5 over ADRs/docs & commits (e.g. docs naming table/error code without class name)
     if anchors and prof is not None and len(items) < max_items:
-        from .lexical import search_why_docs_and_commits
+        from .lexical_core import search_why_docs_and_commits
         extra_why = search_why_docs_and_commits(
             root,
             prof,

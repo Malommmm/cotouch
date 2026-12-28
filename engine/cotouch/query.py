@@ -561,8 +561,17 @@ def expand_smart_bfs(t_idx: dict[str, Any], seeds: list[str], depth: int = 2,
                             continue
                 tier = -1 if is_cross_http_view else _EDGE_TIER.get(rel, 2)
                 pref_bonus = -12 if is_cross_http_view else -_common_prefix_len(seed_ref, nb)
+                learned_w = t_idx.get("learnedEdgeWeights") or {}
+                if learned_w:
+                    base_rel = rel[2:] if rel.startswith("<-") else rel
+                    try:
+                        edge_w = float(learned_w.get(base_rel, _PPR_EDGE_WEIGHT.get(base_rel, 0.4)))
+                    except (TypeError, ValueError):
+                        edge_w = _PPR_EDGE_WEIGHT.get(base_rel, 0.4)
+                else:
+                    edge_w = 0.0
                 bucket_name = _bfs_channel_bucket(rel, is_cross_http_view=is_cross_http_view)
-                candidates.append(((pref_bonus // 4, tier, in_deg[nb], nb), nb, rel, bucket_name))
+                candidates.append(((pref_bonus // 4, tier, -round(edge_w, 4), in_deg[nb], nb), nb, rel, bucket_name))
 
         if d >= 2:
             ordered_candidates = _interleave_bfs_candidates(candidates, hop2_cap=hop2_cap)
@@ -1193,10 +1202,23 @@ def rank_coupled_files(
                     break
 
         # Stage-2 confirmed-evidence context boost (multi-channel independent evidence corroboration)
+        # + learned edge-conductance calibration from `learnedEdgeWeights`.
         ev_mult = 1.0
         if not is_gen and len(ev_dims) >= 2:
             ev_mult = 1.0 + min(0.20, 0.08 * len(ev_dims))
-        boosted_sc = rrf_sc * ev_mult
+        learned_w = t_idx.get("learnedEdgeWeights") or {}
+        cond_mult = 1.0
+        if not is_gen and learned_w and bm is not None:
+            base_via = bm[2][2:] if bm[2].startswith("<-") else bm[2]
+            if base_via in learned_w:
+                try:
+                    w_l = float(learned_w[base_via])
+                    w_p = float(_PPR_EDGE_WEIGHT.get(base_via, 0.7))
+                    if w_p > 0.0 and w_l > 0.0:
+                        cond_mult = max(0.80, min(1.25, (w_l / w_p) ** 0.35))
+                except (TypeError, ValueError):
+                    cond_mult = 1.0
+        boosted_sc = rrf_sc * ev_mult * cond_mult
         boosted_score_by_file[f] = boosted_sc
 
         item: dict[str, Any] = {
@@ -2141,7 +2163,7 @@ def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, 
         ]
         if exact_rules:
             return {"mode": "rule", "query": rule, "count": len(exact_rules), "rules": exact_rules}
-        from .lexical import tokenize_code_and_text
+        from .lexical_core import tokenize_code_and_text
         rq_toks = set(tokenize_code_and_text(rq))
         scored_rules: list[tuple[int, dict[str, Any]]] = []
         if len(rq_toks) >= 2:
@@ -2226,7 +2248,7 @@ def run_query(graph_dir: Path, prof: dict[str, Any], impact: str | None = None, 
             gdir_rel = graph_dir.resolve().relative_to(root.resolve()).as_posix()
         except ValueError:
             gdir_rel = "docs/cotouch"
-        from .lexical import search_doc_nodes_bm25
+        from .lexical_core import search_doc_nodes_bm25
         for doc_rel, bscore in search_doc_nodes_bm25(root, prof, sib, impact or "", graph_dir_rel=gdir_rel, limit=8):
             if doc_rel not in nodes or doc_rel == "README.md":
                 continue

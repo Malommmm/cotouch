@@ -14,11 +14,18 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .common import _git, git_head, is_git_repo
+from .common import _git, git_changed, git_head, is_git_repo
 from .scan import is_production_source, is_test_source
 from .store import (
+    append_evo_mined_commits,
     load_auto_learned_rules_from_store,
+    load_evo_mined_commits,
+    load_evo_mining_cursor,
+    load_rule_observations,
+    load_rule_telemetry,
     save_auto_learned_rules_to_store,
+    save_rule_observations,
+    save_rule_telemetry,
 )
 
 LEARNED_RULES_SCHEMA_VERSION = 1
@@ -183,7 +190,27 @@ def _valid_rule_entry(obj: Any) -> bool:
         return False
     if not isinstance(bridge, str) or not bridge.strip():
         return False
+    for scope_k in ("triggerKinds", "triggerSymbols"):
+        if scope_k in obj and obj[scope_k] is not None and not isinstance(obj[scope_k], (list, tuple, set)):
+            return False
+        if scope_k in trig and trig[scope_k] is not None and not isinstance(trig[scope_k], (list, tuple, set)):
+            return False
     return True
+
+
+def _extract_rule_scope_filters(rule: dict[str, Any]) -> tuple[set[str], set[str]]:
+    trig = rule.get("trigger") or {}
+    raw_kinds: list[Any] = []
+    for cand in (rule.get("triggerKinds"), trig.get("triggerKinds"), trig.get("kinds")):
+        if isinstance(cand, (list, tuple, set)):
+            raw_kinds.extend(cand)
+    raw_syms: list[Any] = []
+    for cand in (rule.get("triggerSymbols"), trig.get("triggerSymbols"), trig.get("symbols")):
+        if isinstance(cand, (list, tuple, set)):
+            raw_syms.extend(cand)
+    kinds = {str(k).strip().lower() for k in raw_kinds if str(k).strip()}
+    syms = {str(s).strip() for s in raw_syms if str(s).strip()}
+    return kinds, syms
 
 
 def load_learned_rules(
@@ -268,40 +295,58 @@ def save_learned_rules(root: Path, rules: list[dict[str, Any]], *, replace: bool
     return path
 
 
-def _read_repo_commits(
-    repo: Path,
+def _git_timed(repo: Path, *args: str, timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["git", "-c", "core.quotepath=false", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return subprocess.CompletedProcess(
+            args=["git", *args],
+            returncode=1,
+            stdout="",
+            stderr="",
+        )
+
+
+def _is_shallow_repo(repo: Path) -> bool:
+    proc = _git_timed(repo, "rev-parse", "--is-shallow-repository", timeout=5.0)
+    return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+
+
+def _parse_git_log_output(
+    stdout: str,
     alias: str,
     src_base: str,
-    max_commits: int,
     repo_order: int,
 ) -> list[dict[str, Any]]:
-    if not is_git_repo(repo):
+    if not stdout:
         return []
-    proc = _git(
-        repo,
-        "log",
-        "--no-merges",
-        "--no-renames",
-        "--name-only",
-        "--format=@@COMMIT@@%H\t%at\t%an\t%ae\t%s",
-        f"-n{max_commits}",
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        return []
-
     parsed_newest_first: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
     cur_files: set[str] = set()
+    cur_ops: dict[str, list[Any]] = {"A": [], "D": [], "R": []}
 
     def _flush() -> None:
-        if cur is not None and cur_files:
+        if cur is not None and (cur_files or cur_ops["A"] or cur_ops["D"] or cur_ops["R"]):
             cur["files"] = sorted(cur_files)
+            cur["fileOps"] = {
+                "A": list(cur_ops["A"]),
+                "D": list(cur_ops["D"]),
+                "R": list(cur_ops["R"]),
+            }
             parsed_newest_first.append(cur)
 
-    for raw_ln in proc.stdout.splitlines():
+    for raw_ln in stdout.splitlines():
         if raw_ln.startswith("@@COMMIT@@"):
             _flush()
             cur_files = set()
+            cur_ops = {"A": [], "D": [], "R": []}
             hdr = raw_ln[len("@@COMMIT@@"):]
             parts = hdr.split("\t", 4)
             sha = parts[0].strip() if len(parts) > 0 else ""
@@ -324,10 +369,49 @@ def _read_repo_commits(
                 "files": [],
             }
         else:
-            rel = raw_ln.strip().replace("\\", "/")
-            if rel and cur is not None and _is_candidate_source_file(rel):
-                norm = normalize_repo_rel_path(rel, alias, src_base)
-                cur_files.add(norm)
+            raw = raw_ln.strip()
+            if not raw or cur is None:
+                continue
+            if "\t" in raw:
+                st_parts = raw.split("\t")
+                st_code = st_parts[0].strip().upper()
+                if st_code.startswith("R") and len(st_parts) >= 3:
+                    old_rel = st_parts[1].strip().replace("\\", "/")
+                    new_rel = st_parts[2].strip().replace("\\", "/")
+                    old_norm = (
+                        normalize_repo_rel_path(old_rel, alias, src_base)
+                        if old_rel and _is_candidate_source_file(old_rel)
+                        else ""
+                    )
+                    new_norm = (
+                        normalize_repo_rel_path(new_rel, alias, src_base)
+                        if new_rel and _is_candidate_source_file(new_rel)
+                        else ""
+                    )
+                    if old_norm:
+                        cur_files.add(old_norm)
+                    if new_norm:
+                        cur_files.add(new_norm)
+                    if old_norm and new_norm:
+                        cur_ops["R"].append((old_norm, new_norm))
+                    elif old_norm:
+                        cur_ops["D"].append(old_norm)
+                    elif new_norm:
+                        cur_ops["A"].append(new_norm)
+                elif len(st_parts) >= 2:
+                    rel = st_parts[1].strip().replace("\\", "/")
+                    if rel and _is_candidate_source_file(rel):
+                        norm = normalize_repo_rel_path(rel, alias, src_base)
+                        cur_files.add(norm)
+                        if st_code.startswith(("A", "C")):
+                            cur_ops["A"].append(norm)
+                        elif st_code.startswith("D"):
+                            cur_ops["D"].append(norm)
+            else:
+                rel = raw.replace("\\", "/")
+                if _is_candidate_source_file(rel):
+                    norm = normalize_repo_rel_path(rel, alias, src_base)
+                    cur_files.add(norm)
     _flush()
 
     # Convert to oldest-first chronological order
@@ -335,6 +419,240 @@ def _read_repo_commits(
     for seq_idx, c in enumerate(parsed_oldest_first):
         c["seqIdx"] = seq_idx
     return parsed_oldest_first
+
+
+def _read_repo_commits(
+    repo: Path,
+    alias: str,
+    src_base: str,
+    max_commits: int,
+    repo_order: int,
+) -> list[dict[str, Any]]:
+    if not is_git_repo(repo):
+        return []
+    proc = _git(
+        repo,
+        "log",
+        "--no-merges",
+        "-M",
+        "--name-status",
+        "--format=@@COMMIT@@%H\t%at\t%an\t%ae\t%s",
+        f"-n{max_commits}",
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+    return _parse_git_log_output(proc.stdout, alias, src_base, repo_order)
+
+
+def _read_repo_commits_range(
+    repo: Path,
+    alias: str,
+    src_base: str,
+    rev_range: str,
+    repo_order: int,
+) -> tuple[bool, list[dict[str, Any]]]:
+    if not is_git_repo(repo):
+        return False, []
+    proc = _git_timed(
+        repo,
+        "log",
+        "--no-merges",
+        "-M",
+        "--name-status",
+        "--format=@@COMMIT@@%H\t%at\t%an\t%ae\t%s",
+        rev_range,
+        timeout=15.0,
+    )
+    if proc.returncode != 0:
+        return False, []
+    return True, _parse_git_log_output(proc.stdout or "", alias, src_base, repo_order)
+
+
+def _sync_repo_commits_with_store(
+    store_root: Path,
+    repo: Path,
+    alias: str,
+    src_base: str,
+    repo_order: int,
+    baseline_commits: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """Incrementally sync `repo` commits into primary `store_root`'s SQLite cursor/commit tables."""
+    if not is_git_repo(repo):
+        return [], [], False
+    head_sha, _ = git_head(repo)
+    if not head_sha:
+        return [], [], False
+
+    curr_is_shallow = _is_shallow_repo(repo)
+    cursor = load_evo_mining_cursor(store_root, alias)
+
+    if cursor is not None:
+        last_sha = str(cursor.get("lastMinedSha") or "")
+        prev_shallow = bool(cursor.get("isShallow"))
+        prev_depth = int(cursor.get("baselineDepth") or 0)
+        unshallowed = prev_shallow and not curr_is_shallow
+        need_deeper = baseline_commits > prev_depth
+
+        if not unshallowed and not need_deeper and last_sha:
+            if last_sha == head_sha:
+                persisted = load_evo_mined_commits(store_root, alias)
+                for c in persisted:
+                    c["repoOrder"] = repo_order
+                return persisted, [], False
+
+            anc_proc = _git_timed(repo, "merge-base", "--is-ancestor", last_sha, "HEAD", timeout=5.0)
+            if anc_proc.returncode == 0:
+                ok_range, delta_commits = _read_repo_commits_range(
+                    repo, alias, src_base, f"{last_sha}..{head_sha}", repo_order
+                )
+                if ok_range:
+                    if append_evo_mined_commits(
+                        store_root,
+                        alias,
+                        head_sha,
+                        delta_commits,
+                        baseline_depth=prev_depth,
+                        is_shallow=curr_is_shallow,
+                        reset=False,
+                    ):
+                        persisted = load_evo_mined_commits(store_root, alias)
+                        for c in persisted:
+                            c["repoOrder"] = repo_order
+                        return persisted, delta_commits, False
+                    persisted = load_evo_mined_commits(store_root, alias)
+                    base_seq = (persisted[-1]["seqIdx"] + 1) if persisted else 0
+                    for idx, dc in enumerate(delta_commits):
+                        dc["seqIdx"] = base_seq + idx
+                        dc["repoOrder"] = repo_order
+                    for c in persisted:
+                        c["repoOrder"] = repo_order
+                    return persisted + delta_commits, delta_commits, False
+
+    # Cold-start baseline or reset (unshallow / larger baseline / rebase / force-push / amend / branch-switch)
+    baseline_parsed = _read_repo_commits(repo, alias, src_base, baseline_commits, repo_order)
+    if append_evo_mined_commits(
+        store_root,
+        alias,
+        head_sha,
+        baseline_parsed,
+        baseline_depth=baseline_commits,
+        is_shallow=curr_is_shallow,
+        reset=True,
+    ):
+        persisted = load_evo_mined_commits(store_root, alias)
+        for c in persisted:
+            c["repoOrder"] = repo_order
+        return persisted, baseline_parsed, True
+    return baseline_parsed, baseline_parsed, True
+
+
+_INF_SEQ = 10**9
+
+
+def _attach_git_file_ops(
+    root: Path,
+    timeline: list[dict[str, Any]],
+    sib_map: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    """Populate `fileOps` (`A`/`D`/`R`) on commits loaded from SQLite in O(commits) without `git checkout`."""
+    if not timeline:
+        return
+    need_by_alias: dict[str, int] = collections.Counter()
+    for c in timeline:
+        if not isinstance(c.get("fileOps"), dict) and c.get("sha"):
+            need_by_alias[str(c.get("repoAlias") or "")] += 1
+    if not need_by_alias:
+        return
+
+    ops_by_repo_sha: dict[tuple[str, str], dict[str, list[Any]]] = {}
+    for alias, cnt in sorted(need_by_alias.items()):
+        if alias == "":
+            repo_p = root
+            src_base = ""
+        else:
+            scfg = (sib_map or {}).get(alias) or {}
+            if not scfg.get("available") or not scfg.get("abs"):
+                continue
+            repo_p = Path(scfg["abs"])
+            src_base = str(scfg.get("srcBase") or "")
+        if not is_git_repo(repo_p):
+            continue
+        limit = max(cnt + 50, 600)
+        proc = _git_timed(
+            repo_p,
+            "log",
+            "--no-merges",
+            "-M",
+            "--name-status",
+            "--format=@@COMMIT@@%H\t%at\t%an\t%ae\t%s",
+            f"-n{limit}",
+            timeout=15.0,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            continue
+        for parsed_c in _parse_git_log_output(proc.stdout, alias, src_base, 0):
+            sha = str(parsed_c.get("sha") or "")
+            fops = parsed_c.get("fileOps")
+            if sha and isinstance(fops, dict):
+                ops_by_repo_sha[(alias, sha)] = fops
+
+    for c in timeline:
+        if isinstance(c.get("fileOps"), dict):
+            continue
+        key = (str(c.get("repoAlias") or ""), str(c.get("sha") or ""))
+        if key in ops_by_repo_sha:
+            c["fileOps"] = ops_by_repo_sha[key]
+
+
+def _build_file_lifespans(timeline: list[dict[str, Any]]) -> dict[str, list[tuple[int, int]]]:
+    """Reconstruct historical `[born_seq, deleted_seq)` intervals from oldest-first `timeline` `fileOps`."""
+    lifespans: dict[str, list[tuple[int, int]]] = {}
+    has_any_ops = any(isinstance(c.get("fileOps"), dict) for c in timeline)
+    if not has_any_ops:
+        for t_idx, c in enumerate(timeline):
+            c["_timelineIdx"] = t_idx
+        return {}
+
+    def _open(f: str, seq: int) -> None:
+        ivs = lifespans.setdefault(f, [])
+        if ivs and ivs[-1][1] == _INF_SEQ:
+            return
+        ivs.append((seq, _INF_SEQ))
+
+    def _close(f: str, seq: int) -> None:
+        ivs = lifespans.setdefault(f, [])
+        if not ivs:
+            ivs.append((0, seq))
+        elif ivs[-1][1] == _INF_SEQ:
+            born, _ = ivs[-1]
+            ivs[-1] = (born, seq)
+
+    for t_idx, c in enumerate(timeline):
+        c["_timelineIdx"] = t_idx
+        ops = c.get("fileOps")
+        if not isinstance(ops, dict):
+            continue
+        for f in ops.get("A") or ():
+            _open(f, t_idx)
+        for old_f, new_f in ops.get("R") or ():
+            _close(old_f, t_idx)
+            _open(new_f, t_idx)
+        for f in ops.get("D") or ():
+            _close(f, t_idx)
+    return lifespans
+
+
+def _is_file_alive_at(
+    fpath: str,
+    seq: int | None,
+    lifespans: dict[str, list[tuple[int, int]]] | None,
+) -> bool:
+    if not lifespans or seq is None:
+        return True
+    ivs = lifespans.get(fpath)
+    if not ivs:
+        return True
+    return any(born <= seq < deleted for born, deleted in ivs)
 
 
 def _merge_repo_timelines(repo_streams: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -365,31 +683,14 @@ def _merge_repo_timelines(repo_streams: list[list[dict[str, Any]]]) -> list[dict
     return merged
 
 
-def mine_followup_omission_pairs(
-    root: Path,
+def _mine_pairs_from_timeline(
+    timeline: list[dict[str, Any]],
     sib_map: dict[str, dict[str, Any]] | None = None,
     flags: list[dict[str, Any]] | None = None,
     *,
-    max_commits: int = 400,
     max_gap_commits: int = 5,
     max_gap_hours: float = 72.0,
 ) -> dict[str, Any]:
-    repo_streams: list[list[dict[str, Any]]] = [_read_repo_commits(root, "", "", max_commits, 0)]
-
-    # Strict root-only invariant: only access explicit sib_map entries
-    if sib_map:
-        for order_idx, (alias, scfg) in enumerate(sorted(sib_map.items()), start=1):
-            if not isinstance(scfg, dict) or not scfg.get("available"):
-                continue
-            abs_dir = scfg.get("abs")
-            if abs_dir is None:
-                continue
-            peer_path = Path(abs_dir)
-            src_base = str(scfg.get("srcBase") or "")
-            repo_streams.append(_read_repo_commits(peer_path, alias, src_base, max_commits, order_idx))
-
-    # Preserve intra-repo causal seqIdx order while tie-breaking cross-repo same-second commits so non-fix precedes fix
-    timeline = _merge_repo_timelines(repo_streams)
 
     pairs: list[dict[str, Any]] = []
     seen_pair_keys: set[tuple[str, str, str, str]] = set()
@@ -496,6 +797,7 @@ def mine_followup_omission_pairs(
                         "subject": str(flg.get("note") or ""),
                     })
 
+    file_lifespans = _build_file_lifespans(timeline)
     # Build cleanCommits (newest-first) excluding omission bases & fix commits,
     # and enriching non-fix commits with same-author cross-repo atomic syncs within 4h.
     clean_commits: list[dict[str, Any]] = []
@@ -524,6 +826,7 @@ def mine_followup_omission_pairs(
             "isFix": False,
             "files": list(c["files"]),
             "syncedFiles": sorted(synced),
+            "_timelineIdx": c.get("_timelineIdx", idx),
         })
 
     clean_commits.reverse()
@@ -532,7 +835,90 @@ def mine_followup_omission_pairs(
         "commits": list(reversed(timeline)),
         "cleanCommits": clean_commits,
         "commitsParsed": len(timeline),
+        "fileLifespans": file_lifespans,
+        "timelineLen": len(timeline),
     }
+
+
+def mine_followup_omission_pairs(
+    root: Path,
+    sib_map: dict[str, dict[str, Any]] | None = None,
+    flags: list[dict[str, Any]] | None = None,
+    *,
+    max_commits: int = 400,
+    max_gap_commits: int = 5,
+    max_gap_hours: float = 72.0,
+) -> dict[str, Any]:
+    repo_streams: list[list[dict[str, Any]]] = [_read_repo_commits(root, "", "", max_commits, 0)]
+
+    # Strict root-only invariant: only access explicit sib_map entries
+    if sib_map:
+        for order_idx, (alias, scfg) in enumerate(sorted(sib_map.items()), start=1):
+            if not isinstance(scfg, dict) or not scfg.get("available"):
+                continue
+            abs_dir = scfg.get("abs")
+            if abs_dir is None:
+                continue
+            peer_path = Path(abs_dir)
+            src_base = str(scfg.get("srcBase") or "")
+            repo_streams.append(_read_repo_commits(peer_path, alias, src_base, max_commits, order_idx))
+
+    timeline = _merge_repo_timelines(repo_streams)
+    return _mine_pairs_from_timeline(
+        timeline,
+        sib_map=sib_map,
+        flags=flags,
+        max_gap_commits=max_gap_commits,
+        max_gap_hours=max_gap_hours,
+    )
+
+
+def _mine_incremental_timeline(
+    root: Path,
+    sib_map: dict[str, dict[str, Any]] | None = None,
+    flags: list[dict[str, Any]] | None = None,
+    *,
+    baseline_commits: int = 600,
+    max_gap_commits: int = 5,
+    max_gap_hours: float = 72.0,
+) -> dict[str, Any]:
+    prim_commits, prim_delta, prim_reset = _sync_repo_commits_with_store(
+        root, root, "", "", 0, baseline_commits
+    )
+    repo_streams: list[list[dict[str, Any]]] = [prim_commits]
+    delta_commits: list[dict[str, Any]] = list(prim_delta)
+    did_reset = prim_reset
+
+    # Strict root-only invariant: only access explicit sib_map entries
+    if sib_map:
+        for order_idx, (alias, scfg) in enumerate(sorted(sib_map.items()), start=1):
+            if not isinstance(scfg, dict) or not scfg.get("available"):
+                continue
+            abs_dir = scfg.get("abs")
+            if abs_dir is None:
+                continue
+            peer_path = Path(abs_dir)
+            src_base = str(scfg.get("srcBase") or "")
+            s_commits, s_delta, s_reset = _sync_repo_commits_with_store(
+                root, peer_path, alias, src_base, order_idx, baseline_commits
+            )
+            repo_streams.append(s_commits)
+            delta_commits.extend(s_delta)
+            if s_reset:
+                did_reset = True
+
+    timeline = _merge_repo_timelines(repo_streams)
+    _attach_git_file_ops(root, timeline, sib_map=sib_map)
+    mined = _mine_pairs_from_timeline(
+        timeline,
+        sib_map=sib_map,
+        flags=flags,
+        max_gap_commits=max_gap_commits,
+        max_gap_hours=max_gap_hours,
+    )
+    mined["deltaCommits"] = delta_commits
+    mined["didReset"] = did_reset
+    return mined
 
 
 def _split_ident_tokens(stem: str) -> list[str]:
@@ -590,6 +976,10 @@ def _build_cg_context(
     nid_to_file: dict[str, str] = {}
     file_enum_consts: dict[str, set[str]] = collections.defaultdict(set)
     file_gate_lits: dict[str, set[str]] = collections.defaultdict(set)
+    file_method_spans: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    file_bound_methods: dict[str, set[str]] = collections.defaultdict(set)
+    file_mq_channels: dict[str, set[str]] = collections.defaultdict(set)
+    file_cache_keys: dict[str, set[str]] = collections.defaultdict(set)
 
     nodes = cg.get("nodes") or {}
     for nid, meta in nodes.items():
@@ -620,6 +1010,24 @@ def _build_cg_context(
                     en = str(d.get("enum") or d.get("enumName") or "")
                     if en:
                         file_gate_lits[f].add(en)
+            for ms in (meta.get("methodSpans") or ()):
+                if isinstance(ms, dict) and ms.get("name"):
+                    file_method_spans[f].append(ms)
+            for mk_map in (meta.get("methodWriteTables"), meta.get("methodMapperCalls"), meta.get("methodCollabCalls")):
+                if isinstance(mk_map, dict):
+                    for mn, mval in mk_map.items():
+                        if mn and mval:
+                            file_bound_methods[f].add(str(mn))
+            for ev in (meta.get("eventsPub") or ()) + (meta.get("eventsSub") or ()):
+                if isinstance(ev, dict) and ev.get("token"):
+                    file_mq_channels[f].add(str(ev["token"]))
+                elif isinstance(ev, str) and ev:
+                    file_mq_channels[f].add(ev)
+            for ck in (meta.get("cachesRead") or ()) + (meta.get("cachesEvict") or ()):
+                if isinstance(ck, dict) and ck.get("token"):
+                    file_cache_keys[f].add(str(ck["token"]))
+                elif isinstance(ck, str) and ck:
+                    file_cache_keys[f].add(ck)
         elif nid.startswith(_VIRTUAL_PREFIXES) and f:
             # Virtual node still records its backing file if not otherwise known
             pass
@@ -649,8 +1057,25 @@ def _build_cg_context(
             continue
         s = str(e.get("source") or e.get("from") or e.get("src") or "")
         t = str(e.get("target") or e.get("to") or e.get("dst") or "")
+        rel = str(e.get("relation") or "")
+        ev_str = str(e.get("evidence") or "")
+        ev_meth = ev_str.rsplit("#", 1)[-1] if "#" in ev_str else ""
         sf = nid_to_file.get(s, "")
         tf = nid_to_file.get(t, "")
+        if sf and ev_meth:
+            file_bound_methods[sf].add(ev_meth)
+        for sym in (e.get("symbols") or ()):
+            if isinstance(sym, str) and sym:
+                if sf:
+                    file_bound_methods[sf].add(sym)
+                if tf and rel == "HANDLED_BY":
+                    file_bound_methods[tf].add(sym)
+        if tf and rel == "HANDLED_BY" and ev_meth:
+            file_bound_methods[tf].add(ev_meth)
+        if sf and t.startswith("event:") and rel in ("PUBLISHES_EVENT", "HANDLES_EVENT"):
+            file_mq_channels[sf].add(t)
+        if sf and t.startswith("cache:") and rel in ("CACHES_KEY", "EVICTS_KEY", "WRITES_STORAGE"):
+            file_cache_keys[sf].add(t)
         if sf and tf and sf != tf:
             adj_1hop[sf].add(tf)
             adj_1hop[tf].add(sf)
@@ -697,6 +1122,10 @@ def _build_cg_context(
         "knownFiles": known_files,
         "highDfTokens": high_df_tokens,
         "inSubgraphFiles": set(nid_to_file.values()),
+        "fileMethodSpans": file_method_spans,
+        "fileBoundMethods": file_bound_methods,
+        "fileMqChannels": file_mq_channels,
+        "fileCacheKeys": file_cache_keys,
     }
 
 
@@ -887,6 +1316,9 @@ def _replay_candidate(
     mined_pairs: list[dict[str, Any]],
     clean_commits: list[dict[str, Any]],
     ctx: dict[str, Any],
+    *,
+    file_lifespans: dict[str, list[tuple[int, int]]] | None = None,
+    head_seq: int | None = None,
 ) -> dict[str, Any]:
     # 1. Recall hits from mined omission pairs matched by this rule
     matched_pairs: list[dict[str, Any]] = []
@@ -904,7 +1336,7 @@ def _replay_candidate(
             ev_key = str(p.get("fixSha") or p.get("baseSha") or f"flag_{idx_p}")
             distinct_events.add(ev_key)
 
-    # Pre-filter candidate trigger & target universes and cap per-trigger fan-out
+    # Pre-filter candidate trigger & target universes and cap per-trigger fan-out (respecting historical lifespans)
     trig_universe = [
         f for f in ctx["knownFiles"]
         if _match_glob(f, trig_glob) and _file_has_role(f, trig_role, ctx)
@@ -915,11 +1347,21 @@ def _replay_candidate(
     ]
     preds_cache: dict[str, list[str]] = {}
     max_fanout = 0
+    live_head_pairs = 0
+    has_lifespans = bool(file_lifespans)
     for s_f in trig_universe:
         p_list = [dst for dst in tgt_universe if dst != s_f and _bridge_matches(s_f, dst, bridge, ctx)]
         preds_cache[s_f] = p_list
-        if len(p_list) > max_fanout:
-            max_fanout = len(p_list)
+        if has_lifespans and head_seq is not None:
+            if _is_file_alive_at(s_f, head_seq, file_lifespans):
+                live_cnt = sum(1 for dst in p_list if _is_file_alive_at(dst, head_seq, file_lifespans))
+                live_head_pairs += live_cnt
+                if live_cnt > max_fanout:
+                    max_fanout = live_cnt
+        else:
+            live_head_pairs += len(p_list)
+            if len(p_list) > max_fanout:
+                max_fanout = len(p_list)
 
     recall_hits = len(distinct_events)
     fp_count = 0
@@ -928,17 +1370,25 @@ def _replay_candidate(
     for c in clean_commits:
         c_files = c["files"]
         c_synced = set(c.get("syncedFiles") or c_files)
+        c_seq = c.get("_timelineIdx") if has_lifespans else None
         commit_hit = False
         commit_fp = False
         for src in c_files:
             if not _match_glob(src, trig_glob) or not _file_has_role(src, trig_role, ctx):
                 continue
-            preds = preds_cache.get(src)
-            if preds is None:
-                preds = [dst for dst in tgt_universe if dst != src and _bridge_matches(src, dst, bridge, ctx)]
-                preds_cache[src] = preds
-                if len(preds) > max_fanout:
-                    max_fanout = len(preds)
+            if has_lifespans and c_seq is not None and not _is_file_alive_at(src, c_seq, file_lifespans):
+                continue
+            base_preds = preds_cache.get(src)
+            if base_preds is None:
+                base_preds = [dst for dst in tgt_universe if dst != src and _bridge_matches(src, dst, bridge, ctx)]
+                preds_cache[src] = base_preds
+            preds = (
+                [dst for dst in base_preds if _is_file_alive_at(dst, c_seq, file_lifespans)]
+                if (has_lifespans and c_seq is not None)
+                else base_preds
+            )
+            if len(preds) > max_fanout:
+                max_fanout = len(preds)
             if not preds:
                 continue
             # Isomorphic universal check: runtime `evaluate_learned_rules` warns on EVERY untouched `dst` in `preds`
@@ -965,6 +1415,7 @@ def _replay_candidate(
         "fpRate": round(fp_rate, 6),
         "triggerPrecision": round(trigger_precision, 6),
         "maxFanout": max_fanout,
+        "liveHeadPairs": live_head_pairs,
         "sampleCommits": sample_commits,
         "fpExamples": fp_examples,
     }
@@ -992,10 +1443,22 @@ def synthesize_and_verify_rules(
     max_replay_commits: int = 200,
     max_fp_rate: float = 0.02,
     min_support: int = 2,
+    _pre_mined: dict[str, Any] | None = None,
+    _baseline_rules: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    mined = mine_followup_omission_pairs(root, sib_map=sib_map, flags=flags, max_commits=max_commits)
+    baseline_commits = max(600, max_commits)
+    baseline_replay = max(300, max_replay_commits)
+    mined = _pre_mined if _pre_mined is not None else _mine_incremental_timeline(
+        root,
+        sib_map=sib_map,
+        flags=flags,
+        baseline_commits=baseline_commits,
+    )
     pairs = mined["pairs"]
-    clean_commits = mined["cleanCommits"][:max_replay_commits]
+    clean_cap = max(baseline_replay, 2000)
+    clean_commits = mined["cleanCommits"][:clean_cap]
+    file_lifespans = mined.get("fileLifespans") or None
+    timeline_len = mined.get("timelineLen")
 
     extra_files: list[str] = []
     for p in pairs:
@@ -1003,6 +1466,8 @@ def synthesize_and_verify_rules(
         extra_files.append(p["dst"])
     for c in clean_commits:
         extra_files.extend(c["files"])
+    for c in (mined.get("commits") or ()):
+        extra_files.extend(c.get("files") or ())
     ctx = _build_cg_context(cg, extra_files=extra_files)
 
     # Group mined pairs by (src_role, dst_role, src_alias, dst_alias, src_ext, dst_ext)
@@ -1017,11 +1482,25 @@ def synthesize_and_verify_rules(
         dext = "." + dr_rel.rsplit(".", 1)[-1] if "." in dr_rel.rsplit("/", 1)[-1] else ""
         groups[(sr, dr, sa, da, sext, dext)].append(p)
 
+    delta_commits = mined.get("deltaCommits") or []
+    delta_files = {f for c in delta_commits for f in (c.get("files") or ())}
+    delta_shas12 = {str(c.get("sha") or "")[:12] for c in delta_commits if c.get("sha")}
+    can_skip_unaffected = (
+        _baseline_rules is not None
+        and not mined.get("didReset")
+    )
+    baseline_active_rules = [
+        dict(r) for r in (_baseline_rules or ())
+        if _valid_rule_entry(r) and str(r.get("status") or "ACTIVE").upper() == "ACTIVE"
+    ]
+
     accepted_rules: list[dict[str, Any]] = []
     rejected_rules: list[dict[str, Any]] = []
     seen_rule_ids: set[str] = set()
 
     def _passes(ev: dict[str, Any], tg: str, dg: str, br: str) -> bool:
+        if file_lifespans and timeline_len is not None and ev.get("liveHeadPairs", 0) < 1:
+            return False
         if ev.get("maxFanout", 0) > MAX_RULE_FANOUT:
             return False
         has_wild = ("*" in tg or "?" in tg or "*" in dg or "?" in dg)
@@ -1069,6 +1548,47 @@ def synthesize_and_verify_rules(
         }
 
     for (sr, dr, _, _, _, _), g_pairs in sorted(groups.items()):
+        if can_skip_unaffected:
+            group_touched_by_delta = any(
+                p.get("kind") == "flag"
+                or p.get("fixSha") in delta_shas12
+                or p.get("baseSha") in delta_shas12
+                or p["src"] in delta_files
+                or p["dst"] in delta_files
+                for p in g_pairs
+            )
+            matching_base = [
+                r for r in baseline_active_rules
+                if str(r["trigger"].get("role") or "") == sr
+                and str(r["target"].get("role") or "") == dr
+                and any(
+                    _match_glob(p["src"], str(r["trigger"]["pathGlob"]))
+                    and _match_glob(p["dst"], str(r["target"]["pathGlob"]))
+                    for p in g_pairs
+                )
+            ]
+            delta_hits_rule = any(
+                _match_glob(df, str(r["trigger"]["pathGlob"]))
+                or _match_glob(df, str(r["target"]["pathGlob"]))
+                for r in matching_base
+                for df in delta_files
+            )
+            if not group_touched_by_delta and not delta_hits_rule:
+                for mr in matching_base:
+                    rid = str(mr["id"])
+                    if rid in seen_rule_ids:
+                        continue
+                    seen_rule_ids.add(rid)
+                    kept = dict(mr)
+                    ev_prev = dict(kept.get("evidence") or {})
+                    ev_cnt = len(clean_commits)
+                    fp_prev = int(ev_prev.get("falsePositives") or 0)
+                    ev_prev["evaluatedCommits"] = ev_cnt
+                    ev_prev["fpRate"] = round(fp_prev / max(1, ev_cnt), 6) if ev_cnt > 0 else 0.0
+                    kept["evidence"] = ev_prev
+                    accepted_rules.append(kept)
+                continue
+
         srcs = [p["src"] for p in g_pairs]
         dsts = [p["dst"] for p in g_pairs]
         best_bridge = _pick_best_bridge(g_pairs, ctx)
@@ -1076,18 +1596,27 @@ def synthesize_and_verify_rules(
         # Round 0: Broad Anti-Unification glob (use permissive probe to collect FP counterexamples)
         r0_trig_glob = _lgg_path_glob(srcs, broad=True)
         r0_tgt_glob = _lgg_path_glob(dsts, broad=True)
-        ev0 = _replay_candidate("", r0_trig_glob, dr, r0_tgt_glob, "any", pairs, clean_commits, ctx)
+        ev0 = _replay_candidate(
+            "", r0_trig_glob, dr, r0_tgt_glob, "any", pairs, clean_commits, ctx,
+            file_lifespans=file_lifespans, head_seq=timeline_len,
+        )
         if best_bridge != "exact_pair":
             r1_trig_glob = _lgg_path_glob(srcs, broad=False)
             r1_tgt_glob = _lgg_path_glob(dsts, broad=False)
-            ev1_check = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx)
+            ev1_check = _replay_candidate(
+                sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx,
+                file_lifespans=file_lifespans, head_seq=timeline_len,
+            )
             if _passes(ev1_check, r1_trig_glob, r1_tgt_glob, best_bridge):
                 rule = _build_rule(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, ev1_check)
                 if rule["id"] not in seen_rule_ids:
                     seen_rule_ids.add(rule["id"])
                     accepted_rules.append(rule)
                 continue
-            ev0_concrete = _replay_candidate(sr, r0_trig_glob, dr, r0_tgt_glob, best_bridge, pairs, clean_commits, ctx)
+            ev0_concrete = _replay_candidate(
+                sr, r0_trig_glob, dr, r0_tgt_glob, best_bridge, pairs, clean_commits, ctx,
+                file_lifespans=file_lifespans, head_seq=timeline_len,
+            )
             if _passes(ev0_concrete, r0_trig_glob, r0_tgt_glob, best_bridge):
                 rule = _build_rule(sr, r0_trig_glob, dr, r0_tgt_glob, best_bridge, ev0_concrete)
                 if rule["id"] not in seen_rule_ids:
@@ -1100,10 +1629,16 @@ def synthesize_and_verify_rules(
         r1_tgt_glob = _lgg_path_glob(dsts, broad=False)
         r1_bridge = "shared_stem_token" if all(_bridge_matches(p["src"], p["dst"], "shared_stem_token", ctx) for p in g_pairs) else best_bridge
         if r1_bridge != "exact_pair":
-            ev1 = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, r1_bridge, pairs, clean_commits, ctx)
+            ev1 = _replay_candidate(
+                sr, r1_trig_glob, dr, r1_tgt_glob, r1_bridge, pairs, clean_commits, ctx,
+                file_lifespans=file_lifespans, head_seq=timeline_len,
+            )
             if _passes(ev1, r1_trig_glob, r1_tgt_glob, r1_bridge):
                 if best_bridge not in (r1_bridge, "exact_pair"):
-                    ev_best = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx)
+                    ev_best = _replay_candidate(
+                        sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx,
+                        file_lifespans=file_lifespans, head_seq=timeline_len,
+                    )
                     if _passes(ev_best, r1_trig_glob, r1_tgt_glob, best_bridge):
                         ev1, r1_bridge = ev_best, best_bridge
                 rule = _build_rule(sr, r1_trig_glob, dr, r1_tgt_glob, r1_bridge, ev1)
@@ -1115,7 +1650,10 @@ def synthesize_and_verify_rules(
         # Round 2: Tighten bridge (graph_1hop -> graph_2hop_channel -> shared_enum_family -> shared_stem_token)
         accepted_r2 = False
         if best_bridge not in (r1_bridge, "exact_pair"):
-            ev2 = _replay_candidate(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx)
+            ev2 = _replay_candidate(
+                sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, pairs, clean_commits, ctx,
+                file_lifespans=file_lifespans, head_seq=timeline_len,
+            )
             if _passes(ev2, r1_trig_glob, r1_tgt_glob, best_bridge):
                 rule = _build_rule(sr, r1_trig_glob, dr, r1_tgt_glob, best_bridge, ev2)
                 if rule["id"] not in seen_rule_ids:
@@ -1130,7 +1668,10 @@ def synthesize_and_verify_rules(
         for p in g_pairs:
             by_exact[(p["src"], p["dst"])].append(p)
         for (esrc, edst), epairs in sorted(by_exact.items()):
-            ev3 = _replay_candidate(sr, esrc, dr, edst, "exact_pair", epairs, clean_commits, ctx)
+            ev3 = _replay_candidate(
+                sr, esrc, dr, edst, "exact_pair", epairs, clean_commits, ctx,
+                file_lifespans=file_lifespans, head_seq=timeline_len,
+            )
             if _passes(ev3, esrc, edst, "exact_pair"):
                 rule = _build_rule(sr, esrc, dr, edst, "exact_pair", ev3)
                 if rule["id"] not in seen_rule_ids:
@@ -1151,13 +1692,29 @@ def synthesize_and_verify_rules(
                         "triggerPrecision": ev3["triggerPrecision"],
                     },
                     "reason": (
-                        "MAX_FANOUT_EXCEEDED" if ev3.get("maxFanout", 0) > MAX_RULE_FANOUT
+                        "DEAD_AT_HEAD" if (file_lifespans and timeline_len is not None and ev3.get("liveHeadPairs", 1) < 1)
+                        else "MAX_FANOUT_EXCEEDED" if ev3.get("maxFanout", 0) > MAX_RULE_FANOUT
                         else "LOW_SUPPORT" if ev3["support"] < min_support
                         else "HIGH_FP_RATE" if ev3["fpRate"] > max_fp_rate
                         else "LOW_TRIGGER_PRECISION" if ev3["triggerPrecision"] < 0.55
                         else "LOW_DOMAIN_AFFINITY"
                     ),
                 })
+
+    # Squash-resilient cross-layer atomic ROSE fallback when zero (base, fix) pairs were mined
+    has_followup_pairs = any(p.get("kind") == "followup_fix" for p in pairs)
+    if not has_followup_pairs and not accepted_rules:
+        rose_rules = _mine_atomic_rose_rules(
+            mined.get("commits") or [],
+            ctx,
+            file_lifespans=file_lifespans,
+            head_seq=timeline_len,
+            min_support=max(3, min_support),
+        )
+        for rr in rose_rules:
+            if rr["id"] not in seen_rule_ids:
+                seen_rule_ids.add(rr["id"])
+                accepted_rules.append(rr)
 
     return {
         "ok": True,
@@ -1167,6 +1724,210 @@ def synthesize_and_verify_rules(
         "evaluatedCommits": len(clean_commits),
         "commitsParsed": mined["commitsParsed"],
     }
+
+
+_ROSE_MIN_SUPPORT = 3
+_ROSE_MIN_CONFIDENCE = 0.75
+_ROSE_MIN_LIFT = 3.0
+_ROSE_MAX_FANOUT = 3
+_CONTRACT_HUNK_KINDS = frozenset({"enum_const", "dto_field", "route", "sql_col", "mq_event", "cache_key"})
+_FE_EXPLICIT_ROLES = frozenset({
+    "fe_api", "fe_page", "fe_store", "fe_component", "fe_view", "fe_route", "fe_module",
+})
+_FE_FILE_EXTS = (".vue", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".svelte", ".html")
+_BE_CODE_EXTS = (".java", ".kt", ".py", ".go")
+
+
+def _is_fe_file(fpath: str, role: str) -> bool:
+    low = fpath.lower()
+    if low.endswith(_BE_CODE_EXTS):
+        return False
+    if role in _FE_EXPLICIT_ROLES or role.startswith("fe_"):
+        return True
+    if role in ("store", "component") and low.endswith(_FE_FILE_EXTS):
+        return True
+    return low.endswith(_FE_FILE_EXTS)
+
+
+def _is_non_compiler_cross_layer_pair(src: str, dst: str, ctx: dict[str, Any]) -> bool:
+    """Allow strictly non-compiler-enforced cross-layer pairs (`XML`, `DDL`, `MQ`, `FE`, `Enum`, `Cache`)."""
+    if not src or not dst or src == dst:
+        return False
+    sr = ctx["primaryRole"].get(src) or _infer_role_from_path(src)
+    dr = ctx["primaryRole"].get(dst) or _infer_role_from_path(dst)
+    # Explicitly reject trivial intra-language Controller <-> Service pairs
+    if {sr, dr} == {"controller", "service"}:
+        return False
+
+    src_low = src.lower()
+    dst_low = dst.lower()
+    src_xml = sr == "mapper_xml" or src_low.endswith(".xml")
+    dst_xml = dr == "mapper_xml" or dst_low.endswith(".xml")
+    if src_xml != dst_xml:
+        return True
+
+    src_ddl = sr in ("sql_migration", "ddl") or src_low.endswith((".sql", ".prisma"))
+    dst_ddl = dr in ("sql_migration", "ddl") or dst_low.endswith((".sql", ".prisma"))
+    if src_ddl != dst_ddl:
+        return True
+
+    src_fe = _is_fe_file(src, sr)
+    dst_fe = _is_fe_file(dst, dr)
+    if src_fe != dst_fe:
+        return True
+
+    src_enum = (
+        sr == "enum"
+        or bool(ctx["enumConsts"].get(src))
+        or src_low.rsplit("/", 1)[-1].endswith(("enum.java", "enum.kt", "enum.py"))
+    )
+    dst_enum = (
+        dr == "enum"
+        or bool(ctx["enumConsts"].get(dst))
+        or dst_low.rsplit("/", 1)[-1].endswith(("enum.java", "enum.kt", "enum.py"))
+    )
+    if (src_enum or dst_enum) and sr != dr:
+        return True
+
+    mq_s = ctx.get("fileMqChannels", {}).get(src, set())
+    mq_d = ctx.get("fileMqChannels", {}).get(dst, set())
+    if mq_s and mq_d and ((mq_s & mq_d) or dst in ctx["adj2Hop"].get(src, ())):
+        return True
+
+    ca_s = ctx.get("fileCacheKeys", {}).get(src, set())
+    ca_d = ctx.get("fileCacheKeys", {}).get(dst, set())
+    if ca_s and ca_d and ((ca_s & ca_d) or dst in ctx["adj2Hop"].get(src, ())):
+        return True
+
+    return False
+
+
+def _mine_atomic_rose_rules(
+    commits_newest_first: list[dict[str, Any]],
+    ctx: dict[str, Any],
+    *,
+    file_lifespans: dict[str, list[tuple[int, int]]] | None = None,
+    head_seq: int | None = None,
+    min_support: int = _ROSE_MIN_SUPPORT,
+    min_confidence: float = _ROSE_MIN_CONFIDENCE,
+    min_lift: float = _ROSE_MIN_LIFT,
+    max_fanout: int = _ROSE_MAX_FANOUT,
+) -> list[dict[str, Any]]:
+    """Squash-resilient single-commit ROSE fallback restricted to non-compiler cross-layer pairs."""
+    if not commits_newest_first:
+        return []
+    timeline_asc = list(reversed(commits_newest_first))
+    baskets: list[dict[str, Any]] = []
+    for idx, c in enumerate(timeline_asc):
+        c_files = list(c.get("files") or ())
+        if not (1 <= len(c_files) <= 25):
+            continue
+        synced = set(c.get("syncedFiles") or c_files)
+        for j in range(max(0, idx - 4), min(len(timeline_asc), idx + 5)):
+            if j == idx:
+                continue
+            other = timeline_asc[j]
+            if other.get("repoAlias") == c.get("repoAlias"):
+                continue
+            if abs(int(other.get("ts") or 0) - int(c.get("ts") or 0)) <= 4 * 3600:
+                a1 = str(c.get("author") or "")
+                a2 = str(other.get("author") or "")
+                if not a1 or not a2 or a1 == a2:
+                    synced.update(other.get("files") or ())
+        baskets.append({
+            "sha": str(c.get("sha") or ""),
+            "files": c_files,
+            "syncedFiles": sorted(synced),
+            "_timelineIdx": c.get("_timelineIdx", idx),
+        })
+
+    n_baskets = len(baskets)
+    eff_min_sup = max(_ROSE_MIN_SUPPORT, min_support)
+    if n_baskets < eff_min_sup:
+        return []
+
+    file_cnt: collections.Counter[str] = collections.Counter()
+    pair_cnt: collections.Counter[tuple[str, str]] = collections.Counter()
+    pair_shas: dict[tuple[str, str], list[str]] = collections.defaultdict(list)
+    for b in baskets:
+        fset = sorted(set(b["syncedFiles"]))
+        sha12 = str(b.get("sha") or "")[:12]
+        for f in fset:
+            file_cnt[f] += 1
+        for i, f_a in enumerate(fset):
+            for f_b in fset[i + 1:]:
+                pair_cnt[(f_a, f_b)] += 1
+                pair_cnt[(f_b, f_a)] += 1
+                if sha12:
+                    if len(pair_shas[(f_a, f_b)]) < 6:
+                        pair_shas[(f_a, f_b)].append(sha12)
+                    if len(pair_shas[(f_b, f_a)]) < 6:
+                        pair_shas[(f_b, f_a)].append(sha12)
+
+    by_src: dict[str, list[tuple[str, int, float, float]]] = collections.defaultdict(list)
+    has_life = bool(file_lifespans)
+    for (src, dst), sup in sorted(pair_cnt.items()):
+        if sup < eff_min_sup:
+            continue
+        if has_life and head_seq is not None:
+            if not (_is_file_alive_at(src, head_seq, file_lifespans) and _is_file_alive_at(dst, head_seq, file_lifespans)):
+                continue
+        cnt_s = file_cnt[src]
+        cnt_d = file_cnt[dst]
+        if cnt_s <= 0 or cnt_d <= 0:
+            continue
+        conf = sup / cnt_s
+        if conf < min_confidence:
+            continue
+        lift = (sup * n_baskets) / (cnt_s * cnt_d)
+        if lift < min_lift:
+            continue
+        if not _is_non_compiler_cross_layer_pair(src, dst, ctx):
+            continue
+        by_src[src].append((dst, sup, conf, lift))
+
+    rose_rules: list[dict[str, Any]] = []
+    for src, targets in sorted(by_src.items()):
+        if len(targets) > max_fanout:
+            continue
+        sr = ctx["primaryRole"].get(src) or _infer_role_from_path(src)
+        for dst, sup, conf, lift in targets:
+            dr = ctx["primaryRole"].get(dst) or _infer_role_from_path(dst)
+            br = _pick_best_bridge([{"src": src, "dst": dst}], ctx)
+            ev = _replay_candidate(
+                sr, src, dr, dst, br, [], baskets, ctx,
+                file_lifespans=file_lifespans, head_seq=head_seq,
+            )
+            if ev.get("maxFanout", 0) > max_fanout:
+                continue
+            fp_cnt = max(0, file_cnt[src] - sup)
+            fp_rate = round(fp_cnt / max(1, n_baskets), 6)
+            rose_rules.append({
+                "id": _make_rule_id(sr, src, dr, dst, br),
+                "status": "ACTIVE",
+                "miningMode": "rose_atomic",
+                "trigger": {"role": sr, "pathGlob": src},
+                "target": {"role": dr, "pathGlob": dst},
+                "bridge": br,
+                "evidence": {
+                    "source": "rose_atomic",
+                    "support": sup,
+                    "confidence": round(conf, 6),
+                    "lift": round(lift, 6),
+                    "fanout": len(targets),
+                    "evaluatedCommits": n_baskets,
+                    "recallHits": sup,
+                    "falsePositives": fp_cnt,
+                    "fpRate": fp_rate,
+                    "triggerPrecision": round(conf, 6),
+                    "sampleCommits": pair_shas.get((src, dst), [])[:6],
+                },
+                "message": (
+                    f"Learned cross-layer ROSE co-change rule ({br}, lift={lift:.2f}, conf={conf:.2f}): "
+                    f"edits to `{src}` co-occurred with `{dst}`."
+                ),
+            })
+    return rose_rules
 
 
 def compute_posterior_precision(
@@ -1192,6 +1953,48 @@ def compute_posterior_precision(
     return prior_alpha / max(1e-9, prior_alpha + prior_beta)
 
 
+def _is_helper_only_edit(
+    src: str,
+    src_meths: set[str],
+    src_kinds: set[str],
+    ctx: dict[str, Any],
+) -> bool:
+    """Return True when a multi-method file edit touches ONLY unbound private/helper methods without contract hunks."""
+    if not src_meths:
+        return False
+    if src_kinds & _CONTRACT_HUNK_KINDS:
+        return False
+    spans = ctx.get("fileMethodSpans", {}).get(src) or []
+    if len(spans) < 2:
+        return False
+    bound = ctx.get("fileBoundMethods", {}).get(src, set())
+    if any(m in bound for m in src_meths):
+        return False
+    # Case 1: File has explicit contract-bound methods in the graph, and none of them were touched
+    if bound:
+        return True
+    # Case 2: Minimal/no-edge graph with visibility/export or Python _private helper distinction
+    span_by_name = {str(ms.get("name") or ""): ms for ms in spans if isinstance(ms, dict)}
+    has_vis_info = any(str(ms.get("visibility") or "").lower() in ("public", "protected", "private") for ms in spans)
+    has_pub_vis = any(str(ms.get("visibility") or "").lower() in ("public", "protected") for ms in spans)
+    has_export_info = any("exported" in ms for ms in spans)
+    has_exported = any(bool(ms.get("exported")) for ms in spans)
+    has_py_public = src.endswith(".py") and any(not str(ms.get("name") or "").startswith("_") for ms in spans)
+    if not (has_pub_vis or has_exported or has_py_public):
+        return False
+    all_touched_private = True
+    for m in src_meths:
+        ms = span_by_name.get(m) or {}
+        vis = str(ms.get("visibility") or "").lower()
+        is_priv_jvm = has_vis_info and has_pub_vis and vis not in ("public", "protected")
+        is_priv_py = src.endswith(".py") and m.startswith("_") and not m.startswith("__")
+        is_priv_ts = has_export_info and has_exported and not bool(ms.get("exported"))
+        if not (vis == "private" or is_priv_jvm or is_priv_py or is_priv_ts):
+            all_touched_private = False
+            break
+    return all_touched_private
+
+
 def evaluate_learned_rules(
     cg: dict[str, Any],
     changed_files: set[str],
@@ -1200,6 +2003,8 @@ def evaluate_learned_rules(
     *,
     all_known_files: list[tuple[str, str, str]] | None = None,
     dampen_threshold: float = 0.35,
+    touched_methods_by_file: dict[str, set[str]] | None = None,
+    hunk_kinds_by_file: dict[str, set[str]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     findings: list[dict[str, Any]] = []
     dampened: list[dict[str, Any]] = []
@@ -1230,6 +2035,7 @@ def evaluate_learned_rules(
         trig_role = str(trig.get("role") or "")
         tgt_role = str(tgt.get("role") or "")
         bridge = str(rule["bridge"])
+        req_kinds, req_syms = _extract_rule_scope_filters(rule)
 
         t_entry = (telemetry or {}).get(rid)
         precision = compute_posterior_precision(t_entry)
@@ -1251,6 +2057,28 @@ def evaluate_learned_rules(
         for src in matched_srcs:
             if not _file_has_role(src, trig_role, ctx):
                 continue
+            src_kinds = (
+                {str(k).lower() for k in (hunk_kinds_by_file.get(src) or ())}
+                if hunk_kinds_by_file is not None
+                else set()
+            )
+            src_meths = (
+                {str(m) for m in (touched_methods_by_file.get(src) or ()) if m}
+                if touched_methods_by_file is not None
+                else set()
+            )
+            if req_kinds and hunk_kinds_by_file is not None:
+                if not (src_kinds & req_kinds):
+                    continue
+            if req_syms and touched_methods_by_file is not None:
+                req_tails = {s.rsplit("#", 1)[-1].rsplit(".", 1)[-1] for s in req_syms}
+                src_tails = {m.rsplit("#", 1)[-1].rsplit(".", 1)[-1] for m in src_meths}
+                if not ((src_meths & req_syms) or (src_tails & req_tails)):
+                    continue
+            if not req_kinds and not req_syms and touched_methods_by_file is not None:
+                if _is_helper_only_edit(src, src_meths, src_kinds, ctx):
+                    continue
+
             for dst in candidate_dsts:
                 if src == dst or (rid, src, dst) in seen_hits:
                     continue
@@ -1288,7 +2116,9 @@ def reconcile_rule_telemetry(
     *,
     prior_alpha: float = 3.0,
     prior_beta: float = 1.0,
+    gamma: float = 1.0,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, str]]]:
+    decay = float(gamma) if (0.0 < float(gamma) <= 1.0) else 1.0
     updated: dict[str, dict[str, Any]] = {}
     for rid, row in (telemetry or {}).items():
         if not isinstance(row, dict):
@@ -1342,6 +2172,8 @@ def reconcile_rule_telemetry(
             if base_sha in changed_files_by_base_sha:
                 changed_set = {f.replace("\\", "/") for f in changed_files_by_base_sha[base_sha]}
                 row = _ensure_row(rule_id)
+                row["alpha"] = max(1e-6, row["alpha"] * decay)
+                row["beta"] = max(1e-6, row["beta"] * decay)
                 row["firedCount"] += 1
                 if missing_file in changed_set:
                     row["alpha"] += 1.0
@@ -1366,7 +2198,8 @@ def reconcile_rule_telemetry(
         row = _ensure_row(tgt)
         if fid not in row["appliedFlagIds"]:
             row["appliedFlagIds"].append(fid)
-            row["beta"] += 2.5
+            row["alpha"] = max(1e-6, row["alpha"] * decay)
+            row["beta"] = max(1e-6, row["beta"] * decay) + 2.5
             row["fpFlags"] += 1
 
     for row in updated.values():
@@ -1450,6 +2283,128 @@ def _has_new_fix_commits_since(
     return False
 
 
+def _cursors_up_to_date(
+    root: Path,
+    sib_map: dict[str, dict[str, Any]] | None,
+    curr_heads: dict[str, str],
+    baseline_commits: int,
+) -> bool:
+    for key, head_sha in curr_heads.items():
+        cur = load_evo_mining_cursor(root, key)
+        if cur is None:
+            return False
+        if cur.get("lastMinedSha") != head_sha:
+            return False
+        if int(cur.get("baselineDepth") or 0) < baseline_commits:
+            return False
+        if cur.get("isShallow"):
+            repo_p = root if key == "" else Path((sib_map or {}).get(key, {}).get("abs", ""))
+            if repo_p and is_git_repo(repo_p) and not _is_shallow_repo(repo_p):
+                return False
+    return True
+
+
+def _revalidate_existing_rules(
+    cg: dict[str, Any],
+    prev_rules: list[dict[str, Any]],
+    pairs: list[dict[str, Any]],
+    clean_commits: list[dict[str, Any]],
+    *,
+    max_fp_rate: float,
+    min_support: int,
+    file_lifespans: dict[str, list[tuple[int, int]]] | None = None,
+    head_seq: int | None = None,
+    all_commits: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not prev_rules:
+        return [], []
+    extra_files: list[str] = []
+    for p in pairs:
+        extra_files.append(p["src"])
+        extra_files.append(p["dst"])
+    for c in clean_commits:
+        extra_files.extend(c["files"])
+    for c in (all_commits or ()):
+        extra_files.extend(c.get("files") or ())
+    ctx = _build_cg_context(cg, extra_files=extra_files)
+
+    validated: list[dict[str, Any]] = []
+    pruned: list[dict[str, Any]] = []
+    for r in prev_rules:
+        if not _valid_rule_entry(r):
+            continue
+        trig = r["trigger"]
+        tgt = r["target"]
+        br = str(r["bridge"])
+        is_rose = (
+            str(r.get("miningMode") or "") == "rose_atomic"
+            or str((r.get("evidence") or {}).get("source") or "") == "rose_atomic"
+        )
+        replay_set = (all_commits if (is_rose and all_commits) else clean_commits)
+        ev = _replay_candidate(
+            str(trig.get("role") or ""),
+            str(trig["pathGlob"]),
+            str(tgt.get("role") or ""),
+            str(tgt["pathGlob"]),
+            br,
+            pairs,
+            replay_set,
+            ctx,
+            file_lifespans=file_lifespans,
+            head_seq=head_seq,
+        )
+        live_ok = not (file_lifespans and head_seq is not None and ev.get("liveHeadPairs", 1) < 1)
+        if is_rose:
+            ok_rose = (
+                live_ok
+                and ev.get("maxFanout", 0) <= _ROSE_MAX_FANOUT
+                and ev["recallHits"] >= _ROSE_MIN_SUPPORT
+                and ev["triggerPrecision"] >= _ROSE_MIN_CONFIDENCE
+            )
+            if ok_rose:
+                kept = dict(r)
+                ev_prev = dict(kept.get("evidence") or {})
+                ev_prev.update({
+                    "source": "rose_atomic",
+                    "evaluatedCommits": ev["evaluatedCommits"],
+                    "recallHits": ev["recallHits"],
+                    "falsePositives": ev["falsePositives"],
+                    "fpRate": ev["fpRate"],
+                    "triggerPrecision": ev["triggerPrecision"],
+                })
+                kept["evidence"] = ev_prev
+                validated.append(kept)
+            else:
+                disabled = dict(r)
+                disabled["status"] = "DISABLED"
+                pruned.append(disabled)
+            continue
+
+        if (
+            live_ok
+            and ev.get("maxFanout", 0) <= MAX_RULE_FANOUT
+            and ev["support"] >= min_support
+            and ev["fpRate"] <= max_fp_rate
+            and ev["triggerPrecision"] >= 0.55
+        ):
+            kept = dict(r)
+            kept["evidence"] = {
+                "support": ev["support"],
+                "evaluatedCommits": ev["evaluatedCommits"],
+                "recallHits": ev["recallHits"],
+                "falsePositives": ev["falsePositives"],
+                "fpRate": ev["fpRate"],
+                "triggerPrecision": ev["triggerPrecision"],
+                "sampleCommits": ev["sampleCommits"],
+            }
+            validated.append(kept)
+        else:
+            disabled = dict(r)
+            disabled["status"] = "DISABLED"
+            pruned.append(disabled)
+    return validated, pruned
+
+
 def auto_evolve_rules(
     root: Path,
     cg: dict[str, Any],
@@ -1461,6 +2416,7 @@ def auto_evolve_rules(
     max_commits: int = 400,
     max_fp_rate: float = 0.02,
     min_support: int = 2,
+    gamma: float = 0.95,
 ) -> dict[str, Any]:
     """Incrementally synthesize & verify project co-change rules across setup, sync, and post-commit hooks."""
     if not is_git_repo(root):
@@ -1468,6 +2424,8 @@ def auto_evolve_rules(
     comp_sig, curr_heads = _composite_head_signature(root, sib_map)
     if not comp_sig:
         return {"evolved": False, "reason": "no_git_head", "activeCount": len(load_learned_rules(root))}
+
+    baseline_commits = max(600, max_commits)
 
     flags_list: list[dict[str, Any]] = []
     gdir = graph_dir or (root / "docs/cotouch")
@@ -1499,8 +2457,34 @@ def auto_evolve_rules(
         f_dig = hashlib.sha256("\n".join(open_gap_blobs).encode("utf-8")).hexdigest()[:12]
         comp_sig = f"{comp_sig}|flags={f_dig}"
 
+    fp_flags = [f for f in flags_list if str(f.get("kind", "")).lower() == "false-positive"]
+    pending_obs = load_rule_observations(root)
+    if pending_obs or fp_flags:
+        prim_head = curr_heads.get("", "")
+        changed_by_base: dict[str, set[str]] = {}
+        if prim_head and pending_obs:
+            for bsha in {str(o.get("baseSha") or "") for o in pending_obs}:
+                if not bsha or bsha == prim_head:
+                    continue
+                prim_diff = git_changed(root, bsha, prim_head)
+                if prim_diff is not None:
+                    changed_by_base[bsha] = {f.replace("\\", "/") for f in prim_diff}
+        cur_tel = load_rule_telemetry(root)
+        upd_tel, rem_obs = reconcile_rule_telemetry(
+            cur_tel,
+            pending_obs,
+            prim_head,
+            changed_by_base,
+            false_positive_flags=fp_flags,
+            gamma=gamma,
+        )
+        if upd_tel != cur_tel:
+            save_rule_telemetry(root, upd_tel)
+        if rem_obs != pending_obs:
+            save_rule_observations(root, rem_obs)
+
     last_sig, prev_store_rules = load_auto_learned_rules_from_store(root)
-    if not force and last_sig == comp_sig:
+    if not force and last_sig == comp_sig and _cursors_up_to_date(root, sib_map, curr_heads, baseline_commits):
         persisted = _materialize_store_rules_if_needed(root, prev_store_rules) if persist_json else False
         return {
             "evolved": False,
@@ -1509,35 +2493,87 @@ def auto_evolve_rules(
             "persistedJson": persisted,
         }
 
-    if not force and last_sig:
-        old_flag_tok = next((s for s in last_sig.split("|") if s.startswith("flags=")), "")
-        new_flag_tok = next((s for s in comp_sig.split("|") if s.startswith("flags=")), "")
-        prev_heads = _parse_head_signature(last_sig)
-        if old_flag_tok == new_flag_tok and prev_heads and not _has_new_fix_commits_since(root, sib_map, prev_heads, curr_heads):
-            save_auto_learned_rules_to_store(root, comp_sig, prev_store_rules)
-            persisted = _materialize_store_rules_if_needed(root, prev_store_rules) if persist_json else False
-            return {
-                "evolved": False,
-                "reason": "no_new_fix_commits",
-                "activeCount": len(load_learned_rules(root)),
-                "persistedJson": persisted,
-            }
+    # Always advance SQLite evo_mining_cursors / evo_mined_commits across lastMinedSha..HEAD
+    mined = _mine_incremental_timeline(
+        root,
+        sib_map=sib_map,
+        flags=flags_list,
+        baseline_commits=baseline_commits,
+    )
+    delta_commits = mined.get("deltaCommits") or []
+    did_reset = bool(mined.get("didReset"))
+    has_new_fix = any(bool(c.get("isFix")) for c in delta_commits)
 
+    old_flag_tok = next((s for s in (last_sig or "").split("|") if s.startswith("flags=")), "")
+    new_flag_tok = next((s for s in comp_sig.split("|") if s.startswith("flags=")), "")
+
+    if not force and last_sig and not did_reset and old_flag_tok == new_flag_tok and not has_new_fix:
+        # Even on no_new_fix_commits, re-validate prev_store_rules against newly added clean commits
+        clean_commits = mined["cleanCommits"][:2000]
+        validated_rules, pruned_rules = _revalidate_existing_rules(
+            cg,
+            prev_store_rules,
+            mined["pairs"],
+            clean_commits,
+            max_fp_rate=max_fp_rate,
+            min_support=min_support,
+            file_lifespans=mined.get("fileLifespans") or None,
+            head_seq=mined.get("timelineLen"),
+            all_commits=mined.get("commits") or None,
+        )
+        save_auto_learned_rules_to_store(root, comp_sig, validated_rules)
+        persisted = False
+        if persist_json:
+            if pruned_rules and learned_rules_path(root).is_file():
+                save_learned_rules(root, validated_rules + pruned_rules, replace=False)
+                persisted = True
+            else:
+                persisted = _materialize_store_rules_if_needed(root, validated_rules)
+        return {
+            "evolved": False,
+            "reason": "no_new_fix_commits",
+            "cursorAdvanced": True,
+            "prunedCount": len(pruned_rules),
+            "activeCount": len(load_learned_rules(root)),
+            "persistedJson": persisted,
+        }
+
+    use_baseline = (
+        prev_store_rules
+        if (
+            not force
+            and not did_reset
+            and old_flag_tok == new_flag_tok
+            and prev_store_rules
+            and max_fp_rate == 0.02
+            and min_support == 2
+        )
+        else None
+    )
     synth = synthesize_and_verify_rules(
         root,
         cg,
         sib_map=sib_map,
         flags=flags_list,
-        max_commits=max_commits,
+        max_commits=baseline_commits,
         max_fp_rate=max_fp_rate,
         min_support=min_support,
+        _pre_mined=mined,
+        _baseline_rules=use_baseline,
     )
     accepted = list(synth.get("acceptedRules") or [])
     save_auto_learned_rules_to_store(root, comp_sig, accepted)
     persisted = False
-    if persist_json and (accepted or learned_rules_path(root).is_file()):
-        save_learned_rules(root, accepted, replace=False)
-        persisted = True
+    if persist_json:
+        accepted_ids = {str(r["id"]) for r in accepted if _valid_rule_entry(r)}
+        dropped = [
+            {**r, "status": "DISABLED"}
+            for r in prev_store_rules
+            if _valid_rule_entry(r) and str(r["id"]) not in accepted_ids
+        ]
+        if accepted or (dropped and learned_rules_path(root).is_file()):
+            save_learned_rules(root, accepted + dropped, replace=False)
+            persisted = True
     return {
         "evolved": True,
         "synthesizedCount": len(accepted),

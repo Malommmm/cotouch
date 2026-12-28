@@ -856,7 +856,7 @@ def handle_mcp_request(
     default_graph_dir: str = "docs/cotouch",
     default_peers: list[str] | None = None,
 ) -> dict[str, Any] | None:
-    from .cli import _ctx, _get_code_graph, _verify_out
+    from .runtime import _ctx, _get_code_graph, _verify_out
     from .profile import ProfileError
     from .watermark import status
 
@@ -905,7 +905,7 @@ def handle_mcp_request(
         )
         try:
             if name == "cotouch_brief":
-                from .agent_hooks import record_session_query
+                from .session_state import record_session_query
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
                 t_list = list(targs.get("targets") or [])
                 use_diff = bool(targs.get("diff", False))
@@ -918,7 +918,7 @@ def handle_mcp_request(
                     "isError": False,
                 })
             if name == "cotouch_locate":
-                from .agent_hooks import record_session_query
+                from .session_state import record_session_query
                 q_str = str(targs.get("query") or "").strip()
                 if not q_str:
                     return ok({"content": [{"type": "text", "text": "Missing required argument: query"}], "isError": True})
@@ -937,7 +937,7 @@ def handle_mcp_request(
                     "isError": False,
                 })
             if name == "cotouch_search":
-                from .agent_hooks import record_session_query
+                from .session_state import record_session_query
                 q_str = str(targs.get("query") or "").strip()
                 terms_l = _as_str_list(targs.get("terms"))
                 if not q_str and not terms_l:
@@ -965,7 +965,7 @@ def handle_mcp_request(
                     "isError": False,
                 })
             if name == "cotouch_route_map":
-                from .agent_hooks import record_session_query
+                from .session_state import record_session_query
                 r_p, _, prof, sib = _ctx(ns, required=False)
                 only_r = _as_str_list(targs.get("onlyRepos"))
                 excl_p = _as_str_list(targs.get("exclude"))
@@ -993,7 +993,7 @@ def handle_mcp_request(
                     "isError": False,
                 })
             if name == "cotouch_shape_check":
-                from .agent_hooks import record_session_query
+                from .session_state import record_session_query
                 r_p, g_p, prof, sib = _ctx(ns, required=False)
                 only_r = _as_str_list(targs.get("onlyRepos"))
                 excl_p = _as_str_list(targs.get("exclude"))
@@ -1023,7 +1023,7 @@ def handle_mcp_request(
                     "isError": False,
                 })
             if name == "cotouch_api_impact":
-                from .agent_hooks import record_session_query
+                from .session_state import record_session_query
                 tgt = str(targs.get("target") or "").strip()
                 if not tgt:
                     return ok({"content": [{"type": "text", "text": "Missing required argument: target"}], "isError": True})
@@ -1037,7 +1037,7 @@ def handle_mcp_request(
                     "isError": False,
                 })
             if name == "cotouch_trace":
-                from .agent_hooks import record_session_query
+                from .session_state import record_session_query
                 src = str(targs.get("source") or "").strip()
                 tgt = str(targs.get("target") or "").strip()
                 if not src or not tgt:
@@ -1057,7 +1057,7 @@ def handle_mcp_request(
                     "isError": False,
                 })
             if name == "cotouch_writers":
-                from .agent_hooks import record_session_query
+                from .session_state import record_session_query
                 tgt = str(targs.get("target") or "").strip()
                 if not tgt:
                     return ok({"content": [{"type": "text", "text": "Missing required argument: target"}], "isError": True})
