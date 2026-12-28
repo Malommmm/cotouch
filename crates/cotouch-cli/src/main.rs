@@ -1,21 +1,1100 @@
-use clap::Parser;
-use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
-#[derive(Debug, Parser, Serialize, Deserialize)]
+use clap::{Args, Parser, Subcommand};
+use cotouch_core::schema::ReqStatus;
+use cotouch_core::slicer::{slice_region, SliceBundle};
+use cotouch_core::timeline::{
+    add_requirement_event, bind_requirement_anchor, export_client_timeline_markdown,
+    list_requirements, query_git_region_history_on_demand, ReqAddInput, ReqTimelineEntry,
+};
+use cotouch_core::{
+     fingerprint_v1, format_mcp_ledger_footer, index_workspace, index_workspace_readonly,
+    refresh_diff_ledger, run_brief, run_check, BriefReport, CheckOptions, CheckReport,
+    CotouchError, LedgerSnapshot, Result, Store,
+};
+use rusqlite::params;
+use serde_json::{json, Value};
+
+mod mcp_stdio;
+mod setup_hooks;
+
+const GIT_EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const DEFAULT_FP_EXTS: &[&str] = &[
+    ".java", ".kt", ".py", ".go", ".ts", ".tsx", ".js", ".jsx", ".vue", ".rs", ".xml", ".sql",
+    ".yaml", ".yml", ".json", ".md", ".docx", ".proto",
+];
+
+#[derive(Debug, Parser)]
 #[command(
     name = "cotouch",
     version,
-    about = "cotouch v5 native cross-layer contract & giant-page slicer engine"
+    about = "cotouch v5 native cross-layer contract verifier, giant-page slicer & MCP engine"
 )]
-struct Cli {}
+struct Cli {
+    #[arg(long, global = true, default_value = ".")]
+    root: PathBuf,
+
+    #[arg(long = "peer", global = true)]
+    peers: Vec<String>,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Explicitly configure IDE MCP, 4-line always_on rule, Claude hooks, and Git pre-commit
+    Setup(SetupArgs),
+    /// Return Full-Page Structural Skeleton TOC + 1-2 hop coupled regions & contracts
+    Slice(SliceArgs),
+    /// Compute cross-layer blast radius, same-table writers, affected tests & path trace
+    Brief(BriefArgs),
+    /// Read-only view of the current uncommitted diff ledger & contract checklist
+    Status(StatusArgs),
+    /// Run incremental diff or full-workspace cross-layer contract verification
+    Check(CheckArgs),
+    /// Manage external requirement evolution timeline, region history & client Markdown export
+    Timeline(TimelineArgs),
+    /// Generate a 100% offline zero-CDN single-file HTML CPG & checklist dashboard
+    Export(ExportArgs),
+
+    #[command(hide = true)]
+    Mcp,
+    #[command(hide = true)]
+    Hook(HookArgs),
+    #[command(hide = true)]
+    Fingerprint(FingerprintArgs),
+    #[command(name = "check-diff", hide = true)]
+    CheckDiff(CheckArgs),
+    #[command(name = "shape-check", hide = true)]
+    ShapeCheck(CheckArgs),
+}
+
+#[derive(Debug, Args)]
+struct SetupArgs {
+    #[arg(long)]
+    strict: bool,
+    #[arg(long)]
+    demo: bool,
+    #[arg(long)]
+    uninstall: bool,
+}
+
+#[derive(Debug, Args)]
+struct SliceArgs {
+    target: String,
+    #[arg(long, default_value_t = 2)]
+    max_hops: usize,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct BriefArgs {
+    target_or_query: String,
+    #[arg(long)]
+    to: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct StatusArgs {
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+struct CheckArgs {
+    #[arg(long)]
+    all: bool,
+    #[arg(long)]
+    strict: bool,
+    #[arg(long)]
+    deep_typecheck: bool,
+    #[arg(long)]
+    since_watermark: bool,
+    #[arg(long)]
+    mesh_registry: Option<PathBuf>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct TimelineArgs {
+    #[arg(long)]
+    export: Option<PathBuf>,
+    #[arg(long)]
+    file: Option<String>,
+    #[arg(long)]
+    json: bool,
+    #[command(subcommand)]
+    action: Option<TimelineAction>,
+}
+
+#[derive(Debug, Subcommand)]
+enum TimelineAction {
+    Add {
+        #[arg(long = "id", visible_alias = "req-id")]
+        id: Option<String>,
+        pos_id: Option<String>,
+        #[arg(long)]
+        title: String,
+        #[arg(long = "summary", visible_alias = "rule-summary")]
+        summary: String,
+        #[arg(long, default_value = "ACTIVE")]
+        status: String,
+        #[arg(long)]
+        supersedes: Option<i64>,
+        #[arg(long = "reason", visible_alias = "change-reason", default_value = "")]
+        reason: String,
+        #[arg(long = "anchor")]
+        anchors: Vec<String>,
+    },
+    Bind {
+        #[arg(long = "id", visible_alias = "req-id")]
+        id: Option<String>,
+        pos_id: Option<String>,
+        #[arg(long)]
+        version: Option<i64>,
+        #[arg(long)]
+        anchor: Option<String>,
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long, default_value = "*")]
+        target: String,
+    },
+    List {
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    History {
+        target: String,
+        #[arg(short = 'n', long = "max-count", default_value_t = 10)]
+        max_count: usize,
+    },
+}
+
+#[derive(Debug, Args)]
+struct ExportArgs {
+    #[arg(long)]
+    checklist: bool,
+    #[arg(long)]
+    focus: Option<String>,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct HookArgs {
+    stage: String,
+}
+
+#[derive(Debug, Args)]
+struct FingerprintArgs {
+    #[arg(long, default_value = "")]
+    walk_base: String,
+    #[arg(long = "ext")]
+    exts: Vec<String>,
+}
 
 fn main() {
     let cli = Cli::parse();
-    let _ = serde_json::to_string(&cli);
-    if let Err(err) = cotouch_core::verify_toolchain_spike() {
-        eprintln!("cotouch toolchain error: {err}");
-        std::process::exit(1);
+    match execute_cli(cli) {
+        Ok(code) => {
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Err(err) => {
+            eprintln!("cotouch error: {err}");
+            std::process::exit(1);
+        }
     }
+}
+
+fn execute_cli(cli: Cli) -> Result<i32> {
+    let root = cli.root.clone();
+    match cli.command {
+        None => {
+            let peers = resolve_peers(&root, &cli.peers, None)?;
+            run_bare_readonly(&root, &peers)?;
+            Ok(0)
+        }
+        Some(Commands::Setup(args)) => {
+            if args.demo {
+                println!("{}", setup_hooks::run_setup_demo()?);
+            } else if args.uninstall {
+                println!("{}", setup_hooks::run_setup_uninstall(&root)?);
+            } else {
+                let peers = resolve_peers(&root, &cli.peers, None)?;
+                println!("{}", setup_hooks::run_setup_install(&root, &peers, args.strict)?);
+            }
+            Ok(0)
+        }
+        Some(Commands::Slice(args)) => {
+            let peers = resolve_peers(&root, &cli.peers, None)?;
+            let store = index_workspace(&root, &peers)?;
+            let (file, sel) = parse_file_and_selector(&args.target);
+            let bundle = slice_region(&root, &store, file, sel, args.max_hops)?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&bundle)?);
+            } else {
+                println!("{}", format_slice_bundle(&bundle));
+            }
+            Ok(0)
+        }
+        Some(Commands::Brief(args)) => {
+            let peers = resolve_peers(&root, &cli.peers, None)?;
+            let store = index_workspace(&root, &peers)?;
+            let report = run_brief(&store, &args.target_or_query, args.to.as_deref())?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", format_brief_report(&report));
+            }
+            Ok(0)
+        }
+        Some(Commands::Status(args)) => {
+            let peers = resolve_peers(&root, &cli.peers, None)?;
+            let mut store = index_workspace(&root, &peers)?;
+            let snap = refresh_diff_ledger(&root, &mut store, "cli:status")?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&snap)?);
+            } else {
+                println!("{}", format_mcp_ledger_footer(&snap));
+            }
+            Ok(0)
+        }
+        Some(Commands::Check(args)) | Some(Commands::CheckDiff(args)) => {
+            run_check_cmd(&root, &cli.peers, args)
+        }
+        Some(Commands::ShapeCheck(mut args)) => {
+            args.all = true;
+            run_check_cmd(&root, &cli.peers, args)
+        }
+        Some(Commands::Timeline(args)) => {
+            let peers = resolve_peers(&root, &cli.peers, None)?;
+            run_timeline_cmd(&root, &peers, args)?;
+            Ok(0)
+        }
+        Some(Commands::Export(args)) => {
+            let peers = resolve_peers(&root, &cli.peers, None)?;
+            run_export_cmd(&root, &peers, args)?;
+            Ok(0)
+        }
+        Some(Commands::Mcp) => {
+            let peers = resolve_peers(&root, &cli.peers, None)?;
+            mcp_stdio::run_mcp_stdio(&root, &peers)?;
+            Ok(0)
+        }
+        Some(Commands::Hook(args)) => {
+            let peers = resolve_peers(&root, &cli.peers, None)?;
+            run_hook_cmd(&root, &peers, &args.stage)
+        }
+        Some(Commands::Fingerprint(args)) => {
+            let mut exts: Vec<String> = args
+                .exts
+                .iter()
+                .flat_map(|s| s.split(','))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if exts.is_empty() {
+                exts = DEFAULT_FP_EXTS.iter().map(|s| (*s).to_string()).collect();
+            }
+            let (rels, fp) = fingerprint_v1(&root, &args.walk_base, &exts)?;
+            let out = json!({
+                "expectedRels": rels,
+                "files": rels,
+                "fingerprint": fp,
+            });
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            Ok(0)
+        }
+    }
+}
+
+fn run_bare_readonly(root: &Path, peers: &[(String, PathBuf)]) -> Result<()> {
+    let mut store = index_workspace_readonly(root, peers)?;
+    let norm_root = normalize_disk_path(root);
+    let dirty = is_git_worktree_dirty(&norm_root)
+        || peers
+            .iter()
+            .any(|(_, p)| is_git_worktree_dirty(&normalize_disk_path(p)));
+
+    if dirty {
+        let snap = refresh_diff_ledger(root, &mut store, "cli:bare")?;
+        let report = run_check(
+            root,
+            &store,
+            &CheckOptions {
+                all: false,
+                git_range: None,
+            },
+        )?;
+        println!("{}", format_mcp_ledger_footer(&snap));
+        if !report.findings.is_empty() {
+            println!("{}", format_check_report(&report, "uncommitted worktree"));
+        }
+        return Ok(());
+    }
+
+    let (head_label, git_range) = if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD"]).is_some() {
+        let label = git_isolated(&norm_root, &["log", "-1", "--pretty=format:%h %s", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "HEAD".to_string());
+        let range = if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD~1"]).is_some() {
+            "HEAD~1..HEAD".to_string()
+        } else {
+            format!("{GIT_EMPTY_TREE_SHA1}..HEAD")
+        };
+        (label, Some(range))
+    } else {
+        ("clean workspace".to_string(), None)
+    };
+
+    let report = run_check(
+        root,
+        &store,
+        &CheckOptions {
+            all: false,
+            git_range,
+        },
+    )?;
+    println!("{}", format_check_report(&report, &format!("HEAD ({head_label})")));
+    println!(
+        "Hint: run `cotouch check --all` for a full-workspace audit, or `cotouch setup` to configure IDE MCP & Git hooks."
+    );
+    Ok(())
+}
+
+fn run_check_cmd(root: &Path, raw_peers: &[String], args: CheckArgs) -> Result<i32> {
+    let _ = (args.deep_typecheck, args.since_watermark);
+    let peers = resolve_peers(root, raw_peers, args.mesh_registry.as_deref())?;
+    let store = index_workspace(root, &peers)?;
+    let report = run_check(
+        root,
+        &store,
+        &CheckOptions {
+            all: args.all,
+            git_range: None,
+        },
+    )?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let mode = if args.all { "workspace --all" } else { "uncommitted diff" };
+        println!("{}", format_check_report(&report, mode));
+    }
+    Ok(if args.strict && report.high_count > 0 { 1 } else { 0 })
+}
+
+fn run_hook_cmd(root: &Path, peers: &[(String, PathBuf)], stage: &str) -> Result<i32> {
+    match stage.trim().to_ascii_lowercase().as_str() {
+        "session-start" | "compact" => {
+            let mut store = index_workspace(root, peers)?;
+            let snap = refresh_diff_ledger(root, &mut store, "hook:session")?;
+            println!("{}", format_mcp_ledger_footer(&snap));
+            Ok(0)
+        }
+        "stop" => {
+            let mut store = index_workspace(root, peers)?;
+            let snap = refresh_diff_ledger(root, &mut store, "hook:stop")?;
+            let footer = format_mcp_ledger_footer(&snap);
+            if !snap.high_breaks.is_empty() && !snap.stop_circuit_tripped {
+                eprintln!("{footer}");
+                Ok(2)
+            } else {
+                println!("{footer}");
+                Ok(0)
+            }
+        }
+        "pre-commit" => {
+            let store = index_workspace(root, peers)?;
+            let report = run_check(
+                root,
+                &store,
+                &CheckOptions {
+                    all: false,
+                    git_range: None,
+                },
+            )?;
+            if report.high_count > 0 {
+                eprintln!("{}", format_check_report(&report, "pre-commit --strict"));
+                Ok(1)
+            } else {
+                Ok(0)
+            }
+        }
+        other => Err(CotouchError::Message(format!("unknown hook stage '{other}'"))),
+    }
+}
+
+fn run_timeline_cmd(
+    root: &Path,
+    peers: &[(String, PathBuf)],
+    args: TimelineArgs,
+) -> Result<()> {
+    let mut store = index_workspace(root, peers)?;
+    if let Some(export_path) = &args.export {
+        let md = export_client_timeline_markdown(&store, args.file.as_deref())?;
+        if let Some(parent) = export_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(export_path, &md)?;
+        println!("Exported requirement timeline to {}", export_path.display());
+        return Ok(());
+    }
+
+    match args.action {
+        None => {
+            let entries = list_requirements(&store, args.file.as_deref())?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                println!("{}", format_timeline_entries(&entries));
+            }
+        }
+        Some(TimelineAction::List { file, json }) => {
+            let flt = file.as_deref().or(args.file.as_deref());
+            let entries = list_requirements(&store, flt)?;
+            if json || args.json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                println!("{}", format_timeline_entries(&entries));
+            }
+        }
+        Some(TimelineAction::Add {
+            id,
+            pos_id,
+            title,
+            summary,
+            status,
+            supersedes,
+            reason,
+            anchors,
+        }) => {
+            let req_id = id
+                .or(pos_id)
+                .ok_or_else(|| CotouchError::Message("missing --id <REQ_ID>".into()))?;
+            let parsed_status = parse_req_status(&status)?;
+            let anchor_targets: Vec<(String, String)> = anchors
+                .iter()
+                .map(|a| {
+                    let (f, sel) = parse_file_and_selector(a);
+                    (f.to_string(), sel.unwrap_or("*").to_string())
+                })
+                .collect();
+            let ver = add_requirement_event(
+                root,
+                &mut store,
+                &ReqAddInput {
+                    req_id: req_id.clone(),
+                    status: parsed_status,
+                    supersedes_version: supersedes,
+                    title,
+                    rule_summary: summary,
+                    change_reason: reason,
+                    anchor_targets,
+                },
+            )?;
+            println!("Recorded {req_id}@v{ver} ({parsed_status})");
+        }
+        Some(TimelineAction::Bind {
+            id,
+            pos_id,
+            version,
+            anchor,
+            file,
+            target,
+        }) => {
+            let req_id = id
+                .or(pos_id)
+                .ok_or_else(|| CotouchError::Message("missing --id <REQ_ID>".into()))?;
+            let (bind_file, bind_target) = if let Some(anc) = anchor {
+                let (f, sel) = parse_file_and_selector(&anc);
+                (f.to_string(), sel.unwrap_or("*").to_string())
+            } else {
+                let f = file.ok_or_else(|| {
+                    CotouchError::Message("missing --anchor <file[:target]> or --file".into())
+                })?;
+                (f, target)
+            };
+            let anc_id = bind_requirement_anchor(
+                root,
+                &mut store,
+                &req_id,
+                version,
+                &bind_file,
+                &bind_target,
+            )?;
+            println!("Bound {anc_id} ({req_id} -> {bind_file}::{bind_target})");
+        }
+        Some(TimelineAction::History { target, max_count }) => {
+            let (clean_file, sl, el) = resolve_history_span(root, &store, &target)?;
+            let commits =
+                query_git_region_history_on_demand(root, &clean_file, sl, el, max_count)?;
+            if commits.is_empty() {
+                println!("No commits found for {clean_file}[L{sl}-L{el}]");
+            } else {
+                for line in commits {
+                    println!("{line}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_export_cmd(root: &Path, peers: &[(String, PathBuf)], args: ExportArgs) -> Result<()> {
+    let mut store = index_workspace(root, peers)?;
+    let snap = if args.checklist {
+        Some(refresh_diff_ledger(root, &mut store, "cli:export")?)
+    } else {
+        None
+    };
+
+    let focus_ids: Option<HashSet<String>> = match args.focus.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(q) => {
+            let brief = run_brief(&store, q, None)?;
+            let mut ids: HashSet<String> = brief.seeds.into_iter().collect();
+            ids.extend(brief.coupled_hits.into_iter().map(|h| h.node_id));
+            Some(ids)
+        }
+        None => None,
+    };
+
+    let mut nstmt = store.conn().prepare(
+        "SELECT node_id, file, kind, role, name, start_line, end_line, confidence FROM nodes ORDER BY file ASC, start_line ASC, node_id ASC",
+    )?;
+    let all_nodes: Vec<(String, String, String, String, String, i64, i64, String)> = nstmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+
+    let nodes: Vec<_> = all_nodes
+        .into_iter()
+        .filter(|n| focus_ids.as_ref().is_none_or(|set| set.contains(&n.0)))
+        .collect();
+    let kept_set: HashSet<&str> = nodes.iter().map(|n| n.0.as_str()).collect();
+
+    let mut estmt = store.conn().prepare(
+        "SELECT src_id, dst_id, relation, confidence, evidence FROM edges ORDER BY relation ASC, src_id ASC",
+    )?;
+    let edges: Vec<(String, String, String, String, String)> = estmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|(s, d, _, _, _)| {
+            focus_ids.is_none() || kept_set.contains(s.as_str()) || kept_set.contains(d.as_str())
+        })
+        .collect();
+
+    let html = render_offline_dashboard_html(&nodes, &edges, args.focus.as_deref(), snap.as_ref());
+    if let Some(parent) = args.out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&args.out, html)?;
+    println!("Exported offline HTML dashboard to {}", args.out.display());
+    Ok(())
+}
+
+fn render_offline_dashboard_html(
+    nodes: &[(String, String, String, String, String, i64, i64, String)],
+    edges: &[(String, String, String, String, String)],
+    focus: Option<&str>,
+    checklist: Option<&LedgerSnapshot>,
+) -> String {
+    let mut out = String::with_capacity(16_384);
+    out.push_str(concat!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n",
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
+        "<title>cotouch v5 Offline Contract & Ledger Dashboard</title>\n<style>\n",
+        ":root{color-scheme:dark;--bg:#0f172a;--card:#1e293b;--line:#334155;--fg:#f8fafc;--muted:#94a3b8;--hi:#ef4444;--med:#f59e0b;--ok:#22c55e;}\n",
+        "body{margin:0;padding:24px;font:14px/1.5 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);}\n",
+        "h1,h2{margin:0 0 12px;} .bar{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:20px;}\n",
+        ".stat{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 16px;min-width:140px;}\n",
+        ".panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:20px;overflow-x:auto;}\n",
+        "input[type=search]{width:100%;max-width:420px;padding:8px 12px;border-radius:6px;border:1px solid var(--line);background:#0b1120;color:var(--fg);margin-bottom:14px;}\n",
+        "table{width:100%;border-collapse:collapse;font-size:13px;} th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);}\n",
+        ".badge-HIGH{color:var(--hi);font-weight:700;} .badge-MEDIUM{color:var(--med);font-weight:600;} .badge-OK{color:var(--ok);}\n",
+        "</style>\n</head>\n<body>\n<h1>cotouch v5 Cross-Layer Graph</h1>\n",
+    ));
+    let _ = writeln!(
+        out,
+        "<div class=\"bar\"><div class=\"stat\">Nodes: <strong>{}</strong></div><div class=\"stat\">Edges: <strong>{}</strong></div><div class=\"stat\">Focus: <strong>{}</strong></div></div>",
+        nodes.len(),
+        edges.len(),
+        esc_html(focus.unwrap_or("all"))
+    );
+
+    if let Some(snap) = checklist {
+        let _ = writeln!(
+            out,
+            "<div class=\"panel\"><h2>Live Diff Checklist (touched: {}, HIGH: {}, MEDIUM: {})</h2><table><thead><tr><th>Severity</th><th>Status</th><th>Target</th><th>Detail</th></tr></thead><tbody>",
+            snap.touched_files.len(),
+            snap.high_breaks.len(),
+            snap.medium_reminders.len()
+        );
+        if snap.items.is_empty() {
+            out.push_str("<tr><td colspan=\"4\" class=\"badge-OK\">Clean worktree (0 uncommitted breaks)</td></tr>");
+        } else {
+            for item in &snap.items {
+                let _ = writeln!(
+                    out,
+                    "<tr><td class=\"badge-{}\">{}</td><td>{}</td><td>{} {}</td><td>{}</td></tr>",
+                    item.severity,
+                    item.severity,
+                    item.status,
+                    esc_html(&item.target_file),
+                    esc_html(&item.display_span),
+                    esc_html(&item.context_note)
+                );
+            }
+        }
+        out.push_str("</tbody></table></div>\n");
+    }
+
+    out.push_str("<input type=\"search\" id=\"flt\" placeholder=\"Filter nodes or edges offline...\" oninput=\"const q=this.value.toLowerCase();document.querySelectorAll('tbody.f tr').forEach(r=>{r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';})\">\n");
+    out.push_str("<div class=\"panel\"><h2>CPG Nodes</h2><table><thead><tr><th>Node ID</th><th>Kind / Role</th><th>Name</th><th>Location</th><th>Confidence</th></tr></thead><tbody class=\"f\">");
+    for (nid, file, kind, role, name, sl, el, conf) in nodes {
+        let _ = writeln!(
+            out,
+            "<tr><td>{}</td><td>{} / {}</td><td>{}</td><td>{}:L{}-L{}</td><td>{}</td></tr>",
+            esc_html(nid),
+            esc_html(kind),
+            esc_html(role),
+            esc_html(name),
+            esc_html(file),
+            sl,
+            el,
+            esc_html(conf)
+        );
+    }
+    out.push_str("</tbody></table></div>\n<div class=\"panel\"><h2>Cross-Layer Edges</h2><table><thead><tr><th>Source</th><th>Relation</th><th>Destination</th><th>Confidence</th><th>Evidence</th></tr></thead><tbody class=\"f\">");
+    for (src, dst, rel, conf, ev) in edges {
+        let _ = writeln!(
+            out,
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc_html(src),
+            esc_html(rel),
+            esc_html(dst),
+            esc_html(conf),
+            esc_html(ev)
+        );
+    }
+    out.push_str("</tbody></table></div>\n</body>\n</html>\n");
+    out
+}
+
+fn esc_html(s: &str) -> String {
+    let sanitized = s.replace("http://", "http_//").replace("https://", "https_//");
+    let mut out = String::with_capacity(sanitized.len());
+    for ch in sanitized.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_file_and_selector(raw: &str) -> (&str, Option<&str>) {
+    let trimmed = raw.trim();
+    if let Some((file, sel)) = trimmed.split_once("::") {
+        let sel = sel.trim();
+        return (file.trim(), (!sel.is_empty()).then_some(sel));
+    }
+    let Some(idx) = trimmed.rfind(':') else {
+        return (trimmed, None);
+    };
+    let (before, after_colon) = trimmed.split_at(idx);
+    let after = after_colon[1..].trim();
+    if idx == 1 && before.as_bytes()[0].is_ascii_alphabetic() {
+        return (trimmed, None);
+    }
+    if !before.contains(['/', '\\', '.']) && after.contains(['/', '\\', '.']) {
+        return (trimmed, None);
+    }
+    if after.is_empty() || after.contains(['/', '\\']) {
+        return (trimmed, None);
+    }
+    (before.trim(), Some(after))
+}
+
+pub(crate) fn resolve_peers(
+    root: &Path,
+    raw_peers: &[String],
+    mesh_registry: Option<&Path>,
+) -> Result<Vec<(String, PathBuf)>> {
+    let norm_root = normalize_disk_path(root);
+    let mut out = Vec::new();
+    let mut used_aliases = HashSet::new();
+
+    let mut push_peer = |explicit_alias: Option<&str>, raw_path: &Path| {
+        let resolved = if raw_path.is_absolute() || raw_path.is_dir() {
+            raw_path.to_path_buf()
+        } else {
+            root.join(raw_path)
+        };
+        if normalize_disk_path(&resolved) == norm_root {
+            return;
+        }
+        let base_alias = explicit_alias
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| sanitize_alias(s))
+            .unwrap_or_else(|| {
+                resolved
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(sanitize_alias)
+                    .unwrap_or_else(|| "peer".to_string())
+            });
+        let mut alias = base_alias.clone();
+        let mut idx = 2usize;
+        while !used_aliases.insert(alias.clone()) {
+            alias = format!("{base_alias}_{idx}");
+            idx += 1;
+        }
+        out.push((alias, resolved));
+    };
+
+    for spec in raw_peers {
+        let t = spec.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some((lhs, rhs)) = t.split_once('=') {
+            if !lhs.trim().is_empty() && !lhs.contains(['/', '\\', ':']) && !rhs.trim().is_empty() {
+                push_peer(Some(lhs), Path::new(rhs.trim()));
+                continue;
+            }
+        }
+        push_peer(None, Path::new(t));
+    }
+
+    if let Some(reg_path) = mesh_registry {
+        let raw = fs::read_to_string(reg_path)?;
+        let doc: Value = serde_json::from_str(&raw)
+            .or_else(|_| serde_yaml::from_str(&raw))
+            .map_err(|e| CotouchError::Message(format!("invalid mesh registry {}: {e}", reg_path.display())))?;
+        let base = reg_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(root);
+        let target = doc
+            .get("peers")
+            .or_else(|| doc.get("repos"))
+            .or_else(|| doc.get("services"))
+            .unwrap_or(&doc);
+        match target {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if let Some(p) = v.as_str().or_else(|| v.get("path").and_then(Value::as_str)) {
+                        let cand = Path::new(p);
+                        let joined = if cand.is_absolute() { cand.to_path_buf() } else { base.join(cand) };
+                        push_peer(Some(k), &joined);
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Some(p) = item.as_str() {
+                        let cand = Path::new(p);
+                        let joined = if cand.is_absolute() { cand.to_path_buf() } else { base.join(cand) };
+                        push_peer(None, &joined);
+                    } else if let Some(p) = item.get("path").and_then(Value::as_str) {
+                        let alias = item
+                            .get("alias")
+                            .or_else(|| item.get("name"))
+                            .and_then(Value::as_str);
+                        let cand = Path::new(p);
+                        let joined = if cand.is_absolute() { cand.to_path_buf() } else { base.join(cand) };
+                        push_peer(alias, &joined);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn sanitize_alias(s: &str) -> String {
+    let cleaned: String = s
+        .trim()
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c })
+        .collect();
+    if cleaned.is_empty() { "peer".into() } else { cleaned }
+}
+
+pub(crate) fn parse_req_status(raw: &str) -> Result<ReqStatus> {
+    raw.trim()
+        .to_ascii_uppercase()
+        .parse::<ReqStatus>()
+        .map_err(CotouchError::Message)
+}
+
+pub(crate) fn resolve_history_span(
+    root: &Path,
+    store: &Store,
+    raw_target: &str,
+) -> Result<(String, usize, usize)> {
+    let (file, sel_opt) = parse_file_and_selector(raw_target);
+    if let Some(sel) = sel_opt {
+        if let Some((sl, el)) = parse_explicit_line_range(sel) {
+            return Ok((file.to_string(), sl, el));
+        }
+        if let Ok(bundle) = slice_region(root, store, file, Some(sel), 0) {
+            if let Some(seed) = bundle
+                .regions
+                .iter()
+                .find(|r| r.region_id == bundle.seed_region_id)
+                .or_else(|| bundle.regions.first())
+            {
+                return Ok((file.to_string(), seed.start_line, seed.end_line));
+            }
+        }
+        let norm_file = file.replace('\\', "/");
+        let clean = norm_file.trim_start_matches("./");
+        let like_id = format!("%{sel}%");
+        if let Ok((sl, el)) = store.conn().query_row(
+            "SELECT start_line, end_line FROM nodes WHERE (file = ?1 OR file LIKE '%:' || ?1) AND (name = ?2 OR node_id = ?2 OR node_id LIKE ?3) AND start_line > 0 ORDER BY start_line ASC LIMIT 1",
+            params![clean, sel, like_id],
+            |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)),
+        ) {
+            return Ok((file.to_string(), sl, el.max(sl)));
+        }
+        return Err(CotouchError::Message(format!(
+            "no region or symbol matching '{sel}' in {file}"
+        )));
+    }
+
+    let req_p = Path::new(file);
+    if req_p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Ok((file.to_string(), 1, 1));
+    }
+    let full = if req_p.is_absolute() {
+        req_p.to_path_buf()
+    } else {
+        normalize_disk_path(root).join(req_p)
+    };
+    let max_lines = fs::read_to_string(&full)
+        .map(|s| s.lines().count().max(1))
+        .unwrap_or(1);
+    Ok((file.to_string(), 1, max_lines))
+}
+
+fn parse_explicit_line_range(sel: &str) -> Option<(usize, usize)> {
+    let clean = sel.trim();
+    if let Some((a, b)) = clean
+        .split_once('-')
+        .or_else(|| clean.split_once(".."))
+        .or_else(|| clean.split_once(','))
+    {
+        let sl: usize = a.trim().trim_start_matches(['L', 'l']).parse().ok()?;
+        let el: usize = b.trim().trim_start_matches(['L', 'l']).parse().ok()?;
+        if sl >= 1 && el >= sl {
+            return Some((sl, el));
+        }
+    }
+    let single: usize = clean.trim_start_matches(['L', 'l']).parse().ok()?;
+    (single >= 1).then_some((single, single))
+}
+
+pub(crate) fn format_slice_bundle(b: &SliceBundle) -> String {
+    let mut out = String::new();
+    out.push_str(&b.skeleton_toc);
+    let _ = writeln!(
+        out,
+        "\n\n## Sliced Coupled Regions ({}/{} lines, seed: {})",
+        b.sliced_lines, b.total_file_lines, b.seed_region_id
+    );
+    for r in &b.regions {
+        let _ = writeln!(
+            out,
+            "### {} ({}) — {} [L{}-L{}]\n{}",
+            r.region_id, r.kind, r.label, r.start_line, r.end_line, r.code
+        );
+    }
+    if !b.coupled_contracts.is_empty() {
+        let _ = writeln!(out, "\n## Coupled Contracts ({})", b.coupled_contracts.len());
+        for c in &b.coupled_contracts {
+            let _ = writeln!(
+                out,
+                "- {} ({}, {}) @ {}:L{}-L{}",
+                c.node_id, c.kind, c.role, c.file, c.start_line, c.end_line
+            );
+        }
+    }
+    if !b.active_requirements.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n## Active & Superseded Requirements ({})",
+            b.active_requirements.len()
+        );
+        for req in &b.active_requirements {
+            let _ = writeln!(out, "- {req}");
+        }
+    }
+    out.trim_end().to_string()
+}
+
+pub(crate) fn format_brief_report(r: &BriefReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[cotouch brief] query=\"{}\" | seeds={} | hits={}",
+        r.query,
+        r.seeds.len(),
+        r.coupled_hits.len()
+    );
+    if !r.path_trace.is_empty() {
+        let _ = writeln!(out, "Path Trace: {}", r.path_trace.join(" -> "));
+    }
+    for h in &r.coupled_hits {
+        let _ = writeln!(
+            out,
+            "  - {} ({}/{}) @ {}:L{}-L{} [rrf={:.4}]",
+            h.node_id, h.kind, h.role, h.file, h.start_line, h.end_line, h.rrf_score
+        );
+    }
+    if !r.table_writers.is_empty() {
+        out.push_str("Table Writers:\n");
+        for w in &r.table_writers {
+            let mode = if w.is_deferred { "deferred" } else { "direct" };
+            let _ = writeln!(
+                out,
+                "  - table:{} <- {} ({}:L{}) [{}]",
+                w.table, w.writer_node_id, w.file, w.start_line, mode
+            );
+        }
+    }
+    if !r.affected_tests.is_empty() {
+        out.push_str("Affected Tests:\n");
+        for t in &r.affected_tests {
+            let _ = writeln!(out, "  - {} @ {}:L{}", t.node_id, t.file, t.start_line);
+        }
+    }
+    if !r.active_requirements.is_empty() {
+        out.push_str("Requirements:\n");
+        for req in &r.active_requirements {
+            let _ = writeln!(out, "  - {req}");
+        }
+    }
+    if !r.blind_spots.is_empty() {
+        out.push_str("Blind Spots:\n");
+        for bs in &r.blind_spots {
+            let _ = writeln!(out, "  - {} @ {}:L{}", bs.node_id, bs.file, bs.start_line);
+        }
+    }
+    out.trim_end().to_string()
+}
+
+pub(crate) fn format_check_report(r: &CheckReport, label: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[cotouch check] scope={label} | touched={} | HIGH={} | MEDIUM={}",
+        r.touched_files.len(),
+        r.high_count,
+        r.medium_count
+    );
+    for f in &r.findings {
+        let _ = writeln!(
+            out,
+            "  [{}] {} @ {}:L{}-L{} — {}",
+            f.severity, f.code, f.target_file, f.start_line, f.end_line, f.message
+        );
+    }
+    out.trim_end().to_string()
+}
+
+pub(crate) fn format_timeline_entries(entries: &[ReqTimelineEntry]) -> String {
+    if entries.is_empty() {
+        return "[cotouch timeline] 0 requirement events recorded.".to_string();
+    }
+    let mut out = String::new();
+    for e in entries {
+        let _ = writeln!(
+            out,
+            "{}@v{} [{}] {} — {}",
+            e.req_id, e.version, e.status, e.title, e.rule_summary
+        );
+        for a in &e.anchors {
+            let _ = writeln!(
+                out,
+                "  anchor: {} :: {} ({})",
+                a.file, a.target_id, a.bind_state
+            );
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn normalize_disk_path(p: &Path) -> PathBuf {
+    let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    #[cfg(windows)]
+    {
+        let raw = canon.to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    canon
+}
+
+fn is_git_worktree_dirty(norm_dir: &Path) -> bool {
+    git_isolated(norm_dir, &["-c", "core.quotepath=false", "status", "--porcelain"])
+        .is_some_and(|out| !out.trim().is_empty())
+}
+
+fn git_isolated(norm_dir: &Path, args: &[&str]) -> Option<String> {
+    if !norm_dir.join(".git").exists() {
+        return None;
+    }
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(norm_dir).args(args);
+    if let Some(parent) = norm_dir.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    let out = cmd.output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -23,11 +1102,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_cli_bootstrap_and_tempdir() {
-        let tmp = tempfile::tempdir().expect("tempdir must succeed");
-        assert!(tmp.path().exists());
-        let cli = Cli::try_parse_from(["cotouch"]).expect("bare cotouch CLI parse must succeed");
-        let encoded = serde_json::to_string(&cli).expect("CLI serialization must succeed");
-        assert_eq!(encoded, "{}");
+    fn test_cli_bootstrap_and_windows_safe_selector_split() {
+        let cli = Cli::try_parse_from(["cotouch"]).expect("bare cotouch parse must succeed");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.root, PathBuf::from("."));
+
+        assert_eq!(
+            parse_file_and_selector(r"D:\repo\src\views\Order.vue"),
+            (r"D:\repo\src\views\Order.vue", None)
+        );
+        assert_eq!(
+            parse_file_and_selector(r"D:\repo\src\views\Order.vue:modal#coupon"),
+            (r"D:\repo\src\views\Order.vue", Some("modal#coupon"))
+        );
+        assert_eq!(
+            parse_file_and_selector("C:/repo/Order.vue:10-25"),
+            ("C:/repo/Order.vue", Some("10-25"))
+        );
+        assert_eq!(
+            parse_file_and_selector("web:src/views/Order.vue"),
+            ("web:src/views/Order.vue", None)
+        );
+        assert_eq!(
+            parse_file_and_selector("web:src/views/Order.vue:coupon"),
+            ("web:src/views/Order.vue", Some("coupon"))
+        );
+        assert_eq!(
+            parse_file_and_selector("src/Order.vue::modal#coupon"),
+            ("src/Order.vue", Some("modal#coupon"))
+        );
     }
 }

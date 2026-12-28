@@ -1,0 +1,27 @@
+{
+  "name": "cotouch",
+  "version": "5.0.0",
+  "description": "Native cross-layer contract verifier, giant-page slicer, and compaction-immune MCP server",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Malommmm/cotouch.git"
+  },
+  "bin": {
+    "cotouch": "bin/cotouch.js"
+  },
+  "files": [
+    "bin/"
+  ],
+  "optionalDependencies": {
+    "@cotouch/cli-darwin-arm64": "5.0.0",
+    "@cotouch/cli-darwin-x64": "5.0.0",
+    "@cotouch/cli-linux-arm64": "5.0.0",
+    "@cotouch/cli-linux-x64": "5.0.0",
+    "@cotouch/cli-win32-arm64": "5.0.0",
+    "@cotouch/cli-win32-x64": "5.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

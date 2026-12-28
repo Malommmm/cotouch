@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "cotouch"
+version = "5.0.0"
+description = "Native cross-layer contract verifier, giant-page slicer, and compaction-immune MCP server"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+
+[project.urls]
+Repository = "https://github.com/Malommmm/cotouch"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "Cargo.toml"
+strip = true
