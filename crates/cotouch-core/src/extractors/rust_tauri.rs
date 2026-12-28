@@ -1,6 +1,6 @@
 use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, fs, path::{Path, PathBuf}, process::Command};
 use serde_json::{json, Value};
-use syn::{spanned::Spanned, visit::{self, Visit}, Attribute, Expr, Fields, FnArg, GenericArgument, Item, ItemEnum, ItemFn, ItemStruct, Pat, PathArguments, ReturnType, Type, UseTree, Visibility};
+use syn::{spanned::Spanned, visit::{self, Visit}, Attribute, Expr, Fields, FnArg, GenericArgument, Item, ItemEnum, ItemFn, ItemStruct, Pat, PathArguments, ReturnType, Type, UseTree};
 use crate::extractors::rust_axum_sqlx::extract_axum_actix_and_inline_sqlx;
 use crate::extractors::{is_minified, normalize_disk_path, read_lossy, rel_under_root, LanguageExtractor, RepoContext, PRUNE_ALWAYS};
 use crate::{schema::{Confidence, EdgeRelation, EdgeRow, ExtractedUnit, NodeKind, NodeRole, NodeRow, Provenance}, Result};
@@ -17,10 +17,11 @@ pub fn discover_rust_crate_roots(repo_root: &Path) -> Vec<PathBuf> {
     if norm_root.join("Cargo.toml").is_file() { resolve_manifest_dir(&norm_root, &norm_root, &mut out); } else { scan_nested_manifests(&norm_root, &norm_root, &mut out); }
     out.into_iter().collect()
 }
+fn is_under_or_eq_root(p: &Path, norm_root: &Path) -> bool { p == norm_root || rel_under_root(p, norm_root).is_some() }
 fn is_allowed_crate(dir: &Path, norm_root: &Path) -> Option<PathBuf> {
-    if !dir.join("Cargo.toml").is_file() { return None; }
+    if !is_under_or_eq_root(dir, norm_root) { return None; }
     let norm = normalize_disk_path(dir);
-    (norm == *norm_root || rel_under_root(&norm, norm_root).is_some()).then_some(norm)
+    (is_under_or_eq_root(&norm, norm_root) && norm.join("Cargo.toml").is_file()).then_some(norm)
 }
 fn resolve_manifest_dir(manifest_dir: &Path, norm_root: &Path, out: &mut BTreeSet<PathBuf>) {
     if let Some(pkgs) = try_cargo_metadata(manifest_dir, norm_root).filter(|p| !p.is_empty()) { out.extend(pkgs); return; }
@@ -92,13 +93,16 @@ fn extract_quoted_strings(s: &str) -> Vec<String> {
 }
 fn expand_member_glob(base: &Path, pattern: &str, norm_root: &Path) -> Vec<PathBuf> {
     let clean = pattern.trim().replace('\\', "/");
+    if clean.is_empty() || clean.starts_with('/') || clean.contains(':') || Path::new(&clean).is_absolute() { return Vec::new(); }
     let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
     let mut out = Vec::new(); walk_glob(base, &segs, norm_root, &mut out); out
 }
 fn walk_glob(cur: &Path, segs: &[&str], norm_root: &Path, out: &mut Vec<PathBuf>) {
+    if !is_under_or_eq_root(cur, norm_root) { return; }
     let Some((&head, tail)) = segs.split_first() else { if let Some(ok) = is_allowed_crate(cur, norm_root) { out.push(ok); } return; };
-    if head == ".." { if let Some(p) = cur.parent() { walk_glob(p, tail, norm_root, out); } }
-    else if head.contains('*') {
+    if head == ".." {
+        if cur != norm_root { if let Some(p) = cur.parent().filter(|p| is_under_or_eq_root(p, norm_root)) { walk_glob(p, tail, norm_root, out); } }
+    } else if head.contains('*') {
         let Ok(entries) = fs::read_dir(cur) else { return };
         for e in entries.flatten() {
             let (Ok(ft), name) = (e.file_type(), e.file_name()) else { continue };
@@ -106,7 +110,10 @@ fn walk_glob(cur: &Path, segs: &[&str], norm_root: &Path, out: &mut Vec<PathBuf>
                 walk_glob(&e.path(), tail, norm_root, out);
             }
         }
-    } else if !head.starts_with('.') && !PRUNE_ALWAYS.contains(&head) && cur.join(head).is_dir() { walk_glob(&cur.join(head), tail, norm_root, out); }
+    } else if !head.starts_with('.') && !PRUNE_ALWAYS.contains(&head) {
+        let next = cur.join(head);
+        if is_under_or_eq_root(&next, norm_root) && fs::symlink_metadata(&next).ok().is_some_and(|m| m.file_type().is_dir()) { walk_glob(&next, tail, norm_root, out); }
+    }
 }
 fn wildcard_match(pat: &str, text: &str) -> bool {
     if pat == "*" { return true; }
@@ -177,8 +184,8 @@ fn extract_items_pass<'a>(
 ) {
     for item in items {
         match item {
-            Item::Struct(s) if should_extract_dto(&s.attrs, &s.vis) => extract_struct_dto(s, qfile, sc, nodes, edges),
-            Item::Enum(e) if should_extract_dto(&e.attrs, &e.vis) => extract_enum_dto(e, qfile, nodes),
+            Item::Struct(s) if should_extract_dto(&s.attrs) => extract_struct_dto(s, qfile, sc, nodes, edges),
+            Item::Enum(e) if should_extract_dto(&e.attrs) => extract_enum_dto(e, qfile, nodes),
             Item::Fn(f) => { fns_out.push(f); if let Some(rule) = find_tauri_cmd_attr(&f.attrs, sc.tauri_in_scope) { extract_tauri_cmd(f, &rule, qfile, sc, nodes, edges); } }
             Item::Macro(m) if !m.mac.path.is_ident("macro_rules") => {
                 let (mname, lines) = (path_str(&m.mac.path), span_range(m));
@@ -228,10 +235,9 @@ fn extract_tauri_cmd(f: &ItemFn, rename_rule: &str, qfile: &str, sc: &FileScope,
     if !meta["js_precision_risks"].as_array().unwrap().is_empty() { meta["precision_code"] = json!("JS_PRECISION_LOSS_RISK"); }
     nodes.insert(nid.clone(), make_syn_node(nid, qfile, NodeKind::TauriCmd, NodeRole::Controller, fn_name, lines, Confidence::Exact, meta));
 }
-fn should_extract_dto(attrs: &[Attribute], vis: &Visibility) -> bool {
-    if matches!(vis, Visibility::Public(_) | Visibility::Restricted(_)) { return true; }
+fn should_extract_dto(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
-        if a.path().is_ident("serde") { return true; }
+        if a.path().segments.last().is_some_and(|s| matches!(s.ident.to_string().as_str(), "serde" | "serde_as")) { return true; }
         let mut hit = false;
         if a.path().is_ident("derive") {
             let _ = a.parse_nested_meta(|m| { if m.path.segments.last().is_some_and(|s| DTO_DERIVES.contains(&s.ident.to_string().as_str())) { hit = true; } Ok(()) });

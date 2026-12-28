@@ -41,7 +41,7 @@ exclude = [
     write_fixture(
         root,
         "crates/domain/Cargo.toml",
-        "[package]\nname = \"domain\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nnonexistent_offline_probe_dep = \"99.99.99\"\n",
+        "[package]\nname = \"domain\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nbroken_ws_inherit_probe = { workspace = true }\n",
     );
     write_fixture(root, "crates/domain/src/lib.rs", "pub struct OrderId(pub i64);\n");
     write_fixture(
@@ -59,6 +59,17 @@ exclude = [
         !root.join("Cargo.lock").exists(),
         "fixture must NOT have Cargo.lock"
     );
+    if let Ok(meta_out) = std::process::Command::new("cargo")
+        .args(["metadata", "--offline", "--no-deps", "--format-version", "1", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .current_dir(root)
+        .output()
+    {
+        assert!(
+            !meta_out.status.success(),
+            "cargo metadata --offline --no-deps MUST fail on uninherited workspace dep so parse_cargo_toml_fallback is genuinely exercised"
+        );
+    }
 
     let crate_roots = discover_rust_crate_roots(root);
     let rel_names: Vec<String> = crate_roots
@@ -794,4 +805,241 @@ mod tests {
         .query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0))
         .unwrap();
     assert!(persisted_count >= 10);
+}
+
+#[test]
+fn test_fix_r1_walk_glob_parent_escape_and_windows_drive_prefix_rejected() {
+    let outer = tempfile::tempdir().expect("outer tempdir");
+    write_fixture(
+        outer.path(),
+        "sibling-secret/Cargo.toml",
+        "[package]\nname = \"sibling-secret\"\nversion = \"0.1.0\"\n",
+    );
+
+    let root = outer.path().join("workspace-root");
+    fs::create_dir_all(&root).unwrap();
+    // Force cargo metadata --no-deps failure via uninherited workspace dependency so fallback glob walker runs
+    write_fixture(
+        &root,
+        "Cargo.toml",
+        r#"[workspace]
+members = [
+    "../*",
+    "../sibling-secret",
+    "C:/Windows/*",
+    "/abs/escape/*",
+    "crates/safe-member",
+]
+"#,
+    );
+    write_fixture(
+        &root,
+        "crates/safe-member/Cargo.toml",
+        "[package]\nname = \"safe-member\"\nversion = \"0.1.0\"\n[dependencies]\nforce_fallback = { workspace = true }\n",
+    );
+
+    let roots = discover_rust_crate_roots(&root);
+    let names: Vec<String> = roots
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["safe-member".to_string()],
+        "fallback glob walker must reject ../*, ../sibling-secret, drive-prefixed, and absolute patterns"
+    );
+}
+
+#[test]
+fn test_fix_r1_unclosed_proto_blocks_at_eof_never_panic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+
+    // Exact 3-token EOF right after `{` (`toks.len() == i + 3`)
+    write_fixture(
+        root,
+        "proto/truncated_brace.proto",
+        "message TruncatedAtOpenBrace {",
+    );
+    // Truncated mid-message without closing `}` — must not panic or drop last field
+    write_fixture(
+        root,
+        "proto/truncated_field.proto",
+        "syntax = \"proto3\";\nmessage PartialOrder {\n  string last_field = 1;",
+    );
+    // Truncated mid-service rpc block at EOF
+    write_fixture(
+        root,
+        "proto/truncated_service.proto",
+        "service PartialSvc { rpc Create (PartialOrder) returns (PartialOrder) {",
+    );
+
+    let ctx = RepoContext::new("", root);
+    let unit = ingest_rust_sqlx_and_passive_contracts(&ctx)
+        .expect("unclosed .proto blocks at EOF must not panic");
+
+    assert!(unit.nodes.iter().any(|n| n.node_id == "type:TruncatedAtOpenBrace"));
+    let partial = unit
+        .nodes
+        .iter()
+        .find(|n| n.node_id == "type:PartialOrder")
+        .expect("type:PartialOrder must be emitted");
+    let meta: Value = serde_json::from_str(&partial.meta_json).unwrap();
+    assert_eq!(meta["fields"], serde_json::json!(["last_field"]));
+    assert!(unit.nodes.iter().any(|n| n.node_id == "api:GRPC:/PartialSvc/Create"));
+}
+
+#[test]
+fn test_fix_r1_non_serde_pub_structs_and_enums_not_emitted_as_dtos() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = r#"use serde::Serialize;
+
+pub struct AppState {
+    pub max_conns: usize,
+}
+
+pub(crate) struct OrderRepository {
+    pub shard_id: u64,
+}
+
+pub enum InternalError {
+    DbDown,
+    Timeout(u64),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicOrderDto {
+    pub order_id: String,
+    pub amount_cents: i64,
+}
+"#;
+    let ctx = RepoContext::new("", tmp.path());
+    let unit = RustTauriExtractor::new()
+        .extract(&ctx, "src/service.rs", src)
+        .unwrap();
+
+    let ids: Vec<&str> = unit.nodes.iter().map(|n| n.node_id.as_str()).collect();
+    assert!(ids.contains(&"type:PublicOrderDto"), "got: {ids:?}");
+    assert!(!ids.contains(&"type:AppState"), "non-DTO pub struct must not emit TypeContract: {ids:?}");
+    assert!(!ids.contains(&"type:OrderRepository"), "non-DTO pub(crate) struct must not emit TypeContract: {ids:?}");
+    assert!(!ids.contains(&"enum:InternalError"), "non-DTO pub enum must not emit EnumType: {ids:?}");
+}
+
+#[test]
+fn test_fix_r1_sqlx_db_name_dialect_unknown_views_ctes_and_schema_qualified_insert() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+
+    write_fixture(
+        root,
+        "migrations/001_init.sql",
+        "CREATE TABLE public.orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL, legacy_discount INT);\n",
+    );
+    write_fixture(
+        root,
+        "migrations/002_drop.sql",
+        "ALTER TABLE public.orders DROP COLUMN legacy_discount;\n",
+    );
+
+    // 1. SQLite & MySQL double-quoted string literals must NOT be treated as missing column identifiers
+    write_fixture(
+        root,
+        ".sqlx/query-sqlite.json",
+        r#"{"db_name":"SQLite","query":"SELECT id, status FROM orders WHERE status = \"paid\""}"#,
+    );
+    write_fixture(
+        root,
+        ".sqlx/query-mysql.json",
+        r#"{"db_name":"MySQL","query":"SELECT id, status FROM orders WHERE status = \"shipped\""}"#,
+    );
+
+    // 2. Query joining known `orders` with untracked view `v_rollup` and CTE `c(cte_col)` must NOT blame `orders` for `view_col` or `cte_col`
+    write_fixture(
+        root,
+        ".sqlx/query-mixed-view-cte.json",
+        r#"{"db_name":"PostgreSQL","query":"WITH c(cte_col) AS (SELECT id FROM orders) SELECT id, view_col, cte_col FROM orders JOIN v_rollup ON v_rollup.order_id = orders.id JOIN c ON c.id = orders.id"}"#,
+    );
+
+    // 3. Schema-qualified INSERT INTO public.orders must normalize to table:orders AND detect dropped legacy_discount
+    write_fixture(
+        root,
+        ".sqlx/query-schema-insert.json",
+        r#"{"db_name":"PostgreSQL","query":"INSERT INTO public.orders (id, status, legacy_discount) VALUES ($1, $2, $3)"}"#,
+    );
+
+    let ctx = RepoContext::new("", root);
+    let unit = ingest_rust_sqlx_and_passive_contracts(&ctx).unwrap();
+
+    let drifts_for = |qfile: &str| -> Vec<Value> {
+        let nid = format!("sqlx_query:{qfile}");
+        let node = unit.nodes.iter().find(|n| n.node_id == nid).unwrap_or_else(|| panic!("missing {nid}"));
+        let meta: Value = serde_json::from_str(&node.meta_json).unwrap();
+        meta["sqlx_schema_drift"].as_array().unwrap().clone()
+    };
+
+    assert!(
+        drifts_for(".sqlx/query-sqlite.json").is_empty(),
+        "SQLite double-quoted literal \"paid\" must not trigger SQLX_SCHEMA_DRIFT: {:?}",
+        drifts_for(".sqlx/query-sqlite.json")
+    );
+    assert!(
+        drifts_for(".sqlx/query-mysql.json").is_empty(),
+        "MySQL double-quoted literal \"shipped\" must not trigger SQLX_SCHEMA_DRIFT: {:?}",
+        drifts_for(".sqlx/query-mysql.json")
+    );
+    assert!(
+        drifts_for(".sqlx/query-mixed-view-cte.json").is_empty(),
+        "unqualified columns in queries joining untracked views/CTEs must not falsely blame orders: {:?}",
+        drifts_for(".sqlx/query-mixed-view-cte.json")
+    );
+
+    let ins_drifts = drifts_for(".sqlx/query-schema-insert.json");
+    assert_eq!(ins_drifts.len(), 1, "schema-qualified INSERT must detect dropped legacy_discount: {ins_drifts:?}");
+    assert_eq!(ins_drifts[0]["table"], "orders");
+    assert_eq!(ins_drifts[0]["missing_column"], "legacy_discount");
+    assert!(unit.edges.iter().any(|e| {
+        e.src_id == "sqlx_query:.sqlx/query-schema-insert.json"
+            && e.dst_id == "table:orders"
+            && e.relation == EdgeRelation::WritesTable
+    }));
+    assert!(!unit.edges.iter().any(|e| e.dst_id == "table:public.orders"));
+}
+
+#[test]
+fn test_fix_r1_axum_typed_local_router_and_explicit_return() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = r#"use axum::{routing::{get, post}, Router};
+
+pub struct AppState;
+
+pub fn item_sub_routes() -> Router<AppState> {
+    let sub: Router<AppState> = Router::new().route("/:item_id", get(get_item));
+    return sub;
+}
+
+pub fn build_api() -> Router<AppState> {
+    let app: axum::Router<AppState> = Router::new()
+        .nest("/api/items", item_sub_routes())
+        .route("/api/ready", post(mark_ready));
+    return app;
+}
+
+async fn get_item() -> &'static str { "item" }
+async fn mark_ready() -> &'static str { "ready" }
+"#;
+    let ctx = RepoContext::new("", tmp.path());
+    let unit = RustTauriExtractor::new()
+        .extract(&ctx, "src/router.rs", src)
+        .unwrap();
+
+    let eps: Vec<&str> = unit
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Endpoint)
+        .map(|n| n.node_id.as_str())
+        .collect();
+    assert!(eps.contains(&"api:GET:/api/items/{}"), "got: {eps:?}");
+    assert!(eps.contains(&"api:POST:/api/ready"), "got: {eps:?}");
+    assert!(!eps.contains(&"api:GET:/{}"), "nested sub-router must not leak unprefixed route: {eps:?}");
 }

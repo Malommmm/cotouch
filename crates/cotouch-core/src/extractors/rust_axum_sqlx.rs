@@ -20,16 +20,10 @@ pub(crate) fn extract_axum_actix_and_inline_sqlx(file: &syn::File, qfile: &str, 
     for f in &all_fns { ActixScopeVisitor { mounts: &mut scope_mounts, routes: &mut actix_inline }.visit_block(&f.block); }
     for f in &all_fns {
         let (fn_name, lines) = (f.sig.ident.to_string(), fn_span_range(f));
-        for (verb, attr_path) in parse_actix_route_attrs(&f.attrs) {
-            for p in scope_mounts.get(&fn_name).map_or_else(|| vec![attr_path.clone()], |ps| ps.iter().map(|pr| join_paths(pr, &attr_path)).collect()) {
-                emit_route(&p, &verb, Some(&fn_name), lines, qfile, &sigs, known_enums, &mut nodes, &mut edges, handler_endpoints);
-            }
-        }
+        for (verb, ap) in parse_actix_route_attrs(&f.attrs) { for p in scope_mounts.get(&fn_name).map_or_else(|| vec![ap.clone()], |ps| ps.iter().map(|pr| join_paths(pr, &ap)).collect()) { emit_route(&p, &verb, Some(&fn_name), lines, qfile, &sigs, known_enums, &mut nodes, &mut edges, handler_endpoints); } }
     }
     for _ in 0..2 { for f in &all_fns { let routes = eval_fn_routers(f, &fn_routers, &mut nested_fns); if !routes.is_empty() { fn_routers.insert(f.sig.ident.to_string(), routes); } } }
-    for r in actix_inline.iter().chain(fn_routers.iter().filter(|(k, _)| !nested_fns.contains(*k)).flat_map(|(_, v)| v.iter())) {
-        emit_route(&r.path, &r.method, r.handler.as_deref(), r.lines, qfile, &sigs, known_enums, &mut nodes, &mut edges, handler_endpoints);
-    }
+    for r in actix_inline.iter().chain(fn_routers.iter().filter(|(k, _)| !nested_fns.contains(*k)).flat_map(|(_, v)| v.iter())) { emit_route(&r.path, &r.method, r.handler.as_deref(), r.lines, qfile, &sigs, known_enums, &mut nodes, &mut edges, handler_endpoints); }
     for f in &all_fns {
         let fname = f.sig.ident.to_string();
         let owners = if tauri_cmds.contains(&fname) { vec![format!("tauri_cmd:{fname}")] } else { handler_endpoints.get(&fname).cloned().unwrap_or_else(|| vec![file_id.to_string()]) };
@@ -39,23 +33,17 @@ pub(crate) fn extract_axum_actix_and_inline_sqlx(file: &syn::File, qfile: &str, 
     unit.nodes.extend(nodes.into_values()); unit.edges.extend(edges.into_values());
 }
 fn emit_block_sqlx(blk: &syn::Block, sqlx_in_scope: bool, owners: &[String], qfile: &str, edges: &mut BTreeMap<(String, String, EdgeRelation), EdgeRow>) {
-    let mut vis = InlineSqlxVisitor { sqlx_in_scope, queries: Vec::new() };
-    vis.visit_block(blk);
-    for (sql, line) in vis.queries {
-        let info = analyze_sql_query(&sql);
-        for o in owners { for (set, rel) in [(&info.reads, EdgeRelation::ReadsTable), (&info.writes, EdgeRelation::WritesTable)] { for t in set { push_edge(edges, o, &format!("table:{t}"), rel, qfile, line, json!({})); } } }
-    }
+    let mut vis = InlineSqlxVisitor { sqlx_in_scope, queries: Vec::new() }; vis.visit_block(blk);
+    for (sql, line) in vis.queries { let info = analyze_sql_query(&sql, None); for o in owners { for (set, rel) in [(&info.reads, EdgeRelation::ReadsTable), (&info.writes, EdgeRelation::WritesTable)] { for t in set { push_edge(edges, o, &format!("table:{t}"), rel, qfile, line, json!({})); } } } }
 }
 fn collect_fns<'a>(items: &'a [Item], out: &mut Vec<&'a ItemFn>, impl_blks: &mut Vec<&'a syn::Block>) {
     for item in items { match item { Item::Fn(f) => out.push(f), Item::Impl(imp) => for it in &imp.items { if let ImplItem::Fn(m) = it { impl_blks.push(&m.block); } }, Item::Mod(m) => if let Some((_, sub)) = &m.content { collect_fns(sub, out, impl_blks); }, _ => {} } }
 }
 fn parse_handler_sig(f: &ItemFn) -> HandlerSig {
     let mut accepts = Vec::new();
-    for arg in &f.sig.inputs {
-        if let FnArg::Typed(pt) = arg { if let Type::Path(tp) = &*pt.ty { if let Some(PathArguments::AngleBracketed(ab)) = tp.path.segments.last().filter(|s| matches!(s.ident.to_string().as_str(), "Json" | "Query" | "Form" | "Path")).map(|s| &s.arguments) {
-            for ga in &ab.args { if let GenericArgument::Type(inner) = ga { accepts.extend(collect_custom_type_names(inner)); } }
-        } } }
-    }
+    for arg in &f.sig.inputs { if let FnArg::Typed(pt) = arg { if let Type::Path(tp) = &*pt.ty { if let Some(PathArguments::AngleBracketed(ab)) = tp.path.segments.last().filter(|s| matches!(s.ident.to_string().as_str(), "Json" | "Query" | "Form" | "Path")).map(|s| &s.arguments) {
+        for ga in &ab.args { if let GenericArgument::Type(inner) = ga { accepts.extend(collect_custom_type_names(inner)); } }
+    } } } }
     HandlerSig { accepts, returns: match &f.sig.output { ReturnType::Type(_, ty) => collect_return_dto_names(ty), ReturnType::Default => Vec::new() } }
 }
 #[allow(clippy::too_many_arguments)]
@@ -66,11 +54,7 @@ fn emit_route(raw_path: &str, method: &str, handler: Option<&str>, lines: (usize
     let Some(h) = handler else { return };
     let entry = handler_endpoints.entry(h.to_string()).or_default();
     if !entry.contains(&nid) { entry.push(nid.clone()); }
-    if let Some(sig) = sigs.get(h) {
-        for (dtos, rel) in [(&sig.accepts, EdgeRelation::AcceptsType), (&sig.returns, EdgeRelation::ReturnsType)] {
-            for dto in dtos { push_edge(edges, &nid, &dto_node_id(dto, known_enums), rel, qfile, lines.0, json!({})); }
-        }
-    }
+    if let Some(sig) = sigs.get(h) { for (dtos, rel) in [(&sig.accepts, EdgeRelation::AcceptsType), (&sig.returns, EdgeRelation::ReturnsType)] { for dto in dtos { push_edge(edges, &nid, &dto_node_id(dto, known_enums), rel, qfile, lines.0, json!({})); } } }
 }
 fn parse_actix_route_attrs(attrs: &[Attribute]) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -112,8 +96,10 @@ fn eval_fn_routers(f: &ItemFn, fn_routers: &HashMap<String, Vec<RawRoute>>, nest
 fn eval_router_expr(expr: &Expr, locals: &HashMap<String, Vec<RawRoute>>, fn_routers: &HashMap<String, Vec<RawRoute>>, consumed: &mut HashSet<String>, nested_fns: &mut HashSet<String>) -> Option<Vec<RawRoute>> {
     match expr {
         Expr::Paren(p) => eval_router_expr(&p.expr, locals, fn_routers, consumed, nested_fns),
-        Expr::Block(b) => b.block.stmts.last().and_then(|s| match s { Stmt::Expr(e, None) => eval_router_expr(e, locals, fn_routers, consumed, nested_fns), _ => None }),
-        Expr::Path(_) => locals.get(&expr_last_ident(expr)?).cloned(),
+        Expr::Group(g) => eval_router_expr(&g.expr, locals, fn_routers, consumed, nested_fns),
+        Expr::Return(r) => r.expr.as_deref().and_then(|e| eval_router_expr(e, locals, fn_routers, consumed, nested_fns)),
+        Expr::Block(b) => b.block.stmts.last().and_then(|s| match s { Stmt::Expr(e, None) | Stmt::Expr(e @ Expr::Return(_), _) => eval_router_expr(e, locals, fn_routers, consumed, nested_fns), _ => None }),
+        Expr::Path(_) => { let id = expr_last_ident(expr)?; let r = locals.get(&id)?.clone(); consumed.insert(id); Some(r) }
         Expr::Call(c) => { let p = expr_path_str(&c.func)?; if p == "Router::new" || p.ends_with("::Router::new") { Some(Vec::new()) } else { fn_routers.get(p.rsplit("::").next().unwrap_or(&p)).cloned() } }
         Expr::MethodCall(mc) if extract_web_scope_prefix(mc).is_none() => {
             let mut routes = eval_router_expr(&mc.receiver, locals, fn_routers, consumed, nested_fns)?;
@@ -196,7 +182,7 @@ fn replay_sql_migrations(ctx: &RepoContext<'_>, root: &Path, mig_files: &[String
     for rel in mig_files {
         let Some(raw) = read_lossy(&root.join(rel)) else { continue };
         let (qfile, lcnt) = (ctx.qualify_file(rel), raw.lines().count().max(1));
-        for stmt in parse_sql_multi(&raw) {
+        for stmt in parse_sql_multi(&raw, None) {
             match stmt {
                 Statement::CreateTable(ct) => {
                     let tname = obj_last_lower(&ct.name); dropped_tables.remove(&tname);
@@ -217,52 +203,63 @@ fn replay_sql_migrations(ctx: &RepoContext<'_>, root: &Path, mig_files: &[String
     for (tname, st) in &tables { nodes.insert(format!("table:{tname}"), make_node(format!("table:{tname}"), &st.qfile, NodeKind::Table, NodeRole::DbTable, tname.clone(), st.lines, Provenance::SqlAst, json!({"columns": st.columns.keys().collect::<Vec<_>>(), "column_types": st.columns, "dropped_columns": st.dropped}))); }
     (tables, dropped_tables)
 }
-#[derive(Default)] struct SqlQueryInfo { reads: BTreeSet<String>, writes: BTreeSet<String>, aliases: HashMap<String, String>, ctes: HashSet<String>, proj_aliases: HashSet<String>, col_refs: Vec<(Option<String>, String)> }
+#[derive(Default)] struct SqlQueryInfo { reads: BTreeSet<String>, writes: BTreeSet<String>, aliases: HashMap<String, String>, ctes: HashSet<String>, proj_aliases: HashSet<String>, has_derived: bool, col_refs: Vec<(Option<String>, String, Option<char>)> }
 fn ingest_sqlx_query_file(ctx: &RepoContext<'_>, root: &Path, rel: &str, tables: &BTreeMap<String, MigTable>, dropped_tables: &BTreeSet<String>, nodes: &mut BTreeMap<String, NodeRow>, edges: &mut BTreeMap<(String, String, EdgeRelation), EdgeRow>) {
     let Some((lcnt, doc)) = read_lossy(&root.join(rel)).and_then(|r| serde_json::from_str::<Value>(&r).ok().map(|v| (r.lines().count().max(1), v))) else { return };
     let Some(sql) = doc.get("query").and_then(Value::as_str) else { return };
-    let (qfile, info) = (ctx.qualify_file(rel), analyze_sql_query(sql));
+    let db_name = doc.get("db_name").and_then(Value::as_str);
+    let is_dqs_db = db_name.is_some_and(|s| { let l = s.to_ascii_lowercase(); l.contains("sqlite") || l.contains("mysql") || l.contains("maria") });
+    let (qfile, info) = (ctx.qualify_file(rel), analyze_sql_query(sql, db_name));
     let (nid, all_touched) = (format!("sqlx_query:{qfile}"), info.reads.union(&info.writes).cloned().collect::<Vec<_>>());
     let known_touched: Vec<&String> = all_touched.iter().filter(|t| tables.contains_key(*t)).collect();
+    let strict_unqual = known_touched.len() == all_touched.len() && info.ctes.is_empty() && !info.has_derived;
     let mut drift_set: BTreeSet<(String, String)> = all_touched.iter().filter(|t| dropped_tables.contains(*t)).map(|t| (t.clone(), "*".into())).collect();
-    for (qual, col) in &info.col_refs {
+    for (qual, col, qstyle) in &info.col_refs {
         if qual.is_none() && (info.proj_aliases.contains(col) || info.ctes.contains(col)) { continue; }
         if let Some(q) = qual { let target = info.aliases.get(q).unwrap_or(q); if tables.get(target).is_some_and(|mt| !mt.columns.contains_key(col)) { drift_set.insert((target.clone(), col.clone())); } }
-        else if !known_touched.is_empty() && !known_touched.iter().any(|t| tables[*t].columns.contains_key(col)) { drift_set.insert(((*known_touched.iter().find(|t| tables[**t].dropped.contains(col)).unwrap_or(&known_touched[0])).clone(), col.clone())); }
+        else if !known_touched.is_empty() && !known_touched.iter().any(|t| tables[*t].columns.contains_key(col)) {
+            if let Some(blamed) = known_touched.iter().find(|t| tables[**t].dropped.contains(col)) { drift_set.insert(((*blamed).clone(), col.clone())); }
+            else if strict_unqual && !(is_dqs_db && *qstyle == Some('"')) { drift_set.insert((known_touched[0].clone(), col.clone())); }
+        }
     }
     let drifts: Vec<Value> = drift_set.into_iter().map(|(tbl, col)| json!({"code": "SQLX_SCHEMA_DRIFT", "table": tbl, "missing_column": col, "query_file": qfile})).collect();
     for (set, rel_k) in [(&info.reads, EdgeRelation::ReadsTable), (&info.writes, EdgeRelation::WritesTable)] { for t in set { push_edge(edges, &nid, &format!("table:{t}"), rel_k, &qfile, 1, json!({})); } }
-    let (stem, ref_cols) = (rel.rsplit('/').next().unwrap_or(rel).trim_end_matches(".json").to_string(), info.col_refs.iter().map(|(_, c)| c.as_str()).collect::<BTreeSet<_>>());
+    let (stem, ref_cols) = (rel.rsplit('/').next().unwrap_or(rel).trim_end_matches(".json").to_string(), info.col_refs.iter().filter(|(q, _, qs)| q.is_some() || !(is_dqs_db && *qs == Some('"'))).map(|(_, c, _)| c.as_str()).collect::<BTreeSet<_>>());
     nodes.insert(nid.clone(), make_node(nid, &qfile, NodeKind::MacroCall, NodeRole::Repository, stem, (1, lcnt), Provenance::Sqlx, json!({"query": sql, "tables": all_touched, "referenced_columns": ref_cols, "sqlx_schema_drift": drifts})));
 }
-fn parse_sql_multi(sql: &str) -> Vec<Statement> { [&PostgreSqlDialect {} as &dyn Dialect, &GenericDialect {}, &MySqlDialect {}, &SQLiteDialect {}].into_iter().find_map(|d| SqlParser::parse_sql(d, sql).ok()).unwrap_or_default() }
-fn analyze_sql_query(sql: &str) -> SqlQueryInfo { let mut info = SqlQueryInfo::default(); for s in parse_sql_multi(sql) { visit_sql_stmt(&s, &mut info); } info }
+fn parse_sql_multi(sql: &str, db_name: Option<&str>) -> Vec<Statement> {
+    let (pg, my, sq, ge): (&dyn Dialect, &dyn Dialect, &dyn Dialect, &dyn Dialect) = (&PostgreSqlDialect {}, &MySqlDialect {}, &SQLiteDialect {}, &GenericDialect {});
+    let l = db_name.unwrap_or("").to_ascii_lowercase();
+    let order = if l.contains("mysql") || l.contains("maria") { [my, sq, ge, pg] } else if l.contains("sqlite") { [sq, my, ge, pg] } else { [pg, ge, my, sq] };
+    order.into_iter().find_map(|d| SqlParser::parse_sql(d, sql).ok()).unwrap_or_default()
+}
+fn analyze_sql_query(sql: &str, db_name: Option<&str>) -> SqlQueryInfo { let mut info = SqlQueryInfo::default(); for s in parse_sql_multi(sql, db_name) { visit_sql_stmt(&s, &mut info); } info }
 fn visit_sql_stmt(stmt: &Statement, info: &mut SqlQueryInfo) {
     match stmt {
         Statement::Query(q) => visit_sql_query(q, info),
         Statement::Insert(ins) => {
-            let t = clean_ident_str(&ins.table.to_string());
-            if !t.is_empty() { for c in &ins.columns { info.col_refs.push((Some(t.clone()), obj_last_lower(c))); } info.writes.insert(t); }
+            let t = last_ident_lower(&ins.table.to_string());
+            if !t.is_empty() { for c in &ins.columns { info.col_refs.push((Some(t.clone()), obj_last_lower(c), None)); } info.writes.insert(t); }
             if let Some(src) = &ins.source { visit_sql_query(src, info); }
             if let Some(ret) = &ins.returning { visit_select_items(ret, info); }
         }
         Statement::Update(up) => {
-            if let Some(t) = record_tf(&up.table.relation, false, info) { for a in &up.assignments { if let Some(last) = a.target.to_string().rsplit('.').next() { info.col_refs.push((Some(t.clone()), clean_ident_str(last))); } visit_sql_expr(&a.value, info); } }
+            if let Some(t) = record_tf(&up.table.relation, false, info) { for a in &up.assignments { if let Some(last) = a.target.to_string().rsplit('.').next() { info.col_refs.push((Some(t.clone()), clean_ident_str(last), None)); } visit_sql_expr(&a.value, info); } }
             for j in &up.table.joins { visit_join(j, info); }
-            if let Some(sel) = &up.selection { visit_sql_expr(sel, info); }
+            if let Some(e) = &up.selection { visit_sql_expr(e, info); }
             if let Some(ret) = &up.returning { visit_select_items(ret, info); }
         }
         Statement::Delete(del) => {
             let (sqlparser::ast::FromTable::WithFromKeyword(tbls) | sqlparser::ast::FromTable::WithoutKeyword(tbls)) = &del.from;
             for twj in tbls { record_tf(&twj.relation, false, info); for j in &twj.joins { visit_join(j, info); } }
-            if let Some(sel) = &del.selection { visit_sql_expr(sel, info); }
+            if let Some(e) = &del.selection { visit_sql_expr(e, info); }
             if let Some(ret) = &del.returning { visit_select_items(ret, info); }
         }
         _ => {}
     }
 }
 fn visit_sql_query(q: &Query, info: &mut SqlQueryInfo) {
-    if let Some(with) = &q.with { for cte in &with.cte_tables { info.ctes.insert(cte.alias.name.value.to_ascii_lowercase()); visit_sql_query(&cte.query, info); } }
+    if let Some(with) = &q.with { for cte in &with.cte_tables { info.ctes.insert(cte.alias.name.value.to_ascii_lowercase()); for ca in &cte.alias.columns { info.proj_aliases.insert(ca.name.value.to_ascii_lowercase()); } visit_sql_query(&cte.query, info); } }
     visit_set_expr(&q.body, info);
     if let Some(sqlparser::ast::OrderByKind::Expressions(es)) = q.order_by.as_ref().map(|o| &o.kind) { for oe in es { visit_sql_expr(&oe.expr, info); } }
 }
@@ -283,18 +280,18 @@ fn visit_twj(twj: &TableWithJoins, info: &mut SqlQueryInfo) { record_tf(&twj.rel
 fn visit_join(j: &sqlparser::ast::Join, info: &mut SqlQueryInfo) {
     record_tf(&j.relation, true, info);
     use sqlparser::ast::{JoinConstraint as JC, JoinOperator as JO};
-    if let JO::Join(c) | JO::Inner(c) | JO::Left(c) | JO::LeftOuter(c) | JO::Right(c) | JO::RightOuter(c) | JO::FullOuter(c) = &j.join_operator { match c { JC::On(e) => visit_sql_expr(e, info), JC::Using(cols) => for id in cols { info.col_refs.push((None, obj_last_lower(id))); }, _ => {} } }
+    if let JO::Join(c) | JO::Inner(c) | JO::Left(c) | JO::LeftOuter(c) | JO::Right(c) | JO::RightOuter(c) | JO::FullOuter(c) = &j.join_operator { match c { JC::On(e) => visit_sql_expr(e, info), JC::Using(cols) => for id in cols { info.col_refs.push((None, obj_last_lower(id), None)); }, _ => {} } }
 }
 fn record_tf(tf: &TableFactor, is_read: bool, info: &mut SqlQueryInfo) -> Option<String> {
     match tf {
         TableFactor::Table { name, alias, .. } => { let t = obj_last_lower(name); (!info.ctes.contains(&t) && !t.is_empty()).then(|| { if let Some(a) = alias { info.aliases.insert(a.name.value.to_ascii_lowercase(), t.clone()); } if is_read { info.reads.insert(t.clone()); } else { info.writes.insert(t.clone()); } t }) }
-        TableFactor::Derived { subquery, .. } => { visit_sql_query(subquery, info); None } TableFactor::NestedJoin { table_with_joins, .. } => { visit_twj(table_with_joins, info); None } _ => None,
+        TableFactor::Derived { subquery, .. } => { info.has_derived = true; visit_sql_query(subquery, info); None } TableFactor::NestedJoin { table_with_joins, .. } => { visit_twj(table_with_joins, info); None } _ => None,
     }
 }
 fn visit_sql_expr(e: &SqlExpr, info: &mut SqlQueryInfo) {
     match e {
-        SqlExpr::Identifier(id) => info.col_refs.push((None, id.value.to_ascii_lowercase())),
-        SqlExpr::CompoundIdentifier(ids) if ids.len() >= 2 => info.col_refs.push((Some(ids[ids.len() - 2].value.to_ascii_lowercase()), ids[ids.len() - 1].value.to_ascii_lowercase())),
+        SqlExpr::Identifier(id) => info.col_refs.push((None, id.value.to_ascii_lowercase(), id.quote_style)),
+        SqlExpr::CompoundIdentifier(ids) if ids.len() >= 2 => info.col_refs.push((Some(ids[ids.len() - 2].value.to_ascii_lowercase()), ids[ids.len() - 1].value.to_ascii_lowercase(), ids[ids.len() - 1].quote_style)),
         SqlExpr::BinaryOp { left, right, .. } => { visit_sql_expr(left, info); visit_sql_expr(right, info); }
         SqlExpr::UnaryOp { expr, .. } | SqlExpr::Nested(expr) | SqlExpr::Cast { expr, .. } | SqlExpr::IsNull(expr) | SqlExpr::IsNotNull(expr) => visit_sql_expr(expr, info),
         SqlExpr::Subquery(sq) | SqlExpr::Exists { subquery: sq, .. } => visit_sql_query(sq, info),
@@ -355,7 +352,7 @@ fn ingest_proto_file(ctx: &RepoContext<'_>, root: &Path, rel: &str, nodes: &mut 
         if tok == "package" { let mut ps = Vec::new(); i += 1; while i < toks.len() && toks[i].0 != ";" { ps.push(toks[i].0.as_str()); i += 1; } pkg = ps.concat(); }
         else if matches!(tok.as_str(), "message" | "enum" | "service") && i + 2 < toks.len() && toks[i + 2].0 == "{" {
             let (name, (end_idx, el)) = (toks[i + 1].0.clone(), skip_braced(&toks, i + 2));
-            let body = &toks[i + 3..end_idx];
+            let body = &toks[(i + 3).min(end_idx)..end_idx];
             match tok.as_str() {
                 "message" => { nodes.insert(format!("type:{name}"), make_node(format!("type:{name}"), &qfile, NodeKind::TypeContract, NodeRole::Dto, name, (sl, el), Provenance::Proto, json!({"fields": parse_proto_fields(body, true), "package": pkg}))); }
                 "enum" => { let vs = parse_proto_fields(body, false); nodes.insert(format!("enum:{name}"), make_node(format!("enum:{name}"), &qfile, NodeKind::EnumType, NodeRole::EnumDef, name, (sl, el), Provenance::Proto, json!({"variants": vs, "members": vs, "package": pkg}))); }
@@ -379,19 +376,17 @@ fn parse_proto_service(sname: &str, pkg: &str, toks: &[(String, usize)], qfile: 
             let gpath = if pkg.is_empty() { format!("/{sname}/{rname}") } else { format!("/{pkg}.{sname}/{rname}") };
             let nid = format!("api:GRPC:{gpath}");
             nodes.insert(nid.clone(), make_node(nid.clone(), qfile, NodeKind::Endpoint, NodeRole::RpcProto, format!("{sname}.{rname}"), (sl, el), Provenance::Proto, json!({"service": sname, "rpc": rname, "package": pkg, "canonical_path": gpath})));
-            for (ty_opt, rel) in [(req, EdgeRelation::AcceptsType), (resp, EdgeRelation::ReturnsType)] {
-                if let Some(rt) = ty_opt.filter(|t| t != "Empty") { push_edge(edges, &nid, &dto_node_id(&rt, enum_names), rel, qfile, sl, json!({})); }
-            }
+            for (ty_opt, rel) in [(req, EdgeRelation::AcceptsType), (resp, EdgeRelation::ReturnsType)] { if let Some(rt) = ty_opt.filter(|t| t != "Empty") { push_edge(edges, &nid, &dto_node_id(&rt, enum_names), rel, qfile, sl, json!({})); } }
         }
         i += 1;
     }
 }
 fn parse_proto_paren_type(toks: &[(String, usize)], i: &mut usize) -> Option<String> {
     if *i >= toks.len() || toks[*i].0 != "(" { return None; }
-    *i += 1; let mut parts = Vec::new();
-    while *i < toks.len() && toks[*i].0 != ")" { if toks[*i].0 != "stream" { parts.push(toks[*i].0.as_str()); } *i += 1; }
+    *i += 1; let mut ps = Vec::new();
+    while *i < toks.len() && toks[*i].0 != ")" { if toks[*i].0 != "stream" { ps.push(toks[*i].0.as_str()); } *i += 1; }
     if *i < toks.len() { *i += 1; }
-    parts.concat().rsplit('.').next().filter(|s| !s.is_empty()).map(String::from)
+    ps.concat().rsplit('.').next().filter(|s| !s.is_empty()).map(String::from)
 }
 fn parse_proto_fields(toks: &[(String, usize)], skip_nested: bool) -> Vec<String> {
     let (mut out, mut i) = (BTreeSet::new(), 0usize);
@@ -408,7 +403,7 @@ fn strip_c_comments(raw: &str) -> String {
         if in_str { out.push(b[i]); if b[i] == b'\\' && i + 1 < b.len() { i += 1; out.push(b[i]); } else if b[i] == b'"' { in_str = false; } i += 1; }
         else if b[i] == b'"' { in_str = true; out.push(b'"'); i += 1; }
         else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' { while i < b.len() && b[i] != b'\n' { i += 1; } }
-        else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' { i += 2; while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') { if b[i] == b'\n' { out.push(b'\n'); } i += 1; } i += 2; }
+        else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' { i += 2; while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') { if b[i] == b'\n' { out.push(b'\n'); } i += 1; } i = (i + 2).min(b.len()); }
         else { out.push(b[i]); i += 1; }
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -425,14 +420,15 @@ fn tokenize_proto(s: &str) -> Vec<(String, usize)> {
     out
 }
 fn skip_braced(toks: &[(String, usize)], open_idx: usize) -> (usize, usize) {
-    let (mut d, mut i, mut ln) = (0i32, open_idx, toks[open_idx].1);
+    let (mut d, mut i, mut ln) = (0i32, open_idx, toks.get(open_idx).map_or(1, |t| t.1));
     while i < toks.len() { ln = toks[i].1; if toks[i].0 == "{" { d += 1; } else if toks[i].0 == "}" { d -= 1; if d <= 0 { return (i, ln); } } i += 1; }
-    (toks.len().saturating_sub(1), ln)
+    (toks.len(), ln)
 }
 fn make_node(id: String, qfile: &str, kind: NodeKind, role: NodeRole, name: String, (sl, el): (usize, usize), prov: Provenance, meta: Value) -> NodeRow { NodeRow { node_id: id, file: qfile.into(), kind, role, name, start_line: sl, end_line: el, platform_tag: "*".into(), provenance: prov, confidence: Confidence::Exact, meta_json: meta.to_string() } }
-fn obj_last_lower(name: &ObjectName) -> String { clean_ident_str(name.to_string().rsplit('.').next().unwrap_or("")) }
+fn obj_last_lower(name: &ObjectName) -> String { last_ident_lower(&name.to_string()) }
+fn last_ident_lower(s: &str) -> String { clean_ident_str(s.rsplit('.').next().unwrap_or("")) }
 fn clean_ident_str(s: &str) -> String { s.trim().trim_matches(|c| matches!(c, '"' | '`' | '\'' | '[' | ']')).to_ascii_lowercase() }
-fn pat_ident(p: &Pat) -> Option<String> { match p { Pat::Ident(pi) => Some(pi.ident.to_string()), _ => None } }
+fn pat_ident(p: &Pat) -> Option<String> { match p { Pat::Ident(pi) => Some(pi.ident.to_string()), Pat::Type(pt) => pat_ident(&pt.pat), Pat::Paren(pp) => pat_ident(&pp.pat), Pat::Reference(pr) => pat_ident(&pr.pat), _ => None } }
 fn expr_str_lit(e: &Expr) -> Option<String> { match e { Expr::Lit(el) => match &el.lit { Lit::Str(ls) => Some(ls.value()), _ => None }, _ => None } }
 fn expr_path_str(e: &Expr) -> Option<String> { match e { Expr::Path(ep) => Some(path_str(&ep.path)), _ => None } }
 fn expr_last_ident(e: &Expr) -> Option<String> { match e { Expr::Path(ep) => ep.path.segments.last().map(|s| s.ident.to_string()), _ => None } }
