@@ -63,29 +63,31 @@ pub fn resolve_external_ledger_path(repo_root: &Path) -> Result<(String, PathBuf
 pub fn sync_external_timeline_to_store(repo_root: &Path, store: &mut Store) -> Result<()> {
     let (_, ledger_path) = resolve_external_ledger_path(repo_root)?;
     if !ledger_path.is_file() { return Ok(()); }
-    let (events, mut anchored_files) = (read_ledger_events(&ledger_path)?, BTreeSet::new());
+    let (events, mut anchored_files, mut ledger_ts) = (read_ledger_events(&ledger_path)?, BTreeSet::new(), BTreeMap::new());
     {
         let tx = Transaction::new_unchecked(store.conn(), TransactionBehavior::Immediate)?;
+        let prev_anchors: BTreeMap<String, (String, String, i64)> = tx
+            .prepare("SELECT anchor_id, target_id, ast_fingerprint, updated_at FROM req_anchors WHERE bind_state != 'RETIRED'")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?.collect::<std::result::Result<_, _>>()?;
         tx.execute_batch("DELETE FROM req_anchors; DELETE FROM req_timeline;")?;
         for ev in events {
             match ev {
-                TimelineAdrEvent::AddRequirement {
-                    req_id, version, status, supersedes_version, title,
-                    rule_summary, change_reason, commit_sha, created_at, updated_at, anchors,
-                } => {
-                    tx.execute(
-                        "INSERT INTO req_timeline (req_id, version, status, superseded_by, title, rule_summary, change_reason, commit_sha, created_at) VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8) ON CONFLICT(req_id, version) DO UPDATE SET status = excluded.status, title = excluded.title, rule_summary = excluded.rule_summary, change_reason = excluded.change_reason, commit_sha = excluded.commit_sha, created_at = excluded.created_at",
-                        params![req_id, version, status, title, rule_summary, change_reason, commit_sha, created_at],
-                    )?;
+                TimelineAdrEvent::AddRequirement { req_id, version, status, supersedes_version, title, rule_summary, change_reason, commit_sha, created_at, updated_at, anchors } => {
+                    tx.execute("INSERT INTO req_timeline (req_id, version, status, superseded_by, title, rule_summary, change_reason, commit_sha, created_at) VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8) ON CONFLICT(req_id, version) DO UPDATE SET status = excluded.status, title = excluded.title, rule_summary = excluded.rule_summary, change_reason = excluded.change_reason, commit_sha = excluded.commit_sha, created_at = excluded.created_at", params![req_id, version, status, title, rule_summary, change_reason, commit_sha, created_at])?;
                     if let Some(old_ver) = supersedes_version {
                         tx.execute("UPDATE req_timeline SET status = 'SUPERSEDED', superseded_by = ?3 WHERE req_id = ?1 AND version = ?2", params![req_id, old_ver, format!("{req_id}@v{version}")])?;
                     }
-                    for anc in anchors { anchored_files.insert(anc.file.clone()); upsert_anchor_row(&tx, &req_id, version, &anc, updated_at)?; }
+                    for anc in anchors { anchored_files.insert(anc.file.clone()); ledger_ts.insert(anc.anchor_id.clone(), updated_at); upsert_anchor_row(&tx, &req_id, version, &anc, updated_at)?; }
                 }
                 TimelineAdrEvent::BindAnchor { req_id, version, updated_at, anchor } => {
                     let ok: i64 = tx.query_row("SELECT EXISTS(SELECT 1 FROM req_timeline WHERE req_id = ?1 AND version = ?2)", params![req_id, version], |r| r.get(0))?;
-                    if ok > 0 { anchored_files.insert(anchor.file.clone()); upsert_anchor_row(&tx, &req_id, version, &anchor, updated_at)?; }
+                    if ok > 0 { anchored_files.insert(anchor.file.clone()); ledger_ts.insert(anchor.anchor_id.clone(), updated_at); upsert_anchor_row(&tx, &req_id, version, &anchor, updated_at)?; }
                 }
+            }
+        }
+        for (anc_id, (snap_tid, snap_fp, snap_ts)) in prev_anchors {
+            if ledger_ts.get(&anc_id).is_some_and(|&ev_ts| snap_ts >= ev_ts) {
+                tx.execute("UPDATE req_anchors SET target_id = ?1, ast_fingerprint = ?2, updated_at = ?3 WHERE anchor_id = ?4", params![snap_tid, snap_fp, snap_ts, anc_id])?;
             }
         }
         tx.commit()?;
@@ -99,12 +101,7 @@ pub fn add_requirement_event(repo_root: &Path, store: &mut Store, input: &ReqAdd
     sync_external_timeline_to_store(repo_root, store)?;
     let (_, ledger_path) = resolve_external_ledger_path(repo_root)?;
     let max_store: i64 = store.conn().query_row("SELECT COALESCE(MAX(version), 0) FROM req_timeline WHERE req_id = ?1", params![req_id], |r| r.get(0))?;
-    let max_jsonl = if ledger_path.is_file() {
-        read_ledger_events(&ledger_path)?.into_iter().filter_map(|e| match e {
-            TimelineAdrEvent::AddRequirement { req_id: id, version, .. } if id == req_id => Some(version), _ => None,
-        }).max().unwrap_or(0)
-    } else { 0 };
-    let next_version = max_store.max(max_jsonl) + 1;
+    let next_version = max_store + 1;
     if let Some(old_ver) = input.supersedes_version {
         let exists: i64 = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM req_timeline WHERE req_id = ?1 AND version = ?2)", params![req_id, old_ver], |r| r.get(0))?;
         if old_ver < 1 || old_ver >= next_version || exists == 0 { return Err(format!("invalid supersedes_version {old_ver} for {req_id}").into()); }
@@ -133,7 +130,9 @@ pub fn bind_requirement_anchor(repo_root: &Path, store: &mut Store, req_id: &str
     };
     let anchor = build_ledger_anchor(repo_root, store, &clean_req, version, file, target_id)?;
     let (anchor_id, (_, ledger_path)) = (anchor.anchor_id.clone(), resolve_external_ledger_path(repo_root)?);
-    append_ledger_event(&ledger_path, &TimelineAdrEvent::BindAnchor { req_id: clean_req, version, updated_at: unix_now_secs() as i64, anchor })?;
+    let prev_ts: i64 = store.conn().query_row("SELECT COALESCE(MAX(updated_at), 0) FROM req_anchors WHERE anchor_id = ?1", params![anchor_id], |r| r.get(0)).unwrap_or(0);
+    let updated_at = (unix_now_secs() as i64).max(prev_ts + 1);
+    append_ledger_event(&ledger_path, &TimelineAdrEvent::BindAnchor { req_id: clean_req, version, updated_at, anchor })?;
     sync_external_timeline_to_store(repo_root, store)?;
     Ok(anchor_id)
 }
@@ -144,28 +143,37 @@ pub fn rebind_anchors_by_fingerprint(store: &mut Store, file: &str) -> Result<us
     let store_file = resolve_store_file_key(store, norm);
     let regions = query_file_regions(store, &store_file, norm)?;
     let node_ids: BTreeSet<String> = store.conn().prepare("SELECT node_id FROM nodes WHERE file = ?1")?.query_map(params![store_file], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
-    let anchors: Vec<(String, String, String)> = store.conn().prepare("SELECT anchor_id, target_id, ast_fingerprint FROM req_anchors WHERE file = ?1 AND bind_state != 'RETIRED'")?
-        .query_map(params![store_file], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+    let has_digest: i64 = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM file_digests WHERE file = ?1)", params![store_file], |r| r.get(0)).unwrap_or(0);
+    let anchors: Vec<(String, String, String, i64)> = store.conn().prepare("SELECT anchor_id, target_id, ast_fingerprint, updated_at FROM req_anchors WHERE file = ?1 AND bind_state != 'RETIRED'")?
+        .query_map(params![store_file], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;
     if anchors.is_empty() { return Ok(0); }
 
-    let (has_regions, now_ts, mut bound_count) = (!regions.is_empty(), unix_now_secs() as i64, 0usize);
+    let (is_file_indexed, now_ts, mut bound_count) = (!regions.is_empty() || !node_ids.is_empty() || has_digest > 0, unix_now_secs() as i64, 0usize);
     let tx = Transaction::new_unchecked(store.conn(), TransactionBehavior::Immediate)?;
     {
         let mut upd = tx.prepare("UPDATE req_anchors SET target_id = ?1, ast_fingerprint = ?2, bind_state = ?3, updated_at = ?4 WHERE anchor_id = ?5")?;
-        for (anc_id, target_id, ast_fp) in anchors {
-            let fp_hit = (!ast_fp.is_empty()).then(|| regions.iter().find(|(rid, fp)| fp == &ast_fp && rid == &target_id).or_else(|| regions.iter().find(|(rid, fp)| fp == &ast_fp && (target_id.ends_with("::#skeleton") || !rid.ends_with("::#skeleton"))))).flatten();
-            let short_target = format!("{store_file}::{target_id}");
-            if let Some((m_rid, m_fp)) = fp_hit.or_else(|| regions.iter().find(|(rid, _)| rid == &target_id || rid == &short_target)) {
-                upd.execute(params![m_rid, m_fp, AnchorBindState::Bound, now_ts, anc_id])?;
+        for (anc_id, target_id, ast_fp, prev_ts) in anchors {
+            let (row_ts, short_target) = (now_ts.max(prev_ts), format!("{store_file}::{target_id}"));
+            if let Some((m_rid, m_fp)) = regions.iter().find(|(rid, fp)| (rid == &target_id || rid == &short_target) && fp == &ast_fp)
+                .or_else(|| regions.iter().find(|(rid, _)| rid == &target_id || rid == &short_target)) {
+                upd.execute(params![m_rid, m_fp, AnchorBindState::Bound, row_ts, anc_id])?;
                 bound_count += 1;
                 continue;
             }
+            if !ast_fp.is_empty() {
+                let mut cands = regions.iter().filter(|(rid, fp)| fp == &ast_fp && (target_id.ends_with("::#skeleton") || !rid.ends_with("::#skeleton")));
+                if let (Some((m_rid, m_fp)), None) = (cands.next(), cands.next()) {
+                    upd.execute(params![m_rid, m_fp, AnchorBindState::Bound, row_ts, anc_id])?;
+                    bound_count += 1;
+                    continue;
+                }
+            }
             let file_wide = ["", "*"].contains(&target_id.as_str()) || target_id == store_file || target_id == format!("file:{store_file}");
-            if node_ids.contains(&target_id) || (file_wide && (has_regions || !node_ids.is_empty())) {
-                upd.execute(params![target_id, ast_fp, AnchorBindState::Bound, now_ts, anc_id])?;
+            if node_ids.contains(&target_id) || (file_wide && is_file_indexed) {
+                upd.execute(params![target_id, ast_fp, AnchorBindState::Bound, row_ts, anc_id])?;
                 bound_count += 1;
-            } else if has_regions {
-                upd.execute(params![target_id, ast_fp, AnchorBindState::NeedsReview, now_ts, anc_id])?;
+            } else if is_file_indexed {
+                upd.execute(params![target_id, ast_fp, AnchorBindState::NeedsReview, row_ts, anc_id])?;
             }
         }
     }
@@ -307,11 +315,11 @@ fn canonicalize_with_missing_tail(path: &Path) -> PathBuf {
     base
 }
 fn resolve_store_file_key(store: &Store, clean_rel: &str) -> String {
-    let exact: i64 = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM page_regions WHERE file = ?1 UNION SELECT 1 FROM req_anchors WHERE file = ?1)", params![clean_rel], |r| r.get(0)).unwrap_or(0);
+    let exact: i64 = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM page_regions WHERE file = ?1 UNION SELECT 1 FROM nodes WHERE file = ?1 UNION SELECT 1 FROM file_digests WHERE file = ?1 UNION SELECT 1 FROM req_anchors WHERE file = ?1)", params![clean_rel], |r| r.get(0)).unwrap_or(0);
     if exact > 0 || clean_rel.contains(':') { return clean_rel.to_string(); }
     let suffix = format!(":{clean_rel}");
     let n = suffix.chars().count() as i64;
-    store.conn().query_row("SELECT file FROM page_regions WHERE length(file) > ?1 AND substr(file, length(file) - ?1 + 1) = ?2 AND instr(substr(file, 1, length(file) - ?1), '/') = 0 ORDER BY file ASC LIMIT 1", params![n, suffix], |r| r.get(0)).ok().unwrap_or_else(|| clean_rel.to_string())
+    store.conn().query_row("SELECT file FROM (SELECT file FROM page_regions UNION SELECT file FROM nodes UNION SELECT file FROM file_digests) WHERE length(file) > ?1 AND substr(file, length(file) - ?1 + 1) = ?2 AND instr(substr(file, 1, length(file) - ?1), '/') = 0 ORDER BY file ASC LIMIT 1", params![n, suffix], |r| r.get(0)).ok().unwrap_or_else(|| clean_rel.to_string())
 }
 fn query_file_regions(store: &Store, store_file: &str, clean_rel: &str) -> Result<Vec<(String, String)>> {
     store.conn().prepare("SELECT region_id, ast_fingerprint FROM page_regions WHERE file = ?1 OR file = ?2 ORDER BY start_line ASC")?

@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex};
 use cotouch_core::extractors::{
     LanguageExtractor, RepoContext, TsContractsExtractor, TsModuleResolver, VueTsxRegionExtractor,
 };
-use cotouch_core::schema::{AnchorBindState, ExtractedUnit, PageRegionRow, RegionKind, ReqStatus};
+use cotouch_core::schema::{
+    AnchorBindState, Confidence, ExtractedUnit, NodeKind, NodeRole, NodeRow, PageRegionRow,
+    Provenance, RegionKind, ReqStatus,
+};
 use cotouch_core::slicer::slice_region;
 use cotouch_core::timeline::{
     add_requirement_event, bind_requirement_anchor, export_client_timeline_markdown,
@@ -677,4 +680,507 @@ fn test_git_region_history_on_demand_and_root_only_security_guards() {
         export_client_timeline_markdown(&store, Some("src/FutureTax.vue")).expect("filtered md");
     assert!(filtered_md.contains("REQ-PLAN-01"));
     assert!(!filtered_md.contains("REQ-RET-99"));
+}
+
+#[test]
+fn test_fix_r1_deleted_node_anchor_in_rs_ts_and_emptied_sfc_transitions_to_needs_review() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let repo_tmp = tempfile::tempdir().expect("repo tempdir");
+    let repo = repo_tmp.path();
+    let rs_rel = "src-tauri/src/commands.rs";
+    let vue_rel = "src/views/Emptyable.vue";
+    fs::create_dir_all(repo.join("src-tauri/src")).expect("mkdir rs");
+    fs::create_dir_all(repo.join("src/views")).expect("mkdir vue");
+    fs::write(repo.join(rs_rel), "#[tauri::command]\npub fn submit_order() {}\n").expect("write rs");
+    fs::write(repo.join(vue_rel), "<template><div/></template>\n").expect("write vue");
+
+    let mut store = Store::open_in_memory().expect("store");
+    let rs_digest = FileDigest::compute(&repo.join(rs_rel)).expect("rs digest");
+    let vue_digest = FileDigest::compute(&repo.join(vue_rel)).expect("vue digest");
+
+    store
+        .sync_incremental(
+            &[
+                (
+                    rs_rel.into(),
+                    rs_digest.clone(),
+                    ExtractedUnit {
+                        nodes: vec![
+                            NodeRow {
+                                node_id: format!("file:{rs_rel}"),
+                                file: rs_rel.into(),
+                                kind: NodeKind::File,
+                                role: NodeRole::Controller,
+                                name: "commands.rs".into(),
+                                start_line: 1,
+                                end_line: 2,
+                                platform_tag: "*".into(),
+                                provenance: Provenance::Syn,
+                                confidence: Confidence::Exact,
+                                meta_json: "{}".into(),
+                            },
+                            NodeRow {
+                                node_id: "tauri_cmd:submit_order".into(),
+                                file: rs_rel.into(),
+                                kind: NodeKind::TauriCmd,
+                                role: NodeRole::Controller,
+                                name: "submit_order".into(),
+                                start_line: 1,
+                                end_line: 2,
+                                platform_tag: "*".into(),
+                                provenance: Provenance::Syn,
+                                confidence: Confidence::Exact,
+                                meta_json: "{}".into(),
+                            },
+                        ],
+                        edges: vec![],
+                        regions: vec![],
+                    },
+                ),
+                (
+                    vue_rel.into(),
+                    vue_digest.clone(),
+                    ExtractedUnit {
+                        nodes: vec![],
+                        edges: vec![],
+                        regions: vec![PageRegionRow {
+                            region_id: "src/views/Emptyable.vue::modal#promo".into(),
+                            file: vue_rel.into(),
+                            region_kind: RegionKind::UiModal,
+                            label: "modal#promo".into(),
+                            start_line: 1,
+                            end_line: 1,
+                            platform_tag: "*".into(),
+                            reads_vars_json: "[]".into(),
+                            writes_vars_json: "[]".into(),
+                            calls_nodes_json: "[]".into(),
+                            meta_json: "{}".into(),
+                            ast_fingerprint: "1234567890abcdef1234567890abcdef".into(),
+                        }],
+                    },
+                ),
+            ],
+            &[],
+        )
+        .expect("sync initial rs + vue");
+
+    add_requirement_event(
+        repo,
+        &mut store,
+        &ReqAddInput {
+            req_id: "REQ-RS-CMD-01".into(),
+            status: ReqStatus::Active,
+            supersedes_version: None,
+            title: "下单命令幂等校验".into(),
+            rule_summary: "submit_order 必须校验幂等令牌".into(),
+            change_reason: "防重放".into(),
+            anchor_targets: vec![(rs_rel.into(), "tauri_cmd:submit_order".into())],
+        },
+    )
+    .expect("add rs req");
+
+    add_requirement_event(
+        repo,
+        &mut store,
+        &ReqAddInput {
+            req_id: "REQ-EMPTY-VUE-01".into(),
+            status: ReqStatus::Active,
+            supersedes_version: None,
+            title: "促销弹窗规则".into(),
+            rule_summary: "促销弹窗必须展示活动截止时间".into(),
+            change_reason: "合规".into(),
+            anchor_targets: vec![(vue_rel.into(), "modal#promo".into())],
+        },
+    )
+    .expect("add vue req");
+
+    add_requirement_event(
+        repo,
+        &mut store,
+        &ReqAddInput {
+            req_id: "REQ-UNINDEXED-PLAN".into(),
+            status: ReqStatus::Planned,
+            supersedes_version: None,
+            title: "尚未创建的未来页面".into(),
+            rule_summary: "未索引文件锚点不得误判为 NEEDS_REVIEW".into(),
+            change_reason: "二期".into(),
+            anchor_targets: vec![("src/views/NotCreatedYet.vue".into(), "modal#future".into())],
+        },
+    )
+    .expect("add planned unindexed req");
+
+    // Delete `tauri_cmd:submit_order` from `.rs` (leaving file empty/digest-only) and empty all regions in `.vue`
+    store
+        .sync_incremental(
+            &[
+                (rs_rel.into(), rs_digest, ExtractedUnit::default()),
+                (vue_rel.into(), vue_digest, ExtractedUnit::default()),
+            ],
+            &[],
+        )
+        .expect("sync emptied rs + vue");
+
+    assert_eq!(rebind_anchors_by_fingerprint(&mut store, rs_rel).expect("rebind rs"), 0);
+    assert_eq!(rebind_anchors_by_fingerprint(&mut store, vue_rel).expect("rebind vue"), 0);
+    assert_eq!(
+        rebind_anchors_by_fingerprint(&mut store, "src/views/NotCreatedYet.vue").expect("rebind unindexed"),
+        0
+    );
+
+    let rs_reqs = list_requirements(&store, Some(rs_rel)).expect("list rs");
+    assert_eq!(
+        rs_reqs[0].anchors[0].bind_state,
+        AnchorBindState::NeedsReview,
+        "Deleted node anchor in indexed .rs file must transition to NEEDS_REVIEW"
+    );
+
+    let vue_reqs = list_requirements(&store, Some(vue_rel)).expect("list vue");
+    assert_eq!(
+        vue_reqs[0].anchors[0].bind_state,
+        AnchorBindState::NeedsReview,
+        "Deleted region anchor in emptied SFC file must transition to NEEDS_REVIEW"
+    );
+
+    let plan_reqs =
+        list_requirements(&store, Some("src/views/NotCreatedYet.vue")).expect("list unindexed");
+    assert_eq!(
+        plan_reqs[0].anchors[0].bind_state,
+        AnchorBindState::Bound,
+        "Unindexed PLANNED file anchor must remain BOUND"
+    );
+}
+
+#[test]
+fn test_fix_r1_sync_preserves_rebound_anchor_after_rename_plus_inplace_edit_until_newer_bind() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let repo_tmp = tempfile::tempdir().expect("repo tempdir");
+    let repo = repo_tmp.path();
+    let file = "src/views/CouponSheet.vue";
+    let other_file = "src/views/OtherPage.vue";
+    fs::create_dir_all(repo.join("src/views")).expect("mkdir");
+    fs::write(repo.join(file), "<template><div/></template>\n").expect("write file");
+    fs::write(repo.join(other_file), "<template><div/></template>\n").expect("write other");
+
+    let mut store = Store::open_in_memory().expect("store");
+    let digest = FileDigest::compute(&repo.join(file)).expect("digest");
+    let mk_reg = |rid: &str, fp: &str| PageRegionRow {
+        region_id: rid.into(),
+        file: file.into(),
+        region_kind: RegionKind::UiModal,
+        label: rid.into(),
+        start_line: 5,
+        end_line: 15,
+        platform_tag: "*".into(),
+        reads_vars_json: "[]".into(),
+        writes_vars_json: "[]".into(),
+        calls_nodes_json: "[]".into(),
+        meta_json: "{}".into(),
+        ast_fingerprint: fp.into(),
+    };
+
+    // Initial index: `modal#coupon_old` with fp `aaaa...`
+    store
+        .sync_incremental(
+            &[(
+                file.into(),
+                digest.clone(),
+                ExtractedUnit {
+                    nodes: vec![],
+                    edges: vec![],
+                    regions: vec![mk_reg(
+                        "src/views/CouponSheet.vue::modal#coupon_old",
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    )],
+                },
+            )],
+            &[],
+        )
+        .expect("sync v1");
+
+    add_requirement_event(
+        repo,
+        &mut store,
+        &ReqAddInput {
+            req_id: "REQ-RENAME-EDIT-01".into(),
+            status: ReqStatus::Active,
+            supersedes_version: None,
+            title: "优惠券抽屉重命名再编辑".into(),
+            rule_summary: "重命名并原地修改后再次 sync 绝不能退化为 NEEDS_REVIEW".into(),
+            change_reason: "初始化".into(),
+            anchor_targets: vec![(file.into(), "modal#coupon_old".into())],
+        },
+    )
+    .expect("add req");
+
+    // Step 1: Rename `modal#coupon_old` -> `modal#coupon_renamed` (same fp `aaaa...`)
+    store
+        .sync_incremental(
+            &[(
+                file.into(),
+                digest.clone(),
+                ExtractedUnit {
+                    nodes: vec![],
+                    edges: vec![],
+                    regions: vec![mk_reg(
+                        "src/views/CouponSheet.vue::modal#coupon_renamed",
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    )],
+                },
+            )],
+            &[],
+        )
+        .expect("sync rename");
+    assert_eq!(rebind_anchors_by_fingerprint(&mut store, file).expect("rebind rename"), 1);
+
+    // Step 2: Edit `modal#coupon_renamed` in place (`aaaa...` -> `dddd...`)
+    store
+        .sync_incremental(
+            &[(
+                file.into(),
+                digest,
+                ExtractedUnit {
+                    nodes: vec![],
+                    edges: vec![],
+                    regions: vec![mk_reg(
+                        "src/views/CouponSheet.vue::modal#coupon_renamed",
+                        "dddddddddddddddddddddddddddddddd",
+                    )],
+                },
+            )],
+            &[],
+        )
+        .expect("sync inplace edit");
+    assert_eq!(rebind_anchors_by_fingerprint(&mut store, file).expect("rebind edit"), 1);
+
+    // Step 3: Trigger `sync_external_timeline_to_store` AND another `add_requirement_event`
+    sync_external_timeline_to_store(repo, &mut store).expect("sync after rename+edit");
+    add_requirement_event(
+        repo,
+        &mut store,
+        &ReqAddInput {
+            req_id: "REQ-OTHER-02".into(),
+            status: ReqStatus::Active,
+            supersedes_version: None,
+            title: "其他页面需求".into(),
+            rule_summary: "触发账本同步不得破坏已重绑锚点".into(),
+            change_reason: "新增需求".into(),
+            anchor_targets: vec![(other_file.into(), "*".into())],
+        },
+    )
+    .expect("add unrelated req");
+
+    let reqs = list_requirements(&store, Some(file)).expect("list after sync");
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].anchors[0].target_id,
+        "src/views/CouponSheet.vue::modal#coupon_renamed"
+    );
+    assert_eq!(
+        reqs[0].anchors[0].ast_fingerprint,
+        "dddddddddddddddddddddddddddddddd"
+    );
+    assert_eq!(
+        reqs[0].anchors[0].bind_state,
+        AnchorBindState::Bound,
+        "Rebound + in-place edited anchor must remain BOUND across sync_external_timeline_to_store"
+    );
+
+    // Step 4: Explicit newer `BindAnchor` event on the SAME `anchor_id` supersedes the older SQLite snapshot
+    let digest2 = FileDigest::compute(&repo.join(file)).expect("digest2");
+    store
+        .sync_incremental(
+            &[(
+                file.into(),
+                digest2,
+                ExtractedUnit {
+                    nodes: vec![],
+                    edges: vec![],
+                    regions: vec![
+                        mk_reg(
+                            "src/views/CouponSheet.vue::modal#coupon_old",
+                            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        ),
+                        mk_reg(
+                            "src/views/CouponSheet.vue::modal#coupon_renamed",
+                            "dddddddddddddddddddddddddddddddd",
+                        ),
+                    ],
+                },
+            )],
+            &[],
+        )
+        .expect("sync restored coupon_old");
+    bind_requirement_anchor(
+        repo,
+        &mut store,
+        "REQ-RENAME-EDIT-01",
+        Some(1),
+        file,
+        "modal#coupon_old",
+    )
+    .expect("explicit newer bind_requirement_anchor");
+
+    let reqs_rebound = list_requirements(&store, Some(file)).expect("list after explicit bind");
+    assert_eq!(
+        reqs_rebound[0].anchors[0].target_id,
+        "src/views/CouponSheet.vue::modal#coupon_old",
+        "Newer BindAnchor event must supersede older SQLite snapshot"
+    );
+    assert_eq!(
+        reqs_rebound[0].anchors[0].ast_fingerprint,
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    );
+}
+
+#[test]
+fn test_fix_r1_sibling_ast_fingerprint_collision_never_hijacks_inplace_edited_region() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let repo_tmp = tempfile::tempdir().expect("repo tempdir");
+    let repo = repo_tmp.path();
+    let file = "src/views/DualModal.vue";
+    fs::create_dir_all(repo.join("src/views")).expect("mkdir");
+    fs::write(repo.join(file), "<template><div/></template>\n").expect("write");
+
+    let mut store = Store::open_in_memory().expect("store");
+    let digest = FileDigest::compute(&repo.join(file)).expect("digest");
+    let mk_fn = |rid: &str, sl: usize, fp: &str| PageRegionRow {
+        region_id: rid.into(),
+        file: file.into(),
+        region_kind: RegionKind::HandlerFn,
+        label: rid.into(),
+        start_line: sl,
+        end_line: sl + 3,
+        platform_tag: "*".into(),
+        reads_vars_json: "[]".into(),
+        writes_vars_json: "[]".into(),
+        calls_nodes_json: "[]".into(),
+        meta_json: "{}".into(),
+        ast_fingerprint: fp.into(),
+    };
+
+    // Two sibling close handlers initially share identical boilerplate AST Merkle hash `1111...`
+    store
+        .sync_incremental(
+            &[(
+                file.into(),
+                digest.clone(),
+                ExtractedUnit {
+                    nodes: vec![],
+                    edges: vec![],
+                    regions: vec![
+                        mk_fn(
+                            "src/views/DualModal.vue::handler#closeOrderModal",
+                            10,
+                            "11111111111111111111111111111111",
+                        ),
+                        mk_fn(
+                            "src/views/DualModal.vue::handler#closeRefundModal",
+                            20,
+                            "11111111111111111111111111111111",
+                        ),
+                    ],
+                },
+            )],
+            &[],
+        )
+        .expect("sync initial siblings");
+
+    add_requirement_event(
+        repo,
+        &mut store,
+        &ReqAddInput {
+            req_id: "REQ-CLOSE-ORDER".into(),
+            status: ReqStatus::Active,
+            supersedes_version: None,
+            title: "关闭订单弹窗前保存草稿".into(),
+            rule_summary: "closeOrderModal 关闭前必须落盘订单草稿".into(),
+            change_reason: "体验优化".into(),
+            anchor_targets: vec![(file.into(), "handler#closeOrderModal".into())],
+        },
+    )
+    .expect("add req");
+
+    // Edit `handler#closeOrderModal` in place (`1111...` -> `2222...`), leaving `handler#closeRefundModal` at `1111...`
+    store
+        .sync_incremental(
+            &[(
+                file.into(),
+                digest.clone(),
+                ExtractedUnit {
+                    nodes: vec![],
+                    edges: vec![],
+                    regions: vec![
+                        mk_fn(
+                            "src/views/DualModal.vue::handler#closeOrderModal",
+                            10,
+                            "22222222222222222222222222222222",
+                        ),
+                        mk_fn(
+                            "src/views/DualModal.vue::handler#closeRefundModal",
+                            20,
+                            "11111111111111111111111111111111",
+                        ),
+                    ],
+                },
+            )],
+            &[],
+        )
+        .expect("sync edited closeOrderModal");
+
+    assert_eq!(rebind_anchors_by_fingerprint(&mut store, file).expect("rebind"), 1);
+    let after_edit = list_requirements(&store, Some(file)).expect("list after edit");
+    assert_eq!(
+        after_edit[0].anchors[0].target_id,
+        "src/views/DualModal.vue::handler#closeOrderModal",
+        "In-place edited region must NEVER be hijacked by untouched sibling sharing old ast_fingerprint"
+    );
+    assert_eq!(
+        after_edit[0].anchors[0].ast_fingerprint,
+        "22222222222222222222222222222222"
+    );
+    assert_eq!(after_edit[0].anchors[0].bind_state, AnchorBindState::Bound);
+
+    // Ambiguous rename collision: `closeOrderModal` removed, while TWO siblings both share `2222...` -> NEEDS_REVIEW
+    store
+        .sync_incremental(
+            &[(
+                file.into(),
+                digest,
+                ExtractedUnit {
+                    nodes: vec![],
+                    edges: vec![],
+                    regions: vec![
+                        mk_fn(
+                            "src/views/DualModal.vue::handler#dupCandidateA",
+                            10,
+                            "22222222222222222222222222222222",
+                        ),
+                        mk_fn(
+                            "src/views/DualModal.vue::handler#dupCandidateB",
+                            20,
+                            "22222222222222222222222222222222",
+                        ),
+                    ],
+                },
+            )],
+            &[],
+        )
+        .expect("sync ambiguous candidates");
+
+    assert_eq!(rebind_anchors_by_fingerprint(&mut store, file).expect("rebind ambiguous"), 0);
+    let after_ambig = list_requirements(&store, Some(file)).expect("list after ambiguous");
+    assert_eq!(
+        after_ambig[0].anchors[0].bind_state,
+        AnchorBindState::NeedsReview,
+        "Ambiguous multi-region fingerprint match must transition to NEEDS_REVIEW rather than guessing"
+    );
 }
