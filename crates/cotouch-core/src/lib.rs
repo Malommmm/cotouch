@@ -8,6 +8,7 @@ pub mod fingerprint_ast;
 pub mod schema;
 pub mod slicer;
 pub mod store;
+pub mod timeline;
 
 pub use fingerprint_ast::{ast_merkle_hash, ddmin_shrink, AstHashNode};
 pub use store::{fingerprint_v1, FileDigest, Store};
