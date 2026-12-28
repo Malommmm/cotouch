@@ -1,7 +1,8 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use cotouch_core::extractors::normalize_disk_path;
 use cotouch_core::slicer::slice_region;
 use cotouch_core::timeline::{
     add_requirement_event, bind_requirement_anchor, export_client_timeline_markdown,
@@ -9,13 +10,14 @@ use cotouch_core::timeline::{
 };
 use cotouch_core::{
     format_mcp_ledger_footer, index_workspace, refresh_diff_ledger, run_brief, run_check,
-    CheckOptions, Result, Store,
+    CheckOptions, CotouchError, Result, Store,
 };
 use serde_json::{json, Value};
 
 use crate::{
-    format_brief_report, format_check_report, format_slice_bundle, format_timeline_entries,
-    parse_file_and_selector, parse_req_status, resolve_history_span, resolve_peers,
+    canonicalize_with_missing_tail, format_brief_report, format_check_report, format_slice_bundle,
+    format_timeline_entries, parse_file_and_selector, parse_req_status,
+    rel_segments_under_norm_root, resolve_history_span,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,7 +151,7 @@ fn dispatch_rpc_message(
             ))
         }
         "ping" => Some(rpc_ok(id, json!({}))),
-        "tools/list" => Some(rpc_ok(id, json!({ "tools": mcp_tool_Catalog() }))),
+        "tools/list" => Some(rpc_ok(id, json!({ "tools": mcp_tool_catalog() }))),
         "tools/call" => Some(handle_tools_call(id, params, default_root, default_peers)),
         _ => Some(rpc_error(
             id,
@@ -159,8 +161,7 @@ fn dispatch_rpc_message(
     }
 }
 
-#[allow(non_snake_case)]
-fn mcp_tool_Catalog() -> Value {
+fn mcp_tool_catalog() -> Value {
     json!([
         {
             "name": "cotouch_slice",
@@ -171,7 +172,7 @@ fn mcp_tool_Catalog() -> Value {
                     "file": { "type": "string", "description": "Target file path or file:selector (e.g. src/Order.vue:coupon)" },
                     "selector": { "type": "string", "description": "Optional UI modal/form/table slug, handler name, or line range" },
                     "max_hops": { "type": "integer", "description": "Coupling BFS hops (default 2)", "default": 2 },
-                    "root": { "type": "string", "description": "Optional workspace root directory" }
+                    "root": { "type": "string", "description": "Optional workspace root directory (must stay within MCP server root)" }
                 },
                 "required": ["file"]
             }
@@ -184,7 +185,7 @@ fn mcp_tool_Catalog() -> Value {
                 "properties": {
                     "query": { "type": "string", "description": "File, endpoint, Tauri command, table, or natural-language/Chinese query" },
                     "to": { "type": "string", "description": "Optional destination node/query for shortest path trace" },
-                    "root": { "type": "string", "description": "Optional workspace root directory" }
+                    "root": { "type": "string", "description": "Optional workspace root directory (must stay within MCP server root)" }
                 },
                 "required": ["query"]
             }
@@ -195,7 +196,7 @@ fn mcp_tool_Catalog() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "root": { "type": "string", "description": "Optional workspace root directory" }
+                    "root": { "type": "string", "description": "Optional workspace root directory (must stay within MCP server root)" }
                 }
             }
         },
@@ -206,8 +207,8 @@ fn mcp_tool_Catalog() -> Value {
                 "type": "object",
                 "properties": {
                     "all": { "type": "boolean", "description": "Audit entire workspace instead of uncommitted diff", "default": false },
-                    "peers": { "type": "array", "items": { "type": "string" }, "description": "Optional peer repository paths ([alias=]path)" },
-                    "root": { "type": "string", "description": "Optional workspace root directory" }
+                    "peers": { "type": "array", "items": { "type": "string" }, "description": "Optional subset of pre-authorized startup --peer repositories" },
+                    "root": { "type": "string", "description": "Optional workspace root directory (must stay within MCP server root)" }
                 }
             }
         },
@@ -237,6 +238,125 @@ fn mcp_tool_Catalog() -> Value {
     ])
 }
 
+fn validate_mcp_root_and_peers(
+    args: &Value,
+    default_root: &Path,
+    default_peers: &[(String, PathBuf)],
+) -> Result<(PathBuf, Vec<(String, PathBuf)>)> {
+    let norm_default_root = normalize_disk_path(default_root);
+
+    let tool_root = match args
+        .get("root")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => norm_default_root.clone(),
+        Some(raw_root) => {
+            let req = Path::new(raw_root);
+            if req.components().any(|c| matches!(c, Component::ParentDir)) {
+                return Err(CotouchError::Message(format!(
+                    "root-only boundary: requested root '{raw_root}' escapes MCP workspace root"
+                )));
+            }
+            let cand = if req.is_absolute() {
+                req.to_path_buf()
+            } else {
+                norm_default_root.join(req)
+            };
+            let norm_cand = canonicalize_with_missing_tail(&cand);
+            if rel_segments_under_norm_root(&norm_cand, &norm_default_root).is_none() {
+                return Err(CotouchError::Message(format!(
+                    "root-only boundary: requested root '{raw_root}' escapes MCP workspace root"
+                )));
+            }
+            norm_cand
+        }
+    };
+
+    let authorized_peers: Vec<(String, PathBuf)> = default_peers
+        .iter()
+        .map(|(a, p)| (a.clone(), normalize_disk_path(p)))
+        .collect();
+
+    if let Some(extra_arr) = args.get("peers").and_then(Value::as_array) {
+        for val in extra_arr {
+            let Some(spec) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let (alias_opt, path_part) = match spec.split_once('=') {
+                Some((a, r)) if !a.trim().is_empty() && !a.contains(['/', '\\', ':']) && !r.trim().is_empty() => {
+                    (Some(a.trim()), Some(r.trim()))
+                }
+                _ if !spec.contains(['/', '\\', '.']) => (Some(spec), None),
+                _ => (None, Some(spec)),
+            };
+
+            let matched = match (alias_opt, path_part) {
+                (Some(a), None) => authorized_peers.iter().any(|(pa, _)| pa == a),
+                (alias_m, Some(raw_p)) => {
+                    let p = Path::new(raw_p);
+                    let resolved = if p.is_absolute() {
+                        normalize_disk_path(p)
+                    } else {
+                        normalize_disk_path(&norm_default_root.join(p))
+                    };
+                    authorized_peers.iter().any(|(pa, pp)| {
+                        pp == &resolved && alias_m.is_none_or(|ea| ea == pa)
+                    })
+                }
+                (None, None) => false,
+            };
+
+            if !matched {
+                return Err(CotouchError::Message(format!(
+                    "root-only boundary: peer '{spec}' is not pre-authorized in MCP server startup --peer flags"
+                )));
+            }
+        }
+    }
+
+    Ok((tool_root, authorized_peers))
+}
+
+fn validate_mcp_export_path(tool_root: &Path, raw_export: &str) -> Result<PathBuf> {
+    let trimmed = raw_export.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err(CotouchError::Message(format!(
+            "invalid export_path '{raw_export}'"
+        )));
+    }
+    let req = Path::new(trimmed);
+    if req.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(CotouchError::Message(format!(
+            "root-only boundary: export_path '{raw_export}' escapes workspace root"
+        )));
+    }
+    let norm_root = normalize_disk_path(tool_root);
+    let cand = if req.is_absolute() {
+        req.to_path_buf()
+    } else {
+        norm_root.join(req)
+    };
+    let norm_target = canonicalize_with_missing_tail(&cand);
+    let segs = rel_segments_under_norm_root(&norm_target, &norm_root).ok_or_else(|| {
+        CotouchError::Message(format!(
+            "root-only boundary: export_path '{raw_export}' escapes workspace root"
+        ))
+    })?;
+    if segs.is_empty() {
+        return Err(CotouchError::Message(format!(
+            "invalid export_path '{raw_export}': target resolves to workspace root directory"
+        )));
+    }
+    if segs.iter().any(|s| s.eq_ignore_ascii_case(".git")) {
+        return Err(CotouchError::Message(format!(
+            "root-only boundary: export_path '{raw_export}' may not target .git directory"
+        )));
+    }
+    Ok(norm_target)
+}
+
 fn handle_tools_call(
     id: Value,
     params: &Value,
@@ -254,30 +374,38 @@ fn handle_tools_call(
     }
     let args = params.get("arguments").unwrap_or(&Value::Null);
 
-    let tool_root = args
-        .get("root")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| default_root.to_path_buf(), PathBuf::from);
+    let norm_default_root = normalize_disk_path(default_root);
+    let norm_default_peers: Vec<(String, PathBuf)> = default_peers
+        .iter()
+        .map(|(a, p)| (a.clone(), normalize_disk_path(p)))
+        .collect();
 
-    let mut merged_peers = default_peers.to_vec();
-    if let Some(extra_arr) = args.get("peers").and_then(Value::as_array) {
-        let raw_extra: Vec<String> = extra_arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(String::from)
-            .collect();
-        if let Ok(resolved) = resolve_peers(&tool_root, &raw_extra, None) {
-            for pair in resolved {
-                if !merged_peers.iter().any(|(a, _)| a == &pair.0) {
-                    merged_peers.push(pair);
-                }
+    let (tool_root, authorized_peers) =
+        match validate_mcp_root_and_peers(args, &norm_default_root, &norm_default_peers) {
+            Ok(pair) => pair,
+            Err(sec_err) => {
+                let footer = index_workspace(&norm_default_root, &norm_default_peers)
+                    .and_then(|mut s| {
+                        refresh_diff_ledger(&norm_default_root, &mut s, "mcp:stdio")
+                            .map(|snap| format_mcp_ledger_footer(&snap))
+                    })
+                    .unwrap_or_else(|_| {
+                        "[cotouch ledger] unavailable (workspace index error)".to_string()
+                    });
+                return rpc_ok(
+                    id,
+                    json!({
+                        "content": [{
+                            "type": "text",
+                            "text": format!("cotouch tool error ({tool_name}): {sec_err}\n\n{footer}")
+                        }],
+                        "isError": true
+                    }),
+                );
             }
-        }
-    }
+        };
 
-    let mut store = match index_workspace(&tool_root, &merged_peers) {
+    let mut store = match index_workspace(&tool_root, &authorized_peers) {
         Ok(s) => s,
         Err(err) => {
             return rpc_ok(
@@ -335,7 +463,7 @@ fn execute_mcp_tool(
                 .filter(|s| !s.is_empty());
             let (parsed_file, inline_sel) = parse_file_and_selector(raw_file);
             let (file, sel) = match explicit_sel {
-                Some(s) => (raw_file.trim(), Some(s)),
+                Some(s) => (parsed_file, Some(s)),
                 None => (parsed_file, inline_sel),
             };
             let max_hops = args
@@ -508,11 +636,13 @@ fn execute_mcp_tool(
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
                     {
-                        let p = PathBuf::from(out_p);
-                        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                        let safe_target = validate_mcp_export_path(tool_root, out_p)?;
+                        if let Some(parent) =
+                            safe_target.parent().filter(|d| !d.as_os_str().is_empty())
+                        {
                             fs::create_dir_all(parent)?;
                         }
-                        fs::write(&p, &md)?;
+                        fs::write(&safe_target, &md)?;
                     }
                     Ok(md)
                 }

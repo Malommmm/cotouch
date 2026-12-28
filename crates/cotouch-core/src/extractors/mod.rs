@@ -95,12 +95,12 @@ pub(crate) fn classify_ts_role(rel: &str, is_server: bool) -> NodeRole {
     else if l.ends_with(".vue") || l.ends_with(".tsx") || l.ends_with(".jsx") || l.contains("/components/") { NodeRole::FeComponent }
     else if l.contains("/api/") || l.contains("/http") || l.contains("/request") { NodeRole::FeApi } else { NodeRole::SharedUtil }
 }
-pub(crate) fn normalize_disk_path(p: &Path) -> PathBuf {
+pub fn normalize_disk_path(p: &Path) -> PathBuf {
     let c = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let s = c.to_string_lossy();
     s.strip_prefix(r"\\?\UNC\").map(|r| PathBuf::from(format!(r"\\{r}"))).or_else(|| s.strip_prefix(r"\\?\").map(PathBuf::from)).unwrap_or(c)
 }
-pub(crate) fn rel_under_root(path: &Path, root: &Path) -> Option<String> {
+pub fn rel_under_root(path: &Path, root: &Path) -> Option<String> {
     let mut pc = path.components();
     for rc in root.components() {
         let Some(a) = pc.next() else { return None };

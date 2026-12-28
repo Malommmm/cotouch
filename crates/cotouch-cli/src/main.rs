@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use clap::{Args, Parser, Subcommand};
+use cotouch_core::extractors::{normalize_disk_path, rel_under_root};
 use cotouch_core::schema::ReqStatus;
 use cotouch_core::slicer::{slice_region, SliceBundle};
 use cotouch_core::timeline::{
@@ -12,7 +13,7 @@ use cotouch_core::timeline::{
     list_requirements, query_git_region_history_on_demand, ReqAddInput, ReqTimelineEntry,
 };
 use cotouch_core::{
-     fingerprint_v1, format_mcp_ledger_footer, index_workspace, index_workspace_readonly,
+    fingerprint_v1, format_mcp_ledger_footer, index_workspace, index_workspace_readonly,
     refresh_diff_ledger, run_brief, run_check, BriefReport, CheckOptions, CheckReport,
     CotouchError, LedgerSnapshot, Result, Store,
 };
@@ -230,13 +231,17 @@ fn execute_cli(cli: Cli) -> Result<i32> {
         Some(Commands::Setup(args)) => {
             if args.demo {
                 println!("{}", setup_hooks::run_setup_demo()?);
+                Ok(0)
             } else if args.uninstall {
                 println!("{}", setup_hooks::run_setup_uninstall(&root)?);
+                Ok(0)
             } else {
                 let peers = resolve_peers(&root, &cli.peers, None)?;
-                println!("{}", setup_hooks::run_setup_install(&root, &peers, args.strict)?);
+                let (msg, exit_code) =
+                    setup_hooks::run_setup_install(&root, &peers, args.strict)?;
+                println!("{msg}");
+                Ok(exit_code)
             }
-            Ok(0)
         }
         Some(Commands::Slice(args)) => {
             let peers = resolve_peers(&root, &cli.peers, None)?;
@@ -347,20 +352,22 @@ fn run_bare_readonly(root: &Path, peers: &[(String, PathBuf)]) -> Result<()> {
         return Ok(());
     }
 
-    let (head_label, git_range) = if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD"]).is_some() {
-        let label = git_isolated(&norm_root, &["log", "-1", "--pretty=format:%h %s", "HEAD"])
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "HEAD".to_string());
-        let range = if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD~1"]).is_some() {
-            "HEAD~1..HEAD".to_string()
+    let (head_label, git_range) =
+        if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD"]).is_some() {
+            let label = git_isolated(&norm_root, &["log", "-1", "--pretty=format:%h %s", "HEAD"])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "HEAD".to_string());
+            let range = if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD~1"]).is_some()
+            {
+                "HEAD~1..HEAD".to_string()
+            } else {
+                format!("{GIT_EMPTY_TREE_SHA1}..HEAD")
+            };
+            (label, Some(range))
         } else {
-            format!("{GIT_EMPTY_TREE_SHA1}..HEAD")
+            ("clean workspace".to_string(), None)
         };
-        (label, Some(range))
-    } else {
-        ("clean workspace".to_string(), None)
-    };
 
     let report = run_check(
         root,
@@ -370,7 +377,10 @@ fn run_bare_readonly(root: &Path, peers: &[(String, PathBuf)]) -> Result<()> {
             git_range,
         },
     )?;
-    println!("{}", format_check_report(&report, &format!("HEAD ({head_label})")));
+    println!(
+        "{}",
+        format_check_report(&report, &format!("HEAD ({head_label})"))
+    );
     println!(
         "Hint: run `cotouch check --all` for a full-workspace audit, or `cotouch setup` to configure IDE MCP & Git hooks."
     );
@@ -378,24 +388,229 @@ fn run_bare_readonly(root: &Path, peers: &[(String, PathBuf)]) -> Result<()> {
 }
 
 fn run_check_cmd(root: &Path, raw_peers: &[String], args: CheckArgs) -> Result<i32> {
-    let _ = (args.deep_typecheck, args.since_watermark);
+    let pre_mined_sha = if args.since_watermark && !args.all {
+        read_existing_last_mined_sha(root)
+    } else {
+        None
+    };
+
     let peers = resolve_peers(root, raw_peers, args.mesh_registry.as_deref())?;
     let store = index_workspace(root, &peers)?;
+
+    let (all_mode, git_range, scope_label) = if args.all {
+        (true, None, "workspace --all".to_string())
+    } else if args.since_watermark {
+        let range = resolve_watermark_git_range(root, &store, pre_mined_sha.as_deref());
+        let lbl = format!(
+            "since-watermark ({})",
+            range.as_deref().unwrap_or("uncommitted")
+        );
+        (false, range, lbl)
+    } else {
+        (false, None, "uncommitted diff".to_string())
+    };
+
     let report = run_check(
         root,
         &store,
         &CheckOptions {
-            all: args.all,
-            git_range: None,
+            all: all_mode,
+            git_range,
         },
     )?;
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+
+    let deep_notes = if args.deep_typecheck {
+        run_offline_deep_typecheck(root)
     } else {
-        let mode = if args.all { "workspace --all" } else { "uncommitted diff" };
-        println!("{}", format_check_report(&report, mode));
+        Vec::new()
+    };
+
+    if args.json {
+        let mut val = serde_json::to_value(&report)?;
+        if args.deep_typecheck {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("deep_typecheck".to_string(), json!(deep_notes));
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&val)?);
+    } else {
+        println!("{}", format_check_report(&report, &scope_label));
+        for note in &deep_notes {
+            println!("{note}");
+        }
     }
     Ok(if args.strict && report.high_count > 0 { 1 } else { 0 })
+}
+
+fn read_existing_last_mined_sha(root: &Path) -> Option<String> {
+    let git_dir = setup_hooks::resolve_git_dir(root)?;
+    let db_path = git_dir.join("cotouch.sqlite");
+    if !db_path.is_file() {
+        return None;
+    }
+    let conn = rusqlite::Connection::open(db_path).ok()?;
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'last_mined_sha'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .map(|s| s.trim().to_string())
+    .filter(|s| is_safe_git_ref(s))
+}
+
+fn resolve_watermark_git_range(
+    root: &Path,
+    store: &Store,
+    pre_mined_sha: Option<&str>,
+) -> Option<String> {
+    let norm_root = normalize_disk_path(root);
+    let head_sha = git_isolated(&norm_root, &["rev-parse", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    // 1. `docs/cotouch/_meta/graph-state.json` -> `repos.primary.baseCommitSha`
+    let state_path = norm_root.join("docs/cotouch/_meta/graph-state.json");
+    if state_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&state_path) {
+            if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
+                let sha_opt = doc
+                    .get("repos")
+                    .and_then(|r| r.get("primary").or_else(|| r.get("backend")))
+                    .and_then(|p| p.get("baseCommitSha"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| is_safe_git_ref(s));
+                if let Some(base) = sha_opt {
+                    return Some(format!("{base}..HEAD"));
+                }
+            }
+        }
+    }
+
+    // 2. Previous `meta('last_mined_sha')` if distinct from current HEAD
+    if let Some(prev) = pre_mined_sha.filter(|s| is_safe_git_ref(s)) {
+        if head_sha.as_deref() != Some(prev) {
+            return Some(format!("{prev}..HEAD"));
+        }
+    }
+    if let Ok(cur_meta) = store.conn().query_row(
+        "SELECT value FROM meta WHERE key = 'last_mined_sha'",
+        [],
+        |r| r.get::<_, String>(0),
+    ) {
+        let trimmed = cur_meta.trim();
+        if is_safe_git_ref(trimmed) && head_sha.as_deref() != Some(trimmed) {
+            return Some(format!("{trimmed}..HEAD"));
+        }
+    }
+
+    // 3. Fallback to `HEAD~1..HEAD` (or git empty tree on single-commit root repo)
+    head_sha.as_ref()?;
+    if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD~1"]).is_some() {
+        Some("HEAD~1..HEAD".to_string())
+    } else {
+        Some(format!("{GIT_EMPTY_TREE_SHA1}..HEAD"))
+    }
+}
+
+fn is_safe_git_ref(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.contains("..")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '~' | '^' | '_' | '-' | '/'))
+}
+
+fn run_offline_deep_typecheck(root: &Path) -> Vec<String> {
+    let norm_root = normalize_disk_path(root);
+    let mut notes = Vec::new();
+
+    if norm_root.join("Cargo.toml").is_file() {
+        let mut cmd = Command::new("cargo");
+        cmd.args(["check", "--offline"]).current_dir(&norm_root);
+        if std::env::var_os("CARGO_TARGET_DIR").is_none() {
+            cmd.env(
+                "CARGO_TARGET_DIR",
+                std::env::temp_dir().join("cotouch-deep-typecheck-target"),
+            );
+        }
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                notes.push("[deep-typecheck] cargo check --offline: PASS".to_string());
+            }
+            Ok(out) => {
+                let err_txt = String::from_utf8_lossy(&out.stderr);
+                let first = err_txt
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| l.starts_with("error") || !l.is_empty())
+                    .unwrap_or("non-zero exit");
+                notes.push(format!(
+                    "[deep-typecheck] cargo check --offline: FAIL ({first})"
+                ));
+            }
+            Err(e) => {
+                notes.push(format!(
+                    "[deep-typecheck] cargo check --offline: SKIPPED ({e})"
+                ));
+            }
+        }
+    }
+
+    if norm_root.join("tsconfig.json").is_file() {
+        let tsc_candidates = if cfg!(windows) {
+            ["node_modules/.bin/tsc.cmd", "node_modules/.bin/tsc"]
+        } else {
+            ["node_modules/.bin/tsc", "node_modules/.bin/tsc.cmd"]
+        };
+        if let Some(local_tsc) = tsc_candidates
+            .iter()
+            .map(|rel| norm_root.join(rel))
+            .find(|p| p.is_file())
+        {
+            match Command::new(&local_tsc)
+                .arg("--noEmit")
+                .current_dir(&norm_root)
+                .output()
+            {
+                Ok(out) if out.status.success() => {
+                    notes.push("[deep-typecheck] local tsc --noEmit: PASS".to_string());
+                }
+                Ok(out) => {
+                    let stdout_txt = String::from_utf8_lossy(&out.stdout);
+                    let stderr_txt = String::from_utf8_lossy(&out.stderr);
+                    let first = stdout_txt
+                        .lines()
+                        .chain(stderr_txt.lines())
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("non-zero exit");
+                    notes.push(format!(
+                        "[deep-typecheck] local tsc --noEmit: FAIL ({first})"
+                    ));
+                }
+                Err(e) => {
+                    notes.push(format!(
+                        "[deep-typecheck] local tsc --noEmit: SKIPPED ({e})"
+                    ));
+                }
+            }
+        } else {
+            notes.push(
+                "[deep-typecheck] local tsc --noEmit: SKIPPED (no local node_modules/.bin/tsc)"
+                    .to_string(),
+            );
+        }
+    }
+
+    if notes.is_empty() {
+        notes.push(
+            "[deep-typecheck] SKIPPED (no local Cargo.toml or tsconfig.json under root)"
+                .to_string(),
+        );
+    }
+    notes
 }
 
 fn run_hook_cmd(root: &Path, peers: &[(String, PathBuf)], stage: &str) -> Result<i32> {
@@ -435,15 +650,13 @@ fn run_hook_cmd(root: &Path, peers: &[(String, PathBuf)], stage: &str) -> Result
                 Ok(0)
             }
         }
-        other => Err(CotouchError::Message(format!("unknown hook stage '{other}'"))),
+        other => Err(CotouchError::Message(format!(
+            "unknown hook stage '{other}'"
+        ))),
     }
 }
 
-fn run_timeline_cmd(
-    root: &Path,
-    peers: &[(String, PathBuf)],
-    args: TimelineArgs,
-) -> Result<()> {
+fn run_timeline_cmd(root: &Path, peers: &[(String, PathBuf)], args: TimelineArgs) -> Result<()> {
     let mut store = index_workspace(root, peers)?;
     if let Some(export_path) = &args.export {
         let md = export_client_timeline_markdown(&store, args.file.as_deref())?;
@@ -563,7 +776,12 @@ fn run_export_cmd(root: &Path, peers: &[(String, PathBuf)], args: ExportArgs) ->
         None
     };
 
-    let focus_ids: Option<HashSet<String>> = match args.focus.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let focus_ids: Option<HashSet<String>> = match args
+        .focus
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(q) => {
             let brief = run_brief(&store, q, None)?;
             let mut ids: HashSet<String> = brief.seeds.into_iter().collect();
@@ -664,7 +882,9 @@ fn render_offline_dashboard_html(
             snap.medium_reminders.len()
         );
         if snap.items.is_empty() {
-            out.push_str("<tr><td colspan=\"4\" class=\"badge-OK\">Clean worktree (0 uncommitted breaks)</td></tr>");
+            out.push_str(
+                "<tr><td colspan=\"4\" class=\"badge-OK\">Clean worktree (0 uncommitted breaks)</td></tr>",
+            );
         } else {
             for item in &snap.items {
                 let _ = writeln!(
@@ -715,9 +935,8 @@ fn render_offline_dashboard_html(
 }
 
 fn esc_html(s: &str) -> String {
-    let sanitized = s.replace("http://", "http_//").replace("https://", "https_//");
-    let mut out = String::with_capacity(sanitized.len());
-    for ch in sanitized.chars() {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -763,18 +982,23 @@ pub(crate) fn resolve_peers(
     let mut used_aliases = HashSet::new();
 
     let mut push_peer = |explicit_alias: Option<&str>, raw_path: &Path| {
-        let resolved = if raw_path.is_absolute() || raw_path.is_dir() {
-            raw_path.to_path_buf()
+        let resolved = if raw_path.is_absolute() {
+            normalize_disk_path(raw_path)
         } else {
-            root.join(raw_path)
+            let under_root = root.join(raw_path);
+            if under_root.exists() || !raw_path.is_dir() {
+                normalize_disk_path(&under_root)
+            } else {
+                normalize_disk_path(raw_path)
+            }
         };
-        if normalize_disk_path(&resolved) == norm_root {
+        if resolved == norm_root {
             return;
         }
         let base_alias = explicit_alias
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| sanitize_alias(s))
+            .map(sanitize_alias)
             .unwrap_or_else(|| {
                 resolved
                     .file_name()
@@ -806,11 +1030,26 @@ pub(crate) fn resolve_peers(
     }
 
     if let Some(reg_path) = mesh_registry {
-        let raw = fs::read_to_string(reg_path)?;
+        let resolved_reg = if reg_path.is_absolute() {
+            reg_path.to_path_buf()
+        } else {
+            let under_root = root.join(reg_path);
+            if under_root.is_file() || !reg_path.is_file() {
+                under_root
+            } else {
+                reg_path.to_path_buf()
+            }
+        };
+        let raw = fs::read_to_string(&resolved_reg)?;
         let doc: Value = serde_json::from_str(&raw)
             .or_else(|_| serde_yaml::from_str(&raw))
-            .map_err(|e| CotouchError::Message(format!("invalid mesh registry {}: {e}", reg_path.display())))?;
-        let base = reg_path
+            .map_err(|e| {
+                CotouchError::Message(format!(
+                    "invalid mesh registry {}: {e}",
+                    resolved_reg.display()
+                ))
+            })?;
+        let base = resolved_reg
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(root);
@@ -824,7 +1063,11 @@ pub(crate) fn resolve_peers(
                 for (k, v) in map {
                     if let Some(p) = v.as_str().or_else(|| v.get("path").and_then(Value::as_str)) {
                         let cand = Path::new(p);
-                        let joined = if cand.is_absolute() { cand.to_path_buf() } else { base.join(cand) };
+                        let joined = if cand.is_absolute() {
+                            cand.to_path_buf()
+                        } else {
+                            base.join(cand)
+                        };
                         push_peer(Some(k), &joined);
                     }
                 }
@@ -833,7 +1076,11 @@ pub(crate) fn resolve_peers(
                 for item in arr {
                     if let Some(p) = item.as_str() {
                         let cand = Path::new(p);
-                        let joined = if cand.is_absolute() { cand.to_path_buf() } else { base.join(cand) };
+                        let joined = if cand.is_absolute() {
+                            cand.to_path_buf()
+                        } else {
+                            base.join(cand)
+                        };
                         push_peer(None, &joined);
                     } else if let Some(p) = item.get("path").and_then(Value::as_str) {
                         let alias = item
@@ -841,7 +1088,11 @@ pub(crate) fn resolve_peers(
                             .or_else(|| item.get("name"))
                             .and_then(Value::as_str);
                         let cand = Path::new(p);
-                        let joined = if cand.is_absolute() { cand.to_path_buf() } else { base.join(cand) };
+                        let joined = if cand.is_absolute() {
+                            cand.to_path_buf()
+                        } else {
+                            base.join(cand)
+                        };
                         push_peer(alias, &joined);
                     }
                 }
@@ -858,7 +1109,11 @@ fn sanitize_alias(s: &str) -> String {
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c })
         .collect();
-    if cleaned.is_empty() { "peer".into() } else { cleaned }
+    if cleaned.is_empty() {
+        "peer".into()
+    } else {
+        cleaned
+    }
 }
 
 pub(crate) fn parse_req_status(raw: &str) -> Result<ReqStatus> {
@@ -868,54 +1123,125 @@ pub(crate) fn parse_req_status(raw: &str) -> Result<ReqStatus> {
         .map_err(CotouchError::Message)
 }
 
+pub(crate) fn canonicalize_with_missing_tail(path: &Path) -> PathBuf {
+    let (mut cur, mut tail) = (path, Vec::new());
+    while !cur.exists() {
+        let (Some(name), Some(parent)) = (cur.file_name(), cur.parent()) else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        cur = parent;
+    }
+    let mut base = if cur.exists() {
+        normalize_disk_path(cur)
+    } else {
+        cur.to_path_buf()
+    };
+    for seg in tail.into_iter().rev() {
+        base.push(seg);
+    }
+    base
+}
+
+pub(crate) fn rel_segments_under_norm_root(
+    norm_path: &Path,
+    norm_root: &Path,
+) -> Option<Vec<String>> {
+    let mut pc = norm_path.components();
+    for rc in norm_root.components() {
+        let a = pc.next()?;
+        let eq = match (&a, &rc) {
+            (Component::Normal(x), Component::Normal(y)) if cfg!(windows) => x
+                .to_str()
+                .zip(y.to_str())
+                .map_or(x == y, |(xs, ys)| xs.eq_ignore_ascii_case(ys)),
+            (Component::Prefix(x), Component::Prefix(y)) => x
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&y.as_os_str().to_string_lossy()),
+            _ => a == rc,
+        };
+        if !eq {
+            return None;
+        }
+    }
+    let mut segs = Vec::new();
+    for c in pc {
+        match c {
+            Component::Normal(s) => segs.push(s.to_str()?.to_string()),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(segs)
+}
+
 pub(crate) fn resolve_history_span(
     root: &Path,
     store: &Store,
     raw_target: &str,
 ) -> Result<(String, usize, usize)> {
     let (file, sel_opt) = parse_file_and_selector(raw_target);
+    let trimmed_file = file.trim();
+    if trimmed_file.is_empty() || trimmed_file.starts_with('-') {
+        return Err(CotouchError::Message(format!(
+            "invalid file path '{file}'"
+        )));
+    }
+    let raw_rel = match trimmed_file.split_once(':') {
+        Some((a, rest)) if a.len() > 1 && !a.contains(['/', '\\']) => rest.trim(),
+        _ => trimmed_file,
+    };
+    let req_p = Path::new(raw_rel);
+    if req_p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(CotouchError::Message(format!(
+            "path '{file}' escapes repository root (root-only boundary)"
+        )));
+    }
+    let norm_root = normalize_disk_path(root);
+    let cand = if req_p.is_absolute() {
+        req_p.to_path_buf()
+    } else {
+        norm_root.join(req_p)
+    };
+    let norm_cand = canonicalize_with_missing_tail(&cand);
+    let clean_rel = rel_under_root(&norm_cand, &norm_root).ok_or_else(|| {
+        CotouchError::Message(format!(
+            "path '{file}' escapes repository root (root-only boundary)"
+        ))
+    })?;
+
     if let Some(sel) = sel_opt {
         if let Some((sl, el)) = parse_explicit_line_range(sel) {
-            return Ok((file.to_string(), sl, el));
+            return Ok((clean_rel, sl, el));
         }
-        if let Ok(bundle) = slice_region(root, store, file, Some(sel), 0) {
+        if let Ok(bundle) = slice_region(root, store, &clean_rel, Some(sel), 0) {
             if let Some(seed) = bundle
                 .regions
                 .iter()
                 .find(|r| r.region_id == bundle.seed_region_id)
                 .or_else(|| bundle.regions.first())
             {
-                return Ok((file.to_string(), seed.start_line, seed.end_line));
+                return Ok((clean_rel, seed.start_line, seed.end_line));
             }
         }
-        let norm_file = file.replace('\\', "/");
-        let clean = norm_file.trim_start_matches("./");
         let like_id = format!("%{sel}%");
         if let Ok((sl, el)) = store.conn().query_row(
             "SELECT start_line, end_line FROM nodes WHERE (file = ?1 OR file LIKE '%:' || ?1) AND (name = ?2 OR node_id = ?2 OR node_id LIKE ?3) AND start_line > 0 ORDER BY start_line ASC LIMIT 1",
-            params![clean, sel, like_id],
+            params![clean_rel, sel, like_id],
             |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)),
         ) {
-            return Ok((file.to_string(), sl, el.max(sl)));
+            return Ok((clean_rel, sl, el.max(sl)));
         }
         return Err(CotouchError::Message(format!(
-            "no region or symbol matching '{sel}' in {file}"
+            "no region or symbol matching '{sel}' in {clean_rel}"
         )));
     }
 
-    let req_p = Path::new(file);
-    if req_p.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Ok((file.to_string(), 1, 1));
-    }
-    let full = if req_p.is_absolute() {
-        req_p.to_path_buf()
-    } else {
-        normalize_disk_path(root).join(req_p)
-    };
-    let max_lines = fs::read_to_string(&full)
+    let max_lines = fs::read_to_string(&norm_cand)
         .map(|s| s.lines().count().max(1))
         .unwrap_or(1);
-    Ok((file.to_string(), 1, max_lines))
+    Ok((clean_rel, 1, max_lines))
 }
 
 fn parse_explicit_line_range(sel: &str) -> Option<(usize, usize)> {
@@ -1065,21 +1391,12 @@ pub(crate) fn format_timeline_entries(entries: &[ReqTimelineEntry]) -> String {
     out.trim_end().to_string()
 }
 
-fn normalize_disk_path(p: &Path) -> PathBuf {
-    let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    #[cfg(windows)]
-    {
-        let raw = canon.to_string_lossy();
-        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
-        }
-    }
-    canon
-}
-
 fn is_git_worktree_dirty(norm_dir: &Path) -> bool {
-    git_isolated(norm_dir, &["-c", "core.quotepath=false", "status", "--porcelain"])
-        .is_some_and(|out| !out.trim().is_empty())
+    git_isolated(
+        norm_dir,
+        &["-c", "core.quotepath=false", "status", "--porcelain"],
+    )
+    .is_some_and(|out| !out.trim().is_empty())
 }
 
 fn git_isolated(norm_dir: &Path, args: &[&str]) -> Option<String> {
@@ -1130,6 +1447,10 @@ mod tests {
         assert_eq!(
             parse_file_and_selector("src/Order.vue::modal#coupon"),
             ("src/Order.vue", Some("modal#coupon"))
+        );
+        assert_eq!(
+            esc_html("GET http://internal/v1 & <tag>"),
+            "GET http://internal/v1 &amp; &lt;tag&gt;"
         );
     }
 }

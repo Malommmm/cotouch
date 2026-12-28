@@ -2,8 +2,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cotouch_core::slicer::slice_region;
-use cotouch_core::{index_workspace, index_workspace_readonly, run_check, CheckOptions, Result};
+use cotouch_core::{
+    index_workspace, index_workspace_readonly, run_check, CheckOptions, CotouchError, Result,
+};
 use serde_json::{json, Map, Value};
+
+use crate::format_check_report;
 
 const PRE_COMMIT_BEGIN: &str = "# >>> cotouch pre-commit >>>";
 const PRE_COMMIT_END: &str = "# <<< cotouch pre-commit <<<";
@@ -88,14 +92,19 @@ pub fn run_setup_demo() -> Result<String> {
 pub fn run_setup_install(
     root: &Path,
     peers: &[(String, PathBuf)],
-    strict_hook: bool,
-) -> Result<String> {
-    let _store = index_workspace(root, peers)?;
+    strict_check: bool,
+) -> Result<(String, i32)> {
+    // Validate pre-existing JSON configs BEFORE mutating any workspace files so malformed
+    // user files fail atomically with zero partial writes or data loss.
+    let _ = load_existing_json_object(&root.join(".mcp.json"))?;
+    let _ = load_existing_json_object(&root.join(".claude/settings.local.json"))?;
+
+    let store = index_workspace(root, peers)?;
 
     let mcp_path = write_mcp_json(root, peers)?;
     let rule_path = write_cursor_rule(root)?;
-    let claude_path = write_claude_hooks(root)?;
-    let hook_opt = write_git_pre_commit(root, peers, strict_hook)?;
+    let claude_path = write_claude_hooks(root, peers)?;
+    let hook_opt = write_git_pre_commit(root, peers)?;
 
     let mut lines = vec![
         format!("[cotouch setup] Indexed workspace at {}", root.display()),
@@ -106,10 +115,44 @@ pub fn run_setup_install(
     if let Some(hp) = hook_opt {
         lines.push(format!("  + Git pre-commit hook: {}", hp.display()));
     }
-    Ok(lines.join("\n"))
+
+    let mut exit_code = 0;
+    if strict_check {
+        let report = run_check(
+            root,
+            &store,
+            &CheckOptions {
+                all: true,
+                git_range: None,
+            },
+        )?;
+        lines.push(format_check_report(&report, "setup --strict"));
+        if report.high_count > 0 {
+            eprintln!(
+                "cotouch setup --strict: {} existing HIGH contract break(s) detected",
+                report.high_count
+            );
+            exit_code = 1;
+        }
+    }
+
+    Ok((lines.join("\n"), exit_code))
 }
 
 pub fn run_setup_uninstall(root: &Path) -> Result<String> {
+    let mcp_path = root.join(".mcp.json");
+    let claude_path = root.join(".claude/settings.local.json");
+    let pre_mcp = if mcp_path.is_file() {
+        Some(load_existing_json_object(&mcp_path)?)
+    } else {
+        None
+    };
+    let pre_claude = if claude_path.is_file() {
+        Some(load_existing_json_object(&claude_path)?)
+    } else {
+        None
+    };
+
     let mut removed = Vec::new();
 
     if let Some(git_dir) = resolve_git_dir(root) {
@@ -141,53 +184,47 @@ pub fn run_setup_uninstall(root: &Path) -> Result<String> {
         }
     }
 
-    let mcp_path = root.join(".mcp.json");
-    if mcp_path.is_file() {
-        if let Ok(mut doc) = serde_json::from_str::<Value>(&fs::read_to_string(&mcp_path)?) {
-            let mut empty_file = false;
-            if let Some(obj) = doc.as_object_mut() {
-                if let Some(servers) = obj.get_mut("mcpServers").and_then(Value::as_object_mut) {
-                    servers.remove("cotouch");
-                    if servers.is_empty() {
-                        obj.remove("mcpServers");
-                    }
+    if let Some(mut doc) = pre_mcp {
+        let mut empty_file = false;
+        if let Some(obj) = doc.as_object_mut() {
+            if let Some(servers) = obj.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                servers.remove("cotouch");
+                if servers.is_empty() {
+                    obj.remove("mcpServers");
                 }
-                empty_file = obj.is_empty();
             }
-            if empty_file {
-                fs::remove_file(&mcp_path)?;
-            } else {
-                fs::write(&mcp_path, format!("{}\n", serde_json::to_string_pretty(&doc)?))?;
-            }
-            removed.push(".mcp.json".to_string());
+            empty_file = obj.is_empty();
         }
+        if empty_file {
+            fs::remove_file(&mcp_path)?;
+        } else {
+            fs::write(&mcp_path, format!("{}\n", serde_json::to_string_pretty(&doc)?))?;
+        }
+        removed.push(".mcp.json".to_string());
     }
 
-    let claude_path = root.join(".claude/settings.local.json");
-    if claude_path.is_file() {
-        if let Ok(mut doc) = serde_json::from_str::<Value>(&fs::read_to_string(&claude_path)?) {
-            let mut empty_doc = false;
-            if let Some(obj) = doc.as_object_mut() {
-                if let Some(hooks_obj) = obj.get_mut("hooks").and_then(Value::as_object_mut) {
-                    prune_cotouch_claude_stage(hooks_obj, "SessionStart");
-                    prune_cotouch_claude_stage(hooks_obj, "Stop");
-                    if hooks_obj.is_empty() {
-                        obj.remove("hooks");
-                    }
+    if let Some(mut doc) = pre_claude {
+        let mut empty_doc = false;
+        if let Some(obj) = doc.as_object_mut() {
+            if let Some(hooks_obj) = obj.get_mut("hooks").and_then(Value::as_object_mut) {
+                let _ = prune_cotouch_claude_stage(hooks_obj, "SessionStart");
+                let _ = prune_cotouch_claude_stage(hooks_obj, "Stop");
+                if hooks_obj.is_empty() {
+                    obj.remove("hooks");
                 }
-                empty_doc = obj.is_empty();
             }
-            if empty_doc {
-                fs::remove_file(&claude_path)?;
-                remove_dir_if_empty(&root.join(".claude"));
-            } else {
-                fs::write(
-                    &claude_path,
-                    format!("{}\n", serde_json::to_string_pretty(&doc)?),
-                )?;
-            }
-            removed.push(".claude/settings.local.json".to_string());
+            empty_doc = obj.is_empty();
         }
+        if empty_doc {
+            fs::remove_file(&claude_path)?;
+            remove_dir_if_empty(&root.join(".claude"));
+        } else {
+            fs::write(
+                &claude_path,
+                format!("{}\n", serde_json::to_string_pretty(&doc)?),
+            )?;
+        }
+        removed.push(".claude/settings.local.json".to_string());
     }
 
     let rule_path = root.join(".cursor/rules/cotouch.mdc");
@@ -208,29 +245,63 @@ pub fn run_setup_uninstall(root: &Path) -> Result<String> {
     ))
 }
 
+fn load_existing_json_object(path: &Path) -> Result<Value> {
+    if !path.is_file() {
+        return Ok(json!({}));
+    }
+    let raw = fs::read_to_string(path)?;
+    if raw.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    let parsed: Value = serde_json::from_str(&raw).map_err(|e| {
+        CotouchError::Message(format!(
+            "refusing to overwrite malformed JSON in {}: {e}",
+            path.display()
+        ))
+    })?;
+    if !parsed.is_object() {
+        return Err(CotouchError::Message(format!(
+            "refusing to overwrite non-object JSON root in {}",
+            path.display()
+        )));
+    }
+    Ok(parsed)
+}
+
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn format_posix_peer_args(peers: &[(String, PathBuf)]) -> String {
+    let mut out = String::new();
+    for (alias, peer_dir) in peers {
+        let posix_path = peer_dir.to_string_lossy().replace('\\', "/");
+        let spec = format!("{alias}={posix_path}");
+        out.push_str(" --peer ");
+        out.push_str(&shell_single_quote(&spec));
+    }
+    out
+}
+
 fn write_mcp_json(root: &Path, peers: &[(String, PathBuf)]) -> Result<PathBuf> {
     let mcp_path = root.join(".mcp.json");
-    let mut doc = if mcp_path.is_file() {
-        serde_json::from_str::<Value>(&fs::read_to_string(&mcp_path)?)
-            .unwrap_or_else(|_| json!({}))
-    } else {
-        json!({})
-    };
-    if !doc.is_object() {
-        doc = json!({});
-    }
-    let obj = doc.as_object_mut().expect("object");
+    let mut doc = load_existing_json_object(&mcp_path)?;
+    let obj = doc.as_object_mut().expect("validated JSON object");
     let servers_val = obj.entry("mcpServers").or_insert_with(|| json!({}));
-    if !servers_val.is_object() {
-        *servers_val = json!({});
-    }
+    let Some(servers_obj) = servers_val.as_object_mut() else {
+        return Err(CotouchError::Message(format!(
+            "refusing to overwrite non-object 'mcpServers' in {}",
+            mcp_path.display()
+        )));
+    };
 
     let mut args = vec!["mcp".to_string()];
     for (alias, peer_dir) in peers {
+        let posix_path = peer_dir.to_string_lossy().replace('\\', "/");
         args.push("--peer".to_string());
-        args.push(format!("{alias}={}", peer_dir.display()));
+        args.push(format!("{alias}={posix_path}"));
     }
-    servers_val.as_object_mut().expect("object").insert(
+    servers_obj.insert(
         "cotouch".to_string(),
         json!({
             "command": "cotouch",
@@ -250,42 +321,42 @@ fn write_cursor_rule(root: &Path) -> Result<PathBuf> {
     Ok(rule_path)
 }
 
-fn write_claude_hooks(root: &Path) -> Result<PathBuf> {
+fn write_claude_hooks(root: &Path, peers: &[(String, PathBuf)]) -> Result<PathBuf> {
     let claude_dir = root.join(".claude");
     fs::create_dir_all(&claude_dir)?;
     let settings_path = claude_dir.join("settings.local.json");
-    let mut doc = if settings_path.is_file() {
-        serde_json::from_str::<Value>(&fs::read_to_string(&settings_path)?)
-            .unwrap_or_else(|_| json!({}))
-    } else {
-        json!({})
-    };
-    if !doc.is_object() {
-        doc = json!({});
-    }
-    let obj = doc.as_object_mut().expect("object");
+    let mut doc = load_existing_json_object(&settings_path)?;
+    let obj = doc.as_object_mut().expect("validated JSON object");
     let hooks_val = obj.entry("hooks").or_insert_with(|| json!({}));
-    if !hooks_val.is_object() {
-        *hooks_val = json!({});
-    }
-    let hooks_obj = hooks_val.as_object_mut().expect("hooks object");
+    let Some(hooks_obj) = hooks_val.as_object_mut() else {
+        return Err(CotouchError::Message(format!(
+            "refusing to overwrite non-object 'hooks' in {}",
+            settings_path.display()
+        )));
+    };
+
+    let peer_flags = format_posix_peer_args(peers);
+    let compact_cmd = format!("cotouch hook compact{peer_flags}");
+    let stop_cmd = format!("cotouch hook stop{peer_flags}");
 
     upsert_claude_stage(
         hooks_obj,
         "SessionStart",
         json!({
             "matcher": "compact",
-            "hooks": [{ "type": "command", "command": "cotouch hook compact" }]
+            "hooks": [{ "type": "command", "command": compact_cmd }]
         }),
-    );
+        &settings_path,
+    )?;
     upsert_claude_stage(
         hooks_obj,
         "Stop",
         json!({
             "matcher": "",
-            "hooks": [{ "type": "command", "command": "cotouch hook stop" }]
+            "hooks": [{ "type": "command", "command": stop_cmd }]
         }),
-    );
+        &settings_path,
+    )?;
 
     fs::write(
         &settings_path,
@@ -294,18 +365,38 @@ fn write_claude_hooks(root: &Path) -> Result<PathBuf> {
     Ok(settings_path)
 }
 
-fn upsert_claude_stage(hooks_obj: &mut Map<String, Value>, stage: &str, entry: Value) {
-    prune_cotouch_claude_stage(hooks_obj, stage);
+fn upsert_claude_stage(
+    hooks_obj: &mut Map<String, Value>,
+    stage: &str,
+    entry: Value,
+    settings_path: &Path,
+) -> Result<()> {
+    prune_cotouch_claude_stage(hooks_obj, stage).map_err(|_| {
+        CotouchError::Message(format!(
+            "refusing to overwrite non-array 'hooks.{stage}' in {}",
+            settings_path.display()
+        ))
+    })?;
     let arr_val = hooks_obj.entry(stage.to_string()).or_insert_with(|| json!([]));
-    if !arr_val.is_array() {
-        *arr_val = json!([]);
-    }
-    arr_val.as_array_mut().expect("array").push(entry);
+    let Some(arr) = arr_val.as_array_mut() else {
+        return Err(CotouchError::Message(format!(
+            "refusing to overwrite non-array 'hooks.{stage}' in {}",
+            settings_path.display()
+        )));
+    };
+    arr.push(entry);
+    Ok(())
 }
 
-fn prune_cotouch_claude_stage(hooks_obj: &mut Map<String, Value>, stage: &str) {
+fn prune_cotouch_claude_stage(
+    hooks_obj: &mut Map<String, Value>,
+    stage: &str,
+) -> std::result::Result<(), ()> {
     let mut remove_key = false;
-    if let Some(arr) = hooks_obj.get_mut(stage).and_then(Value::as_array_mut) {
+    if let Some(val) = hooks_obj.get_mut(stage) {
+        let Some(arr) = val.as_array_mut() else {
+            return Err(());
+        };
         arr.retain(|item| {
             !item
                 .get("hooks")
@@ -323,12 +414,12 @@ fn prune_cotouch_claude_stage(hooks_obj: &mut Map<String, Value>, stage: &str) {
     if remove_key {
         hooks_obj.remove(stage);
     }
+    Ok(())
 }
 
 fn write_git_pre_commit(
     root: &Path,
     peers: &[(String, PathBuf)],
-    _strict_hook: bool,
 ) -> Result<Option<PathBuf>> {
     let Some(git_dir) = resolve_git_dir(root) else {
         return Ok(None);
@@ -337,11 +428,10 @@ fn write_git_pre_commit(
     fs::create_dir_all(&hooks_dir)?;
     let hook_path = hooks_dir.join("pre-commit");
 
-    let mut cmd = String::from("cotouch check --strict");
-    for (alias, peer_dir) in peers {
-        cmd.push_str(&format!(" --peer \"{alias}={}\"", peer_dir.display()));
-    }
-    let managed_block = format!("{PRE_COMMIT_BEGIN}\n{cmd}\n{PRE_COMMIT_END}\n");
+    let peer_flags = format_posix_peer_args(peers);
+    let managed_block = format!(
+        "{PRE_COMMIT_BEGIN}\n_cotouch_prev_rc=$?\n[ \"$_cotouch_prev_rc\" -ne 0 ] && exit \"$_cotouch_prev_rc\"\ncotouch check --strict{peer_flags} || exit $?\n{PRE_COMMIT_END}\n"
+    );
 
     let final_script = if hook_path.is_file() {
         let existing = fs::read_to_string(&hook_path)?;
@@ -375,7 +465,10 @@ fn strip_pre_commit_block(raw: &str) -> Option<String> {
     let end_marker = raw[start..].find(PRE_COMMIT_END)? + start + PRE_COMMIT_END.len();
     let mut out = String::with_capacity(raw.len());
     out.push_str(&raw[..start]);
-    let rest = raw[end_marker..].strip_prefix("\r\n").or_else(|| raw[end_marker..].strip_prefix('\n')).unwrap_or(&raw[end_marker..]);
+    let rest = raw[end_marker..]
+        .strip_prefix("\r\n")
+        .or_else(|| raw[end_marker..].strip_prefix('\n'))
+        .unwrap_or(&raw[end_marker..]);
     out.push_str(rest);
     Some(out)
 }
@@ -387,10 +480,17 @@ pub fn resolve_git_dir(root: &Path) -> Option<PathBuf> {
     }
     if dot_git.is_file() {
         let raw = fs::read_to_string(&dot_git).ok()?;
-        let gitdir = raw.lines().find_map(|l| l.trim().strip_prefix("gitdir:"))?.trim();
+        let gitdir = raw
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("gitdir:"))?
+            .trim();
         if !gitdir.is_empty() {
             let p = Path::new(gitdir);
-            let resolved = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+            let resolved = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            };
             if resolved.is_dir() {
                 return Some(resolved);
             }
