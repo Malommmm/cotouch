@@ -5,7 +5,7 @@
 - **No Unapproved Releases**: NEVER push to `main`, create Git tags, or publish GitHub/PyPI releases unless the user explicitly commands it in the current turn. Stage pre-release verification on a temporary branch (`release/vX.Y.Z`) first.
 
 ## 2. Non-Negotiable Architecture & Security Invariants
-- **Pure Python 3.10+ Stdlib Only**: Zero mandatory third-party runtime dependencies, zero LLM API calls, 100% offline execution.
+- **100% Local Offline Native Rust Engine (`v5` Branch)**: Modular native Rust single-binary workspace (`crates/cotouch-core` + `crates/cotouch-cli`, `< 500` LOC per `extractors/*.rs` module; legacy `Pure Python 3.10+ Stdlib Only` constraint retired on `v5`), zero LLM API calls, 100% offline execution. During M1, existing `engine/cotouch/*.py`, `gates/`, and root `pyproject.toml` remain frozen untouched.
 - **Root-Only Default Scope**: Bare-repository CLI and MCP calls MUST never traverse or read `root.parent` (`../*`) unless explicit peer paths (`--peer`, `--repo`, `COTOUCH_PEERS`, `--mesh-registry`, or `--discover-peers`) are passed.
 - **Frozen Fingerprint Spec v1**: NEVER alter SHA-256 hashing logic in `engine/cotouch/watermark.py` or `gates/fingerprint_vectors.json`.
 - **0.0% `--strict` False-Block Redline**: Only 100% deterministic contract breaks may be `HIGH`. Heuristic/inferred findings stay `MEDIUM` or `blindSpots` handoffs.
