@@ -209,8 +209,9 @@ class P1DecouplingAndVendorTests(unittest.TestCase):
                 encoding="utf-8",
                 timeout=20,
             )
+            import cotouch
             self.assertEqual(ver_proc.returncode, 0, ver_proc.stderr)
-            self.assertIn("3.11.0", ver_proc.stdout)
+            self.assertIn(cotouch.__version__, ver_proc.stdout)
 
             demo_root = REPO_ROOT / "examples" / "demo-shop"
             v_proc = subprocess.run(

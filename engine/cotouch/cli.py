@@ -13,7 +13,7 @@ from . import ENGINE_NAME, __version__
 from .common import file_digest
 from .profile import ProfileError, load_profile, siblings, write_default_profile
 from .scan import build_code_graph_payload, load_code_graph, scan, summary, write_code_graph
-from .verify import stage_from_batch, verify
+from .verify import verify
 
 from .runtime import (
     _attach_adaptive_edge_weights,
@@ -119,7 +119,7 @@ def cmd_init(a: argparse.Namespace) -> int:
 
 def cmd_verify(a: argparse.Namespace) -> int:
     root, gdir, prof, sib = _ctx(a)
-    stage = a.stage or ("strict" if a.strict_100 else stage_from_batch(a.batch))
+    stage = a.stage or "strict"
     inv = scan(root, prof, sib, use_cache=not a.no_cache) if stage != "scaffold" else None
     res = verify(root, prof, gdir, sib, stage=stage, allow_missing_siblings=a.allow_missing_siblings, inv=inv)
     if a.check_watermark and res["ok"]:
@@ -320,7 +320,7 @@ def cmd_hook(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_install_hooks(a: argparse.Namespace) -> int:
+def cmd_setup(a: argparse.Namespace) -> int:
     from .agent_hooks import install_hooks, uninstall_hooks
     root = Path(a.root).resolve()
     if getattr(a, "uninstall", False):
@@ -861,7 +861,6 @@ def build_parser() -> argparse.ArgumentParser:
     common(s)
     s.add_argument("--stage", choices=["scaffold", "authoring", "strict"])
     s.add_argument("--strict-100", action="store_true")
-    s.add_argument("--batch", type=int, default=None, help="legacy: 1=scaffold, 2-5=authoring, 6=strict")
     s.add_argument("--check-watermark", action="store_true")
     s.add_argument("--allow-missing-siblings", action="store_true")
     s.add_argument("--no-cache", action="store_true", help="bypass incremental scan cache")
@@ -942,7 +941,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--strict", action="store_true", help="enforce hard PreToolUse deny (pre-search / HOLD pre-edit) or Stop block on HIGH breaks")
     s.set_defaults(fn=cmd_hook)
 
-    s = sub.add_parser("install-hooks", aliases=["setup"], help="one-command cold-start activation: hooks, 6-platform always-on rules, MCP, Git hooks & cache warm-up receipt")
+    s = sub.add_parser("setup", help="one-command cold-start activation: hooks, 6-platform always-on rules, MCP, Git hooks & cache warm-up receipt")
     s.add_argument("--root", default=".")
     s.add_argument(
         "--target",
@@ -959,7 +958,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--uninstall", action="store_true", help="cleanly remove cotouch-managed hooks, always-on rules, and MCP entries")
     s.add_argument("--format", choices=["text", "json"], default="text", help="output activation receipt text (default) or full JSON")
     s.add_argument("--dry-run", action="store_true")
-    s.set_defaults(fn=cmd_install_hooks)
+    s.set_defaults(fn=cmd_setup)
 
     s = sub.add_parser("eval", help="historical co-change replay benchmark (anti-leakage split) + governance telemetry")
     common(s)
@@ -979,7 +978,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", default="", help="optional JSON report output path")
     s.set_defaults(fn=cmd_eval)
 
-    s = sub.add_parser("export-html", aliases=["export"], help="standalone 5-lane full-stack blast-radius HTML explorer (Zero-Doc & Full modes)")
+    s = sub.add_parser("export", help="standalone 5-lane full-stack blast-radius HTML explorer (Zero-Doc & Full modes)")
     common(s)
     s.add_argument("--out", default="")
     s.add_argument("--focus", action="append", default=[], help="center blast-radius lens around specific symbol(s), Class#method, or file(s)")

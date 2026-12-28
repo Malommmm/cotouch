@@ -1,20 +1,23 @@
 # Changelog
 
-## 3.11.0 — 2026-12-28
+## 4.0.0 — 2026-12-28
 
-聚焦**自进化跨层契约引擎五环闭环（Self-Evolving Cross-Layer Contract Engine）**与**跨语言枚举/Jackson 格式/只读兄弟仓滞后三大静态契约守卫**（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`、`--strict` 0% 启发式误拦；新增 `fuzz_harness.py`、`adaptive.py`、`evolve.py` 三大核心模块，129 项单元测试 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：
+升级为**自进化跨层契约引擎（Self-Evolving Cross-Layer Contract Engine）与 44 模块平铺无环架构（L0–L15 DAG）**，同时裁撤 `v1/v2` 历史兼容命令行壳（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`、`--strict` 0.0% 启发式误拦；143 项单元测试 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：
 
-- **跨语言枚举门控、Jackson `@JsonFormat` 冲突与只读兄弟仓滞后守卫（`guards.py` + `contracts.py` + `channels.py` + `audit.py` + `check_diff.py` + `brief.py`）**：
-  - **跨语言枚举消费者与分发表缺口（`ENUM_FRONTEND_GATE_UNTOUCHED` / `ENUM_FRONTEND_DISPATCH_GAP` `MEDIUM`）**：突破原 Java 单侧与 `>8` 消费者静默截断限制，自动识别前端 TS/Vue 中引用后端枚举常量的 `Set`/`Array`/`Record`/`switch` 门控文件；`brief` 同步展示 `crossLanguageEnumGates`，`shape-check` 全库检出覆盖 `>=65%` 但遗漏 `1–2` 个常量的前端分发表。
-  - **Jackson `@JsonFormat` vs 非 `Contextual*` 自定义编解码器冲突（`JACKSON_FORMAT_DESERIALIZER_CONFLICT` / `JACKSON_FORMAT_SERIALIZER_CONFLICT` `MEDIUM`）**：静态扫描全局 `addDeserializer`/`addSerializer` 及字段级 `@JsonDeserialize`/`@JsonSerialize` 未实现 `ContextualDeserializer`/`ContextualSerializer` 导致运行时静默覆盖 DTO `@JsonFormat`（含 `0L` 纪元回退风险标注）；同时将 Spring 堆叠 AOP 注解前瞻扩展至 `8000` 字符 / `65` 行以兼容超长 `@Operation` 文档注解。
-  - **只读兄弟仓水位滞后增量对账（`shape-check --since-watermark` / `READONLY_SIBLING_LAG_OVERLAP` / `READONLY_SIBLING_LAG_TRIPLET_DRIFT` `MEDIUM`）**：当 `readOnly: true` 兄弟仓 `HEAD` 领先 `lastSyncedSha` 时，自动就滞后区间文件做增量契约对账、逆向 `coupledTriplets` 漂移检测与 `check-diff` 耦合重叠提醒。
-- **自进化闭环一 — 语法引导对抗变异模糊测试与反例语料永久免疫（`fuzz_harness.py`）**：内置 Java/Spring/Jackson 与 TS/Vue 敌意语法变异生成器（Java 15+ `"""..."""` 文本块、字符字面量 `')'`/`';'`、超长多行泛型注解、URL 双斜杠与真实注释混排）、AST 合成真值预言机、Zeller `ddmin` 最小反例收缩器，以及持久化反例语料落盘与自动前置回放（`save_fuzz_failure_corpus` / `replay_fuzz_corpus`）。
-- **自进化闭环二 — 在线经验贝叶斯 PPR 边权重校准与写效应感知 1-WL 拓扑异常检测（`adaptive.py` + `query.py` + `brief.py` + `store.py`）**：
-  - 按每仓 Git 共同修改历史自动进行经验贝叶斯边电导率收缩校准（同仓负样本作用域隔离，防止跨仓节点稀释 `CALLS_HTTP` 权重），持久化至 `.git/cotouch.sqlite`（`STORE_SCHEMA_VERSION = 3`）驱动 `brief` 与 `query --impact` 个性化排序。
-  - 基于 2 轮 Weisfeiler-Leman（1-WL）结构同群聚类与精确超几何分布右尾检验（`p <= 0.01`）输出 `WL_TOPOLOGICAL_DEVIATION`（`MEDIUM`），内置端点读写效应静态着色（含 `Controller -> Service/ServiceImpl` 1 跳写表委托追踪与路径参数剥离），彻底消除只读查询/预演接口对纯写切面的误报，并与 `ENUM_FRONTEND_DISPATCH_GAP` 自动去重。
-- **自进化闭环三 — 跨仓 `fix:` 补丁对挖掘、全称同构 CEGIS 规则合成与生存淘汰（`evolve.py` + `eval.py` + `hygiene.py` + `cli.py` + `mcp_server.py`）**：
-  - 多仓时间线按仓内 `seqIdx` 因果保序多路归并，挖掘跟进 `fix:` 补交对并通过图反合一（Anti-Unification）生成声明式候选规则（零 `eval`/`exec`），经 200 次历史提交 3 轮全称量词同构 CEGIS 回放（`MAX_RULE_FANOUT = 4` + 全仓动态高频前缀词根 IDF 过滤 + 全链路 7 模块对称排除 `is_test_source` 单测与 `.d.ts`）。
-  - 双层零脏文件生命周期：`post-commit`（`scan --quiet`）后台增量进化自动写入 `.git/cotouch.sqlite`（不污染工作区），`setup` / `sync --advance-watermark` / `eval --learn-rules --apply-rules` 自动合并物化至团队共享 `.cotouch/learned-rules.json`（完整保留 `DISABLED`/`RETIRED` 墓碑防复活）；`check-diff` 命中输出 `LEARNED_COCHANGE_OMISSION`（`MEDIUM`），并根据真实共同提交 vs `cotouch-ack` 在线更新 Beta-Binomial 置信度，支持 `cotouch prune --prune-learned-rules` 自动归档淘汰低精度陈旧规则。
+- **平铺无环引擎重构与 `v4.0.0` 历史兼容入口统一裁撤（`engine/cotouch/*` + `cli.py` + `verify.py`）**：
+  - 将原 `contracts.py`（6,038 行）与 `check_diff.py#run_check_diff`（2,536 行）拆分为 `contracts_{common,jvm,py,ts}.py`、`diff_git.py`、`check_diff_rules.py`、`audit_core.py`、`lexical_core.py`、`flags_store.py`、`session_state.py`、`runtime.py` 等 44 个平铺模块（完整兼容 `vendor` 单目录平铺拷贝协议与 8 个 Python 模块门面重导出），消除全部 3 组函数内延迟导入环（`import-cycle: 3 -> 0`，`watermark.py` 0 字节改动）。
+  - 统一裁撤 `v1/v2` 遗留 CLI 兼容别名：移除 `scripts/deep_graph_cli.py`、`verify --batch`、`install-hooks`（统一为 `cotouch setup`）与 `export-html`（统一为 `cotouch export`）。
+- **自进化闭环一 — 在线经验贝叶斯 PPR 校准、真二部图 2-hop 1-WL + 分域 BH-FDR 与免鉴权识别（`adaptive.py` + `scan.py` + `query.py` + `brief.py`）**：
+  - 基于同仓与显式 `--peer` 跨仓 Git 共改历史自动校准 PPR 边权重（持久化至 `.git/cotouch.sqlite` `STORE_SCHEMA_VERSION = 4`）。
+  - 升级为真二部图 2-hop 1-WL 结构同群聚类（特征屏蔽防标签自泄漏）+ 分域 Benjamini-Hochberg FDR（`q <= 0.05`）+ 1 行反事实 `witnessDiff`（`WL_TOPOLOGICAL_DEVIATION` `MEDIUM`）；内置 1 跳写表效应着色与显式公开免鉴权识别（`@PermitAll`、`@Anonymous`、`@AnonymousAccess`、`@SaIgnore`、`@TenantIgnore`、Spring Security `.permitAll()`、FastAPI/DRF `AllowAny`、NestJS `@Public`）。
+- **自进化闭环二 — SQLite `lastMinedSha` 增量游标、生命周期 CEGIS + 跨层 ROSE 与生存淘汰（`evolve.py` + `store.py` + `hygiene.py`）**：
+  - SQLite `v3 -> v4` 原地无损迁移（单 `BEGIN IMMEDIATE` 事务防多进程冷启动竞态），新增 `lastMinedSha` 增量游标（深冷启动 `600/300` 基线 + 秒级增量扫描 + `rebase`/`amend` 安全回退）。
+  - 支持符号/hunk 作用域触发、`git log --name-status` 历史生命周期回放（消除 `HEAD` 幸存者偏差）、非编译跨层限定 ROSE 共变挖掘（解锁 Squash-Merge 仓库）与指数遗忘因子遥测衰减；保持双层存储（后台 `post-commit` 写 SQLite 零脏文件，`setup`/`sync` 物化 `.cotouch/learned-rules.json` 并保留 `DISABLED`/`RETIRED` 墓碑防复活）。
+- **自进化闭环三 — 语法引导对抗变异模糊测试与反例语料回放（`fuzz_harness.py`）**：内置 Java 15+ 文本块、字符字面量（含 `'"'`/`')'`/`';'`）、`8000` 字符堆叠注解及 TS/Vue 敌意变异生成器、Zeller `ddmin` 最小反例收缩器与失败语料持久化自动回放。
+- **跨栈语义谓词摘要与跨层静默缺陷守卫套件（`guards.py` + `contracts_*` + `audit_core.py` + `check_diff_rules.py`）**：
+  - **跨栈轻量谓词摘要（`IMPLICIT_PREDICATE_FILTER_MISMATCH` `MEDIUM`）**：提取前端常量/`const` 字面量 `boundParams`，对齐后端 ReqVO → MyBatis XML `<if test>` / `<choose><when>`、Java Wrapper 与 Python ORM 条件分支，捕获合法布尔/枚举实参触发的隐式过滤。
+  - **跨语言枚举门控、Jackson 格式与只读仓滞后对账**：新增 `ENUM_FRONTEND_GATE_UNTOUCHED` / `ENUM_FRONTEND_DISPATCH_GAP`、`JACKSON_FORMAT_DESERIALIZER_CONFLICT` / `JACKSON_FORMAT_SERIALIZER_CONFLICT`、以及 `shape-check --since-watermark` / `READONLY_SIBLING_LAG_OVERLAP` / `READONLY_SIBLING_LAG_TRIPLET_DRIFT`。
+  - **生产静默故障守卫**：新增 Lombok `boolean isXxx` 线别名与 `@Accessors` 风险（`LOMBOK_BOOLEAN_IS_WIRE_DRIFT` / `LOMBOK_ACCESSORS_JACKSON_RISK`）、`Long`/`BigInteger`/`BigDecimal` → TS `number` 53 位精度丢失（`JS_PRECISION_LOSS_RISK`，自动豁免 `ToStringSerializer` 与全局字符串序列化配置）、Spring 同类 `this.` 自调用绕过 AOP 代理（`SPRING_PROXY_SELF_INVOCATION`）及局部有界 `Result<?>` def-use 折叠。
 
 ## 3.10.0 — 2026-12-23
 

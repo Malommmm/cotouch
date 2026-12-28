@@ -96,12 +96,6 @@ def extract_review_date(
     return None
 
 
-def stage_from_batch(batch: int | None) -> str:
-    if batch is None or batch >= 6:
-        return "strict"
-    return "scaffold" if batch <= 1 else "authoring"
-
-
 def expand_slugs(pattern: str, slugs: dict[str, list[str]]) -> list[str]:
     out = [pattern]
     for key, vals in slugs.items():

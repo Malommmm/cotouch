@@ -8123,7 +8123,7 @@ export const useCartStore = create<CartState>()(
         clean_out = ws / "diff_clean.html"
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = cli.main(["export-html", "--root", str(be), "--peer", str(fe), "--diff", "--out", str(clean_out)])
+            rc = cli.main(["export", "--root", str(be), "--peer", str(fe), "--diff", "--out", str(clean_out)])
         self.assertEqual(rc, 0)
         m_clean = re.search(r"const DATA=(\{.*?\});\n", clean_out.read_text(encoding="utf-8"))
         self.assertIsNotNone(m_clean)
@@ -8143,7 +8143,7 @@ export const useCartStore = create<CartState>()(
         dirty_out = ws / "diff_dirty.html"
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = cli.main(["export-html", "--root", str(be), "--peer", str(fe), "--diff", "--out", str(dirty_out)])
+            rc = cli.main(["export", "--root", str(be), "--peer", str(fe), "--diff", "--out", str(dirty_out)])
         self.assertEqual(rc, 0)
         dirty_html = dirty_out.read_text(encoding="utf-8")
         m_dirty = re.search(r"const DATA=(\{.*?\});\n", dirty_html)
@@ -11167,12 +11167,21 @@ public class PlanWorkflowController {
             cmd_names,
             {
                 "demo", "scan", "doctor", "init", "draft", "verify", "fix-anchors", "sync",
-                "query", "triage", "brief", "check-diff", "auto", "hook", "install-hooks",
-                "setup", "eval", "export-html", "export", "fingerprint", "vendor",
+                "query", "triage", "brief", "check-diff", "auto", "hook",
+                "setup", "eval", "export", "fingerprint", "vendor",
                 "route-map", "shape-check", "api-impact", "trace", "mesh", "flag",
                 "flags", "prune", "locate", "search", "mcp",
             },
         )
+        # v4.0.0: legacy v1/v2 aliases (`install-hooks`, `export-html`, `verify --batch`, `scripts/deep_graph_cli.py`) retired
+        self.assertFalse((Path(__file__).resolve().parents[1] / "scripts/deep_graph_cli.py").exists())
+        with self.assertRaises(SystemExit), io.StringIO() as err_buf:
+            prev_err = sys.stderr
+            sys.stderr = err_buf
+            try:
+                parser.parse_args(["verify", "--batch", "6"])
+            finally:
+                sys.stderr = prev_err
         eval_args = parser.parse_args(["eval", "--learn-rules", "--apply-rules", "--max-fp-rate", "0.02", "--min-support", "2"])
         self.assertTrue(eval_args.learn_rules)
         self.assertTrue(eval_args.apply_rules)
