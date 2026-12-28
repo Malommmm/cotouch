@@ -148,10 +148,12 @@ fn resolve_and_read_root_only(repo_root: &Path, store: &Store, file: &str) -> Re
 }
 
 fn find_aliased_store_file(store: &Store, clean_rel: &str) -> Option<String> {
-    let pat = format!("%:{clean_rel}");
     let suffix = format!(":{clean_rel}");
-    store.conn().query_row("SELECT file FROM page_regions WHERE file LIKE ?1 LIMIT 1", params![pat], |r| r.get::<_, String>(0))
-        .ok().filter(|f| f.ends_with(&suffix))
+    let n = suffix.chars().count() as i64;
+    store.conn().query_row(
+        "SELECT file FROM page_regions WHERE length(file) > ?1 AND substr(file, length(file) - ?1 + 1) = ?2 AND instr(substr(file, 1, length(file) - ?1), '/') = 0 ORDER BY file ASC LIMIT 1",
+        params![n, suffix], |r| r.get::<_, String>(0),
+    ).ok().filter(|f| f.ends_with(&suffix))
 }
 
 fn has_store_rows(store: &Store, f: &str) -> bool {

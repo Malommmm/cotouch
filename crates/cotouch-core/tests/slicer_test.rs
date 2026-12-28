@@ -960,3 +960,306 @@ fn test_hostile_vue_quoted_gt_script_close_in_string_and_vue2_options_api() {
     assert!(!code.contains("无关弹窗"));
 }
 
+#[test]
+fn test_fix1_unclosed_style_brace_ending_in_multibyte_cjk_and_emoji_never_panics() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
+    let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+    let ctx = RepoContext::new("", tmp.path());
+
+    let cases = [
+        (
+            "src/views/BrokenCjkStyle.vue",
+            "<template><div class=\"a\">订单</div></template>\n<style>.a { font-family: 微软雅黑</style>",
+            ".a",
+        ),
+        (
+            "src/views/BrokenEmojiStyle.vue",
+            "<template><div class=\"emoji-tag\">票据</div></template>\r\n<style scoped>@media screen { .emoji-tag { content: \"🧾</style>",
+            ".emoji-tag",
+        ),
+        (
+            "src/views/BrokenEofStyle.vue",
+            "<template><div class=\"eof-cjk\">未闭合</div></template>\n<style>.eof-cjk { color: 红",
+            ".eof-cjk",
+        ),
+    ];
+
+    let mut store = Store::open_in_memory().expect("store");
+    for (rel, src, expected_cls) in cases {
+        write_fixture(tmp.path(), rel, src);
+        let unit = vue_ext.extract(&ctx, rel, src).expect("must not panic mid-codepoint");
+        let digest = FileDigest::compute(&tmp.path().join(rel)).expect("digest");
+        store
+            .sync_incremental(&[(rel.to_string(), digest, unit)], &[])
+            .expect("sync");
+        let bundle = slice_region(tmp.path(), &store, rel, None, 1).expect("slice");
+        assert!(
+            bundle.skeleton_toc.contains(expected_cls),
+            "expected {expected_cls} in skeleton_toc:\n{}",
+            bundle.skeleton_toc
+        );
+    }
+}
+
+#[test]
+fn test_fix2_unclosed_js_string_ending_with_backslash_in_js_span_hash_never_panics() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
+    let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+    let ctx = RepoContext::new("", tmp.path());
+
+    let tsx_rel = "src/views/BrokenEscape.tsx";
+    let tsx_src = "export function BrokenEscape() {\n  const label = \"订单\\";
+    write_fixture(tmp.path(), tsx_rel, tsx_src);
+    let unit1 = vue_ext
+        .extract(&ctx, tsx_rel, tsx_src)
+        .expect("unclosed string with trailing backslash at TSX EOF must not panic");
+    assert!(!unit1.regions.is_empty());
+
+    let arrow_rel = "src/views/BrokenArrowEscape.tsx";
+    let arrow_src = "const brokenTpl = () => `结算\\";
+    write_fixture(tmp.path(), arrow_rel, arrow_src);
+    let unit2 = vue_ext
+        .extract(&ctx, arrow_rel, arrow_src)
+        .expect("arrow fn ending in unclosed template backslash must not panic");
+    assert!(!unit2.regions.is_empty());
+
+    let jsx_rel = "src/views/BrokenJsxTextEscape.tsx";
+    let jsx_src = "const renderBrokenJsx = () => <div>it's 订单\\";
+    write_fixture(tmp.path(), jsx_rel, jsx_src);
+    let unit_jsx = vue_ext
+        .extract(&ctx, jsx_rel, jsx_src)
+        .expect("JSX text with quote and trailing backslash at EOF must not panic");
+    assert!(!unit_jsx.regions.is_empty());
+
+    let vue_rel = "src/views/BrokenVueEscape.vue";
+    let vue_src = "<template><div>测试</div></template>\n<script setup lang=\"ts\">\nfunction brokenFn() { const s = '核销\\";
+    write_fixture(tmp.path(), vue_rel, vue_src);
+    let unit3 = vue_ext
+        .extract(&ctx, vue_rel, vue_src)
+        .expect("unclosed script block ending in string backslash must not panic");
+    assert!(!unit3.regions.is_empty());
+}
+
+#[test]
+fn test_fix3_style_extracts_css_classes_inside_media_supports_and_nested_scss() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vue_rel = "src/views/NestedStyleOrder.vue";
+    let vue_src = concat!(
+        "<template>\n",
+        "  <div class=\"order-shell\">\n",
+        "    <el-dialog v-model=\"couponVisible\"><span class=\"media-coupon-badge\">券</span></el-dialog>\n",
+        "  </div>\n",
+        "</template>\n",
+        "<script setup lang=\"ts\">\n",
+        "import { ref } from 'vue';\n",
+        "const couponVisible = ref(false);\n",
+        "</script>\n",
+        "<style lang=\"scss\" scoped>\n",
+        "@media (max-width: 768px) {\n",
+        "  .media-coupon-badge {\n",
+        "    color: #d93026;\n",
+        "  }\n",
+        "}\n",
+        "@supports (display: grid) {\n",
+        "  .supports-grid-shell {\n",
+        "    display: grid;\n",
+        "  }\n",
+        "}\n",
+        ".order-shell {\n",
+        "  padding: 12px;\n",
+        "  /* 嵌套 SCSS 规则 */\n",
+        "  .nested-coupon-tag {\n",
+        "    font-weight: 600;\n",
+        "  }\n",
+        "  &:hover .hover-pill {\n",
+        "    opacity: 0.9;\n",
+        "  }\n",
+        "}\n",
+        "</style>\n",
+    );
+    write_fixture(tmp.path(), vue_rel, vue_src);
+
+    let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
+    let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+    let unit = vue_ext
+        .extract(&RepoContext::new("", tmp.path()), vue_rel, vue_src)
+        .expect("extract");
+
+    let mut store = Store::open_in_memory().expect("store");
+    let digest = FileDigest::compute(&tmp.path().join(vue_rel)).expect("digest");
+    store
+        .sync_incremental(&[(vue_rel.to_string(), digest, unit)], &[])
+        .expect("sync");
+
+    let bundle = slice_region(tmp.path(), &store, vue_rel, Some("coupon"), 1).expect("slice");
+    for cls in [
+        ".media-coupon-badge [L12-L14]",
+        ".supports-grid-shell [L17-L19]",
+        ".order-shell [L21-L30]",
+        ".nested-coupon-tag [L24-L26]",
+        ".hover-pill [L27-L29]",
+    ] {
+        assert!(
+            bundle.skeleton_toc.contains(cls),
+            "expected '{cls}' in skeleton_toc, got:\n{}",
+            bundle.skeleton_toc
+        );
+    }
+}
+
+#[test]
+fn test_fix4_vue2_options_api_this_method_calls_link_handlers_and_mounted_hook() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vue_rel = "src/views/Vue2ThisCallChain.vue";
+    let vue_src = concat!(
+        "<template>\n",
+        "  <div>\n",
+        "    <el-dialog id=\"coupon\" :visible=\"couponOpen\" title=\"优惠券\">\n",
+        "      <el-button @click=\"applyPromo\">应用优惠</el-button>\n",
+        "    </el-dialog>\n",
+        "  </div>\n",
+        "</template>\n",
+        "<script lang=\"ts\">\n",
+        "import { defineComponent } from 'vue';\n",
+        "export default defineComponent({\n",
+        "  data() {\n",
+        "    return { couponOpen: false, internalDiscountCents: 0, bootFlag: false, unrelatedFlag: false };\n",
+        "  },\n",
+        "  methods: {\n",
+        "    applyPromo() {\n",
+        "      this.recalcDiscount();\n",
+        "    },\n",
+        "    recalcDiscount() {\n",
+        "      this.internalDiscountCents = 800;\n",
+        "    },\n",
+        "    bootstrapPromo() {\n",
+        "      this.bootFlag = true;\n",
+        "    },\n",
+        "    touchUnrelated() {\n",
+        "      this.unrelatedFlag = true;\n",
+        "    },\n",
+        "  },\n",
+        "  mounted() {\n",
+        "    this.bootstrapPromo();\n",
+        "  },\n",
+        "});\n",
+        "</script>\n",
+    );
+    write_fixture(tmp.path(), vue_rel, vue_src);
+
+    let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
+    let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+    let unit = vue_ext
+        .extract(&RepoContext::new("", tmp.path()), vue_rel, vue_src)
+        .expect("extract");
+
+    let mut store = Store::open_in_memory().expect("store");
+    let digest = FileDigest::compute(&tmp.path().join(vue_rel)).expect("digest");
+    store
+        .sync_incremental(&[(vue_rel.to_string(), digest, unit)], &[])
+        .expect("sync");
+
+    let coupon_slice = slice_region(tmp.path(), &store, vue_rel, Some("coupon"), 2).expect("slice coupon");
+    let coupon_code = coupon_slice.regions.iter().map(|r| r.code.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(coupon_code.contains("applyPromo"), "hop 1 handler missing:\n{coupon_code}");
+    assert!(
+        coupon_code.contains("this.internalDiscountCents = 800"),
+        "hop 2 this.recalcDiscount() target body missing:\n{coupon_code}"
+    );
+    assert!(!coupon_code.contains("touchUnrelated"));
+
+    let mounted_slice = slice_region(tmp.path(), &store, vue_rel, Some("mounted"), 1).expect("slice mounted");
+    let mounted_code = mounted_slice.regions.iter().map(|r| r.code.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(mounted_code.contains("this.bootstrapPromo()"));
+    assert!(mounted_code.contains("this.bootFlag = true"), "mounted -> this.bootstrapPromo() missing:\n{mounted_code}");
+}
+
+#[test]
+fn test_fix5_aliased_store_file_lookup_escapes_sqlite_like_wildcards() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
+    let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+    let ctx = RepoContext::new("web", tmp.path());
+
+    // Note: ASCII 'X' (0x58) < '_' (0x5F), so B-tree scan visits orderXworkbench.vue BEFORE order_workbench.vue!
+    let decoy_rel = "src/views/orderXworkbench.vue";
+    let target_rel = "src/views/order_workbench.vue";
+    let pct_decoy_rel = "src/views/promo100_modal.vue";
+    let pct_target_rel = "src/views/promo%100_modal.vue";
+
+    let sample_vue = "<template><el-dialog v-model=\"couponVisible\">券</el-dialog></template>\n<script setup lang=\"ts\">\nimport { ref } from 'vue';\nconst couponVisible = ref(false);\n</script>\n";
+    let mut batch = Vec::new();
+    for rel in [decoy_rel, target_rel, pct_decoy_rel, pct_target_rel] {
+        write_fixture(tmp.path(), rel, sample_vue);
+        let unit = vue_ext.extract(&ctx, rel, sample_vue).expect("extract");
+        let digest = FileDigest::compute(&tmp.path().join(rel)).expect("digest");
+        batch.push((ctx.qualify_file(rel), digest, unit));
+    }
+
+    let mut store = Store::open_in_memory().expect("store");
+    store.sync_incremental(&batch, &[]).expect("sync");
+
+    store.conn().execute(
+        "INSERT INTO req_timeline (req_id, version, status, superseded_by, title, rule_summary, change_reason, commit_sha, created_at)
+         VALUES ('REQ-ALIAS-1', 1, 'ACTIVE', '', '下划线路径精确匹配', '禁止 SQLite LIKE 通配符误伤', '', '', '2026-12-28T00:00:00Z')",
+        [],
+    ).expect("insert req_timeline");
+    store.conn().execute(
+        "INSERT INTO req_anchors (anchor_id, req_id, req_version, file, target_id, ast_fingerprint, bind_state, updated_at)
+         VALUES ('anc-alias-1', 'REQ-ALIAS-1', 1, 'web:src/views/order_workbench.vue', 'web:src/views/order_workbench.vue::modal#coupon', 'fp', 'BOUND', 1)",
+        [],
+    ).expect("insert req_anchor");
+
+    let bundle = slice_region(tmp.path(), &store, target_rel, Some("coupon"), 1).expect("slice underscore file");
+    assert_eq!(bundle.file, "web:src/views/order_workbench.vue");
+    assert_eq!(bundle.active_requirements.len(), 1, "must resolve aliased store rows and requirements");
+    assert!(bundle.active_requirements[0].contains("REQ-ALIAS-1@v1"));
+
+    let pct_bundle = slice_region(tmp.path(), &store, pct_target_rel, Some("coupon"), 1).expect("slice percent file");
+    assert_eq!(pct_bundle.file, "web:src/views/promo%100_modal.vue");
+}
+
+#[test]
+fn test_fix6_nested_template_literal_with_inner_quotes_and_script_close_tag() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vue_rel = "src/views/NestedTemplateQuote.vue";
+    let vue_src = concat!(
+        "<template>\n",
+        "  <el-dialog v-model=\"state.couponVisible\" title=\"嵌套模板字面量\">\n",
+        "    <el-button @click=\"applyCouponAfterTemplate\">核销</el-button>\n",
+        "  </el-dialog>\n",
+        "</template>\n",
+        "<script setup lang=\"ts\">\n",
+        "import { reactive } from 'vue';\n",
+        "const state = reactive({ couponVisible: false, couponCode: '' });\n",
+        "const nested = `outer ${`it's </script> inner`} ${{ tag: '</script>' }.tag}`;\n",
+        "const fakeClose = '</script>';\n",
+        "function applyCouponAfterTemplate() {\n",
+        "  state.couponCode = `${nested}-${fakeClose}`;\n",
+        "}\n",
+        "</script>\n",
+    );
+    write_fixture(tmp.path(), vue_rel, vue_src);
+
+    let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
+    let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+    let unit = vue_ext
+        .extract(&RepoContext::new("", tmp.path()), vue_rel, vue_src)
+        .expect("extract");
+
+    let mut store = Store::open_in_memory().expect("store");
+    let digest = FileDigest::compute(&tmp.path().join(vue_rel)).expect("digest");
+    store
+        .sync_incremental(&[(vue_rel.to_string(), digest, unit)], &[])
+        .expect("sync");
+
+    let bundle = slice_region(tmp.path(), &store, vue_rel, Some("coupon"), 2).expect("slice");
+    let code = bundle.regions.iter().map(|r| r.code.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(
+        code.contains("function applyCouponAfterTemplate()"),
+        "find_raw_close prematurely truncated <script> on nested template quote:\n{code}"
+    );
+}
+
