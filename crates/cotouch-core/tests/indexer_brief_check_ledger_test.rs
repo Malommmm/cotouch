@@ -8,8 +8,8 @@ use std::time::Duration;
 use cotouch_core::schema::{ChecklistSeverity, ChecklistStatus, ReqStatus};
 use cotouch_core::timeline::{add_requirement_event, ReqAddInput};
 use cotouch_core::{
-    format_mcp_ledger_footer, index_workspace, index_workspace_readonly, record_stop_hook_check,
-    refresh_diff_ledger, run_brief, run_check, CheckOptions,
+    format_mcp_ledger_footer, index_workspace, index_workspace_readonly, refresh_diff_ledger,
+    run_brief, run_check, CheckOptions,
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -828,7 +828,7 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
 
     // 2-strike Stop-hook circuit breaker (`fail_streak >= 2` trips `stop_circuit_tripped = true`)
     let snap1 =
-        record_stop_hook_check(&be_repo, &mut store, "stop-sess").expect("stop strike 1");
+        refresh_diff_ledger(&be_repo, &mut store, "stop:test").expect("stop strike 1");
     assert!(!snap1.high_breaks.is_empty());
     assert!(snap1.high_breaks.iter().all(|b| b.fail_streak == 1));
     assert!(
@@ -837,7 +837,7 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
     );
 
     let snap2 =
-        record_stop_hook_check(&be_repo, &mut store, "stop-sess").expect("stop strike 2");
+        refresh_diff_ledger(&be_repo, &mut store, "stop:test").expect("stop strike 2");
     assert!(snap2.high_breaks.iter().all(|b| b.fail_streak >= 2));
     assert!(
         snap2.stop_circuit_tripped,
@@ -860,7 +860,7 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
 
     let mut store_fixed = index_workspace(&be_repo, &peers).expect("re-index after fix");
     let snap3 =
-        record_stop_hook_check(&be_repo, &mut store_fixed, "stop-sess").expect("stop after fix");
+        refresh_diff_ledger(&be_repo, &mut store_fixed, "stop:test").expect("stop after fix");
     assert!(
         snap3.high_breaks.is_empty(),
         "Expected 0 HIGH breaks after fix, got: {:?}",
@@ -1016,5 +1016,388 @@ fn test_ledger_footer_overflow_truncation_and_hostile_url_diff_non_cancellation(
         )
         .is_err(),
         "git_range starting with '-' must be rejected"
+    );
+}
+
+#[test]
+fn test_fix_r1_rust_lifetimes_in_log_stripping_preserve_breaking_diffs_and_cancel_pure_logs() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let tmp = tempfile::tempdir().expect("lifetime repo");
+    let repo = tmp.path().join("lt-app");
+    init_git_repo(&repo);
+
+    write_file(
+        &repo,
+        "src/App.vue",
+        concat!(
+            "<script setup lang=\"ts\">\n",
+            "import { invoke } from '@tauri-apps/api/core';\n",
+            "invoke(' lifetime_cmd'.trim(), { userId: 'u1' });\n",
+            "</script>\n",
+        )
+        .replace("' lifetime_cmd'.trim()", "'lifetime_cmd'")
+        .as_str(),
+    );
+    let rs_base = concat!(
+        "pub struct AppState;\n",
+        "fn helper<'a>(v: &'a str) -> &'a str { v }\n",
+        "#[tauri::command]\n",
+        "pub fn lifetime_cmd(_st: tauri::State<'_, AppState>, user_id: String) -> String {\n",
+        "    helper(user_id.as_str()).to_string()\n",
+        "}\n",
+    );
+    write_file(&repo, "src-tauri/src/cmd.rs", rs_base);
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "feat: baseline lifetime command"]);
+
+    // 1. Pure log edit in a hunk that ALSO shifts/touches a line with `State<'_, AppState>` and raw string `r#"a)b"#` -> MUST cancel!
+    let rs_log_only = concat!(
+        "pub struct AppState;\n",
+        "fn helper<'a>(v: &'a str) -> &'a str { v }\n",
+        "#[tauri::command]\n",
+        "pub fn lifetime_cmd(\n",
+        "    _st: tauri::State<'_, AppState>,\n",
+        "    user_id: String\n",
+        ") -> String {\n",
+        "    tracing::info!(r#\"trace ) raw\"#);\n",
+        "    println!(\"{:?}\", \"tag\" as &'static str);\n",
+        "    helper(user_id.as_str()).to_string()\n",
+        "}\n",
+    );
+    write_file(&repo, "src-tauri/src/cmd.rs", rs_log_only);
+    let store_log = index_workspace(&repo, &[]).expect("index log-only lifetime");
+    let chk_log = run_check(
+        &repo,
+        &store_log,
+        &CheckOptions {
+            all: false,
+            git_range: None,
+        },
+    )
+    .expect("check log-only lifetime");
+    assert!(
+        chk_log.touched_files.is_empty(),
+        "Pure log + formatting edit around State<'_, AppState> must cancel: {:?}",
+        chk_log.touched_files
+    );
+
+    // 2. `println!("{:?}", x as &'static str);` followed by a real breaking code edit using `'a` lifetime -> MUST NOT cancel!
+    let rs_breaking = concat!(
+        "pub struct AppState;\n",
+        "fn helper<'a>(v: &'a str) -> &'a str {\n",
+        "    println!(\"{:?}\", v as &'a str);\n",
+        "    v\n",
+        "}\n",
+        "#[tauri::command]\n",
+        "pub fn lifetime_cmd(_st: tauri::State<'_, AppState>, account_id: String) -> String {\n",
+        "    println!(\"{:?}\", \"x\" as &'static str);\n",
+        "    helper(account_id.as_str() as &'_ str).to_string()\n",
+        "}\n",
+    );
+    write_file(&repo, "src-tauri/src/cmd.rs", rs_breaking);
+    let store_brk = index_workspace(&repo, &[]).expect("index breaking lifetime");
+    let chk_brk = run_check(
+        &repo,
+        &store_brk,
+        &CheckOptions {
+            all: false,
+            git_range: None,
+        },
+    )
+    .expect("check breaking lifetime");
+    assert_eq!(chk_brk.touched_files, vec!["src-tauri/src/cmd.rs".to_string()]);
+    assert!(
+        chk_brk
+            .findings
+            .iter()
+            .any(|f| f.code == "TAURI_ARG_MISMATCH" && f.severity == ChecklistSeverity::High),
+        "Expected HIGH TAURI_ARG_MISMATCH despite Rust lifetimes in println!: {chk_brk:?}"
+    );
+}
+
+#[test]
+fn test_fix_r1_peer_repo_uncommitted_diff_and_root_only_peer_reset() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let ws = tempfile::tempdir().expect("peer diff ws");
+    let fe_repo = ws.path().join("peer-web");
+    init_git_repo(&fe_repo);
+    write_file(
+        &fe_repo,
+        "src/api/orders.ts",
+        concat!(
+            "import axios from 'axios';\n",
+            "export const payOrder = () => axios.post('/api/orders/pay', { orderId: '1' });\n",
+        ),
+    );
+    run_git(&fe_repo, &["add", "."]);
+    run_git(&fe_repo, &["commit", "-m", "feat: clean fe baseline"]);
+
+    let be_repo = ws.path().join("main-server");
+    init_git_repo(&be_repo);
+    write_file(
+        &be_repo,
+        "src/routes.rs",
+        concat!(
+            "use axum::{routing::post, Json, Router};\n",
+            "use serde::{Deserialize, Serialize};\n",
+            "#[derive(Serialize, Deserialize)]\n",
+            "#[serde(rename_all = \"camelCase\")]\n",
+            "pub struct PayReq { pub order_id: String }\n",
+            "pub async fn pay(Json(_r): Json<PayReq>) -> &'static str { \"ok\" }\n",
+            "pub fn app() -> Router { Router::new().route(\"/api/orders/pay\", post(pay)) }\n",
+        ),
+    );
+    run_git(&be_repo, &["add", "."]);
+    run_git(&be_repo, &["commit", "-m", "feat: clean be baseline"]);
+
+    // Uncommitted break ONLY inside `--peer` (`fe_repo`), while `be_repo` is 100% clean
+    write_file(
+        &fe_repo,
+        "src/api/orders.ts",
+        concat!(
+            "import axios from 'axios';\n",
+            "export const payOrder = () => axios.post('/api/orders/pay', { orderId: '1', peerBadField: 2 });\n",
+            "export const ghostCall = () => axios.get('/api/orders/peer_orphan');\n",
+        ),
+    );
+
+    let peers = vec![("web".to_string(), fe_repo.clone())];
+    let mut store = index_workspace(&be_repo, &peers).expect("index with dirty peer");
+    let diff_chk = run_check(
+        &be_repo,
+        &store,
+        &CheckOptions {
+            all: false,
+            git_range: None,
+        },
+    )
+    .expect("diff check across dirty peer");
+    assert_eq!(diff_chk.touched_files, vec!["web:src/api/orders.ts".to_string()]);
+    assert!(diff_chk
+        .findings
+        .iter()
+        .any(|f| f.code == "DTO_FIELD_MISSING" && f.severity == ChecklistSeverity::High));
+    assert!(diff_chk
+        .findings
+        .iter()
+        .any(|f| f.code == "FE_ORPHAN_API" && f.severity == ChecklistSeverity::High));
+
+    let snap = refresh_diff_ledger(&be_repo, &mut store, "mcp:peer").expect("ledger with dirty peer");
+    assert_eq!(snap.high_breaks.len(), 2);
+    let footer = format_mcp_ledger_footer(&snap);
+    assert!(footer.contains("[!] HIGH"));
+    drop(store);
+
+    // Re-running bare `index_workspace(&be_repo, &[])` (root-only!) MUST reset active peers to [] and never inspect `fe_repo`
+    let mut root_only_store = index_workspace(&be_repo, &[]).expect("index root-only");
+    let ro_chk = run_check(
+        &be_repo,
+        &root_only_store,
+        &CheckOptions {
+            all: false,
+            git_range: None,
+        },
+    )
+    .expect("root-only diff check");
+    assert!(ro_chk.touched_files.is_empty());
+    assert_eq!(ro_chk.high_count, 0);
+    let ro_snap =
+        refresh_diff_ledger(&be_repo, &mut root_only_store, "mcp:peer").expect("root-only ledger");
+    assert!(ro_snap.high_breaks.is_empty());
+}
+
+#[test]
+fn test_fix_r1_footer_long_cjk_monorepo_paths_never_exceed_180_tokens_or_starve_high_breaks() {
+    use cotouch_core::schema::ChecklistKind;
+    use cotouch_core::{ChecklistItemRow, LedgerSnapshot};
+
+    let touched_files: Vec<String> = (0..4)
+        .map(|i| {
+            format!(
+                "packages/跨境电商核心交易中台_企业旗舰版前端工作区_{i}/src/modules/双十二大促满减优惠券核销与结算管理中心/views/超长订单收银台确认弹窗页面_{i}.vue"
+            )
+        })
+        .collect();
+    let high_breaks: Vec<ChecklistItemRow> = (0..3)
+        .map(|i| ChecklistItemRow {
+            session_id: "cjk".into(),
+            item_key: format!("break:{i}"),
+            item_kind: ChecklistKind::CoupledBreak,
+            target_file: touched_files[i].clone(),
+            display_span: "L188-L195".into(),
+            severity: ChecklistSeverity::High,
+            status: ChecklistStatus::Broken,
+            source_sha: "deadbeef".into(),
+            fail_streak: 1,
+            context_note: format!(
+                "TAURI_ARG_MISMATCH — 调用提交订单接口参数名与后端命令不一致（前端传入旧版支付渠道参数导致跨端契约断裂_{i}）"
+            ),
+            updated_at: 1,
+        })
+        .collect();
+    let active_req_notes = vec![ChecklistItemRow {
+        session_id: "cjk".into(),
+        item_key: "req:0".into(),
+        item_kind: ChecklistKind::ReqRuleActive,
+        target_file: touched_files[0].clone(),
+        display_span: String::new(),
+        severity: ChecklistSeverity::Medium,
+        status: ChecklistStatus::Reminded,
+        source_sha: "deadbeef".into(),
+        fail_streak: 0,
+        context_note: "[ACTIVE] REQ-ORDER-88@v2: 双十二跨境大促满减优惠券叠加与实付下限风控核算规则 — 严禁绕过渠道校验".into(),
+        updated_at: 1,
+    }];
+
+    let snap = LedgerSnapshot {
+        session_id: "cjk".into(),
+        touched_files,
+        items: Vec::new(),
+        high_breaks,
+        medium_reminders: Vec::new(),
+        active_req_notes,
+        stop_circuit_tripped: false,
+    };
+    let footer = format_mcp_ledger_footer(&snap);
+    let est = conservative_token_estimate(&footer);
+    assert!(
+        est <= 180,
+        "Long CJK footer exceeded 180 tokens ({est}):\n{footer}"
+    );
+    assert!(
+        footer.chars().count() <= 650,
+        "Long CJK footer exceeded 650 chars ({}):\n{footer}",
+        footer.chars().count()
+    );
+    assert!(
+        footer.contains("[!] HIGH TAURI_ARG_MISMATCH"),
+        "Long CJK paths in lines[0] must NEVER starve [!] HIGH breaks:\n{footer}"
+    );
+    assert!(
+        footer.contains("REQ-ORDER-88@v2"),
+        "Long CJK paths must NEVER starve [i] active requirement note:\n{footer}"
+    );
+}
+
+#[test]
+fn test_fix_r1_pruned_venv_passive_openapi_never_leaks_via_fallback() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let tmp = tempfile::tempdir().expect("venv passive repo");
+    let repo = tmp.path().join("passive-app");
+    init_git_repo(&repo);
+
+    write_file(
+        &repo,
+        "migrations/001_orders.sql",
+        "CREATE TABLE orders (id BIGINT PRIMARY KEY);\n",
+    );
+    write_file(
+        &repo,
+        "venv/lib/site-packages/pkg/openapi.json",
+        r#"{"openapi":"3.0.0","paths":{"/api/venv_leaked":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#,
+    );
+    write_file(
+        &repo,
+        "__pycache__/swagger.json",
+        r#"{"swagger":"2.0","paths":{"/api/pycache_leaked":{"post":{"responses":{"200":{"description":"ok"}}}}}}"#,
+    );
+
+    let store = index_workspace(&repo, &[]).expect("index repo with pruned passive specs");
+    let leaked: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM nodes WHERE node_id LIKE '%leaked%' OR file LIKE 'venv/%' OR file LIKE '__pycache__/%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        leaked, 0,
+        "Pruned venv/ and __pycache__/ passive contracts must never leak into nodes"
+    );
+}
+
+#[test]
+fn test_fix_r1_diff_double_minus_plus_hunk_lines_and_sole_parameterized_endpoint_deletion() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
+    let _env = LedgerEnvGuard::set(ledger_tmp.path());
+
+    let tmp = tempfile::tempdir().expect("hunk + sole route repo");
+    let repo = tmp.path().join("sole-route-app");
+    init_git_repo(&repo);
+
+    write_file(
+        &repo,
+        "src/counter.ts",
+        "export function adjust(mutRetries: number) {\n--mutRetries;\nreturn mutRetries;\n}\n",
+    );
+    write_file(
+        &repo,
+        "src/api.ts",
+        "export const getOrder = (id: string) => fetch(`/api/orders/${id}`);\n",
+    );
+    write_file(
+        &repo,
+        "src/routes.rs",
+        concat!(
+            "use axum::{routing::get, Router};\n",
+            "pub async fn get_order() -> &'static str { \"ok\" }\n",
+            "pub fn router() -> Router {\n",
+            "    Router::new().route(\"/api/orders/:id\", get(get_order))\n",
+            "}\n",
+        ),
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "feat: baseline counter + sole parameterized route"]);
+
+    // 1. Replace `--mutRetries;` (`---mutRetries;` in unified diff) with `++mutRetries;` (`+++mutRetries;` in unified diff)
+    write_file(
+        &repo,
+        "src/counter.ts",
+        "export function adjust(mutRetries: number) {\n++mutRetries;\nreturn mutRetries;\n}\n",
+    );
+    // 2. Delete the SOLE backend HTTP route `/api/orders/:id` while `src/api.ts` is untouched
+    write_file(
+        &repo,
+        "src/routes.rs",
+        concat!(
+            "use axum::Router;\n",
+            "pub fn router() -> Router {\n",
+            "    Router::new()\n",
+            "}\n",
+        ),
+    );
+
+    let store = index_workspace(&repo, &[]).expect("re-index after sole route deletion");
+    let chk = run_check(
+        &repo,
+        &store,
+        &CheckOptions {
+            all: false,
+            git_range: None,
+        },
+    )
+    .expect("diff check after --/++ edit and sole route deletion");
+
+    assert!(
+        chk.touched_files.contains(&"src/counter.ts".to_string()),
+        "Hunk lines starting with `--` / `++` (`---` / `+++` in diff) must not be dropped: {:?}",
+        chk.touched_files
+    );
+    assert!(
+        chk.findings
+            .iter()
+            .any(|f| f.code == "FE_ORPHAN_API" && f.severity == ChecklistSeverity::High),
+        "Deleting sole parameterized backend route `/api/orders/:id` must trigger HIGH FE_ORPHAN_API: {chk:?}"
     );
 }

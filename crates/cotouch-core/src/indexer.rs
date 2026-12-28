@@ -62,6 +62,12 @@ pub fn index_into_store(store: &mut Store, root: &Path, peers: &[(String, PathBu
         repos.push((clean.to_string(), norm_peer));
     }
 
+    let active_peers: Vec<(&str, String)> = repos.iter().skip(1).map(|(a, p)| (a.as_str(), p.to_string_lossy().into_owned())).collect();
+    store.conn().execute(
+        "INSERT INTO meta (key, value) VALUES ('active_peers_json', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![serde_json::to_string(&active_peers)?],
+    )?;
+
     let existing_digests = load_existing_digests(store)?;
     let backend_owned_ids = load_backend_owned_contract_ids(store)?;
     let (mut seen_qfiles, mut mtime_updates, mut changed_units) = (HashSet::new(), Vec::new(), Vec::new());
@@ -166,15 +172,12 @@ fn scan_single_repo(
         let passive_all = ingest_rust_sqlx_and_passive_contracts(&ctx)?;
         let mut by_file: BTreeMap<String, (FileDigest, ExtractedUnit)> =
             passive_files.into_iter().map(|(qf, dg)| (qf, (dg, ExtractedUnit::default()))).collect();
-        let fallback = by_file.keys().next().cloned().unwrap_or_default();
         for node in passive_all.nodes {
-            let k = if by_file.contains_key(&node.file) { node.file.clone() } else { fallback.clone() };
-            if let Some((_, u)) = by_file.get_mut(&k) { u.nodes.push(node); }
+            if let Some((_, u)) = by_file.get_mut(&node.file) { u.nodes.push(node); }
         }
         for edge in passive_all.edges {
             let ef = edge.evidence.rsplit_once(':').map_or(edge.evidence.as_str(), |(f, _)| f);
-            let k = if by_file.contains_key(ef) { ef.to_string() } else { fallback.clone() };
-            if let Some((_, u)) = by_file.get_mut(&k) { u.edges.push(edge); }
+            if let Some((_, u)) = by_file.get_mut(ef) { u.edges.push(edge); }
         }
         for (qf, (dg, u)) in by_file { changed_units.push((1u8, qf, dg, u)); }
     }

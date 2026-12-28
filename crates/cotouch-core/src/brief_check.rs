@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::{fs, path::Path};
+use std::{fs, path::{Path, PathBuf}};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use crate::extractors::{canonicalize_http_path, is_external_url, normalize_disk_path};
-use crate::indexer::{has_own_git, is_pruned_rel_path, run_git_isolated};
-use crate::ledger::semantic_code_fp;
+use crate::indexer::{has_own_git, is_pruned_rel_path, run_git_isolated, strip_alias};
+use crate::ledger::{parse_semantic_diff, removed_mentions_http_path, semantic_code_fp};
 use crate::schema::{ChecklistSeverity, Confidence, EdgeRelation, EdgeRow, NodeKind, NodeRole, NodeRow, Provenance};
 use crate::{Result, Store};
 
@@ -104,13 +104,20 @@ pub fn run_brief(store: &Store, target_or_query: &str, to_dst: Option<&str>) -> 
 }
 
 pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<CheckReport> {
-    let (touched_files, removed_by_file) = if opts.all { (Vec::new(), HashMap::new()) } else { collect_semantic_touched_files(root, opts.git_range.as_deref())? };
+    let (touched_files, removed_by_file) = if opts.all { (Vec::new(), HashMap::new()) } else { collect_semantic_touched_files(root, store, opts.git_range.as_deref())? };
     if !opts.all && touched_files.is_empty() { return Ok(CheckReport { all_mode: false, touched_files, findings: Vec::new(), high_count: 0, medium_count: 0 }); }
     let touched_set: HashSet<&str> = touched_files.iter().map(String::as_str).collect();
-    let mig_touched: Vec<String> = touched_files.iter().filter(|f| { let l = f.to_ascii_lowercase(); l.ends_with(".sql") && l.split('/').any(|s| s == "migrations") }).cloned().collect();
+    let mig_touched: Vec<String> = touched_files.iter().filter(|f| { let l = strip_alias(f).to_ascii_lowercase(); l.ends_with(".sql") && l.split('/').any(|s| s == "migrations") }).cloned().collect();
     let g = load_graph(store)?;
-    let has_rust_be = g.nodes.values().any(|n| !is_unresolved(n) && (n.provenance == Provenance::Syn || n.kind == NodeKind::TauriCmd));
-    let has_http_be = g.nodes.values().any(|n| !is_unresolved(n) && n.kind == NodeKind::Endpoint && n.node_id.starts_with("api:") && !n.node_id.starts_with("api:GRPC:"));
+    let has_tauri_cmd = g.nodes.values().any(|n| !is_unresolved(n) && n.kind == NodeKind::TauriCmd);
+    let has_rust_be = has_tauri_cmd || g.nodes.values().any(|n| !is_unresolved(n) && n.provenance == Provenance::Syn);
+    let has_openapi_file: i64 = store.conn().query_row("SELECT EXISTS(SELECT 1 FROM file_digests WHERE lower(file) LIKE '%openapi.%' OR lower(file) LIKE '%swagger.%')", [], |r| r.get(0)).unwrap_or(0);
+    let has_http_be = has_openapi_file > 0 || g.nodes.values().any(|n| {
+        !is_unresolved(n) && ((n.kind == NodeKind::Endpoint && n.node_id.starts_with("api:") && !n.node_id.starts_with("api:GRPC:"))
+            || n.provenance == Provenance::Openapi
+            || (n.provenance == Provenance::Oxc && matches!(n.role, NodeRole::Controller | NodeRole::Service))
+            || (n.provenance == Provenance::Syn && !has_tauri_cmd))
+    });
 
     let mut out_edges: HashMap<&str, Vec<&EdgeRow>> = HashMap::new();
     for e in &g.edges { out_edges.entry(e.src_id.as_str()).or_default().push(e); }
@@ -144,13 +151,19 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                 let Some((m, path)) = e.dst_id.strip_prefix("api:").and_then(|s| s.split_once(':')).filter(|(_, p)| !is_external_url(p)) else { continue };
                 let ep_opt = g.nodes.get(&e.dst_id).filter(|n| !is_unresolved(n)).or_else(|| g.nodes.get(&format!("api:ANY:{path}")).filter(|n| !is_unresolved(n)));
                 match ep_opt {
-                    None if has_http_be => {
+                    None => {
                         let mut rel_files = non_empty_files(&[&caller.file]);
-                        if !opts.all && !touches_any(&rel_files) { for (tf, rem) in &removed_by_file { if rem.contains(path) { rel_files.push(tf.clone()); } } }
-                        if touches_any(&rel_files) { findings.push(mk_finding(ChecklistSeverity::High, "FE_ORPHAN_API", (&caller.file, caller.start_line, caller.end_line), format!("break:FE_ORPHAN_API:{}", caller.node_id), format!("orphan HTTP call {m} {path} has no backend endpoint"), rel_files)); }
+                        let mut deleted_in_diff = false;
+                        if !opts.all {
+                            for (tf, rem) in &removed_by_file {
+                                if removed_mentions_http_path(tf, rem, path) { deleted_in_diff = true; if !rel_files.contains(tf) { rel_files.push(tf.clone()); } }
+                            }
+                        }
+                        if (has_http_be || deleted_in_diff) && touches_any(&rel_files) {
+                            findings.push(mk_finding(ChecklistSeverity::High, "FE_ORPHAN_API", (&caller.file, caller.start_line, caller.end_line), format!("break:FE_ORPHAN_API:{}", caller.node_id), format!("orphan HTTP call {m} {path} has no backend endpoint"), rel_files));
+                        }
                     }
                     Some(ep) => check_dto_mismatch(&g, &out_edges, caller, ep, &json_str_set(&caller.meta_json, "payload_fields"), false, &touched_set, opts.all, &mut findings),
-                    None => {}
                 }
             }
             EdgeRelation::CochangesWith if !opts.all => if let (Some(src), Some(dst)) = (e.src_id.strip_prefix("file:"), e.dst_id.strip_prefix("file:")) {
@@ -381,10 +394,20 @@ pub(crate) fn query_requirements_for_files(store: &Store, files: &BTreeSet<Strin
     Ok(out)
 }
 
-fn collect_semantic_touched_files(root: &Path, git_range: Option<&str>) -> Result<(Vec<String>, HashMap<String, String>)> {
+fn collect_semantic_touched_files(root: &Path, store: &Store, git_range: Option<&str>) -> Result<(Vec<String>, HashMap<String, String>)> {
     if git_range.is_some_and(|r| r.trim().starts_with('-')) { return Err("invalid git_range starting with '-'".into()); }
-    let norm_root = normalize_disk_path(root);
-    if !has_own_git(root, &norm_root) { return Ok((Vec::new(), HashMap::new())); }
+    let (mut touched, mut removed_map) = (BTreeSet::new(), HashMap::new());
+    collect_repo_diff("", root, git_range, &mut touched, &mut removed_map)?;
+    if git_range.is_none() {
+        let peers: Vec<(String, String)> = store.conn().query_row("SELECT value FROM meta WHERE key = 'active_peers_json'", [], |r| r.get::<_, String>(0)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        for (alias, peer_dir) in peers { collect_repo_diff(&alias, &PathBuf::from(peer_dir), None, &mut touched, &mut removed_map)?; }
+    }
+    Ok((touched.into_iter().collect(), removed_map))
+}
+
+fn collect_repo_diff(alias: &str, repo_root: &Path, git_range: Option<&str>, touched: &mut BTreeSet<String>, removed_map: &mut HashMap<String, String>) -> Result<()> {
+    let norm_root = normalize_disk_path(repo_root);
+    if !has_own_git(repo_root, &norm_root) { return Ok(()); }
     let run_diff = |cmd: &str, extra: &[&str]| {
         let mut args = vec!["-c", "core.quotepath=false", cmd, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff"];
         args.extend_from_slice(extra);
@@ -396,40 +419,17 @@ fn collect_semantic_touched_files(root: &Path, git_range: Option<&str>) -> Resul
         None if run_git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD"]).is_ok() => run_diff("diff", &["HEAD"])?,
         None => format!("{}\n{}", run_diff("diff", &["--cached"]).unwrap_or_default(), run_diff("diff", &[]).unwrap_or_default()),
     };
-    let (mut touched, removed_map) = parse_semantic_diff(&diff_text);
+    parse_semantic_diff(&diff_text, alias, touched, removed_map);
     if git_range.is_none() {
         if let Ok(untracked) = run_git_isolated(&norm_root, &["-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"]) {
             for rel in untracked.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| l.replace('\\', "/")).filter(|r| !is_pruned_rel_path(r)) {
-                if fs::read(norm_root.join(&rel)).ok().is_some_and(|b| !semantic_code_fp(&rel, &String::from_utf8_lossy(&b)).is_empty()) { touched.insert(rel); }
+                if fs::read(norm_root.join(&rel)).ok().is_some_and(|b| !semantic_code_fp(&rel, &String::from_utf8_lossy(&b)).is_empty()) {
+                    touched.insert(if alias.is_empty() { rel } else { format!("{alias}:{rel}") });
+                }
             }
         }
     }
-    Ok((touched.into_iter().collect(), removed_map))
-}
-
-fn parse_semantic_diff(diff: &str) -> (BTreeSet<String>, HashMap<String, String>) {
-    let (mut touched, mut removed_all, mut cur, mut old, mut rem, mut add) = (BTreeSet::new(), HashMap::<String, String>::new(), String::new(), String::new(), String::new(), String::new());
-    let flush = |f: &str, r: &mut String, a: &mut String, out: &mut BTreeSet<String>, rmap: &mut HashMap<String, String>| {
-        if !f.is_empty() && !is_pruned_rel_path(f) && (!r.is_empty() || !a.is_empty()) {
-            rmap.entry(f.into()).or_default().push_str(r);
-            if semantic_code_fp(f, r) != semantic_code_fp(f, a) { out.insert(f.into()); }
-        }
-        r.clear(); a.clear();
-    };
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git a/") {
-            flush(&cur, &mut rem, &mut add, &mut touched, &mut removed_all);
-            if let Some((a, b)) = rest.split_once(" b/") { old = a.trim().into(); cur = b.trim().into(); }
-        } else if let Some(p) = line.strip_prefix("--- a/") { old = p.trim().into(); }
-        else if let Some(p) = line.strip_prefix("+++ b/") { cur = p.trim().into(); }
-        else if line == "+++ /dev/null" && !old.is_empty() { cur = old.clone(); }
-        else if line.starts_with("@@ ") { flush(&cur, &mut rem, &mut add, &mut touched, &mut removed_all); }
-        else if line.starts_with("Binary files ") && !cur.is_empty() && !is_pruned_rel_path(&cur) { touched.insert(cur.clone()); }
-        else if let Some(r) = line.strip_prefix('-').filter(|_| !line.starts_with("---")) { rem.push_str(r); rem.push('\n'); }
-        else if let Some(a) = line.strip_prefix('+').filter(|_| !line.starts_with("+++")) { add.push_str(a); add.push('\n'); }
-    }
-    flush(&cur, &mut rem, &mut add, &mut touched, &mut removed_all);
-    (touched, removed_all)
+    Ok(())
 }
 
 fn is_unresolved(n: &NodeRow) -> bool { n.file.is_empty() || n.meta_json.contains("\"unresolved\":true") }

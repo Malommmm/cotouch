@@ -20,8 +20,7 @@ pub use brief_check::{
 pub use fingerprint_ast::{ast_merkle_hash, ddmin_shrink, AstHashNode};
 pub use indexer::{index_into_store, index_workspace, index_workspace_readonly};
 pub use ledger::{
-    format_mcp_ledger_footer, record_stop_hook_check, refresh_diff_ledger, ChecklistItemRow,
-    LedgerSnapshot,
+    format_mcp_ledger_footer, refresh_diff_ledger, ChecklistItemRow, LedgerSnapshot,
 };
 pub use store::{fingerprint_v1, FileDigest, Store};
 
