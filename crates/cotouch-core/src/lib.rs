@@ -1,5 +1,85 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub mod fingerprint_ast;
+pub mod schema;
+pub mod store;
+
+pub use fingerprint_ast::{ast_merkle_hash, ddmin_shrink, AstHashNode};
+pub use store::{fingerprint_v1, FileDigest, Store};
+
+#[derive(Debug)]
+pub enum CotouchError {
+    Io(std::io::Error),
+    Sqlite(rusqlite::Error),
+    Json(serde_json::Error),
+    Yaml(serde_yaml::Error),
+    Message(String),
+}
+
+impl fmt::Display for CotouchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "I/O error: {err}"),
+            Self::Sqlite(err) => write!(f, "SQLite error: {err}"),
+            Self::Json(err) => write!(f, "JSON error: {err}"),
+            Self::Yaml(err) => write!(f, "YAML error: {err}"),
+            Self::Message(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for CotouchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Sqlite(err) => Some(err),
+            Self::Json(err) => Some(err),
+            Self::Yaml(err) => Some(err),
+            Self::Message(_) => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for CotouchError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<rusqlite::Error> for CotouchError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Sqlite(err)
+    }
+}
+
+impl From<serde_json::Error> for CotouchError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Json(err)
+    }
+}
+
+impl From<serde_yaml::Error> for CotouchError {
+    fn from(err: serde_yaml::Error) -> Self {
+        Self::Yaml(err)
+    }
+}
+
+impl From<String> for CotouchError {
+    fn from(msg: String) -> Self {
+        Self::Message(msg)
+    }
+}
+
+impl From<&str> for CotouchError {
+    fn from(msg: &str) -> Self {
+        Self::Message(msg.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, CotouchError>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolchainSpikeReport {
@@ -13,7 +93,7 @@ pub struct ToolchainSpikeReport {
 
 /// Step 0 toolchain spike verifying static C bundled SQLite FTS5 (`unicode61`),
 /// Oxc TypeScript parser & resolver, `syn` + `proc-macro2`, `sqlparser`, `serde`, and `sha2`.
-pub fn verify_toolchain_spike() -> Result<ToolchainSpikeReport, String> {
+pub fn verify_toolchain_spike() -> std::result::Result<ToolchainSpikeReport, String> {
     let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE VIRTUAL TABLE t USING fts5(body, tokenize = 'unicode61');
