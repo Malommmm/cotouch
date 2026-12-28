@@ -60,7 +60,9 @@ cotouch check-diff  --mesh-registry .cotouch/contract-registry.json --strict
 | **`cotouch locate "<关键词>"`** | 不知道具体文件名时冷启动找入口 | `cotouch locate "优惠券退回 ERR_COUPON_409"` |
 | **`cotouch brief <目标>`** | 改代码前看跨层爆炸半径与旁路写手 | `cotouch brief OrderService#capturePayment`<br/>`cotouch brief "POST /api/orders/cancel"`<br/>`cotouch brief src/views/order/detail.vue` |
 | **`cotouch check-diff`** | 改完代码 / 提交前查跨层漏改 | `cotouch check-diff`（日常检查）<br/>`cotouch check-diff --strict`（存在 `HIGH` 确定性断链时返回 `exit 1`） |
-| **`cotouch shape-check`** | Day-1 存量体检（无需 `git diff`） | `cotouch shape-check --peer ../web`（查 404 孤儿接口、6 层 DTO↔TS 字段错位、权限缺口） |
+| **`cotouch shape-check`** | Day-1 存量体检（无需 `git diff`） | `cotouch shape-check --peer ../web`（查 404 孤儿接口、6 层 DTO↔TS 字段错位、权限缺口、1-WL 同群离群与线序列化精度隐患）<br/>`cotouch shape-check --since-watermark`（仅对滞后水位区间的兄弟仓增量做契约对账） |
+| **`cotouch eval --learn-rules`** | 从 Git 历史自动提炼本仓专属共改规则 | `cotouch eval --learn-rules --apply-rules`（CEGIS/ROSE 历史回放验证后写入团队共享 `.cotouch/learned-rules.json`；日常 `setup` / `post-commit` 也会自动增量演化） |
+| **`cotouch prune --prune-learned-rules`** | 淘汰低采纳率的陈旧演化规则 | `cotouch prune --prune-learned-rules`（基于 Beta-Binomial 后验精度将高频被忽略规则归档为 `DISABLED` 墓碑，防止重新复活） |
 | **`cotouch route-map`** | 导出前端 → 网关 → 后端 → 表全景路由图 | `cotouch route-map --peer ../web --include-unused` |
 | **`cotouch api-impact`** | 评估修改单个 HTTP 接口的风险档案 | `cotouch api-impact "POST /order/update/close" --peer ../web` |
 | **`cotouch trace <起点> <终点>`** | 追踪任意两点间的最短跨栈路径 | `cotouch trace orderDetail.vue oms_order --peer ../mall` |

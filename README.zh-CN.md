@@ -91,6 +91,7 @@ copilot plugin install Malommmm/cotouch
 - **零依赖、零算力税、零仓库污染**：纯 Python 3.10+ 标准库实现，不装向量库、不调 Embedding、不发任何网络请求；索引落在单文件 `.git/cotouch.sqlite`（内置 FTS5 双语检索），不污染工作区 Git 状态。
 - **最小权限边界（`root-only`）**：默认严格只读写当前项目目录，绝不自动越界扫描上级或隔壁目录；前后端分离双仓仅通过显式 `--peer` 授权关联，且兄弟仓严格只读。
 - **绝不“狼来了”**：只有 100% 确定性的跨层断链才报 `HIGH` 阻断（80 笔真实开源提交回放 **`0.0%` 误拦**）；遇到静态规则看不穿的动态包装或自研请求工厂，通过 **`blindSpots`** 诚实点名 1–2 个文件交给宿主 AI 读源码，绝不瞎猜。
+- **随项目自动长出专属护栏（v4.0 自进化引擎）**：后台从本仓 Git 历史经 CEGIS/ROSE 回放自动提炼零误报共改规则（`.cotouch/learned-rules.json`），用经验贝叶斯校准本仓 PPR 爆炸半径权重，并通过二部图 2-hop 1-WL + BH-FDR 统计检验揪出漏挂切面/权限/枚举分支的结构离群点——纯本地数学计算，0 大模型调用。
 - **在线五泳道交互图谱**：点击预览 [`cotouch export`](https://malommmm.github.io/cotouch/) 离线生成的跨栈影响图谱（本地单文件 HTML，无外网 CDN）：
 
 <p align="center">
@@ -106,14 +107,14 @@ copilot plugin install Malommmm/cotouch
 
 | 层级 | 开箱即用的本地确定性穿透能力 | 成熟度 |
 | --- | --- | :---: |
-| **后端与数据层** | **Java/Kotlin Spring MVC & AOP** · **MyBatis / MyBatis-Plus `.xml` & `<include>`** · **JPA** · **Python FastAPI / Flask / Django (`ast`)** · **Go Gin / Echo / Fiber / Chi** · **SQL DDL 迁移** · 分离常规写表与 `@Scheduled` / `@Async` / `afterCommit` / MQ（RocketMQ `Topic:Tag`、RabbitMQ DLX、Kafka）旁路写手 | 生产级 *(Java)* / Beta *(Py & Go)* |
-| **前端与跨端契约** | **Vue 2/3** · **React / Next.js / Nuxt** · **uni-app** · **TypeScript / Zod** · **Pinia / Zustand** Store 删成员阻断 · **Axios `baseURL` + `.env` + Vite → Nginx → Spring Cloud Gateway 3 跳路径重写** · **6 层嵌套 `VO ↔ TS/Vue` 字段、前端 404 对称拦截与 RBAC 权限码对齐** · **gRPC `.proto` 破坏性变更阻断** | 生产级 *(Vue/TS)* / Beta *(React & uni-app)* |
+| **后端与数据层** | **Java/Kotlin Spring MVC & AOP**（含同类 `this.` 自调用绕过代理与 Jackson `@JsonFormat` 覆盖冲突检测） · **MyBatis / MyBatis-Plus `.xml` & `<include>`** · **JPA** · **Python FastAPI / Flask / Django (`ast`)** · **Go Gin / Echo / Fiber / Chi** · **SQL DDL 迁移** · 分离常规写表与 `@Scheduled` / `@Async` / `afterCommit` / MQ（RocketMQ `Topic:Tag`、RabbitMQ DLX、Kafka）旁路写手 | 生产级 *(Java)* / Beta *(Py & Go)* |
+| **前端与跨端契约** | **Vue 2/3** · **React / Next.js / Nuxt** · **uni-app** · **TypeScript / Zod** · **Pinia / Zustand** Store 删成员阻断 · **Axios `baseURL` + `.env` + Vite → Nginx → Spring Cloud Gateway 3 跳路径重写** · **6 层嵌套 `VO ↔ TS/Vue` 字段、跨语言枚举门控、`Long` > `2^53-1` / Lombok `boolean isXxx` 线精度守卫、前端常量实参 ↔ XML `<if test>` 谓词对齐与前端 404 对称拦截** · **gRPC `.proto` 破坏性变更阻断** | 生产级 *(Vue/TS)* / Beta *(React & uni-app)* |
 
 ---
 
 ## 真实开源大仓实测硬数据（100% 脚本可复现）
 
-| 评测基准（0 索引 Token · 纯本地标准库 · `90` 项跨平台单测全绿） | 实测结果 | 复现脚本 |
+| 评测基准（0 索引 Token · 纯本地标准库 · `143` 项跨平台单测全绿） | 实测结果 | 复现脚本 |
 | --- | --- | --- |
 | **80 笔真实已合入提交历史回放**（`macrozheng/mall` + `RuoYi-Vue-Plus`） | **`0 / 80 (0.0%)`** `--strict` 误拦（注释/纯日志/只读改动自动消音） | [`run_real_repo_audit.py`](benchmarks/run_real_repo_audit.py) |
 | **跨层漏改故障注入基准**（10 类真实跨层断链 + 6 类日常干净改动） | **`10 / 10 (100%)`** 精准捕获 · **`0 / 6 (0.0%)`** 误报（同期单语言编译器捕获 `0/10`） | [`run_omission_benchmark.py`](benchmarks/run_omission_benchmark.py) |

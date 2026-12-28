@@ -41,19 +41,22 @@ jobs:
             python-version: "3.13"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
       - name: Configure git identity for test fixtures
         run: |
           git config --global user.email "ci@example.com"
           git config --global user.name "CI"
-      - name: Run Python engine & multi-stack regression suite
-        run: python tests/test_engine.py -v
+      - name: Run Python engine & self-evolving regression suites
+        run: |
+          python tests/test_engine.py -v
+          python -m unittest -v tests/test_p1_p4_upgrades.py tests/test_adaptive.py tests/test_evolve.py tests/test_grammar_fuzz.py
+          python benchmarks/run_omission_benchmark.py
       - name: Run portable Pytest/unittest native gate & golden vectors
         run: python gates/pytest/test_cotouch_gate.py -v
       - name: Run portable Node/Vitest native gate & cross-language vector parity
