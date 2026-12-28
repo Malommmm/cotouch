@@ -1,13 +1,13 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::schema::{Confidence, ExtractedUnit, NodeKind, NodeRole, Provenance};
+use crate::schema::{Confidence, ExtractedUnit, NodeKind, NodeRole, NodeRow, Provenance};
 use crate::Result;
 
 /// Exact Schema v5 DDL from Spec §5.2.
@@ -231,34 +231,40 @@ impl Store {
             return Ok(());
         }
 
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let mut touched_files: BTreeSet<&str> = BTreeSet::new();
-        let mut emitted_node_ids: BTreeSet<&str> = BTreeSet::new();
-        for (file, _, unit) in changed_units {
+        for (file, _, _) in changed_units {
             touched_files.insert(file.as_str());
-            for node in &unit.nodes {
-                emitted_node_ids.insert(node.node_id.as_str());
-            }
         }
         for df in deleted_files {
             touched_files.insert(df.as_str());
         }
 
-        // Collect all nodes previously owned by any changed or deleted file before upserting.
+        // Collect all nodes previously owned by any changed or deleted file before upserting,
+        // and relax their stale EXACT lock so touched files re-earn ownership strictly from fresh units
+        // while untouched files keep their EXACT ownership guard intact.
         let mut prev_node_ids: BTreeSet<String> = BTreeSet::new();
         {
             let mut stmt = tx.prepare("SELECT node_id FROM nodes WHERE file = ?1")?;
+            let mut relax_touched =
+                tx.prepare("UPDATE nodes SET confidence = 'INFERRED' WHERE file = ?1")?;
             for file in &touched_files {
                 let rows = stmt.query_map(params![file], |row| row.get::<_, String>(0))?;
                 for nid in rows {
                     prev_node_ids.insert(nid?);
                 }
+                relax_touched.execute(params![file])?;
             }
         }
 
         // Step 2: Upsert all NodeRows across changed_units BEFORE modifying edges so incoming
-        // edges from untouched files are never cascade-deleted.
+        // edges from untouched files are never cascade-deleted. Record ONLY nodes whose upsert
+        // actually claimed/updated ownership (`affected > 0`).
+        let mut accepted_nodes_by_id: BTreeMap<&str, (&str, &NodeRow)> = BTreeMap::new();
+        let mut cleared_fts_targets: BTreeSet<&str> = BTreeSet::new();
         {
             let mut upsert_node = tx.prepare(
                 "INSERT INTO nodes (
@@ -293,7 +299,7 @@ impl Store {
                     } else {
                         node.file.as_str()
                     };
-                    upsert_node.execute(params![
+                    let affected = upsert_node.execute(params![
                         node.node_id,
                         owner_file,
                         node.kind,
@@ -306,18 +312,26 @@ impl Store {
                         node.confidence,
                         node.meta_json,
                     ])?;
+                    if affected > 0 {
+                        cleared_fts_targets.insert(node.node_id.as_str());
+                        if owner_file.is_empty() {
+                            accepted_nodes_by_id.remove(node.node_id.as_str());
+                        } else {
+                            accepted_nodes_by_id.insert(node.node_id.as_str(), (owner_file, node));
+                        }
+                    }
                 }
             }
         }
 
-        // Step 3: Delete old outgoing edges originating from nodes previously or newly owned
-        // by any changed_file or deleted_file (plus any edges evidenced directly by those files).
+        // Step 3: Delete old outgoing edges originating ONLY from nodes previously owned by
+        // touched files or newly claimed by accepted upserts (never untouched owners whose upsert returned 0).
         {
             let mut del_src_edges = tx.prepare("DELETE FROM edges WHERE src_id = ?1")?;
             for nid in &prev_node_ids {
                 del_src_edges.execute(params![nid])?;
             }
-            for nid in &emitted_node_ids {
+            for nid in accepted_nodes_by_id.keys() {
                 if !prev_node_ids.contains(*nid) {
                     del_src_edges.execute(params![nid])?;
                 }
@@ -351,7 +365,7 @@ impl Store {
             let mut delete_node = tx.prepare("DELETE FROM nodes WHERE node_id = ?1")?;
 
             for stale_id in &prev_node_ids {
-                if emitted_node_ids.contains(stale_id.as_str()) {
+                if accepted_nodes_by_id.contains_key(stale_id.as_str()) {
                     continue;
                 }
                 let remaining: i64 = count_edges.query_row(params![stale_id], |r| r.get(0))?;
@@ -417,13 +431,23 @@ impl Store {
             [],
         )?;
 
-        // Step 7: Replace page_regions, lex_fts, and file_digests for touched files.
+        // Step 7: Replace page_regions, lex_fts, and file_digests for touched files and transferred target_ids.
         {
             let mut del_regions = tx.prepare("DELETE FROM page_regions WHERE file = ?1")?;
-            let mut del_fts = tx.prepare("DELETE FROM lex_fts WHERE file = ?1")?;
+            let mut del_fts_by_file = tx.prepare("DELETE FROM lex_fts WHERE file = ?1")?;
             for file in &touched_files {
                 del_regions.execute(params![file])?;
-                del_fts.execute(params![file])?;
+                del_fts_by_file.execute(params![file])?;
+            }
+
+            let mut del_fts_by_target = tx.prepare("DELETE FROM lex_fts WHERE target_id = ?1")?;
+            for stale_id in &prev_node_ids {
+                del_fts_by_target.execute(params![stale_id])?;
+            }
+            for target_id in &cleared_fts_targets {
+                if !prev_node_ids.contains(*target_id) {
+                    del_fts_by_target.execute(params![target_id])?;
+                }
             }
 
             let mut del_digest = tx.prepare("DELETE FROM file_digests WHERE file = ?1")?;
@@ -462,6 +486,12 @@ impl Store {
                 "INSERT INTO lex_fts (target_id, file, symbols, tokens) VALUES (?1, ?2, ?3, ?4)",
             )?;
 
+            for (owner_file, node) in accepted_nodes_by_id.values() {
+                let symbols = format!("{} {}", node.name, node.node_id);
+                let tokens = expand_fts_tokens(&[&node.name, &node.node_id, &node.meta_json]);
+                insert_fts.execute(params![node.node_id, owner_file, symbols, tokens])?;
+            }
+
             for (unit_file, digest, unit) in changed_units {
                 upsert_digest.execute(params![
                     unit_file,
@@ -470,23 +500,13 @@ impl Store {
                     digest.content_sha256,
                 ])?;
 
-                for node in &unit.nodes {
-                    let owner_file = if node.file.is_empty() {
-                        unit_file.as_str()
-                    } else {
-                        node.file.as_str()
-                    };
-                    let symbols = format!("{} {}", node.name, node.node_id);
-                    let tokens = expand_fts_tokens(&[&node.name, &node.node_id, &node.meta_json]);
-                    insert_fts.execute(params![node.node_id, owner_file, symbols, tokens])?;
-                }
-
                 for region in &unit.regions {
                     let owner_file = if region.file.is_empty() {
                         unit_file.as_str()
                     } else {
                         region.file.as_str()
                     };
+                    del_fts_by_target.execute(params![region.region_id])?;
                     upsert_region.execute(params![
                         region.region_id,
                         owner_file,
@@ -539,8 +559,9 @@ fn resolve_sqlite_path(repo_root: &Path) -> Result<PathBuf> {
                     } else {
                         repo_root.join(gitdir_path)
                     };
-                    fs::create_dir_all(&resolved)?;
-                    return Ok(resolved.join("cotouch.sqlite"));
+                    if resolved.is_dir() {
+                        return Ok(resolved.join("cotouch.sqlite"));
+                    }
                 }
             }
         }
@@ -1282,5 +1303,323 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 0, "table '{table}' must be empty after deleting all files");
         }
+    }
+
+    #[test]
+    fn test_sync_incremental_shared_node_id_ownership_guards_edges_and_lex_fts() {
+        let mut store = Store::open_in_memory().unwrap();
+
+        // 1. File B owns `table:orders` with EXACT confidence and an outgoing edge.
+        let file_b = "migrations/001_orders.sql".to_string();
+        let unit_b = ExtractedUnit {
+            nodes: vec![
+                NodeRow {
+                    node_id: "table:orders".to_string(),
+                    file: file_b.clone(),
+                    kind: NodeKind::Table,
+                    role: NodeRole::DbTable,
+                    name: "orders_exact_schema".to_string(),
+                    start_line: 1,
+                    end_line: 20,
+                    platform_tag: "*".to_string(),
+                    provenance: Provenance::SqlAst,
+                    confidence: Confidence::Exact,
+                    meta_json: "{\"cols\":[\"id\",\"total_cents\"]}".to_string(),
+                },
+                NodeRow {
+                    node_id: "type:OrderRecord".to_string(),
+                    file: file_b.clone(),
+                    kind: NodeKind::TypeContract,
+                    role: NodeRole::Entity,
+                    name: "OrderRecord".to_string(),
+                    start_line: 1,
+                    end_line: 20,
+                    platform_tag: "*".to_string(),
+                    provenance: Provenance::SqlAst,
+                    confidence: Confidence::Exact,
+                    meta_json: "{}".to_string(),
+                },
+            ],
+            edges: vec![EdgeRow {
+                src_id: "table:orders".to_string(),
+                dst_id: "type:OrderRecord".to_string(),
+                relation: EdgeRelation::ReturnsType,
+                confidence: Confidence::Exact,
+                evidence: "migrations/001_orders.sql:5".to_string(),
+                meta_json: "{}".to_string(),
+            }],
+            regions: vec![],
+        };
+        store
+            .sync_incremental(
+                &[(
+                    file_b.clone(),
+                    FileDigest {
+                        mtime_ns: 10,
+                        size_bytes: 100,
+                        content_sha256: "b1".to_string(),
+                    },
+                    unit_b,
+                )],
+                &[],
+            )
+            .unwrap();
+
+        // 2. Changed File A emits an INFERRED NodeRow for `table:orders` while File B is untouched.
+        //    File B's EXACT node, File B's outgoing edge from `table:orders`, and single FTS row must survive!
+        let file_a = "src/repo/report_hint.ts".to_string();
+        let unit_a = ExtractedUnit {
+            nodes: vec![NodeRow {
+                node_id: "table:orders".to_string(),
+                file: file_a.clone(),
+                kind: NodeKind::Table,
+                role: NodeRole::DbTable,
+                name: "orders_inferred_hint".to_string(),
+                start_line: 8,
+                end_line: 9,
+                platform_tag: "*".to_string(),
+                provenance: Provenance::Oxc,
+                confidence: Confidence::Inferred,
+                meta_json: "{}".to_string(),
+            }],
+            edges: vec![],
+            regions: vec![],
+        };
+        store
+            .sync_incremental(
+                &[(
+                    file_a,
+                    FileDigest {
+                        mtime_ns: 20,
+                        size_bytes: 80,
+                        content_sha256: "a1".to_string(),
+                    },
+                    unit_a,
+                )],
+                &[],
+            )
+            .unwrap();
+
+        let (owner_after_inferred, conf_after_inferred): (String, Confidence) = store
+            .conn()
+            .query_row(
+                "SELECT file, confidence FROM nodes WHERE node_id = 'table:orders'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(owner_after_inferred, file_b);
+        assert_eq!(conf_after_inferred, Confidence::Exact);
+
+        let b_outgoing_edges: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM edges WHERE src_id = 'table:orders' AND dst_id = 'type:OrderRecord'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            b_outgoing_edges, 1,
+            "untouched File B's outgoing edge must NOT be deleted when File A's INFERRED upsert is rejected"
+        );
+
+        let fts_rows_for_orders: Vec<String> = {
+            let mut stmt = store
+                .conn()
+                .prepare("SELECT file FROM lex_fts WHERE target_id = 'table:orders'")
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            fts_rows_for_orders,
+            vec![file_b],
+            "rejected INFERRED node upsert must not insert a duplicate lex_fts row under File A"
+        );
+
+        // 3. Reverse case: File C owns `api:POST:/api/refund` with INFERRED, then File D claims it with EXACT
+        //    while File C is untouched -> ownership transfers to File D and File C's old lex_fts row is cleaned up.
+        let file_c = "src/legacy/client_guess.ts".to_string();
+        let unit_c = ExtractedUnit {
+            nodes: vec![NodeRow {
+                node_id: "api:POST:/api/refund".to_string(),
+                file: file_c.clone(),
+                kind: NodeKind::Endpoint,
+                role: NodeRole::Controller,
+                name: "refund_guess_c".to_string(),
+                start_line: 3,
+                end_line: 4,
+                platform_tag: "*".to_string(),
+                provenance: Provenance::Oxc,
+                confidence: Confidence::Inferred,
+                meta_json: "{}".to_string(),
+            }],
+            edges: vec![],
+            regions: vec![],
+        };
+        store
+            .sync_incremental(
+                &[(
+                    file_c,
+                    FileDigest {
+                        mtime_ns: 30,
+                        size_bytes: 60,
+                        content_sha256: "c1".to_string(),
+                    },
+                    unit_c,
+                )],
+                &[],
+            )
+            .unwrap();
+
+        let file_d = "src-tauri/src/refund_api.rs".to_string();
+        let unit_d = ExtractedUnit {
+            nodes: vec![NodeRow {
+                node_id: "api:POST:/api/refund".to_string(),
+                file: file_d.clone(),
+                kind: NodeKind::Endpoint,
+                role: NodeRole::Controller,
+                name: "refund_exact_d".to_string(),
+                start_line: 12,
+                end_line: 30,
+                platform_tag: "*".to_string(),
+                provenance: Provenance::Syn,
+                confidence: Confidence::Exact,
+                meta_json: "{}".to_string(),
+            }],
+            edges: vec![],
+            regions: vec![],
+        };
+        store
+            .sync_incremental(
+                &[(
+                    file_d.clone(),
+                    FileDigest {
+                        mtime_ns: 40,
+                        size_bytes: 120,
+                        content_sha256: "d1".to_string(),
+                    },
+                    unit_d,
+                )],
+                &[],
+            )
+            .unwrap();
+
+        let fts_rows_for_refund: Vec<String> = {
+            let mut stmt = store
+                .conn()
+                .prepare("SELECT file FROM lex_fts WHERE target_id = 'api:POST:/api/refund'")
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            fts_rows_for_refund,
+            vec![file_d],
+            "transferring node ownership to File D must remove untouched File C's stale lex_fts row"
+        );
+    }
+
+    #[test]
+    fn test_sync_incremental_uses_immediate_transaction_honoring_busy_timeout() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let repo = tempfile::tempdir().unwrap();
+        fs::create_dir_all(repo.path().join(".git")).unwrap();
+        // Initialize schema once before concurrent writers start.
+        drop(Store::open(repo.path()).unwrap());
+
+        let worker_count = 4usize;
+        let writes_per_worker = 8usize;
+        let barrier = Arc::new(Barrier::new(worker_count));
+        let mut handles = Vec::new();
+
+        for worker_id in 0..worker_count {
+            let repo_path = repo.path().to_path_buf();
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                let mut store = Store::open(&repo_path).unwrap();
+                barrier.wait();
+                for step in 0..writes_per_worker {
+                    let rel = format!("src/worker_{worker_id}/mod_{step}.ts");
+                    let unit = ExtractedUnit {
+                        nodes: vec![NodeRow {
+                            node_id: format!("file:{rel}"),
+                            file: rel.clone(),
+                            kind: NodeKind::File,
+                            role: NodeRole::SharedUtil,
+                            name: format!("mod_{step}"),
+                            start_line: 1,
+                            end_line: 10,
+                            platform_tag: "*".to_string(),
+                            provenance: Provenance::Oxc,
+                            confidence: Confidence::Exact,
+                            meta_json: "{}".to_string(),
+                        }],
+                        edges: vec![],
+                        regions: vec![],
+                    };
+                    store
+                        .sync_incremental(
+                            &[(
+                                rel,
+                                FileDigest {
+                                    mtime_ns: (step + 1) as i64,
+                                    size_bytes: 64,
+                                    content_sha256: format!("{worker_id}_{step}"),
+                                },
+                                unit,
+                            )],
+                            &[],
+                        )
+                        .expect("concurrent sync_incremental must wait on busy_timeout via IMMEDIATE tx without SQLITE_BUSY");
+                }
+            }));
+        }
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let verify_store = Store::open(repo.path()).unwrap();
+        let digest_count: i64 = verify_store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM file_digests", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(digest_count, (worker_count * writes_per_worker) as i64);
+    }
+
+    #[test]
+    fn test_store_open_broken_gitdir_file_never_creates_parent_dirs_and_falls_back_to_cache() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let repo_root = sandbox.path().join("broken-worktree-checkout");
+        let escaped_outside = sandbox.path().join("escaped-nonexistent-gitdir");
+        fs::create_dir_all(&repo_root).unwrap();
+        fs::write(
+            repo_root.join(".git"),
+            "gitdir: ../escaped-nonexistent-gitdir\n",
+        )
+        .unwrap();
+
+        let store = Store::open(&repo_root).unwrap();
+        assert!(
+            !escaped_outside.exists(),
+            "Store::open must NEVER create missing gitdir directories outside repo_root"
+        );
+        assert!(
+            !repo_root.join("cotouch.sqlite").exists(),
+            "Store::open must not pollute broken worktree root with cotouch.sqlite"
+        );
+        let db_path = store.db_path().unwrap();
+        assert!(
+            db_path.is_file() && !db_path.starts_with(sandbox.path()),
+            "broken gitdir must fall back cleanly to external cache directory"
+        );
     }
 }
