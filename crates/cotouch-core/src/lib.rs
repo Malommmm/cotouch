@@ -3,14 +3,26 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod brief_check;
 pub mod extractors;
 pub mod fingerprint_ast;
+pub mod indexer;
+pub mod ledger;
 pub mod schema;
 pub mod slicer;
 pub mod store;
 pub mod timeline;
 
+pub use brief_check::{
+    run_brief, run_check, BriefHit, BriefReport, CheckFinding, CheckOptions, CheckReport,
+    TableWriterInfo,
+};
 pub use fingerprint_ast::{ast_merkle_hash, ddmin_shrink, AstHashNode};
+pub use indexer::{index_into_store, index_workspace, index_workspace_readonly};
+pub use ledger::{
+    format_mcp_ledger_footer, record_stop_hook_check, refresh_diff_ledger, ChecklistItemRow,
+    LedgerSnapshot,
+};
 pub use store::{fingerprint_v1, FileDigest, Store};
 
 #[derive(Debug)]
