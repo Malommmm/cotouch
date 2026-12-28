@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 pub mod extractors;
 pub mod fingerprint_ast;
 pub mod schema;
+pub mod slicer;
 pub mod store;
 
 pub use fingerprint_ast::{ast_merkle_hash, ddmin_shrink, AstHashNode};

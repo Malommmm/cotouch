@@ -3,8 +3,10 @@ use oxc_span::{SourceType, Span};
 use serde_json::Value;
 use crate::{schema::{ExtractedUnit, NodeRole}, Result};
 
+pub mod sfc_vue;
 pub mod ts_contracts;
 pub mod ts_resolver;
+pub use sfc_vue::VueTsxRegionExtractor;
 pub use ts_contracts::TsContractsExtractor;
 pub use ts_resolver::TsModuleResolver;
 
