@@ -1,14 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, sync::Arc};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_parser::Parser;
 use oxc_span::Span;
 use serde_json::{json, Value};
-use crate::extractors::ts_resolver::{builtin_seed_spec, http_method_from_prop, StoreSpec};
+use crate::extractors::ts_resolver::{apply_member_prop, builtin_seed_spec, http_method_from_prop, StoreSpec};
 use crate::extractors::{canonicalize_http_path, classify_ts_role, is_test_file, is_ts_js_ext, source_type_for_path, LanguageExtractor, LineIndex, RepoContext, TsModuleResolver};
-use crate::schema::{Confidence, EdgeRelation, EdgeRow, ExtractedUnit, NodeKind, NodeRole, NodeRow, Provenance};
-use crate::Result;
+use crate::{schema::{Confidence, EdgeRelation, EdgeRow, ExtractedUnit, NodeKind, NodeRole, NodeRow, Provenance}, Result};
 
 pub struct TsContractsExtractor { resolver: Arc<TsModuleResolver> }
 impl TsContractsExtractor {
@@ -16,11 +14,9 @@ impl TsContractsExtractor {
     pub fn extract_script_block(&self, ctx: &RepoContext<'_>, rel_path: &str, script_src: &str, line_offset: usize, platform_tag: &str) -> Result<ExtractedUnit> {
         let alloc = Allocator::default();
         let ret = Parser::new(&alloc, script_src, source_type_for_path(rel_path)).parse();
-        let lines = LineIndex::new(script_src, line_offset);
-        let (qfile, file_role, is_test) = (ctx.qualify_file(rel_path), classify_ts_role(rel_path, ctx.is_node_server_pkg), is_test_file(rel_path));
-        let prog_end = (1 + line_offset).max(lines.span_lines(ret.program.span).1);
+        let (lines, qfile, file_role, is_test) = (LineIndex::new(script_src, line_offset), ctx.qualify_file(rel_path), classify_ts_role(rel_path, ctx.is_node_server_pkg), is_test_file(rel_path));
+        let (prog_end, file_id) = ((1 + line_offset).max(lines.span_lines(ret.program.span).1), format!("file:{qfile}"));
         let mut w = FileExtractCtx { extractor: self, ctx, rel_path, qfile: qfile.clone(), platform_tag, file_role, is_test, lines, st: ScopeState { tauri_idents: HashSet::from(["invoke".to_string()]), ..Default::default() } };
-        let file_id = format!("file:{qfile}");
         w.add_node(file_id.clone(), NodeKind::File, file_role, rel_path.rsplit('/').next().unwrap_or(rel_path).into(), (1 + line_offset, prog_end), json!({}));
         w.collect_top_level(&ret.program);
         w.visit_stmts(&ret.program.body, &file_id);
@@ -38,10 +34,9 @@ impl LanguageExtractor for TsContractsExtractor {
 }
 #[derive(Default)]
 struct ScopeState {
-    imports: HashMap<String, (String, String)>, tauri_idents: HashSet<String>, local_axios: HashMap<String, Option<String>>,
-    local_stores: HashMap<String, StoreSpec>, router_prefixes: HashMap<String, String>, local_obj_keys: HashMap<String, Vec<String>>,
-    store_vars: HashMap<String, String>, store_action_vars: HashMap<String, String>, store_ref_vars: HashMap<String, String>,
-    nodes: BTreeMap<String, NodeRow>, edges: BTreeMap<(String, String, EdgeRelation), EdgeRow>, test_ids: Vec<String>,
+    imports: HashMap<String, (String, String)>, tauri_idents: HashSet<String>, local_axios: HashMap<String, Option<String>>, local_stores: HashMap<String, StoreSpec>,
+    router_prefixes: HashMap<String, String>, local_obj_keys: HashMap<String, Vec<String>>, store_vars: HashMap<String, String>, store_action_vars: HashMap<String, String>,
+    store_ref_vars: HashMap<String, String>, nodes: BTreeMap<String, NodeRow>, edges: BTreeMap<(String, String, EdgeRelation), EdgeRow>, test_ids: Vec<String>,
 }
 struct FileExtractCtx<'a> { extractor: &'a TsContractsExtractor, ctx: &'a RepoContext<'a>, rel_path: &'a str, qfile: String, platform_tag: &'a str, file_role: NodeRole, is_test: bool, lines: LineIndex, st: ScopeState }
 
@@ -52,42 +47,44 @@ impl<'a> FileExtractCtx<'a> {
     fn push_edge(&mut self, src: &str, dst: &str, rel: EdgeRelation, line: usize, meta: Value) {
         self.st.edges.insert((src.to_string(), dst.to_string(), rel), EdgeRow { src_id: src.to_string(), dst_id: dst.to_string(), relation: rel, confidence: Confidence::Exact, evidence: format!("{}:{line}", self.qfile), meta_json: meta.to_string() });
     }
+    fn emit_reexport(&mut self, spec: Option<&str>, span: Span) {
+        if let Some(t) = spec.and_then(|s| self.extractor.resolver.resolve_import(self.rel_path, s)) { self.push_edge(&format!("file:{}", self.qfile), &format!("file:{}", self.ctx.qualify_file(&t)), EdgeRelation::ReExports, self.lines.span_lines(span).0, json!({})); }
+    }
     fn collect_top_level(&mut self, program: &Program<'_>) {
         for stmt in &program.body {
             match stmt {
                 Statement::ImportDeclaration(imp) => if let Some(src) = imp.source.value.as_str() {
-                    let is_tauri = src.starts_with("@tauri-apps/api");
                     for sp in imp.specifiers.iter().flatten() {
                         let (loc, imp_n) = match sp {
                             ImportDeclarationSpecifier::ImportSpecifier(s) => (s.local.name.to_string(), s.imported.name().to_string()),
                             ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => (s.local.name.to_string(), "default".into()),
                             ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => (s.local.name.to_string(), "*".into()),
                         };
-                        if is_tauri && imp_n == "invoke" { self.st.tauri_idents.insert(loc.clone()); } else if loc == "invoke" && !is_tauri { self.st.tauri_idents.remove("invoke"); }
+                        if src == "axios" && matches!(imp_n.as_str(), "default" | "*") { self.st.local_axios.insert(loc.clone(), None); }
+                        if src.starts_with("@tauri-apps/api") && imp_n == "invoke" { self.st.tauri_idents.insert(loc.clone()); } else if loc == "invoke" && !src.starts_with("@tauri-apps/api") { self.st.tauri_idents.remove("invoke"); }
                         self.st.imports.insert(loc, (src.to_string(), imp_n));
                     }
                 },
-                Statement::ExportAllDeclaration(ea) => if let Some(t) = ea.source.value.as_str().and_then(|s| self.extractor.resolver.resolve_import(self.rel_path, s)) {
-                    self.push_edge(&format!("file:{}", self.qfile), &format!("file:{}", self.ctx.qualify_file(&t)), EdgeRelation::ReExports, self.lines.span_lines(ea.span).0, json!({}));
-                },
-                Statement::ExportFromDeclaration(ef) => if let Some(t) = ef.source.value.as_str().and_then(|s| self.extractor.resolver.resolve_import(self.rel_path, s)) {
-                    self.push_edge(&format!("file:{}", self.qfile), &format!("file:{}", self.ctx.qualify_file(&t)), EdgeRelation::ReExports, self.lines.span_lines(ef.span).0, json!({}));
+                Statement::ExportAllDeclaration(ea) => self.emit_reexport(ea.source.value.as_str(), ea.span),
+                Statement::ExportFromDeclaration(ef) => self.emit_reexport(ef.source.value.as_str(), ef.span),
+                Statement::ExportDefaultDeclaration(ed) => if let Some(Expression::CallExpression(call)) = ed.declaration.as_expression().map(Expression::get_inner_expression) {
+                    if let Some((spec, st_keys)) = match_store_def("default", call) {
+                        self.add_node(spec.store_node_id.clone(), NodeKind::Store, NodeRole::FeStore, "default".into(), self.lines.span_lines(ed.span), json!({ "hook": "default", "state": st_keys, "actions": spec.actions }));
+                        self.st.local_stores.insert("default".into(), spec);
+                    }
                 },
                 _ => match stmt_decl(stmt).map(|(d, _)| d) {
                     Some(Declaration::TSEnumDeclaration(e)) => {
-                        let (name, members) = (e.id.name.to_string(), e.body.members.iter().filter_map(|m| match &m.id { TSEnumMemberName::Identifier(id) => Some(id.name.to_string()), TSEnumMemberName::String(s) | TSEnumMemberName::ComputedString(s) => s.value.as_str().map(String::from), _ => None }).collect::<Vec<_>>());
-                        self.add_node(format!("enum:{name}"), NodeKind::EnumType, NodeRole::EnumDef, name, self.lines.span_lines(e.span), json!({ "members": members }));
+                        let members: Vec<_> = e.body.members.iter().filter_map(|m| match &m.id { TSEnumMemberName::Identifier(id) => Some(id.name.to_string()), TSEnumMemberName::String(s) | TSEnumMemberName::ComputedString(s) => s.value.as_str().map(String::from), _ => None }).collect();
+                        self.add_node(format!("enum:{}", e.id.name), NodeKind::EnumType, NodeRole::EnumDef, e.id.name.to_string(), self.lines.span_lines(e.span), json!({ "members": members }));
                     }
                     Some(Declaration::VariableDeclaration(vd)) => for d in &vd.declarations {
                         let (Some(vn), Some(init)) = (d.id.get_identifier_name().map(|s| s.to_string()), d.init.as_ref().map(Expression::get_inner_expression)) else { continue };
                         match init {
                             Expression::ObjectExpression(obj) => { self.st.local_obj_keys.insert(vn, extract_object_keys(obj)); }
                             Expression::NewExpression(ne) => if let Some(Expression::ObjectExpression(obj)) = ne.arguments.first().and_then(Argument::as_expression).map(Expression::get_inner_expression) { if let Some(p) = obj_str(obj, "prefix") { self.st.router_prefixes.insert(vn, p); } },
-                            Expression::CallExpression(call) => if let Some(base) = match_axios_create(call, &HashMap::new()) { self.st.local_axios.insert(vn, base); }
-                            else if let Some((spec, st_keys)) = match_store_def(&vn, call) {
-                                self.add_node(spec.store_node_id.clone(), NodeKind::Store, NodeRole::FeStore, vn.clone(), self.lines.span_lines(d.span), json!({ "hook": vn, "state": st_keys, "actions": spec.actions }));
-                                self.st.local_stores.insert(vn, spec);
-                            },
+                            Expression::CallExpression(call) => if let Some(base) = match_axios_create(call, self.extractor.resolver.env_vars()) { self.st.local_axios.insert(vn, base); }
+                            else if let Some((spec, st_keys)) = match_store_def(&vn, call) { self.add_node(spec.store_node_id.clone(), NodeKind::Store, NodeRole::FeStore, vn.clone(), self.lines.span_lines(d.span), json!({ "hook": vn, "state": st_keys, "actions": spec.actions })); self.st.local_stores.insert(vn, spec); },
                             _ => {}
                         }
                     },
@@ -102,22 +99,55 @@ impl<'a> FileExtractCtx<'a> {
     fn visit_stmts(&mut self, stmts: &[Statement<'_>], anchor: &str) { for s in stmts { self.visit_stmt(s, anchor); } }
     fn visit_stmt(&mut self, stmt: &Statement<'_>, anchor: &str) {
         match stmt {
-            Statement::BlockStatement(b) => self.visit_stmts(&b.body, anchor),
-            Statement::ExpressionStatement(es) => self.visit_expr(&es.expression, anchor, false),
+            Statement::BlockStatement(b) => self.visit_stmts(&b.body, anchor), Statement::ExpressionStatement(es) => self.visit_expr(&es.expression, anchor, false),
             Statement::ReturnStatement(r) => { if let Some(a) = &r.argument { self.visit_expr(a, anchor, false); } }
+            Statement::ThrowStatement(t) => self.visit_expr(&t.argument, anchor, false), Statement::LabeledStatement(l) => self.visit_stmt(&l.body, anchor),
             Statement::IfStatement(i) => { self.visit_expr(&i.test, anchor, false); self.visit_stmt(&i.consequent, anchor); if let Some(a) = &i.alternate { self.visit_stmt(a, anchor); } }
             Statement::TryStatement(t) => { self.visit_stmts(&t.block.body, anchor); if let Some(h) = &t.handler { self.visit_stmts(&h.body.body, anchor); } if let Some(f) = &t.finalizer { self.visit_stmts(&f.body, anchor); } }
-            Statement::ForStatement(f) => { if let Some(ForStatementInit::VariableDeclaration(vd)) = &f.init { self.visit_var_decl(vd, anchor); } self.visit_stmt(&f.body, anchor); }
+            Statement::ForStatement(f) => {
+                if let Some(init) = &f.init { if let ForStatementInit::VariableDeclaration(vd) = init { self.visit_var_decl(vd, anchor); } else if let Some(e) = init.as_expression() { self.visit_expr(e, anchor, false); } }
+                for e in [&f.test, &f.update].into_iter().flatten() { self.visit_expr(e, anchor, false); }
+                self.visit_stmt(&f.body, anchor);
+            }
             Statement::ForOfStatement(f) => { self.visit_expr(&f.right, anchor, false); self.visit_stmt(&f.body, anchor); }
             Statement::ForInStatement(f) => { self.visit_expr(&f.right, anchor, false); self.visit_stmt(&f.body, anchor); }
             Statement::WhileStatement(w) => { self.visit_expr(&w.test, anchor, false); self.visit_stmt(&w.body, anchor); }
-            Statement::SwitchStatement(sw) => { self.visit_expr(&sw.discriminant, anchor, false); sw.cases.iter().for_each(|c| self.visit_stmts(&c.consequent, anchor)); }
-            Statement::ExportDefaultDeclaration(ed) => { if let Some(e) = ed.declaration.as_expression() { self.visit_expr(e, anchor, false); } }
+            Statement::DoWhileStatement(d) => { self.visit_stmt(&d.body, anchor); self.visit_expr(&d.test, anchor, false); }
+            Statement::SwitchStatement(sw) => { self.visit_expr(&sw.discriminant, anchor, false); for c in &sw.cases { if let Some(t) = &c.test { self.visit_expr(t, anchor, false); } self.visit_stmts(&c.consequent, anchor); } }
+            Statement::ExportDefaultDeclaration(ed) => match &ed.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(f) => { if let Some(b) = &f.body { self.visit_stmts(&b.statements, anchor); } }
+                ExportDefaultDeclarationKind::ClassDeclaration(c) => self.visit_class(c, anchor), _ => if let Some(e) = ed.declaration.as_expression() { self.visit_expr(e, anchor, false); },
+            },
             _ => match stmt_decl(stmt).map(|(d, _)| d) {
                 Some(Declaration::FunctionDeclaration(f)) => { if let Some(b) = &f.body { self.visit_stmts(&b.statements, anchor); } }
-                Some(Declaration::VariableDeclaration(vd)) => self.visit_var_decl(vd, anchor), _ => {}
+                Some(Declaration::ClassDeclaration(c)) => self.visit_class(c, anchor), Some(Declaration::VariableDeclaration(vd)) => self.visit_var_decl(vd, anchor), _ => {}
             },
         }
+    }
+    fn visit_class(&mut self, cls: &Class<'_>, anchor: &str) {
+        for el in &cls.body.body {
+            match el {
+                ClassElement::MethodDefinition(m) => { if let Some(b) = &m.value.body { self.visit_stmts(&b.statements, anchor); } }
+                ClassElement::PropertyDefinition(p) => { if let Some(v) = &p.value { self.visit_expr(v, anchor, false); } }
+                ClassElement::AccessorProperty(p) => { if let Some(v) = &p.value { self.visit_expr(v, anchor, false); } }
+                ClassElement::StaticBlock(sb) => self.visit_stmts(&sb.body, anchor), _ => {}
+            }
+        }
+    }
+    fn visit_jsx_el(&mut self, el: &JSXElement<'_>, anchor: &str) {
+        for attr in &el.opening_element.attributes {
+            match attr {
+                JSXAttributeItem::Attribute(a) => match &a.value {
+                    Some(JSXAttributeValue::ExpressionContainer(ec)) => { if let Some(e) = ec.expression.as_expression() { self.visit_expr(e, anchor, false); } }
+                    Some(JSXAttributeValue::Element(ce)) => self.visit_jsx_el(ce, anchor), Some(JSXAttributeValue::Fragment(fr)) => self.visit_jsx_children(&fr.children, anchor), _ => {}
+                },
+                JSXAttributeItem::SpreadAttribute(s) => self.visit_expr(&s.argument, anchor, false),
+            }
+        }
+        self.visit_jsx_children(&el.children, anchor);
+    }
+    fn visit_jsx_children(&mut self, children: &[JSXChild<'_>], anchor: &str) {
+        for ch in children { match ch { JSXChild::Element(el) => self.visit_jsx_el(el, anchor), JSXChild::Fragment(fr) => self.visit_jsx_children(&fr.children, anchor), JSXChild::ExpressionContainer(ec) => { if let Some(e) = ec.expression.as_expression() { self.visit_expr(e, anchor, false); } } JSXChild::Spread(s) => self.visit_expr(&s.expression, anchor, false), JSXChild::Text(_) => {} } }
     }
     fn visit_var_decl(&mut self, vd: &VariableDeclaration<'_>, anchor: &str) {
         for d in &vd.declarations {
@@ -161,68 +191,60 @@ impl<'a> FileExtractCtx<'a> {
     }
     fn resolve_store_ident(&self, name: &str) -> Option<StoreSpec> {
         self.st.local_stores.get(name).cloned().or_else(|| match self.st.imports.get(name) {
-            Some((sp, im)) => self.extractor.resolver.lookup_store(&self.extractor.resolver.resolve_import(self.rel_path, sp)?, im),
-            None => self.extractor.resolver.lookup_auto_import_store(name),
+            Some((sp, im)) => self.extractor.resolver.lookup_store(&self.extractor.resolver.resolve_import(self.rel_path, sp)?, im), None => self.extractor.resolver.lookup_auto_import_store(name),
         })
     }
     fn visit_expr(&mut self, expr: &Expression<'_>, anchor: &str, is_lhs: bool) {
         match expr.get_inner_expression() {
-            Expression::AwaitExpression(a) => self.visit_expr(&a.argument, anchor, false),
-            Expression::UnaryExpression(u) => self.visit_expr(&u.argument, anchor, false),
+            Expression::AwaitExpression(a) => self.visit_expr(&a.argument, anchor, false), Expression::UnaryExpression(u) => self.visit_expr(&u.argument, anchor, false),
+            Expression::PrivateFieldExpression(pf) => self.visit_expr(&pf.object, anchor, is_lhs), Expression::YieldExpression(y) => { if let Some(a) = &y.argument { self.visit_expr(a, anchor, false); } }
+            Expression::SequenceExpression(s) => s.expressions.iter().for_each(|e| self.visit_expr(e, anchor, false)),
+            Expression::TemplateLiteral(t) => t.expressions.iter().for_each(|e| self.visit_expr(e, anchor, false)),
+            Expression::TaggedTemplateExpression(t) => { self.visit_expr(&t.tag, anchor, false); t.quasi.expressions.iter().for_each(|e| self.visit_expr(e, anchor, false)); }
             Expression::BinaryExpression(b) => { self.visit_expr(&b.left, anchor, false); self.visit_expr(&b.right, anchor, false); }
             Expression::LogicalExpression(l) => { self.visit_expr(&l.left, anchor, false); self.visit_expr(&l.right, anchor, false); }
             Expression::ConditionalExpression(c) => { self.visit_expr(&c.test, anchor, false); self.visit_expr(&c.consequent, anchor, false); self.visit_expr(&c.alternate, anchor, false); }
             Expression::UpdateExpression(u) => { if let Some(MemberExpression::StaticMemberExpression(sm)) = u.argument.as_member_expression() { self.visit_member(sm, anchor, true); } }
-            Expression::AssignmentExpression(a) => {
-                if let Some(MemberExpression::StaticMemberExpression(sm)) = a.left.as_simple_assignment_target().and_then(|s| s.as_member_expression()) { self.visit_member(sm, anchor, true); }
-                self.visit_expr(&a.right, anchor, false);
-            }
-            Expression::ArrayExpression(arr) => arr.elements.iter().filter_map(ArrayExpressionElement::as_expression).for_each(|e| self.visit_expr(e, anchor, false)),
+            Expression::AssignmentExpression(a) => { if let Some(MemberExpression::StaticMemberExpression(sm)) = a.left.as_simple_assignment_target().and_then(|s| s.as_member_expression()) { self.visit_member(sm, anchor, true); } self.visit_expr(&a.right, anchor, false); }
+            Expression::ArrayExpression(arr) => for el in &arr.elements { match el { ArrayExpressionElement::SpreadElement(s) => self.visit_expr(&s.argument, anchor, false), _ => if let Some(e) = el.as_expression() { self.visit_expr(e, anchor, false); } } },
+            Expression::NewExpression(n) => { self.visit_expr(&n.callee, anchor, false); self.visit_args(&n.arguments, anchor); }
             Expression::ObjectExpression(obj) => {
                 if !self.ctx.is_node_server_pkg && (self.rel_path.contains("router") || self.rel_path.contains("routes")) {
-                    if let Some(rp) = obj_str(obj, "path").filter(|_| ["component", "element", "children"].iter().any(|k| obj_prop(obj, k).is_some())) {
+                    if let Some(rp) = obj_str(obj, "path").filter(|_| ["component", "Component", "element", "children", "lazy"].iter().any(|k| obj_prop(obj, k).is_some())) {
                         self.add_node(format!("component:{}:route:{rp}", self.qfile), NodeKind::Component, NodeRole::FePage, obj_str(obj, "name").unwrap_or_else(|| rp.clone()), self.lines.span_lines(obj.span), json!({ "route_path": rp }));
                     }
                 }
-                for p in &obj.properties {
-                    match p {
-                        ObjectPropertyKind::ObjectProperty(op) => self.visit_expr(&op.value, anchor, false),
-                        ObjectPropertyKind::MethodProperty(m) => { if let Some(b) = &m.value.body { self.visit_stmts(&b.statements, anchor); } }
-                        ObjectPropertyKind::SpreadProperty(s) => self.visit_expr(&s.argument, anchor, false),
-                    }
-                }
+                for p in &obj.properties { match p { ObjectPropertyKind::ObjectProperty(op) => self.visit_expr(&op.value, anchor, false), ObjectPropertyKind::MethodProperty(m) => { if let Some(b) = &m.value.body { self.visit_stmts(&b.statements, anchor); } } ObjectPropertyKind::SpreadProperty(s) => self.visit_expr(&s.argument, anchor, false) } }
             }
             Expression::ArrowFunctionExpression(af) => match &af.body { ArrowFunctionBody::FunctionBody(fb) => self.visit_stmts(&fb.statements, anchor), _ => { if let Some(e) = af.body.as_expression() { self.visit_expr(e, anchor, false); } } },
             Expression::FunctionExpression(f) => { if let Some(b) = &f.body { self.visit_stmts(&b.statements, anchor); } }
+            Expression::ClassExpression(c) => self.visit_class(c, anchor), Expression::JSXElement(el) => self.visit_jsx_el(el, anchor), Expression::JSXFragment(fr) => self.visit_jsx_children(&fr.children, anchor),
             Expression::StaticMemberExpression(sm) => self.visit_member(sm, anchor, is_lhs),
-            Expression::Identifier(id) => if let Some(sid) = self.st.store_ref_vars.get(id.name.as_str()).cloned() {
-                self.push_edge(anchor, &sid, if is_lhs { EdgeRelation::WritesStore } else { EdgeRelation::ReadsStore }, self.lines.span_lines(id.span).0, json!({}));
-            },
+            Expression::ComputedMemberExpression(cm) => { self.visit_expr(&cm.object, anchor, is_lhs); self.visit_expr(&cm.expression, anchor, false); }
+            Expression::Identifier(id) => if let Some(sid) = self.st.store_ref_vars.get(id.name.as_str()).cloned() { self.push_edge(anchor, &sid, if is_lhs { EdgeRelation::WritesStore } else { EdgeRelation::ReadsStore }, self.lines.span_lines(id.span).0, json!({})); },
             Expression::CallExpression(c) => self.visit_call(c, anchor),
-            Expression::ChainExpression(ch) => { if let ChainElement::CallExpression(c) = &ch.expression { self.visit_call(c, anchor); } }
+            Expression::ChainExpression(ch) => match &ch.expression {
+                ChainElement::CallExpression(c) => self.visit_call(c, anchor), ChainElement::StaticMemberExpression(sm) => self.visit_member(sm, anchor, is_lhs),
+                ChainElement::ComputedMemberExpression(cm) => { self.visit_expr(&cm.object, anchor, is_lhs); self.visit_expr(&cm.expression, anchor, false); } _ => {}
+            },
             _ => {}
         }
     }
-
+    fn visit_args(&mut self, args: &[Argument<'_>], anchor: &str) { for a in args { match a { Argument::SpreadElement(s) => self.visit_expr(&s.argument, anchor, false), _ => if let Some(e) = a.as_expression() { self.visit_expr(e, anchor, false); } } } }
     fn visit_member(&mut self, sm: &StaticMemberExpression<'_>, anchor: &str, is_lhs: bool) {
         if let Some(sid) = sm.object.get_identifier_reference().and_then(|id| self.st.store_vars.get(id.name.as_str()).or_else(|| self.st.store_ref_vars.get(id.name.as_str()))).cloned() {
             self.push_edge(anchor, &sid, if is_lhs { EdgeRelation::WritesStore } else { EdgeRelation::ReadsStore }, self.lines.span_lines(sm.span).0, json!({}));
-        } else {
-            self.visit_expr(&sm.object, anchor, is_lhs);
-        }
+        } else { self.visit_expr(&sm.object, anchor, is_lhs); }
     }
     fn visit_call(&mut self, call: &CallExpression<'_>, anchor: &str) {
         let span @ (sl, _) = self.lines.span_lines(call.span);
-        call.arguments.iter().filter_map(Argument::as_expression).for_each(|e| self.visit_expr(e, anchor, false));
+        self.visit_args(&call.arguments, anchor);
         let callee = call.callee.get_inner_expression();
         match callee {
             Expression::Identifier(id) => if let Some(sid) = self.st.store_action_vars.get(id.name.as_str()).cloned() { self.push_edge(anchor, &sid, EdgeRelation::WritesStore, sl, json!({})); return; },
             Expression::StaticMemberExpression(sm) => if let Some(oid) = sm.object.get_identifier_reference() {
                 let prop = sm.property.name.as_str();
-                if let Some(sid) = self.st.store_vars.get(oid.name.as_str()).cloned() {
-                    if prop != "$subscribe" && prop != "$onAction" { self.push_edge(anchor, &sid, EdgeRelation::WritesStore, sl, json!({})); }
-                    return;
-                }
+                if let Some(sid) = self.st.store_vars.get(oid.name.as_str()).cloned() { if prop != "$subscribe" && prop != "$onAction" { self.push_edge(anchor, &sid, EdgeRelation::WritesStore, sl, json!({})); } return; }
                 if let Some(spec) = self.resolve_store_ident(oid.name.as_str()) {
                     if prop == "setState" { self.push_edge(anchor, &spec.store_node_id, EdgeRelation::WritesStore, sl, json!({})); return; }
                     if prop == "getState" { self.push_edge(anchor, &spec.store_node_id, EdgeRelation::ReadsStore, sl, json!({})); return; }
@@ -232,41 +254,30 @@ impl<'a> FileExtractCtx<'a> {
         }
         let arg0 = || call.arguments.first().and_then(Argument::as_expression).and_then(expr_to_url_string);
         if self.is_test && matches!(callee, Expression::Identifier(id) if matches!(id.name.as_str(), "it" | "test")) {
-            if let Some(title) = arg0() {
-                let tid = format!("test:{}:L{sl}", self.qfile);
-                self.add_node(tid.clone(), NodeKind::TestCase, NodeRole::TestSuite, title, span, json!({}));
-                self.st.test_ids.push(tid); return;
-            }
+            if let Some(title) = arg0() { let tid = format!("test:{}:L{sl}", self.qfile); self.add_node(tid.clone(), NodeKind::TestCase, NodeRole::TestSuite, title, span, json!({})); self.st.test_ids.push(tid); return; }
         }
         let is_tauri = match callee {
             Expression::Identifier(id) => self.st.tauri_idents.contains(id.name.as_str()),
-            Expression::StaticMemberExpression(sm) if sm.property.name == "invoke" => sm.object.get_identifier_reference().is_some_and(|id| self.st.imports.get(id.name.as_str()).is_some_and(|(s, _)| s.starts_with("@tauri-apps/api"))),
-            _ => false,
+            Expression::StaticMemberExpression(sm) if sm.property.name == "invoke" => sm.object.get_identifier_reference().is_some_and(|id| self.st.imports.get(id.name.as_str()).is_some_and(|(s, _)| s.starts_with("@tauri-apps/api"))), _ => false,
         };
         let fe_role = match self.file_role { NodeRole::FePage | NodeRole::FeComponent | NodeRole::FeApi => self.file_role, _ if self.ctx.is_node_server_pkg => NodeRole::Service, _ => NodeRole::FeApi };
-        if is_tauri {
-            if let Some(cmd) = arg0() {
-                let arg_keys = call.arguments.get(1).and_then(Argument::as_expression).map(|e| self.extract_arg_keys(e)).unwrap_or_default();
-                let (cid, meta) = (format!("fe_call:{}:tauri:{cmd}:L{sl}", self.qfile), json!({ "cmd": cmd, "arg_keys": arg_keys }));
-                self.add_node(cid.clone(), NodeKind::FeCall, fe_role, cmd.clone(), span, meta.clone());
-                self.push_edge(&cid, &format!("tauri_cmd:{cmd}"), EdgeRelation::TauriInvoke, sl, meta);
-                if let Some(rt) = first_generic_dto(call.type_arguments.as_deref()) { self.push_edge(&cid, &format!("type:{rt}"), EdgeRelation::ReturnsType, sl, json!({})); }
-                return;
-            }
-        }
-        if self.ctx.is_node_server_pkg {
-            if let Expression::StaticMemberExpression(sm) = callee {
-                if let Some(oname) = sm.object.get_identifier_reference().map(|i| i.name.as_str()).filter(|&n| n != "axios" && !self.st.local_axios.contains_key(n)) {
-                    if sm.property.name == "prefix" { if let Some(p) = arg0() { self.st.router_prefixes.insert(oname.to_string(), p); } return; }
-                    if let (Some(m), Some(sub)) = (http_method_from_prop(sm.property.name.as_str()), arg0()) {
-                        let joined = self.st.router_prefixes.get(oname).map_or(sub.clone(), |pr| format!("{}/{}", pr.trim_end_matches('/'), sub.trim_start_matches('/')));
-                        let canon = canonicalize_http_path(&joined);
-                        self.add_node(format!("api:{m}:{canon}"), NodeKind::Endpoint, NodeRole::Controller, format!("{m} {canon}"), span, json!({ "method": m, "canonical_path": canon }));
-                        return;
-                    }
+        if is_tauri { if let Some(cmd) = arg0() {
+            let (cid, meta) = (format!("fe_call:{}:tauri:{cmd}:L{sl}", self.qfile), json!({ "cmd": cmd, "arg_keys": call.arguments.get(1).and_then(Argument::as_expression).map(|e| self.extract_arg_keys(e)).unwrap_or_default() }));
+            self.add_node(cid.clone(), NodeKind::FeCall, fe_role, cmd.clone(), span, meta.clone());
+            self.push_edge(&cid, &format!("tauri_cmd:{cmd}"), EdgeRelation::TauriInvoke, sl, meta);
+            if let Some(rt) = first_generic_dto(call.type_arguments.as_deref()) { self.push_edge(&cid, &format!("type:{rt}"), EdgeRelation::ReturnsType, sl, json!({})); }
+            return;
+        } }
+        if self.ctx.is_node_server_pkg { if let Expression::StaticMemberExpression(sm) = callee {
+            if let Some(oname) = sm.object.get_identifier_reference().map(|i| i.name.as_str()).filter(|&n| n != "axios" && !self.st.local_axios.contains_key(n)) {
+                if sm.property.name == "prefix" { if let Some(p) = arg0() { self.st.router_prefixes.insert(oname.to_string(), p); } return; }
+                if let (Some(m), Some(sub)) = (http_method_from_prop(sm.property.name.as_str()), arg0()) {
+                    let canon = canonicalize_http_path(&self.st.router_prefixes.get(oname).map_or(sub.clone(), |pr| format!("{}/{}", pr.trim_end_matches('/'), sub.trim_start_matches('/'))));
+                    self.add_node(format!("api:{m}:{canon}"), NodeKind::Endpoint, NodeRole::Controller, format!("{m} {canon}"), span, json!({ "method": m, "canonical_path": canon }));
+                    return;
                 }
             }
-        }
+        } }
         if let Some((m, raw_url, base_ov, pfields)) = self.match_http_call(call) {
             let canon = canonicalize_http_path(&self.extractor.resolver.rewrite_url_with_base(&raw_url, base_ov.as_deref()));
             let (cid, meta) = (format!("fe_call:{}:{m}:{canon}:L{sl}", self.qfile), json!({ "method": m, "raw_path": raw_url, "canonical_path": canon, "payload_fields": pfields }));
@@ -279,8 +290,7 @@ impl<'a> FileExtractCtx<'a> {
         let args = &call.arguments;
         let (obj, prop) = match call.callee.get_inner_expression() {
             Expression::Identifier(id) => (id.name.as_str(), None),
-            Expression::StaticMemberExpression(sm) => (sm.object.get_identifier_reference()?.name.as_str(), Some(sm.property.name.as_str())),
-            _ => return None,
+            Expression::StaticMemberExpression(sm) => (sm.object.get_identifier_reference()?.name.as_str(), Some(sm.property.name.as_str())), _ => return None,
         };
         if obj == "fetch" && prop.is_none() {
             let url = expr_to_url_string(args.first()?.as_expression()?)?;
@@ -291,30 +301,28 @@ impl<'a> FileExtractCtx<'a> {
             }
             return Some((m, url, None, f));
         }
-        let spec = builtin_seed_spec(obj, prop, self.st.local_axios.get(obj).cloned()).or_else(|| match self.st.imports.get(obj) {
-            Some((ms, im)) => {
-                let sym = if im == "*" { prop? } else if prop.is_none() { im.as_str() } else { return None };
-                self.extractor.resolver.lookup_http_wrapper_resolved(&self.extractor.resolver.resolve_import(self.rel_path, ms)?, sym)
-            }
-            None if prop.is_none() => self.extractor.resolver.lookup_http_wrapper_resolved(self.rel_path, obj),
-            None => None,
+        let spec = builtin_seed_spec(obj, prop, self.st.local_axios.get(obj).cloned()).or_else(|| {
+            let (raw, mprop) = match self.st.imports.get(obj) {
+                Some((ms, im)) => { let tf = self.extractor.resolver.resolve_import(self.rel_path, ms)?; if im == "*" { (self.extractor.resolver.lookup_http_wrapper_resolved(&tf, prop?)?, None) } else { (self.extractor.resolver.lookup_http_wrapper_resolved(&tf, im)?, prop) } }
+                None => (self.extractor.resolver.lookup_http_wrapper_resolved(self.rel_path, obj)?, prop),
+            };
+            apply_member_prop(&raw, mprop)
         })?;
         if let Some(ci) = spec.config_param {
             let Expression::ObjectExpression(o) = args.get(ci)?.as_expression()?.get_inner_expression() else { return None };
-            let (url, m) = (obj_prop(o, "url").and_then(expr_to_url_string)?, obj_str(o, "method").unwrap_or_else(|| "GET".into()).to_ascii_uppercase());
-            let f = obj_prop(o, "data").or_else(|| obj_prop(o, "params")).map(|e| self.extract_arg_keys(e)).unwrap_or_default();
-            return Some((m, url, spec.base_url, f));
+            return Some((obj_str(o, "method").unwrap_or_else(|| "GET".into()).to_ascii_uppercase(), obj_prop(o, "url").and_then(expr_to_url_string)?, spec.base_url, obj_prop(o, "data").or_else(|| obj_prop(o, "params")).map(|e| self.extract_arg_keys(e)).unwrap_or_default()));
         }
         let url = match &spec.fixed_url { Some(u) => u.clone(), None => expr_to_url_string(args.get(spec.url_param?)?.as_expression()?)? };
         let m = spec.method.unwrap_or_else(|| spec.method_param.and_then(|i| args.get(i)?.as_expression()).and_then(expr_to_url_string).unwrap_or_else(|| "GET".into()).to_ascii_uppercase());
-        let f = spec.data_param.and_then(|i| args.get(i)?.as_expression()).map(|e| self.extract_arg_keys(e)).unwrap_or_default();
+        let f = spec.data_param.and_then(|i| args.get(i)?.as_expression()).map(|e| if !spec.is_axios_query_cfg { self.extract_arg_keys(e) } else {
+            match e.get_inner_expression() { Expression::ObjectExpression(o) => obj_prop(o, "params").map_or_else(Vec::new, |p| self.extract_arg_keys(p)), _ => Vec::new() }
+        }).unwrap_or_default();
         Some((m, url, spec.base_url, f))
     }
     fn extract_arg_keys(&self, expr: &Expression<'_>) -> Vec<String> {
         match expr.get_inner_expression() { Expression::ObjectExpression(o) => extract_object_keys(o), Expression::Identifier(id) => self.st.local_obj_keys.get(id.name.as_str()).cloned().unwrap_or_default(), _ => Vec::new() }
     }
 }
-
 pub(crate) fn stmt_decl<'a>(stmt: &'a Statement<'a>) -> Option<(&'a Declaration<'a>, bool)> {
     match stmt { Statement::ExportDeclaration(ed) => Some((&ed.declaration, true)), _ => stmt.as_declaration().map(|d| (d, false)) }
 }
@@ -330,11 +338,7 @@ pub(crate) fn collect_program_dtos(program: &Program<'_>, ext: &dyn Fn(&str) -> 
 fn eval_dto_name<'a>(name: &str, map: &HashMap<&str, &RawDtoAst<'a>>, ext: &dyn Fn(&str) -> Option<BTreeMap<String, String>>, vis: &mut HashSet<String>) -> BTreeMap<String, String> {
     if !vis.insert(name.to_string()) { return BTreeMap::new(); }
     let res = match map.get(name) {
-        Some(RawDtoAst::Iface(iface)) => {
-            let mut f = BTreeMap::new();
-            for h in &iface.extends { if let TSTypeName::IdentifierReference(id) = &h.type_name { f.extend(eval_dto_name(id.name.as_str(), map, ext, vis)); } }
-            collect_sig_fields(&iface.body.body, &mut f); f
-        }
+        Some(RawDtoAst::Iface(iface)) => { let mut f = BTreeMap::new(); for h in &iface.extends { if let TSTypeName::IdentifierReference(id) = &h.type_name { f.extend(eval_dto_name(id.name.as_str(), map, ext, vis)); } } collect_sig_fields(&iface.body.body, &mut f); f }
         Some(RawDtoAst::Alias(ty)) => eval_dto_type(ty, map, ext, vis), None => ext(name).unwrap_or_default(),
     };
     vis.remove(name); res
@@ -362,29 +366,30 @@ fn key_lits<'a>(ty: &TSType<'a>, map: &HashMap<&str, &RawDtoAst<'a>>) -> HashSet
     match ty {
         TSType::TSLiteralType(l) => { if let TSLiteral::StringLiteral(s) = &l.literal { if let Some(v) = s.value.as_str() { ks.insert(v.to_string()); } } }
         TSType::TSUnionType(u) => u.types.iter().for_each(|t| ks.extend(key_lits(t, map))),
-        TSType::TSTypeReference(tr) => if let TSTypeName::IdentifierReference(id) = &tr.type_name { if let Some(RawDtoAst::Alias(a)) = map.get(id.name.as_str()) { ks.extend(key_lits(a, map)); } },
-        _ => {}
+        TSType::TSTypeReference(tr) => if let TSTypeName::IdentifierReference(id) = &tr.type_name { if let Some(RawDtoAst::Alias(a)) = map.get(id.name.as_str()) { ks.extend(key_lits(a, map)); } }, _ => {}
     }
     ks
 }
 fn collect_sig_fields(sigs: &[TSSignature<'_>], out: &mut BTreeMap<String, String>) {
     for sig in sigs {
-        let TSSignature::TSPropertySignature(ps) = sig else { continue };
-        if let Some(k) = key_str(&ps.key) {
+        if let TSSignature::TSPropertySignature(ps) = sig { if let Some(k) = key_str(&ps.key) {
             let t = ps.type_annotation.as_ref().map_or("unknown", |ta| match &ta.type_annotation {
                 TSType::TSStringKeyword(_) => "string", TSType::TSNumberKeyword(_) => "number", TSType::TSBooleanKeyword(_) => "boolean",
                 TSType::TSBigIntKeyword(_) => "bigint", TSType::TSTypeReference(tr) => match &tr.type_name { TSTypeName::IdentifierReference(id) => id.name.as_str(), _ => "object" }, _ => "unknown",
             });
             out.insert(k, t.to_string());
-        }
+        } }
+    }
+}
+fn eval_base_url(val: &Expression<'_>, env_vars: &HashMap<String, String>) -> Option<String> {
+    match val.get_inner_expression() {
+        Expression::StaticMemberExpression(m) => env_vars.get(m.property.name.as_str()).cloned().filter(|s| !s.is_empty()),
+        Expression::LogicalExpression(l) => eval_base_url(&l.left, env_vars).or_else(|| eval_base_url(&l.right, env_vars)), _ => expr_to_url_string(val).filter(|s| !s.is_empty()),
     }
 }
 pub(crate) fn match_axios_create(call: &CallExpression<'_>, env_vars: &HashMap<String, String>) -> Option<Option<String>> {
-    if !call.callee.is_specific_member_access("axios", "create") { return None; }
-    Some(call.arguments.first().and_then(Argument::as_expression).and_then(|a| {
-        let Expression::ObjectExpression(obj) = a.get_inner_expression() else { return None };
-        let val = obj_prop(obj, "baseURL")?;
-        expr_to_url_string(val).or_else(|| match val.get_inner_expression() { Expression::StaticMemberExpression(m) => env_vars.get(m.property.name.as_str()).cloned(), _ => None })
+    call.callee.is_specific_member_access("axios", "create").then(|| call.arguments.first().and_then(Argument::as_expression).and_then(|a| match a.get_inner_expression() {
+        Expression::ObjectExpression(obj) => obj_prop(obj, "baseURL").and_then(|v| eval_base_url(v, env_vars)), _ => None,
     }))
 }
 pub(crate) fn match_store_def(var_name: &str, call: &CallExpression<'_>) -> Option<(StoreSpec, Vec<String>)> {
@@ -398,16 +403,12 @@ pub(crate) fn match_store_def(var_name: &str, call: &CallExpression<'_>) -> Opti
                 Expression::ObjectExpression(obj) => {
                     if let Some(id_p) = obj_str(obj, "id") { skey = id_p; }
                     if let Some(Expression::ObjectExpression(ao)) = obj_prop(obj, "actions").map(Expression::get_inner_expression) { actions.extend(extract_object_keys(ao)); }
-                    if let Some(Expression::ArrowFunctionExpression(af)) = obj_prop(obj, "state").map(Expression::get_inner_expression) {
-                        if let Some(Expression::ObjectExpression(so)) = af.body.as_expression().map(Expression::get_inner_expression) { state_keys = extract_object_keys(so); }
-                    }
+                    if let Some(Expression::ArrowFunctionExpression(af)) = obj_prop(obj, "state").map(Expression::get_inner_expression) { if let Some(Expression::ObjectExpression(so)) = af.body.as_expression().map(Expression::get_inner_expression) { state_keys = extract_object_keys(so); } }
                 }
                 Expression::ArrowFunctionExpression(af) => if let ArrowFunctionBody::FunctionBody(fb) = &af.body {
                     for s in &fb.statements {
                         if let Some((Declaration::FunctionDeclaration(f), _)) = stmt_decl(s) { if let Some(id) = &f.id { actions.insert(id.name.to_string()); } }
-                        else if let Some((Declaration::VariableDeclaration(vd), _)) = stmt_decl(s) {
-                            for d in &vd.declarations { if let (Some(n), Some(init)) = (d.id.get_identifier_name(), &d.init) { if init.get_inner_expression().is_function() { actions.insert(n.to_string()); } else { state_keys.push(n.to_string()); } } }
-                        }
+                        else if let Some((Declaration::VariableDeclaration(vd), _)) = stmt_decl(s) { for d in &vd.declarations { if let (Some(n), Some(init)) = (d.id.get_identifier_name(), &d.init) { if init.get_inner_expression().is_function() { actions.insert(n.to_string()); } else { state_keys.push(n.to_string()); } } } }
                     }
                 },
                 _ => {}
