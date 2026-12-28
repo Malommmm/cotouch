@@ -209,27 +209,45 @@ impl TsModuleResolver {
         for (k, _, v) in collect_program_dtos(&ret.program, &|_| None) { self.t.dto_fields.insert((rel.into(), k), v); }
     }
 }
-fn unwrap_call<'a>(mut e: &'a Expression<'a>) -> Option<&'a CallExpression<'a>> {
-    loop { match e.get_inner_expression() { Expression::AwaitExpression(a) => e = &a.argument, Expression::CallExpression(c) => return Some(c), _ => return None } }
+fn collect_expr_calls<'a>(e: &'a Expression<'a>, out: &mut Vec<&'a CallExpression<'a>>) {
+    match e.get_inner_expression() {
+        Expression::AwaitExpression(a) => collect_expr_calls(&a.argument, out),
+        Expression::StaticMemberExpression(sm) => collect_expr_calls(&sm.object, out),
+        Expression::CallExpression(c) => { out.push(c); if let Expression::StaticMemberExpression(sm) = c.callee.get_inner_expression() { collect_expr_calls(&sm.object, out); } }
+        _ => {}
+    }
+}
+fn collect_stmt_calls<'a>(stmts: &'a [Statement<'a>], ret_only: bool, out: &mut Vec<&'a CallExpression<'a>>) {
+    for s in stmts {
+        match s {
+            Statement::ReturnStatement(r) if ret_only => { if let Some(a) = &r.argument { collect_expr_calls(a, out); } }
+            Statement::VariableDeclaration(vd) if !ret_only => vd.declarations.iter().filter_map(|d| d.init.as_ref()).for_each(|i| collect_expr_calls(i, out)),
+            Statement::ExpressionStatement(e) if !ret_only => collect_expr_calls(&e.expression, out),
+            Statement::BlockStatement(b) => collect_stmt_calls(&b.body, ret_only, out),
+            Statement::TryStatement(t) => collect_stmt_calls(&t.block.body, ret_only, out),
+            Statement::IfStatement(i) => { collect_stmt_calls(std::slice::from_ref(&i.consequent), ret_only, out); if let Some(a) = &i.alternate { collect_stmt_calls(std::slice::from_ref(a), ret_only, out); } }
+            _ => {}
+        }
+    }
 }
 fn push_stub(rel: &str, exp: &str, params: &FormalParameters<'_>, fb: Option<&FunctionBody<'_>>, expr_body: Option<&Expression<'_>>, imports: &HashMap<String, (String, String)>, local_axios: &HashMap<String, Option<String>>, stubs: &mut Vec<FnCallStub>) {
     let pnames: Vec<String> = params.items.iter().map(|p| p.pattern.get_identifier_name().map_or_else(String::new, |s| s.to_string())).collect();
-    let Some(call) = expr_body.and_then(unwrap_call).or_else(|| fb?.statements.iter().find_map(|s| match s {
-        Statement::ReturnStatement(r) => r.argument.as_ref().and_then(unwrap_call),
-        Statement::VariableDeclaration(vd) => vd.declarations.iter().find_map(|d| d.init.as_ref().and_then(unwrap_call)),
-        Statement::ExpressionStatement(e) => unwrap_call(&e.expression), _ => None,
-    })) else { return };
-    let args = call.arguments.iter().filter_map(Argument::as_expression).map(|a| build_bind(a, &pnames)).collect();
-    let (raw_obj, prop) = match call.callee.get_inner_expression() {
-        Expression::Identifier(id) => (id.name.to_string(), None),
-        Expression::StaticMemberExpression(sm) => (sm.object.get_identifier_reference().map(|i| i.name.to_string()).unwrap_or_default(), Some(sm.property.name.to_string())), _ => return,
-    };
-    if raw_obj.is_empty() { return; }
-    let (callee_file, callee_name, callee_prop) = match imports.get(&raw_obj) {
-        Some((f, orig)) if orig == "*" => { let Some(p) = prop else { return }; (Some(f.clone()), p, None) }
-        Some((f, orig)) => (Some(f.clone()), orig.clone(), prop), None => (None, raw_obj.clone(), prop),
-    };
-    stubs.push(FnCallStub { file: rel.into(), export_name: exp.into(), callee_file, callee_name, callee_prop, local_axios_base: local_axios.get(&raw_obj).cloned(), args });
+    let mut calls = Vec::new();
+    if let Some(eb) = expr_body { collect_expr_calls(eb, &mut calls); }
+    if let Some(b) = fb { collect_stmt_calls(&b.statements, true, &mut calls); collect_stmt_calls(&b.statements, false, &mut calls); }
+    for call in calls {
+        let args = call.arguments.iter().filter_map(Argument::as_expression).map(|a| build_bind(a, &pnames)).collect();
+        let (raw_obj, prop) = match call.callee.get_inner_expression() {
+            Expression::Identifier(id) => (id.name.to_string(), None),
+            Expression::StaticMemberExpression(sm) => (sm.object.get_identifier_reference().map(|i| i.name.to_string()).unwrap_or_default(), Some(sm.property.name.to_string())), _ => continue,
+        };
+        if raw_obj.is_empty() { continue; }
+        let (callee_file, callee_name, callee_prop) = match imports.get(&raw_obj) {
+            Some((f, orig)) if orig == "*" => { let Some(p) = prop else { continue }; (Some(f.clone()), p, None) }
+            Some((f, orig)) => (Some(f.clone()), orig.clone(), prop), None => (None, raw_obj.clone(), prop),
+        };
+        stubs.push(FnCallStub { file: rel.into(), export_name: exp.into(), callee_file, callee_name, callee_prop, local_axios_base: local_axios.get(&raw_obj).cloned(), args });
+    }
 }
 pub(crate) fn apply_member_prop(spec: &HttpWrapperSpec, prop: Option<&str>) -> Option<HttpWrapperSpec> {
     let Some(p) = prop else { return Some(spec.clone()) };

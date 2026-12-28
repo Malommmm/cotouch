@@ -1321,3 +1321,119 @@ export async function runMixedCalls(syncId: string, amount: number) {
     );
 }
 
+#[test]
+fn test_multi_statement_http_wrappers_do_not_shadow_on_preceding_local_calls() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_fixture(
+        tmp.path(),
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } } }"#,
+    );
+    write_fixture(
+        tmp.path(),
+        "vite.config.ts",
+        r#"export default {
+  server: {
+    proxy: {
+      '/dev-api': {
+        target: 'http://localhost:8080',
+        rewrite: (p) => p.replace(/^\/dev-api/, '/api'),
+      },
+    },
+  },
+};
+"#,
+    );
+    write_fixture(
+        tmp.path(),
+        "src/utils/request.ts",
+        r#"import axios from 'axios';
+const service = axios.create({ baseURL: '/dev-api' });
+export default service;
+"#,
+    );
+    write_fixture(
+        tmp.path(),
+        "src/utils/multi_stmt_http.ts",
+        r#"import request from '@/utils/request';
+
+export async function authedPost(url: string, data?: Record<string, unknown>) {
+  const token = localStorage.getItem('token');
+  const res = await request.post(url, data, { headers: { Authorization: token } });
+  return res.data;
+}
+
+export function timedPost(url: string, data?: Record<string, unknown>) {
+  const ts = Date.now();
+  return request.post(url, data);
+}
+
+export async function tryWrappedPut(url: string, data?: Record<string, unknown>) {
+  try {
+    const traceId = crypto.randomUUID();
+    console.debug('trace', traceId);
+    return (await request.put(url, data)).data;
+  } catch (err) {
+    console.error(err);
+    throw err;
+  }
+}
+
+export function chainedDelete(url: string, params?: Record<string, unknown>) {
+  console.info('deleting', url);
+  return request.delete(url, { params }).then((r) => r.data);
+}
+"#,
+    );
+
+    let caller_src = r#"import { authedPost, timedPost, tryWrappedPut, chainedDelete } from '@/utils/multi_stmt_http';
+
+export async function runMultiStmtFlows(orderId: string, couponCode: string) {
+  await authedPost('/orders/authed-pay', { orderId, couponCode });
+  await timedPost('/orders/timed-confirm', { orderId });
+  await tryWrappedPut('/orders/try-update', { orderId, status: 'PAID' });
+  return chainedDelete('/orders/chained-remove', { orderId, force: true });
+}
+"#;
+    write_fixture(tmp.path(), "src/views/MultiStmtCaller.ts", caller_src);
+
+    let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
+    let extractor = TsContractsExtractor::new(resolver);
+    let ctx = RepoContext {
+        repo_alias: "",
+        repo_root: tmp.path(),
+        is_node_server_pkg: false,
+    };
+    let unit = extractor
+        .extract(&ctx, "src/views/MultiStmtCaller.ts", caller_src)
+        .expect("extract MultiStmtCaller.ts");
+
+    let assert_call = |dst: &str, expected_fields: serde_json::Value| {
+        let edge = unit
+            .edges
+            .iter()
+            .find(|e| e.relation == EdgeRelation::CallsHttp && e.dst_id == dst)
+            .unwrap_or_else(|| panic!("Expected CALLS_HTTP to {dst}, got: {:?}", unit.edges));
+        let meta: Value = serde_json::from_str(&edge.meta_json).unwrap();
+        assert_eq!(meta["payload_fields"], expected_fields, "payload_fields mismatch on {dst}");
+    };
+
+    assert_call(
+        "api:POST:/api/orders/authed-pay",
+        serde_json::json!(["couponCode", "orderId"]),
+    );
+    assert_call(
+        "api:POST:/api/orders/timed-confirm",
+        serde_json::json!(["orderId"]),
+    );
+    assert_call(
+        "api:PUT:/api/orders/try-update",
+        serde_json::json!(["orderId", "status"]),
+    );
+    assert_call(
+        "api:DELETE:/api/orders/chained-remove",
+        serde_json::json!(["force", "orderId"]),
+    );
+}
+
+
