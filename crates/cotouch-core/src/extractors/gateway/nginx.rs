@@ -50,9 +50,15 @@ fn parse_nginx_block(clean: &str, base_line: usize, out: &mut Vec<(usize, Rewrit
                 }
                 ["proxy_pass", target, ..] if !saw_rewrite => {
                     if let Some(dest) = extract_proxy_pass_path(target) {
-                        let from = canonicalize_http_path(loc_path);
-                        if from != "/" && loc_path.starts_with('/') {
-                            out.push((line, RewriteRule::Prefix { from, to: dest }));
+                        if dest.contains("$1") && loc_path.contains('(') {
+                            if let Some(r) = parse_capture_rule(loc_path, &dest) {
+                                out.push((line, r));
+                            }
+                        } else {
+                            let from = canonicalize_http_path(loc_path);
+                            if from != "/" && loc_path.starts_with('/') {
+                                out.push((line, RewriteRule::Prefix { from, to: dest }));
+                            }
                         }
                     }
                 }
@@ -194,7 +200,13 @@ fn split_nginx_stmts(body: &str) -> Vec<&str> {
         } else {
             match b {
                 b'\'' | b'"' => quote = Some(b),
-                b'{' => depth += 1,
+                b'{' => {
+                    if let Some(end) = regex_quantifier_end(bytes, i) {
+                        i = end + 1;
+                        continue;
+                    }
+                    depth += 1;
+                }
                 b'}' => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {

@@ -16,15 +16,33 @@ pub(super) fn walk_body(
     match node.kind() {
         "local_variable_declaration" => {
             if let Some(ty_n) = node.child_by_field_name("type") {
-                let vtype = node_text(ty_n, src).trim().to_string();
-                if vtype != "var" {
-                    m.referenced_types.insert(base_simple_type(&vtype));
+                let raw_vtype = node_text(ty_n, src).trim().to_string();
+                if raw_vtype != "var" {
+                    m.referenced_types.insert(base_simple_type(&raw_vtype));
                     let mut dc = node.walk();
                     for d in node.named_children(&mut dc) {
                         if d.kind() == "variable_declarator" {
                             if let Some(nm) = d.child_by_field_name("name") {
-                                m.local_vars
-                                    .insert(node_text(nm, src).trim().to_string(), vtype.clone());
+                                m.local_vars.insert(
+                                    node_text(nm, src).trim().to_string(),
+                                    raw_vtype.clone(),
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    let mut dc = node.walk();
+                    for d in node.named_children(&mut dc) {
+                        if d.kind() == "variable_declarator" {
+                            if let (Some(nm), Some(val)) = (
+                                d.child_by_field_name("name"),
+                                d.child_by_field_name("value"),
+                            ) {
+                                if let Some(inferred) = infer_expr_type(val, src, &m.local_vars) {
+                                    m.referenced_types.insert(base_simple_type(&inferred));
+                                    m.local_vars
+                                        .insert(node_text(nm, src).trim().to_string(), inferred);
+                                }
                             }
                         }
                     }

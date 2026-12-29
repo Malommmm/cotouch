@@ -259,6 +259,11 @@ fn collect_test_targets(
             out.extend(files.iter().cloned());
         }
     }
+    for f in t.fields.iter().chain(t.ctor_params.iter()) {
+        if let Some(files) = idx.type_files_non_test.get(&f.simple_type) {
+            out.extend(files.iter().cloned());
+        }
+    }
 }
 
 fn extract_first_quoted(raw: &str) -> Option<String> {

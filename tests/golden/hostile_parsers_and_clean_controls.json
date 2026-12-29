@@ -1,0 +1,253 @@
+{
+  "suite": "hostile_parsers_and_clean_controls",
+  "cases": [
+    {
+      "id": "HP_N01_comment_only_edit_zero_findings",
+      "category": "clean_control",
+      "files": {
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { int updateStatus(String status); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status}</update>\n</mapper>\n",
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public void payOrder(String id) {\n    orderMapper.updateStatus(\"PAID\");\n  }\n}\n",
+        "src/main/java/acme/job/OrderExpireJob.java": "package acme.job;\nimport acme.trade.OrderMapper;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n@Component\npublic class OrderExpireJob {\n  private final OrderMapper orderMapper;\n  public OrderExpireJob(OrderMapper m) { this.orderMapper = m; }\n  @Scheduled(cron = \"0 */5 * * * ?\")\n  public void closeExpired() { orderMapper.updateStatus(\"EXPIRED\"); }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  // Payment transition SLA: idempotent within 5 minutes\n  public void payOrder(String id) {\n    orderMapper.updateStatus(\"PAID\");\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_N02_read_method_in_write_service_zero_findings",
+      "category": "clean_control",
+      "files": {
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { String selectById(String id); int updateStatus(String status); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <select id=\"selectById\">SELECT id FROM trade_order WHERE id = #{id}</select>\n  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status}</update>\n</mapper>\n",
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public String getOrderSummary(String id) {\n    return orderMapper.selectById(id);\n  }\n  public void payOrder(String id) {\n    orderMapper.updateStatus(\"PAID\");\n  }\n}\n",
+        "src/main/java/acme/job/OrderExpireJob.java": "package acme.job;\nimport acme.trade.OrderMapper;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n@Component\npublic class OrderExpireJob {\n  private final OrderMapper orderMapper;\n  public OrderExpireJob(OrderMapper m) { this.orderMapper = m; }\n  @Scheduled(cron = \"0 */5 * * * ?\")\n  public void closeExpired() { orderMapper.updateStatus(\"EXPIRED\"); }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public String getOrderSummary(String id) {\n    if (id == null) { return null; }\n    return orderMapper.selectById(id);\n  }\n  public void payOrder(String id) {\n    orderMapper.updateStatus(\"PAID\");\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_N03_inline_select_annotation_mapper_zero_findings",
+      "category": "clean_control",
+      "files": {
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\nimport org.apache.ibatis.annotations.Select;\n@Mapper\npublic interface OrderMapper { String selectById(String id); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <select id=\"selectById\">SELECT id FROM trade_order WHERE id = #{id}</select>\n</mapper>\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\nimport org.apache.ibatis.annotations.Select;\n@Mapper\npublic interface OrderMapper {\n  String selectById(String id);\n  @Select(\"SELECT COUNT(1) FROM trade_order\")\n  long countAll();\n}\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_N04_transient_entity_field_zero_findings",
+      "category": "clean_control",
+      "files": {
+        "src/main/java/acme/trade/TradeOrderDO.java": "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableField;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_order\")\npublic class TradeOrderDO {\n  private Long id;\n  private String status;\n  private Integer amountCents;\n}\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <resultMap id=\"BaseResultMap\" type=\"acme.trade.TradeOrderDO\">\n    <id column=\"id\" property=\"id\"/>\n    <result column=\"status\" property=\"status\"/>\n    <result column=\"amount_cents\" property=\"amountCents\"/>\n  </resultMap>\n</mapper>\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/TradeOrderDO.java": "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableField;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_order\")\npublic class TradeOrderDO {\n  private Long id;\n  private String status;\n  private Integer amountCents;\n  @TableField(exist = false)\n  private String statusDisplayLabel;\n}\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_N05_additive_new_controller_endpoint_zero_findings",
+      "category": "clean_control",
+      "files": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @GetMapping(\"/summary\")\n  public String summary() { return \"ok\"; }\n}\n",
+        "web/src/api/orderApi.ts": "import axios from 'axios'\nexport const fetchOrderSummary = () => axios.get('/api/orders/summary')\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @GetMapping(\"/health\")\n  public String health() { return \"ok\"; }\n  @GetMapping(\"/summary\")\n  public String summary() { return \"ok\"; }\n}\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_N06_synced_fullstack_rbac_and_mapper_zero_findings",
+      "category": "clean_control",
+      "files": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.security.access.prepost.PreAuthorize;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/refund\")\n  @PreAuthorize(\"@ss.hasPermi('trade:order:refund')\")\n  public void refund() {}\n}\n",
+        "web/src/views/OrderRefund.vue": "<template><button v-hasPermi=\"['trade:order:refund']\">Refund</button></template>\n<script setup lang=\"ts\"></script>\n",
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { String selectById(String id); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <select id=\"selectById\">SELECT id FROM trade_order WHERE id = #{id}</select>\n</mapper>\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.security.access.prepost.PreAuthorize;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/refund\")\n  @PreAuthorize(\"@ss.hasPermi('trade:order:chargeback')\")\n  public void refund() {}\n}\n",
+        "web/src/views/OrderRefund.vue": "<template><button v-hasPermi=\"['trade:order:chargeback']\">Refund</button></template>\n<script setup lang=\"ts\"></script>\n",
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { String selectById(String id); int lockPendingOrder(String id); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <select id=\"selectById\">SELECT id FROM trade_order WHERE id = #{id}</select>\n  <update id=\"lockPendingOrder\">UPDATE trade_order SET status = 'LOCKED' WHERE id = #{id}</update>\n</mapper>\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_07_over600char_multiline_swagger_annotation",
+      "category": "hostile_parser",
+      "files": {
+        "src/main/java/acme/DocController.java": "package acme;\nimport io.swagger.v3.oas.annotations.Operation;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/docs\")\npublic class DocController {\n  @Operation(\n    summary = \"Create order document with extended metadata\",\n    description = \"Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum. Additional long operational notes covering idempotency keys, retry windows, warehouse partitioning, settlement reconciliation, and archival rules.\"\n  )\n  @PostMapping(\"/create\")\n  public String create() { return \"ok\"; }\n}\n",
+        "web/src/api/doc.ts": "import axios from 'axios'\nexport const createDoc = () => axios.post('/api/docs/create')\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_08_java15_text_block_with_parens_and_semicolons",
+      "category": "hostile_parser",
+      "files": {
+        "src/main/java/acme/TextBlockController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/tb\")\npublic class TextBlockController {\n  private static final String SQL = \"\"\"\n      SELECT id, status FROM ghost_table\n      WHERE note = ')'; -- fake closer\n      DELETE FROM fake_table;\n      \"\"\";\n  @GetMapping(\"/ok\")\n  public String ok() { return SQL; }\n}\n",
+        "web/src/api/tb.ts": "import axios from 'axios'\nexport const getTb = () => axios.get('/api/tb/ok')\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_09_java_char_literal_paren_and_var_folding",
+      "category": "hostile_parser",
+      "files": {
+        "src/main/java/acme/Result.java": "package acme;\npublic class Result<T> { private T data; public static <T> Result<T> ok(T data) { return new Result<>(); } }\n",
+        "src/main/java/acme/ItemVO.java": "package acme;\npublic class ItemVO { private String code; private String title; }\n",
+        "src/main/java/acme/ItemController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/items\")\npublic class ItemController {\n  @GetMapping(\"/var\")\n  public Result<?> getItem() {\n    char sep = ')';\n    var item = new ItemVO();\n    return Result.ok(item);\n  }\n}\n",
+        "web/src/api/item.ts": "import axios from 'axios'\nexport interface ItemResp { code: string; missingField: string }\nexport const fetchItem = () => axios.get<ItemResp>('/api/items/var')\n"
+      },
+      "command": "check_all",
+      "assert_high_codes": ["DTO_FIELD_MISSING"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "HP_10_js_http_url_beside_line_comment",
+      "category": "hostile_parser",
+      "files": {
+        "web/src/api/ext.ts": "import axios from 'axios'\n// Real comment mentioning /api/orders/ghost\nexport const pingExt = () => axios.get('https://external.example.com/health') // trailing comment\n",
+        "src/main/java/acme/HealthController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\npublic class HealthController {\n  @GetMapping(\"/api/health\")\n  public String health() { return \"ok\"; }\n}\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_11_trailing_comment_and_logger_diff_cancellation",
+      "category": "noise_cancellation",
+      "files": {
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { int updateStatus(String status); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status}</update>\n</mapper>\n",
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public void payOrder(String id) {\n    orderMapper.updateStatus(\"PAID\");\n  }\n}\n",
+        "src/main/java/acme/job/OrderExpireJob.java": "package acme.job;\nimport acme.trade.OrderMapper;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n@Component\npublic class OrderExpireJob {\n  private final OrderMapper orderMapper;\n  public OrderExpireJob(OrderMapper m) { this.orderMapper = m; }\n  @Scheduled(cron = \"0 */5 * * * ?\")\n  public void closeExpired() { orderMapper.updateStatus(\"EXPIRED\"); }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public void payOrder(String id) {\n    log.info(\"paying {}\", id);\n    logger.debug(\"trace\");\n    orderMapper.updateStatus(\"PAID\"); // inline note\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_12_console_log_ts_store_diff_cancellation",
+      "category": "noise_cancellation",
+      "files": {
+        "web/src/store/useCartStore.ts": "import { defineStore } from 'pinia'\nexport const useCartStore = defineStore('cart', {\n  state: () => ({ count: 0 }),\n  actions: { inc() { this.count++ } },\n})\n",
+        "web/src/router/cartGuard.ts": "import { useCartStore } from '../store/useCartStore'\nexport function guard(router: any) {\n  router.beforeEach(() => {\n    const s = useCartStore()\n    s.$patch({ count: 1 })\n  })\n}\n"
+      },
+      "git_edits": {
+        "web/src/store/useCartStore.ts": "import { defineStore } from 'pinia'\nexport const useCartStore = defineStore('cart', {\n  state: () => ({ count: 0 }),\n  actions: { inc() { console.log('inc'); this.count++ } },\n})\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_13_diff_noprefix_true_gitconfig_immunity",
+      "category": "git_resilience",
+      "git_config": {
+        "diff.noprefix": "true"
+      },
+      "files": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/refund\")\n  public void refund() {}\n}\n",
+        "web/src/api/orderApi.ts": "import axios from 'axios'\nexport const refund = () => axios.post('/api/orders/refund')\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/v2/refund\")\n  public void refund() {}\n}\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["FE_ORPHAN_API"],
+      "assert_target_files": ["web/src/api/orderApi.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "HP_14_non_utf8_legacy_bytes_resilience",
+      "category": "encoding_resilience",
+      "files": {
+        "src/main/java/acme/OkController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\npublic class OkController {\n  @GetMapping(\"/api/ok\")\n  public String ok() { return \"ok\"; }\n}\n",
+        "web/src/api/ok.ts": "import axios from 'axios'\nexport const ok = () => axios.get('/api/ok')\n"
+      },
+      "raw_hex_files": {
+        "src/main/java/acme/LegacyGbkNote.java": "7061636b6167652061636d653b202f2f20b6a9b5a5fffe0a7075626c696320636c617373204c656761637947626b4e6f7465207b7d0a"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_15_cotouch_ack_suppresses_medium",
+      "category": "ack_filter",
+      "files": {
+        "src/main/java/acme/PayService.java": "package acme;\nimport org.springframework.stereotype.Service;\nimport org.springframework.transaction.annotation.Transactional;\n// cotouch-ack: SPRING_PROXY_SELF_INVOCATION\n@Service\npublic class PayService {\n  public void entry(String id) { this.commitTx(id); }\n  @Transactional\n  public void commitTx(String id) { System.out.println(id); }\n}\n"
+      },
+      "command": "check_all",
+      "assert_absent_codes": ["SPRING_PROXY_SELF_INVOCATION"],
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_16_cotouch_ack_never_suppresses_high",
+      "category": "ack_filter",
+      "files": {
+        "src/main/java/acme/TicketMapper.java": "package acme;\nimport org.apache.ibatis.annotations.Mapper;\n// cotouch-ack: UNBOUND_MAPPER_XML_METHOD\n@Mapper\npublic interface TicketMapper { String findById(String id); int missingInXml(String id); }\n",
+        "src/main/resources/mapper/TicketMapper.xml": "<!-- cotouch-ack: UNBOUND_MAPPER_XML_METHOD -->\n<mapper namespace=\"acme.TicketMapper\">\n  <select id=\"findById\">SELECT id FROM support_ticket WHERE id = #{id}</select>\n</mapper>\n"
+      },
+      "command": "check_all",
+      "assert_high_codes": ["UNBOUND_MAPPER_XML_METHOD"],
+      "assert_target_files": ["src/main/resources/mapper/TicketMapper.xml"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "HP_17_cross_package_fqcn_resultmap_no_false_high",
+      "category": "fqcn_isolation",
+      "files": {
+        "src/main/java/acme/alpha/OrderDO.java": "package acme.alpha;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"alpha_order\")\npublic class OrderDO { private String id; private String status; private String alphaOnly; }\n",
+        "src/main/java/acme/beta/OrderDO.java": "package acme.beta;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"beta_order\")\npublic class OrderDO { private String id; private String status; private String betaCode; }\n",
+        "src/main/resources/mapper/BetaOrderMapper.xml": "<mapper namespace=\"acme.beta.OrderMapper\">\n  <resultMap id=\"BaseResultMap\" type=\"acme.beta.OrderDO\">\n    <id column=\"id\" property=\"id\"/>\n    <result column=\"status\" property=\"status\"/>\n    <result column=\"beta_code\" property=\"betaCode\"/>\n  </resultMap>\n</mapper>\n"
+      },
+      "command": "check_all",
+      "assert_absent_codes": ["ENTITY_FIELD_UNSYNCED"],
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_18_bare_cotouch_readonly_zero_pollution",
+      "category": "readonly_safety",
+      "files": {
+        "src/main/java/acme/OkController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\npublic class OkController {\n  @GetMapping(\"/api/ok\")\n  public String ok() { return \"ok\"; }\n}\n",
+        "web/src/api/ok.ts": "import axios from 'axios'\nexport const ok = () => axios.get('/api/ok')\n"
+      },
+      "command": "bare_readonly",
+      "assert_zero_pollution": true,
+      "assert_stdout_contains": ["cotouch check --all", "cotouch setup"]
+    }
+  ]
+}

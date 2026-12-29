@@ -73,7 +73,8 @@ impl LanguageExtractor for PyFastApiExtractor {
 
         let root = tree.root_node();
         let imported_files = collect_py_imports(root, src, ctx, rel_path);
-        let model_idx = models::extract_models_and_enums(root, src, &qfile, &mut col);
+        let mut model_idx = models::extract_models_and_enums(root, src, &qfile, &mut col);
+        extend_imported_enums(ctx, &imported_files, &mut model_idx);
         routes::extract_routes_and_tests(
             root,
             src,
@@ -351,4 +352,44 @@ fn resolve_py_module(
         }
     }
     None
+}
+
+fn extend_imported_enums(
+    ctx: &RepoContext<'_>,
+    imported_files: &HashMap<String, String>,
+    model_idx: &mut models::PyModelIndex,
+) {
+    let norm_root = normalize_disk_path(ctx.repo_root);
+    let mut file_cache: HashMap<String, Option<String>> = HashMap::new();
+    for (sym, qf) in imported_files {
+        if model_idx.enums.contains(sym) {
+            continue;
+        }
+        let rel = match qf.split_once(':') {
+            Some((a, r)) if !a.is_empty() && a == ctx.repo_alias => r,
+            _ => qf.as_str(),
+        };
+        let content = file_cache.entry(rel.to_string()).or_insert_with(|| {
+            let full = normalize_disk_path(&norm_root.join(rel));
+            (full.starts_with(&norm_root) && full.is_file())
+                .then(|| crate::extractors::read_lossy(&full))
+                .flatten()
+        });
+        let Some(src) = content.as_deref() else {
+            continue;
+        };
+        for line in src.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix(&format!("class {sym}(")) {
+                let bases = rest.split(')').next().unwrap_or("");
+                if bases.split(',').any(|b| {
+                    let s = b.trim().rsplit('.').next().unwrap_or("");
+                    matches!(s, "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag")
+                }) {
+                    model_idx.enums.insert(sym.clone());
+                    break;
+                }
+            }
+        }
+    }
 }
