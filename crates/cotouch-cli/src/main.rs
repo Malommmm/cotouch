@@ -15,11 +15,12 @@ use cotouch_core::timeline::{
 use cotouch_core::{
     fingerprint_v1, format_mcp_ledger_footer, index_workspace, index_workspace_readonly,
     is_safe_git_ref, normalize_git_range, refresh_diff_ledger, run_brief, run_check, BriefReport,
-    CheckOptions, CheckReport, CotouchError, LedgerSnapshot, Result, Store,
+    CheckOptions, CheckReport, CotouchError, Result, Store,
 };
 use rusqlite::params;
 use serde_json::{json, Value};
 
+mod export_html;
 mod mcp_stdio;
 mod setup_hooks;
 
@@ -802,177 +803,14 @@ fn run_export_cmd(root: &Path, peers: &[(String, PathBuf)], args: ExportArgs) ->
         None
     };
 
-    let focus_ids: Option<HashSet<String>> = match args
-        .focus
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(q) => {
-            let brief = run_brief(&store, q, None)?;
-            let mut ids: HashSet<String> = brief.seeds.into_iter().collect();
-            ids.extend(brief.coupled_hits.into_iter().map(|h| h.node_id));
-            Some(ids)
-        }
-        None => None,
-    };
-
-    let mut nstmt = store.conn().prepare(
-        "SELECT node_id, file, kind, role, name, start_line, end_line, confidence FROM nodes ORDER BY file ASC, start_line ASC, node_id ASC",
-    )?;
-    let all_nodes: Vec<(String, String, String, String, String, i64, i64, String)> = nstmt
-        .query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-            ))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-
-    let nodes: Vec<_> = all_nodes
-        .into_iter()
-        .filter(|n| focus_ids.as_ref().is_none_or(|set| set.contains(&n.0)))
-        .collect();
-    let kept_set: HashSet<&str> = nodes.iter().map(|n| n.0.as_str()).collect();
-
-    let mut estmt = store.conn().prepare(
-        "SELECT src_id, dst_id, relation, confidence, evidence FROM edges ORDER BY relation ASC, src_id ASC",
-    )?;
-    let edges: Vec<(String, String, String, String, String)> = estmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter(|(s, d, _, _, _)| {
-            focus_ids.is_none() || kept_set.contains(s.as_str()) || kept_set.contains(d.as_str())
-        })
-        .collect();
-
-    let html = render_offline_dashboard_html(&nodes, &edges, args.focus.as_deref(), snap.as_ref());
+    let html =
+        export_html::render_offline_dashboard_html(&store, args.focus.as_deref(), snap.as_ref())?;
     if let Some(parent) = args.out.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     fs::write(&args.out, html)?;
     println!("Exported offline HTML dashboard to {}", args.out.display());
     Ok(())
-}
-
-fn render_offline_dashboard_html(
-    nodes: &[(String, String, String, String, String, i64, i64, String)],
-    edges: &[(String, String, String, String, String)],
-    focus: Option<&str>,
-    checklist: Option<&LedgerSnapshot>,
-) -> String {
-    let mut out = String::with_capacity(16_384);
-    out.push_str(concat!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n",
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
-        "<title>cotouch v5 Offline Contract & Ledger Dashboard</title>\n<style>\n",
-        ":root{color-scheme:dark;--bg:#0f172a;--card:#1e293b;--line:#334155;--fg:#f8fafc;--muted:#94a3b8;--hi:#ef4444;--med:#f59e0b;--ok:#22c55e;}\n",
-        "body{margin:0;padding:24px;font:14px/1.5 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);}\n",
-        "h1,h2{margin:0 0 12px;} .bar{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:20px;}\n",
-        ".stat{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 16px;min-width:140px;}\n",
-        ".panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:20px;overflow-x:auto;}\n",
-        "input[type=search]{width:100%;max-width:420px;padding:8px 12px;border-radius:6px;border:1px solid var(--line);background:#0b1120;color:var(--fg);margin-bottom:14px;}\n",
-        "table{width:100%;border-collapse:collapse;font-size:13px;} th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);}\n",
-        ".badge-HIGH{color:var(--hi);font-weight:700;} .badge-MEDIUM{color:var(--med);font-weight:600;} .badge-OK{color:var(--ok);}\n",
-        "</style>\n</head>\n<body>\n<h1>cotouch v5 Cross-Layer Graph</h1>\n",
-    ));
-    let _ = writeln!(
-        out,
-        "<div class=\"bar\"><div class=\"stat\">Nodes: <strong>{}</strong></div><div class=\"stat\">Edges: <strong>{}</strong></div><div class=\"stat\">Focus: <strong>{}</strong></div></div>",
-        nodes.len(),
-        edges.len(),
-        esc_html(focus.unwrap_or("all"))
-    );
-
-    if let Some(snap) = checklist {
-        let _ = writeln!(
-            out,
-            "<div class=\"panel\"><h2>Live Diff Checklist (touched: {}, HIGH: {}, MEDIUM: {})</h2><table><thead><tr><th>Severity</th><th>Status</th><th>Target</th><th>Detail</th></tr></thead><tbody>",
-            snap.touched_files.len(),
-            snap.high_breaks.len(),
-            snap.medium_reminders.len()
-        );
-        if snap.items.is_empty() {
-            out.push_str(
-                "<tr><td colspan=\"4\" class=\"badge-OK\">Clean worktree (0 uncommitted breaks)</td></tr>",
-            );
-        } else {
-            for item in &snap.items {
-                let _ = writeln!(
-                    out,
-                    "<tr><td class=\"badge-{}\">{}</td><td>{}</td><td>{} {}</td><td>{}</td></tr>",
-                    item.severity,
-                    item.severity,
-                    item.status,
-                    esc_html(&item.target_file),
-                    esc_html(&item.display_span),
-                    esc_html(&item.context_note)
-                );
-            }
-        }
-        out.push_str("</tbody></table></div>\n");
-    }
-
-    out.push_str("<input type=\"search\" id=\"flt\" placeholder=\"Filter nodes or edges offline...\" oninput=\"const q=this.value.toLowerCase();document.querySelectorAll('tbody.f tr').forEach(r=>{r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';})\">\n");
-    out.push_str("<div class=\"panel\"><h2>CPG Nodes</h2><table><thead><tr><th>Node ID</th><th>Kind / Role</th><th>Name</th><th>Location</th><th>Confidence</th></tr></thead><tbody class=\"f\">");
-    for (nid, file, kind, role, name, sl, el, conf) in nodes {
-        let _ = writeln!(
-            out,
-            "<tr><td>{}</td><td>{} / {}</td><td>{}</td><td>{}:L{}-L{}</td><td>{}</td></tr>",
-            esc_html(nid),
-            esc_html(kind),
-            esc_html(role),
-            esc_html(name),
-            esc_html(file),
-            sl,
-            el,
-            esc_html(conf)
-        );
-    }
-    out.push_str("</tbody></table></div>\n<div class=\"panel\"><h2>Cross-Layer Edges</h2><table><thead><tr><th>Source</th><th>Relation</th><th>Destination</th><th>Confidence</th><th>Evidence</th></tr></thead><tbody class=\"f\">");
-    for (src, dst, rel, conf, ev) in edges {
-        let _ = writeln!(
-            out,
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            esc_html(src),
-            esc_html(rel),
-            esc_html(dst),
-            esc_html(conf),
-            esc_html(ev)
-        );
-    }
-    out.push_str("</tbody></table></div>\n</body>\n</html>\n");
-    out
-}
-
-fn esc_html(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 pub(crate) fn parse_file_and_selector(raw: &str) -> (&str, Option<&str>) {
@@ -1522,8 +1360,12 @@ mod tests {
             ("src/Order.vue", Some("modal#coupon"))
         );
         assert_eq!(
-            esc_html("GET http://internal/v1 & <tag>"),
+            export_html::esc_html("GET http://internal/v1 & <tag>"),
             "GET http://internal/v1 &amp; &lt;tag&gt;"
+        );
+        assert_eq!(
+            export_html::esc_json_for_script("{\"t\":\"</script>&\u{2028}\u{2029}\"}"),
+            "{\"t\":\"\\u003c/script\\u003e\\u0026\\u2028\\u2029\"}"
         );
     }
 }

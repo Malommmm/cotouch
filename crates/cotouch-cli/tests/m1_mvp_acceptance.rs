@@ -2193,3 +2193,442 @@ fn test_setup_autodetects_cursor_windsurf_codex_without_spurious_dirs_and_demo_a
         "uninstall must cleanly remove only cotouch table while keeping user tables:\n{codex_c_after}"
     );
 }
+
+fn find_headless_browser() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("COTOUCH_HEADLESS_BROWSER") {
+        let p = PathBuf::from(raw);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let fixed_candidates: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    } else {
+        &[
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/microsoft-edge",
+        ]
+    };
+    for cand in fixed_candidates {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
+    let names: &[&str] = if cfg!(windows) {
+        &["msedge.exe", "chrome.exe", "chromium.exe"]
+    } else {
+        &[
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "microsoft-edge",
+            "chrome",
+            "msedge",
+        ]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn path_to_file_url(path: &Path) -> String {
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = abs.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|r| format!(r"\\{r}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(String::from))
+        .unwrap_or_else(|| raw.into_owned());
+    let slashed = stripped.replace('\\', "/");
+    let mut out = String::from("file://");
+    if !slashed.starts_with('/') {
+        out.push('/');
+    }
+    for byte in slashed.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[test]
+fn test_export_html_zero_cdn_xss_safe_and_headless_1440x900_zero_overlap() {
+    let ws = tempfile::tempdir().expect("workspace tempdir");
+    let ledger_dir = ws.path().join("ledgers");
+    let repo = ws.path().join("dashboard-full-stack");
+    init_git_repo(&repo);
+
+    write_file(
+        &repo,
+        "src/views/OrderSettlementWorkbenchLongName.vue",
+        concat!(
+            "<template>\n",
+            "  <div class=\"workbench\">订单结算工作台</div>\n",
+            "</template>\n",
+            "<script setup lang=\"ts\">\n",
+            "import axios from 'axios';\n",
+            "import { invoke } from '@tauri-apps/api/core';\n",
+            "export async function submitOrder() {\n",
+            "  await axios.post('/api/orders/settlement/create', { orderNo: 'ORD-001' });\n",
+            "  return await invoke('submit_order_settlement', { orderId: 'ORD-1', payMethod: 'WECHAT' });\n",
+            "}\n",
+            "</script>\n",
+        ),
+    );
+    write_file(
+        &repo,
+        "src-tauri/src/commands.rs",
+        concat!(
+            "#[tauri::command]\n",
+            "pub async fn submit_order_settlement(order_id: String, pay_method: String) -> Result<String, String> {\n",
+            "    Ok(format!(\"{order_id}:{pay_method}\"))\n",
+            "}\n",
+        ),
+    );
+    write_file(
+        &repo,
+        "backend/OrderSettlementController.java",
+        concat!(
+            "package com.demo.order;\n",
+            "import org.springframework.web.bind.annotation.*;\n",
+            "@RestController\n",
+            "@RequestMapping(\"/api/orders/settlement\")\n",
+            "public class OrderSettlementController {\n",
+            "    private final OrderSettlementService service;\n",
+            "    @PostMapping(\"/create\")\n",
+            "    public String create(@RequestBody CreateSettlementDto dto) {\n",
+            "        return service.settle(dto);\n",
+            "    }\n",
+            "}\n",
+        ),
+    );
+    write_file(
+        &repo,
+        "backend/CreateSettlementDto.java",
+        concat!(
+            "package com.demo.order;\n",
+            "public class CreateSettlementDto {\n",
+            "    public String orderNo;\n",
+            "}\n",
+        ),
+    );
+    write_file(
+        &repo,
+        "backend/OrderSettlementService.java",
+        concat!(
+            "package com.demo.order;\n",
+            "import org.springframework.stereotype.Service;\n",
+            "@Service\n",
+            "public class OrderSettlementService {\n",
+            "    private final OrderSettlementMapper mapper;\n",
+            "    public String settle(CreateSettlementDto dto) {\n",
+            "        return mapper.insertSettlementRecord(dto.orderNo);\n",
+            "    }\n",
+            "}\n",
+        ),
+    );
+    write_file(
+        &repo,
+        "backend/OrderSettlementMapper.xml",
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<mapper namespace=\"com.demo.order.OrderSettlementMapper\">\n",
+            "  <insert id=\"insertSettlementRecord\">\n",
+            "    INSERT INTO t_order_settlement_ledger_record (order_no) VALUES (#{orderNo})\n",
+            "  </insert>\n",
+            "</mapper>\n",
+        ),
+    );
+    write_file(
+        &repo,
+        "backend/schema.sql",
+        "CREATE TABLE t_order_settlement_ledger_record (id BIGINT PRIMARY KEY, order_no VARCHAR(64) NOT NULL);\n",
+    );
+    write_file(
+        &repo,
+        "backend/archive.sql",
+        "CREATE TABLE t_audit_archive_blobs (id BIGINT PRIMARY KEY, payload TEXT NOT NULL);\n",
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "feat: baseline multi-layer stack"]);
+
+    // Add hostile requirement timeline entry testing XSS / </script> / Unicode / long wrapping
+    let hostile_title = "</script><img src=x onerror=\"window.__xss=1\">超长需求标题_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_用于验证零重叠";
+    let hostile_summary = "Rule & <script>window.__xss=1</script> \"quoted\" 'single' \u{2028}line-sep\u{2029}para-sep";
+    let tl_add = run_cotouch(
+        &repo,
+        &ledger_dir,
+        &[
+            "--root",
+            repo.to_str().unwrap(),
+            "timeline",
+            "add",
+            "--id",
+            "REQ-XSS-01",
+            "--title",
+            hostile_title,
+            "--summary",
+            hostile_summary,
+            "--anchor",
+            "src/views/OrderSettlementWorkbenchLongName.vue:*",
+        ],
+    );
+    assert!(
+        tl_add.status.success(),
+        "timeline add failed: stderr={}",
+        String::from_utf8_lossy(&tl_add.stderr)
+    );
+
+    // Introduce a deterministic HIGH contract break in dirty worktree for live task_checklist card
+    write_file(
+        &repo,
+        "src-tauri/src/commands.rs",
+        concat!(
+            "#[tauri::command]\n",
+            "pub async fn submit_order_settlement(order_id: String, payment_channel: String) -> Result<String, String> {\n",
+            "    Ok(format!(\"{order_id}:{payment_channel}\"))\n",
+            "}\n",
+        ),
+    );
+
+    let html_path = ws.path().join("dashboard.html");
+    let exp_out = run_cotouch(
+        &repo,
+        &ledger_dir,
+        &[
+            "--root",
+            repo.to_str().unwrap(),
+            "export",
+            "--checklist",
+            "--out",
+            html_path.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        exp_out.status.success(),
+        "cotouch export failed: stderr={}",
+        String::from_utf8_lossy(&exp_out.stderr)
+    );
+    let html = fs::read_to_string(&html_path).expect("read exported dashboard.html");
+    let html_lower = html.to_ascii_lowercase();
+
+    // 1. Zero external CDN / http(s) references anywhere in rendered HTML/CSS/JS
+    assert!(
+        !html_lower.contains("http://") && !html_lower.contains("https://"),
+        "offline dashboard MUST contain 0 http:// or https:// occurrences"
+    );
+    // 2. Hostile </script> / <img> / <script> injection MUST be neutralized
+    assert!(
+        !html_lower.contains("</script><img")
+            && !html_lower.contains("<img src=x")
+            && !html_lower.contains("<script>window.__xss"),
+        "XSS payload was NOT neutralized in exported HTML"
+    );
+    assert!(
+        !html.contains('\u{2028}') && !html.contains('\u{2029}'),
+        "raw U+2028/U+2029 line separators must be escaped inside embedded script JSON"
+    );
+    assert!(
+        html.contains("Frontend &amp; Pages/Stores")
+            && html.contains("Contracts &amp; Gateways")
+            && html.contains("Backend Services &amp; Jobs")
+            && html.contains("Data &amp; Channels"),
+        "exported HTML must declare all 4 architectural swimlanes"
+    );
+    assert!(
+        html.contains("REQ-XSS-01") && html.contains("TAURI_ARG_MISMATCH"),
+        "exported HTML must include timeline entry and live HIGH checklist finding"
+    );
+
+    // 3. Verify --focus filters exported dashboard nodes cleanly
+    let focused_path = ws.path().join("dashboard_focused.html");
+    let focus_out = run_cotouch(
+        &repo,
+        &ledger_dir,
+        &[
+            "--root",
+            repo.to_str().unwrap(),
+            "export",
+            "--focus",
+            "submit_order_settlement",
+            "--out",
+            focused_path.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        focus_out.status.success(),
+        "cotouch export --focus failed: stderr={}",
+        String::from_utf8_lossy(&focus_out.stderr)
+    );
+    let focused_html = fs::read_to_string(&focused_path).unwrap();
+    assert!(
+        focused_html.contains("submit_order_settlement")
+            && !focused_html.contains("t_audit_archive_blobs"),
+        "--focus export must keep target nodes and drop unrelated SQL table nodes"
+    );
+
+    // 4. Real headless Edge/Chrome 1440x900 layout, SVG wire, console error & XSS verification
+    let browser_opt = find_headless_browser();
+    if browser_opt.is_none() {
+        let must_fail = cfg!(windows)
+            || std::env::var("COTOUCH_REQUIRE_HEADLESS_BROWSER")
+                .ok()
+                .as_deref()
+                == Some("1");
+        assert!(
+            !must_fail,
+            "headless Chrome/Edge binary not found (required on Windows or COTOUCH_REQUIRE_HEADLESS_BROWSER=1)"
+        );
+        eprintln!("SKIP headless 1440x900 browser check: no Chrome/Edge binary installed on non-Windows host");
+        return;
+    }
+    let browser = browser_opt.unwrap();
+
+    let hook_head = concat!(
+        "<script>",
+        "window.__auditErrors=[];window.__auditConsoleErrors=[];",
+        "window.addEventListener('error',function(e){window.__auditErrors.push(String(e.message||e));});",
+        "window.addEventListener('unhandledrejection',function(e){window.__auditErrors.push(String(e.reason||e));});",
+        "var __origCE=console.error;console.error=function(){window.__auditConsoleErrors.push(Array.prototype.join.call(arguments,' '));if(__origCE)__origCE.apply(console,arguments);};",
+        "</script>",
+    );
+    let audit_tail = concat!(
+        "<script>",
+        "window.__auditDone=false;",
+        "function __runAudit(){if(window.__auditDone)return;window.__auditDone=true;try{",
+        "function isVisible(el){var r=el.getBoundingClientRect();var cs=getComputedStyle(el);return r.width>0&&r.height>0&&cs.display!=='none'&&cs.visibility!=='hidden';}",
+        "function countOverlaps(els){var hits=[];for(var i=0;i<els.length;i++){for(var j=i+1;j<els.length;j++){var a=els[i],b=els[j];if(a.contains(b)||b.contains(a))continue;var ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();var ox=Math.min(ra.right,rb.right)-Math.max(ra.left,rb.left);var oy=Math.min(ra.bottom,rb.bottom)-Math.max(ra.top,rb.top);if(ox>0.5&&oy>0.5){hits.push([a.textContent.trim().slice(0,24),b.textContent.trim().slice(0,24),Number(ox.toFixed(1)),Number(oy.toFixed(1))]);}}}return hits;}",
+        "var lanes=Array.prototype.filter.call(document.querySelectorAll('.swimlane'),isVisible);",
+        "var pills=Array.prototype.filter.call(document.querySelectorAll('.pill-badge'),isVisible);",
+        "var cards=Array.prototype.filter.call(document.querySelectorAll('.node-card'),isVisible);",
+        "var svgPaths=document.querySelectorAll('#edge-layer path').length;",
+        "var pillHits=countOverlaps(pills);var cardHits=countOverlaps(cards);",
+        "var pre=document.createElement('pre');pre.id='__cotouch_audit_json';",
+        "pre.textContent=JSON.stringify({",
+        "viewportWidth:window.innerWidth,viewportHeight:window.innerHeight,",
+        "consoleErrors:window.__auditConsoleErrors.length,pageErrors:window.__auditErrors.length,",
+        "errorMsgs:window.__auditErrors.concat(window.__auditConsoleErrors),",
+        "xssTriggered:typeof window.__xss!=='undefined',",
+        "lanesRendered:lanes.length,cardsRendered:cards.length,pillsRendered:pills.length,",
+        "svgPaths:svgPaths,pillOverlaps:pillHits.length,cardOverlaps:cardHits.length,",
+        "pillOverlapDetails:pillHits.slice(0,5),cardOverlapDetails:cardHits.slice(0,5),",
+        "timelineTextPresent:document.body.textContent.indexOf('\\u003c/script\\u003e\\u003cimg src=x onerror=\"window.__xss=1\"\\u003e')!==-1",
+        "});document.body.appendChild(pre);",
+        "}catch(err){var ep=document.createElement('pre');ep.id='__cotouch_audit_json';ep.textContent=JSON.stringify({auditError:String(err)});document.body.appendChild(ep);}}",
+        "requestAnimationFrame(function(){requestAnimationFrame(__runAudit);});setTimeout(__runAudit,300);",
+        "</script>",
+    );
+    let script_idx = html_lower
+        .find("<script")
+        .expect("dashboard must contain inline <script>");
+    let body_end_idx = html_lower
+        .rfind("</body>")
+        .expect("dashboard must contain </body>");
+    let mut audit_html = String::with_capacity(html.len() + hook_head.len() + audit_tail.len());
+    audit_html.push_str(&html[..script_idx]);
+    audit_html.push_str(hook_head);
+    audit_html.push_str(&html[script_idx..body_end_idx]);
+    audit_html.push_str(audit_tail);
+    audit_html.push_str(&html[body_end_idx..]);
+
+    let audit_path = ws.path().join("dashboard_audit.html");
+    fs::write(&audit_path, &audit_html).expect("write dashboard_audit.html");
+    let user_data_dir = ws.path().join("browser-profile");
+    fs::create_dir_all(&user_data_dir).unwrap();
+    let file_url = path_to_file_url(&audit_path);
+
+    let out = Command::new(&browser)
+        .args([
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--window-size=1440,900",
+            "--virtual-time-budget=3000",
+            "--dump-dom",
+        ])
+        .arg(format!("--user-data-dir={}", user_data_dir.display()))
+        .arg(&file_url)
+        .output()
+        .expect("run headless browser");
+    assert!(
+        out.status.success(),
+        "headless browser failed ({}): stderr={}",
+        browser.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dom = String::from_utf8_lossy(&out.stdout);
+    let marker = "<pre id=\"__cotouch_audit_json\">";
+    let start = dom.find(marker).unwrap_or_else(|| {
+        panic!(
+            "missing __cotouch_audit_json in headless DOM output ({} bytes)",
+            dom.len()
+        )
+    }) + marker.len();
+    let end = dom[start..].find("</pre>").expect("closing </pre>");
+    let raw_json = dom[start..start + end]
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    let audit: Value = serde_json::from_str(&raw_json)
+        .unwrap_or_else(|e| panic!("invalid audit JSON ({e}): {raw_json}"));
+    eprintln!("HEADLESS_BROWSER={} AUDIT={raw_json}", browser.display());
+
+    assert_eq!(audit["consoleErrors"], json!(0), "console errors: {audit}");
+    assert_eq!(audit["pageErrors"], json!(0), "page errors: {audit}");
+    assert_eq!(
+        audit["xssTriggered"],
+        json!(false),
+        "XSS triggered: {audit}"
+    );
+    assert_eq!(
+        audit["lanesRendered"],
+        json!(4),
+        "expected 4 swimlanes: {audit}"
+    );
+    assert!(
+        audit["svgPaths"].as_u64().unwrap_or(0) > 0,
+        "expected >0 SVG edge paths: {audit}"
+    );
+    assert_eq!(
+        audit["pillOverlaps"],
+        json!(0),
+        "pill overlaps detected: {audit}"
+    );
+    assert_eq!(
+        audit["cardOverlaps"],
+        json!(0),
+        "card overlaps detected: {audit}"
+    );
+    assert_eq!(
+        audit["timelineTextPresent"],
+        json!(true),
+        "escaped hostile title must render safely as literal textContent: {audit}"
+    );
+}
