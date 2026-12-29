@@ -11,6 +11,7 @@ use std::{
 
 pub mod gateway;
 pub mod jvm_model;
+pub mod jvm_spring;
 pub mod rust_axum_sqlx;
 pub mod rust_tauri;
 pub mod sfc_vue;
@@ -18,6 +19,7 @@ pub mod ts_contracts;
 pub mod ts_resolver;
 pub use gateway::GatewayRewriteChain;
 pub use jvm_model::{JvmFieldMeta, JvmMethodDecl, JvmModelExtractor, JvmTypeSummary};
+pub use jvm_spring::extract_jvm_spring_workspace;
 pub use rust_axum_sqlx::ingest_rust_sqlx_and_passive_contracts;
 pub use rust_tauri::{discover_rust_crate_roots, RustTauriExtractor};
 pub use sfc_vue::VueTsxRegionExtractor;

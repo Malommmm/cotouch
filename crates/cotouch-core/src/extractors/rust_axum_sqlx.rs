@@ -21,7 +21,7 @@ use crate::{
 mod openapi;
 mod proto;
 mod router;
-mod sql_ast;
+pub(crate) mod sql_ast;
 mod sql_migrations;
 
 use openapi::ingest_openapi_file;

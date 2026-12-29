@@ -7,9 +7,9 @@ use sqlparser::ast::{
 use super::sql_migrations::parse_sql_multi;
 
 #[derive(Default)]
-pub(super) struct SqlQueryInfo {
-    pub(super) reads: BTreeSet<String>,
-    pub(super) writes: BTreeSet<String>,
+pub(crate) struct SqlQueryInfo {
+    pub(crate) reads: BTreeSet<String>,
+    pub(crate) writes: BTreeSet<String>,
     pub(super) aliases: HashMap<String, String>,
     pub(super) ctes: HashSet<String>,
     pub(super) proj_aliases: HashSet<String>,
@@ -17,7 +17,7 @@ pub(super) struct SqlQueryInfo {
     pub(super) col_refs: Vec<(Option<String>, String, Option<char>)>,
 }
 
-pub(super) fn analyze_sql_query(sql: &str, db_name: Option<&str>) -> SqlQueryInfo {
+pub(crate) fn analyze_sql_query(sql: &str, db_name: Option<&str>) -> SqlQueryInfo {
     let mut info = SqlQueryInfo::default();
     for s in parse_sql_multi(sql, db_name) {
         visit_sql_stmt(&s, &mut info);

@@ -1,6 +1,6 @@
 use super::meta::simple_type_name;
 
-pub(super) fn ann_body(raw: &str) -> Option<&str> {
+pub(crate) fn ann_body(raw: &str) -> Option<&str> {
     let (l, r) = (raw.find('(')?, raw.rfind(')')?);
     (r > l).then_some(&raw[l + 1..r])
 }
@@ -65,7 +65,7 @@ pub(super) fn has_json_format_string_shape(raw: &str) -> bool {
     })
 }
 
-pub(super) fn split_top_level_args(text: &str) -> Vec<String> {
+pub(crate) fn split_top_level_args(text: &str) -> Vec<String> {
     let (mut parts, mut cur, chars): (Vec<String>, String, Vec<char>) =
         (Vec::new(), String::new(), text.chars().collect());
     let (mut dp, mut db, mut dk, mut da, mut i) = (0usize, 0usize, 0usize, 0usize, 0usize);
