@@ -9,6 +9,7 @@ use oxc_parser::Parser;
 use oxc_span::{SourceType, Span};
 use serde_json::json;
 
+use crate::extractors::ts_contracts::merge_store_edge_meta;
 use crate::extractors::{
     classify_ts_role, is_minified, source_type_for_path, LanguageExtractor, LineIndex, RepoContext,
     TsContractsExtractor,
@@ -28,8 +29,8 @@ mod sfc_parser;
 
 use expr_visitor::ExprVisitor;
 use helpers::{
-    classify_ui_tag, describe_ui_tag, extend_vfor_locals, find_attr, is_builtin_ident,
-    is_form_item_tag, is_table_col_tag,
+    classify_ui_tag, collect_tpl_perm_codes, describe_ui_tag, extend_vfor_locals, find_attr,
+    is_builtin_ident, is_form_item_tag, is_table_col_tag,
 };
 use options_style::tpl_to_hash;
 use sfc_parser::{parse_template_tree, scan_sfc_blocks, TplEl};
@@ -75,9 +76,39 @@ impl LanguageExtractor for VueTsxRegionExtractor {
                 nodes.insert(n.node_id.clone(), n);
             }
             for e in sub.edges {
-                edges.insert((e.src_id.clone(), e.dst_id.clone(), e.relation), e);
+                let key = (e.src_id.clone(), e.dst_id.clone(), e.relation);
+                if matches!(
+                    e.relation,
+                    EdgeRelation::ReadsStore | EdgeRelation::WritesStore
+                ) {
+                    if let Some(prev) = edges.get_mut(&key) {
+                        let v: serde_json::Value =
+                            serde_json::from_str(&e.meta_json).unwrap_or_default();
+                        let arr = |k: &str| -> Vec<String> {
+                            v.get(k)
+                                .and_then(|a| a.as_array())
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect()
+                        };
+                        let byp = v
+                            .get("is_bypass_mutator")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false);
+                        prev.meta_json = merge_store_edge_meta(
+                            &prev.meta_json,
+                            &arr("used_members"),
+                            &arr("patched_keys"),
+                            byp,
+                        );
+                        continue;
+                    }
+                }
+                edges.insert(key, e);
             }
         };
+        let file_id = format!("file:{qfile}");
         if rel_path.to_ascii_lowercase().ends_with(".vue") {
             let blocks = scan_sfc_blocks(src);
             for blk in &blocks {
@@ -124,6 +155,7 @@ impl LanguageExtractor for VueTsxRegionExtractor {
             }
             for blk in blocks.iter().filter(|b| b.tag == "template") {
                 for el in &parse_template_tree(src, blk.inner.0, blk.inner.1, &file_lines) {
+                    collect_tpl_perm_codes(el, &qfile, &file_id, &mut nodes, &mut edges);
                     bld.visit_tpl_el(el, 1, &HashSet::new());
                 }
             }
@@ -134,10 +166,7 @@ impl LanguageExtractor for VueTsxRegionExtractor {
             );
             bld.extract_script(src, 0, source_type_for_path(rel_path), true);
         }
-        let (file_id, role) = (
-            format!("file:{qfile}"),
-            classify_ts_role(rel_path, ctx.is_node_server_pkg),
-        );
+        let role = classify_ts_role(rel_path, ctx.is_node_server_pkg);
         nodes
             .entry(file_id.clone())
             .and_modify(|n| {

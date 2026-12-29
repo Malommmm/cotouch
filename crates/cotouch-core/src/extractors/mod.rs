@@ -9,11 +9,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub mod gateway;
 pub mod rust_axum_sqlx;
 pub mod rust_tauri;
 pub mod sfc_vue;
 pub mod ts_contracts;
 pub mod ts_resolver;
+pub use gateway::GatewayRewriteChain;
 pub use rust_axum_sqlx::ingest_rust_sqlx_and_passive_contracts;
 pub use rust_tauri::{discover_rust_crate_roots, RustTauriExtractor};
 pub use sfc_vue::VueTsxRegionExtractor;

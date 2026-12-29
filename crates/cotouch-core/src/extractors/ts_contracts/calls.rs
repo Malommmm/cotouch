@@ -2,7 +2,8 @@ use oxc_ast::ast::*;
 use serde_json::json;
 
 use super::dto::{expr_to_url_string, extract_object_keys_info, obj_prop, obj_str};
-use super::FileExtractCtx;
+use super::stores::extract_patch_keys;
+use super::{extract_perm_codes, FileExtractCtx};
 use crate::extractors::canonicalize_http_path;
 use crate::extractors::ts_resolver::{apply_member_prop, builtin_seed_spec, http_method_from_prop};
 use crate::schema::{EdgeRelation, NodeKind, NodeRole};
@@ -14,44 +15,114 @@ impl<'a> FileExtractCtx<'a> {
         let callee = call.callee.get_inner_expression();
         match callee {
             Expression::Identifier(id) => {
-                if let Some(sid) = self.st.store_action_vars.get(id.name.as_str()).cloned() {
-                    self.push_edge(anchor, &sid, EdgeRelation::WritesStore, sl, json!({}));
+                if let Some((sid, member)) =
+                    self.st.store_action_vars.get(id.name.as_str()).cloned()
+                {
+                    self.push_store_edge(
+                        anchor,
+                        &sid,
+                        EdgeRelation::WritesStore,
+                        sl,
+                        &[member],
+                        &[],
+                        false,
+                    );
                     return;
+                }
+                if is_rbac_fn(id.name.as_str()) {
+                    if let Some(a0) = call.arguments.first().and_then(Argument::as_expression) {
+                        for code in extract_perm_codes(a0) {
+                            self.emit_perm_code(anchor, &code, sl, id.name.as_str());
+                        }
+                        return;
+                    }
                 }
             }
             Expression::StaticMemberExpression(sm) => {
+                let prop = sm.property.name.as_str();
                 if let Some(oid) = sm.object.get_identifier_reference() {
-                    let prop = sm.property.name.as_str();
                     if let Some(sid) = self.st.store_vars.get(oid.name.as_str()).cloned() {
-                        if prop != "$subscribe" && prop != "$onAction" {
-                            self.push_edge(anchor, &sid, EdgeRelation::WritesStore, sl, json!({}));
+                        if prop == "$patch" {
+                            let keys = call
+                                .arguments
+                                .first()
+                                .and_then(Argument::as_expression)
+                                .map(extract_patch_keys)
+                                .unwrap_or_default();
+                            let used = if keys.is_empty() {
+                                vec!["$patch".into()]
+                            } else {
+                                keys.clone()
+                            };
+                            self.push_store_edge(
+                                anchor,
+                                &sid,
+                                EdgeRelation::WritesStore,
+                                sl,
+                                &used,
+                                &keys,
+                                true,
+                            );
+                        } else if prop != "$subscribe" && prop != "$onAction" {
+                            self.push_store_edge(
+                                anchor,
+                                &sid,
+                                EdgeRelation::WritesStore,
+                                sl,
+                                &[prop.to_string()],
+                                &[],
+                                false,
+                            );
                         }
                         return;
                     }
                     if let Some(spec) = self.resolve_store_ident(oid.name.as_str()) {
                         if prop == "setState" {
-                            self.push_edge(
+                            let keys = call
+                                .arguments
+                                .first()
+                                .and_then(Argument::as_expression)
+                                .map(extract_patch_keys)
+                                .unwrap_or_default();
+                            let used = if keys.is_empty() {
+                                vec!["setState".into()]
+                            } else {
+                                keys.clone()
+                            };
+                            self.push_store_edge(
                                 anchor,
                                 &spec.store_node_id,
                                 EdgeRelation::WritesStore,
                                 sl,
-                                json!({}),
+                                &used,
+                                &keys,
+                                true,
                             );
                             return;
                         }
                         if prop == "getState" {
-                            self.push_edge(
+                            self.push_store_edge(
                                 anchor,
                                 &spec.store_node_id,
                                 EdgeRelation::ReadsStore,
                                 sl,
-                                json!({}),
+                                &[],
+                                &[],
+                                false,
                             );
                             return;
                         }
                     }
                 } else {
                     self.visit_expr(&sm.object, anchor, false);
+                }
+                if is_rbac_fn(prop) {
+                    if let Some(a0) = call.arguments.first().and_then(Argument::as_expression) {
+                        for code in extract_perm_codes(a0) {
+                            self.emit_perm_code(anchor, &code, sl, prop);
+                        }
+                        return;
+                    }
                 }
             }
             _ => {}
@@ -344,6 +415,13 @@ impl<'a> FileExtractCtx<'a> {
             _ => (Vec::new(), false),
         }
     }
+}
+
+fn is_rbac_fn(name: &str) -> bool {
+    matches!(
+        name,
+        "hasPermi" | "hasPermission" | "checkPermi" | "hasAuth"
+    )
 }
 
 fn first_generic_dto(args: Option<&TSTypeParameterInstantiation<'_>>) -> Option<String> {

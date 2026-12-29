@@ -258,3 +258,29 @@ pub(crate) fn obj_prop<'a>(obj: &'a ObjectExpression<'a>, key: &str) -> Option<&
 pub(super) fn obj_str(obj: &ObjectExpression<'_>, key: &str) -> Option<String> {
     obj_prop(obj, key).and_then(expr_to_url_string)
 }
+pub(crate) fn extract_perm_codes(expr: &Expression<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    match expr.get_inner_expression() {
+        Expression::StringLiteral(s) => {
+            if let Some(v) = s.value.as_str().filter(|v| !v.trim().is_empty()) {
+                out.push(v.trim().to_string());
+            }
+        }
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+            if let Some(v) = t.quasis.first().map(|q| q.value.raw.as_str().trim()) {
+                if !v.is_empty() {
+                    out.push(v.to_string());
+                }
+            }
+        }
+        Expression::ArrayExpression(arr) => {
+            for el in &arr.elements {
+                if let Some(e) = el.as_expression() {
+                    out.extend(extract_perm_codes(e));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}

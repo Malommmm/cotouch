@@ -273,7 +273,7 @@ pub(super) fn derive_wrapper_spec(
     (out.config_param.is_some() || out.url_param.is_some() || out.fixed_url.is_some())
         .then_some(out)
 }
-pub(super) fn find_proxy(expr: &Expression<'_>, out: &mut Vec<(String, String)>) {
+pub(crate) fn find_proxy(expr: &Expression<'_>, out: &mut Vec<(String, String)>) {
     match expr.get_inner_expression() {
         Expression::CallExpression(c) => c
             .arguments

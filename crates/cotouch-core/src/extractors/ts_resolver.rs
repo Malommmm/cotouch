@@ -13,7 +13,9 @@ mod wrappers;
 
 use prescan::{collect_files, norm_slashes, seg_pref};
 use wrappers::derive_wrapper_spec;
-pub(crate) use wrappers::{apply_member_prop, builtin_seed_spec, http_method_from_prop};
+pub(crate) use wrappers::{
+    apply_member_prop, builtin_seed_spec, find_proxy, http_method_from_prop,
+};
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HttpWrapperSpec {
@@ -31,6 +33,7 @@ pub(crate) struct HttpWrapperSpec {
 pub(crate) struct StoreSpec {
     pub store_node_id: String,
     pub actions: BTreeSet<String>,
+    pub members: BTreeSet<String>,
 }
 #[derive(Debug, Default)]
 struct WorkspaceTables {

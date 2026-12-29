@@ -1,11 +1,92 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
+use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
-use oxc_span::Span;
+use oxc_parser::Parser;
+use oxc_span::{SourceType, Span};
+use serde_json::json;
 
-use super::sfc_parser::{skip_js_str_or_tpl, TplAttr};
-use crate::extractors::ts_contracts::stmt_decl;
-use crate::schema::RegionKind;
+use super::sfc_parser::{skip_js_str_or_tpl, TplAttr, TplEl};
+use crate::extractors::ts_contracts::{extract_perm_codes, stmt_decl};
+use crate::schema::{
+    Confidence, EdgeRelation, EdgeRow, NodeKind, NodeRole, NodeRow, Provenance, RegionKind,
+};
+
+pub(super) fn collect_tpl_perm_codes(
+    el: &TplEl,
+    qfile: &str,
+    file_id: &str,
+    nodes: &mut BTreeMap<String, NodeRow>,
+    edges: &mut BTreeMap<(String, String, EdgeRelation), EdgeRow>,
+) {
+    let line = el.lines.0;
+    for at in &el.attrs {
+        let norm_key: String =
+            at.k.split('.')
+                .next()
+                .unwrap_or(&at.k)
+                .chars()
+                .filter(|&c| c != '-')
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+        if !matches!(
+            norm_key.as_str(),
+            "vhaspermi" | "vhasrole" | "vauth" | "vpermission"
+        ) {
+            continue;
+        }
+        let Some(raw) = at.v.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let alloc = Allocator::default();
+        let wrapped = format!("({raw})");
+        let ret = Parser::new(&alloc, &wrapped, SourceType::ts()).parse();
+        let mut codes = Vec::new();
+        if let Some(Statement::ExpressionStatement(es)) = ret.program.body.first() {
+            codes = extract_perm_codes(&es.expression);
+        }
+        if codes.is_empty()
+            && raw.contains(':')
+            && !raw.contains(char::is_whitespace)
+            && !raw.contains(['(', ')', '[', ']', '{', '}', '\'', '"'])
+        {
+            codes.push(raw.to_string());
+        }
+        for code in codes {
+            let pid = format!("perm:{code}");
+            nodes.insert(
+                pid.clone(),
+                NodeRow {
+                    node_id: pid.clone(),
+                    file: qfile.to_string(),
+                    kind: NodeKind::PermCode,
+                    role: NodeRole::ChannelKey,
+                    name: code.clone(),
+                    start_line: line,
+                    end_line: line,
+                    platform_tag: "*".into(),
+                    provenance: Provenance::SfcSlicer,
+                    confidence: Confidence::Exact,
+                    meta_json: json!({ "directive": at.k, "code": code }).to_string(),
+                },
+            );
+            edges.insert(
+                (file_id.to_string(), pid.clone(), EdgeRelation::GuardsAuth),
+                EdgeRow {
+                    src_id: file_id.to_string(),
+                    dst_id: pid,
+                    relation: EdgeRelation::GuardsAuth,
+                    confidence: Confidence::Exact,
+                    evidence: format!("{qfile}:{line}"),
+                    meta_json: json!({ "directive": at.k, "code": code }).to_string(),
+                },
+            );
+        }
+    }
+    for ch in &el.children {
+        collect_tpl_perm_codes(ch, qfile, file_id, nodes, edges);
+    }
+}
 
 pub(super) fn slice_span<'a>(src: &'a str, sp: Span) -> &'a str {
     &src[(sp.start as usize).min(src.len())..(sp.end as usize).min(src.len())]

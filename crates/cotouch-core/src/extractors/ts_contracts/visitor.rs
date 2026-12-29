@@ -4,7 +4,7 @@ use serde_json::json;
 use super::dto::{
     extract_json_stringify_obj, extract_object_keys_info, obj_prop, obj_str, stmt_decl,
 };
-use super::FileExtractCtx;
+use super::{extract_perm_codes, FileExtractCtx};
 use crate::schema::{EdgeRelation, NodeKind, NodeRole};
 
 impl<'a> FileExtractCtx<'a> {
@@ -127,20 +127,45 @@ impl<'a> FileExtractCtx<'a> {
         }
     }
     fn visit_jsx_el(&mut self, el: &JSXElement<'_>, anchor: &str) {
+        let el_line = self.lines.span_lines(el.opening_element.span).0;
         for attr in &el.opening_element.attributes {
             match attr {
-                JSXAttributeItem::Attribute(a) => match &a.value {
-                    Some(JSXAttributeValue::ExpressionContainer(ec)) => {
-                        if let Some(e) = ec.expression.as_expression() {
-                            self.visit_expr(e, anchor, false);
+                JSXAttributeItem::Attribute(a) => {
+                    let rbac_attr = match &a.name {
+                        JSXAttributeName::Identifier(id)
+                            if ["perm", "permission", "hasPermi"]
+                                .iter()
+                                .any(|k| id.name.eq_ignore_ascii_case(k)) =>
+                        {
+                            Some(id.name.as_str())
                         }
+                        _ => None,
+                    };
+                    match &a.value {
+                        Some(JSXAttributeValue::StringLiteral(s)) => {
+                            if let (Some(an), Some(v)) =
+                                (rbac_attr, s.value.as_str().filter(|v| !v.trim().is_empty()))
+                            {
+                                self.emit_perm_code(anchor, v.trim(), el_line, an);
+                            }
+                        }
+                        Some(JSXAttributeValue::ExpressionContainer(ec)) => {
+                            if let Some(e) = ec.expression.as_expression() {
+                                if let Some(an) = rbac_attr {
+                                    for code in extract_perm_codes(e) {
+                                        self.emit_perm_code(anchor, &code, el_line, an);
+                                    }
+                                }
+                                self.visit_expr(e, anchor, false);
+                            }
+                        }
+                        Some(JSXAttributeValue::Element(ce)) => self.visit_jsx_el(ce, anchor),
+                        Some(JSXAttributeValue::Fragment(fr)) => {
+                            self.visit_jsx_children(&fr.children, anchor)
+                        }
+                        _ => {}
                     }
-                    Some(JSXAttributeValue::Element(ce)) => self.visit_jsx_el(ce, anchor),
-                    Some(JSXAttributeValue::Fragment(fr)) => {
-                        self.visit_jsx_children(&fr.children, anchor)
-                    }
-                    _ => {}
-                },
+                }
                 JSXAttributeItem::SpreadAttribute(s) => self.visit_expr(&s.argument, anchor, false),
             }
         }
@@ -311,18 +336,29 @@ impl<'a> FileExtractCtx<'a> {
                 self.visit_expr(&cm.expression, anchor, false);
             }
             Expression::Identifier(id) => {
-                if let Some(sid) = self.st.store_ref_vars.get(id.name.as_str()).cloned() {
-                    self.push_edge(
-                        anchor,
-                        &sid,
-                        if is_lhs {
-                            EdgeRelation::WritesStore
-                        } else {
-                            EdgeRelation::ReadsStore
-                        },
-                        self.lines.span_lines(id.span).0,
-                        json!({}),
-                    );
+                if let Some((sid, member)) = self.st.store_ref_vars.get(id.name.as_str()).cloned() {
+                    let line = self.lines.span_lines(id.span).0;
+                    if is_lhs {
+                        self.push_store_edge(
+                            anchor,
+                            &sid,
+                            EdgeRelation::WritesStore,
+                            line,
+                            &[member.clone()],
+                            &[member],
+                            true,
+                        );
+                    } else {
+                        self.push_store_edge(
+                            anchor,
+                            &sid,
+                            EdgeRelation::ReadsStore,
+                            line,
+                            &[member],
+                            &[],
+                            false,
+                        );
+                    }
                 }
             }
             Expression::CallExpression(c) => self.visit_call(c, anchor),
@@ -351,28 +387,36 @@ impl<'a> FileExtractCtx<'a> {
         }
     }
     fn visit_member(&mut self, sm: &StaticMemberExpression<'_>, anchor: &str, is_lhs: bool) {
-        if let Some(sid) = sm
-            .object
-            .get_identifier_reference()
-            .and_then(|id| {
-                self.st
-                    .store_vars
-                    .get(id.name.as_str())
-                    .or_else(|| self.st.store_ref_vars.get(id.name.as_str()))
-            })
-            .cloned()
-        {
-            self.push_edge(
-                anchor,
-                &sid,
-                if is_lhs {
-                    EdgeRelation::WritesStore
-                } else {
-                    EdgeRelation::ReadsStore
-                },
-                self.lines.span_lines(sm.span).0,
-                json!({}),
-            );
+        let hit = sm.object.get_identifier_reference().and_then(|id| {
+            self.st
+                .store_vars
+                .get(id.name.as_str())
+                .map(|sid| (sid.clone(), sm.property.name.to_string()))
+                .or_else(|| self.st.store_ref_vars.get(id.name.as_str()).cloned())
+        });
+        if let Some((sid, member)) = hit {
+            let line = self.lines.span_lines(sm.span).0;
+            if is_lhs {
+                self.push_store_edge(
+                    anchor,
+                    &sid,
+                    EdgeRelation::WritesStore,
+                    line,
+                    &[member.clone()],
+                    &[member],
+                    true,
+                );
+            } else {
+                self.push_store_edge(
+                    anchor,
+                    &sid,
+                    EdgeRelation::ReadsStore,
+                    line,
+                    &[member],
+                    &[],
+                    false,
+                );
+            }
         } else {
             self.visit_expr(&sm.object, anchor, is_lhs);
         }

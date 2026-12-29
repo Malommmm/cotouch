@@ -27,11 +27,48 @@ mod stores;
 mod visitor;
 
 pub(crate) use dto::{
-    collect_program_dtos, expr_to_url_string, key_str, match_axios_create, obj_prop, stmt_decl,
-    template_to_raw_url,
+    collect_program_dtos, expr_to_url_string, extract_perm_codes, key_str, match_axios_create,
+    obj_prop, stmt_decl, template_to_raw_url,
 };
 use dto::{extract_json_stringify_obj, extract_object_keys_info, obj_str};
 pub(crate) use stores::match_store_def;
+
+pub(crate) fn merge_store_edge_meta(
+    existing_json: &str,
+    used: &[String],
+    patched: &[String],
+    is_bypass: bool,
+) -> String {
+    let mut map = serde_json::from_str::<Value>(existing_json)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let merge_arr = |m: &mut serde_json::Map<String, Value>, key: &str, extra: &[String]| {
+        let mut set: BTreeSet<String> = m
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        set.extend(extra.iter().filter(|s| !s.is_empty()).cloned());
+        if !set.is_empty() {
+            m.insert(key.into(), json!(set));
+        }
+    };
+    merge_arr(&mut map, "used_members", used);
+    merge_arr(&mut map, "patched_keys", patched);
+    if is_bypass
+        || map
+            .get("is_bypass_mutator")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        map.insert("is_bypass_mutator".into(), json!(true));
+    }
+    Value::Object(map).to_string()
+}
 
 pub struct TsContractsExtractor {
     resolver: Arc<TsModuleResolver>,
@@ -140,8 +177,8 @@ pub(super) struct ScopeState {
     router_prefixes: HashMap<String, String>,
     local_obj_keys: HashMap<String, (Vec<String>, bool)>,
     store_vars: HashMap<String, String>,
-    store_action_vars: HashMap<String, String>,
-    store_ref_vars: HashMap<String, String>,
+    store_action_vars: HashMap<String, (String, String)>,
+    store_ref_vars: HashMap<String, (String, String)>,
     nodes: BTreeMap<String, NodeRow>,
     edges: BTreeMap<(String, String, EdgeRelation), EdgeRow>,
     test_ids: Vec<String>,
@@ -205,6 +242,51 @@ impl<'a> FileExtractCtx<'a> {
             },
         );
     }
+    pub(super) fn push_store_edge(
+        &mut self,
+        src: &str,
+        dst: &str,
+        rel: EdgeRelation,
+        line: usize,
+        used: &[String],
+        patched: &[String],
+        is_bypass: bool,
+    ) {
+        let key = (src.to_string(), dst.to_string(), rel);
+        if let Some(row) = self.st.edges.get_mut(&key) {
+            row.meta_json = merge_store_edge_meta(&row.meta_json, used, patched, is_bypass);
+        } else {
+            self.st.edges.insert(
+                key,
+                EdgeRow {
+                    src_id: src.to_string(),
+                    dst_id: dst.to_string(),
+                    relation: rel,
+                    confidence: Confidence::Exact,
+                    evidence: format!("{}:{line}", self.qfile),
+                    meta_json: merge_store_edge_meta("{}", used, patched, is_bypass),
+                },
+            );
+        }
+    }
+    pub(super) fn emit_perm_code(&mut self, anchor: &str, code: &str, line: usize, source: &str) {
+        let pid = format!("perm:{code}");
+        self.add_node(
+            pid.clone(),
+            NodeKind::PermCode,
+            NodeRole::ChannelKey,
+            code.to_string(),
+            (line, line),
+            json!({ "source": source, "code": code }),
+        );
+        self.push_edge(
+            anchor,
+            &pid,
+            EdgeRelation::GuardsAuth,
+            line,
+            json!({ "source": source, "code": code }),
+        );
+    }
     pub(super) fn emit_reexport(&mut self, spec: Option<&str>, span: Span) {
         if let Some(t) = spec.and_then(|s| self.extractor.resolver.resolve_import(self.rel_path, s))
         {
@@ -259,7 +341,14 @@ impl<'a> FileExtractCtx<'a> {
                         .map(Expression::get_inner_expression)
                     {
                         if let Some((spec, st_keys)) = match_store_def("default", call) {
-                            self.add_node(spec.store_node_id.clone(), NodeKind::Store, NodeRole::FeStore, "default".into(), self.lines.span_lines(ed.span), json!({ "hook": "default", "state": st_keys, "actions": spec.actions }));
+                            self.add_node(
+                                spec.store_node_id.clone(),
+                                NodeKind::Store,
+                                NodeRole::FeStore,
+                                "default".into(),
+                                self.lines.span_lines(ed.span),
+                                json!({ "hook": "default", "state": st_keys, "actions": spec.actions, "members": spec.members }),
+                            );
                             self.st.local_stores.insert("default".into(), spec);
                         }
                     }
@@ -323,7 +412,14 @@ impl<'a> FileExtractCtx<'a> {
                                         self.st.local_axios.insert(vn, base);
                                     } else if let Some((spec, st_keys)) = match_store_def(&vn, call)
                                     {
-                                        self.add_node(spec.store_node_id.clone(), NodeKind::Store, NodeRole::FeStore, vn.clone(), self.lines.span_lines(d.span), json!({ "hook": vn, "state": st_keys, "actions": spec.actions }));
+                                        self.add_node(
+                                            spec.store_node_id.clone(),
+                                            NodeKind::Store,
+                                            NodeRole::FeStore,
+                                            vn.clone(),
+                                            self.lines.span_lines(d.span),
+                                            json!({ "hook": vn, "state": st_keys, "actions": spec.actions, "members": spec.members }),
+                                        );
                                         self.st.local_stores.insert(vn, spec);
                                     }
                                 }
