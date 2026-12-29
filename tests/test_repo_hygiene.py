@@ -12,7 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_VERSION = "5.0.0"
 FROZEN_VECTORS_SHA256 = "7689e9906a25eedb25a3edd4d5cab3dd853dbba42c92053906b48a5806e60532"
-HOME_PATH_RE = re.compile(r"(?:[A-Za-z]:[/\\]Users[/\\]|/Users/|/home/)([A-Za-z0-9._-]+)")
+HOME_PATH_RE = re.compile(r"(?:[A-Za-z]:(?:[/\\]{1,2})Users(?:[/\\]{1,2})|/Users/|/home/)([A-Za-z0-9._-]+)")
 ALLOWED_HOME_NAMES = {
     "user", "username", "yourname", "your-user", "your_user", "runner", "dev", "example",
     "alice", "bob", "me", "name", "foo", "bar", "admin", "ubuntu", "root", "app", "node",
@@ -22,6 +22,12 @@ LEGACY_NEEDLES = (
     "/".join(("engine", "cotouch")),
     "/".join(("scripts", "cotouch_cli.py")),
     "/".join(("scripts", "cotouch_hook.py")),
+    "/".join(("tests", "test_engine.py")),
+    "/".join(("tests", "test_p1_p4_upgrades.py")),
+    "".join(("bundled", "_skills")),
+    "-".join(("cotouch", "curate")),
+    "-".join(("cotouch", "audit")),
+    "/".join(("docs", "governance-vault.md")),
 )
 
 
@@ -61,11 +67,8 @@ class RepoHygieneTest(unittest.TestCase):
             "pyproject.toml": _toml_section_version(REPO_ROOT / "pyproject.toml", "project"),
         }
         for rel in (
-            "npm/cotouch/package.json",
-            "plugin.json",
-            ".claude-plugin/plugin.json",
-            ".codex-plugin/plugin.json",
-            "gemini-extension.json",
+            "npm/cotouch/package.json", "plugin.json", ".claude-plugin/plugin.json",
+            ".codex-plugin/plugin.json", "gemini-extension.json",
         ):
             versions[rel] = json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))["version"]
         bad = {k: v for k, v in versions.items() if v != EXPECTED_VERSION}
@@ -76,7 +79,7 @@ class RepoHygieneTest(unittest.TestCase):
         self.assertTrue(vec.is_file(), "gates/fingerprint_vectors.json must exist")
         self.assertEqual(hashlib.sha256(vec.read_bytes().replace(b"\r\n", b"\n")).hexdigest(), FROZEN_VECTORS_SHA256)
         spec = importlib.util.spec_from_file_location("cotouch_gate", REPO_ROOT / "gates/pytest/test_cotouch_gate.py")
-        assert spec and spec.loader
+        self.assertTrue(spec is not None and spec.loader is not None)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         self.assertGreaterEqual(mod.verify_vectors_file(vec), 3)
@@ -90,16 +93,17 @@ class RepoHygieneTest(unittest.TestCase):
         bad_urls = [
             f"{s.relative_to(REPO_ROOT).as_posix()}: {m.group(0)}"
             for s in sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))
-            for m in re.finditer(r"http://[^\s)\]>\"']+", s.read_text(encoding="utf-8"))
+            for m in re.finditer(r"http://[^\s)\]>\"']+", s.read_text(encoding="utf-8"), re.IGNORECASE)
         ]
         self.assertEqual(bad_urls, [], f"Non-HTTPS URLs in SKILL.md: {bad_urls}")
         hits = []
         for rel in _tracked_files():
             if rel in {"CHANGELOG.md", "tests/test_repo_hygiene.py"} or rel.startswith("docs/superpowers/"):
                 continue
-            text = _read_utf8(rel)
-            if text is not None and (found := [n for n in LEGACY_NEEDLES if n in text]):
-                hits.append(f"{rel}: {', '.join(found)}")
+            if (text := _read_utf8(rel)) is not None:
+                norm = re.sub(r"\\+", "/", text)
+                if found := [n for n in LEGACY_NEEDLES if n in norm]:
+                    hits.append(f"{rel}: {', '.join(found)}")
         self.assertEqual(hits, [], f"Live files reference retired legacy paths: {hits}")
 
     def test_05_no_local_home_directory_paths(self) -> None:
@@ -118,6 +122,7 @@ class RepoHygieneTest(unittest.TestCase):
             p for sub in ("crates/cotouch-core/src/extractors", "crates/cotouch-core/src/check_rules_m2")
             if (REPO_ROOT / sub).is_dir() for p in sorted((REPO_ROOT / sub).rglob("*.rs"))
         ] + [p for s in ("crates/cotouch-core/src/check_rules_m2.rs", "crates/cotouch-cli/src/export_html.rs") if (p := REPO_ROOT / s).is_file()]
+        self.assertTrue(targets, "No Rust modules found for < 500 line guard")
         oversized = [
             f"{p.relative_to(REPO_ROOT).as_posix()} ({n} lines)"
             for p in targets if (n := len(p.read_text(encoding="utf-8").splitlines())) >= 500

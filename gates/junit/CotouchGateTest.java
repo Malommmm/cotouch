@@ -27,6 +27,7 @@ import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Portable zero-process JUnit 5 watermark gate for cotouch (Fingerprint Spec v1).
@@ -51,6 +52,9 @@ class CotouchGateTest {
     void fingerprintSpecV1MatchesSharedGoldenVectors(@TempDir Path tempRoot) throws Exception {
         Path vectorsFile = resolveVectorsFile();
         if (vectorsFile == null || !Files.isRegularFile(vectorsFile)) {
+            if (isInsideCotouchGatesTree()) {
+                fail("Missing gates/fingerprint_vectors.json");
+            }
             return;
         }
         JsonNode doc = readJson(vectorsFile);
@@ -77,7 +81,7 @@ class CotouchGateTest {
             assertEquals(expectedRels, actualRels, c.get("name").asText());
             assertEquals(c.get("expectedFingerprint").asText(), fingerprint(caseDir, actualRels), c.get("name").asText());
         }
-        assertTrue(idx >= 3, "Expected >= 3 Fingerprint Spec v1 golden vectors");
+        assertTrue(idx >= 3, "Expected >= 3 frozen fingerprint vectors");
     }
 
     @Test
@@ -159,6 +163,17 @@ class CotouchGateTest {
             cur = cur.getParent();
         }
         return null;
+    }
+
+    private static boolean isInsideCotouchGatesTree() {
+        Path cur = Path.of("").toAbsolutePath().normalize();
+        while (cur != null) {
+            if (Files.isRegularFile(cur.resolve("gates/junit/CotouchGateTest.java"))) {
+                return true;
+            }
+            cur = cur.getParent();
+        }
+        return false;
     }
 
     private static Path resolveVectorsFile() throws IOException {
