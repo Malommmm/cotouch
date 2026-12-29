@@ -94,9 +94,6 @@ pub(super) fn scan_fn_body(
     skip_ids: &mut HashSet<usize>,
     fx: &mut FnEffects,
 ) {
-    if skip_ids.contains(&node.id()) {
-        return;
-    }
     if node.kind() == "attribute" {
         if let Some(obj) = node.child_by_field_name("object") {
             let name = node_text(obj, src).trim();
@@ -126,7 +123,7 @@ pub(super) fn scan_fn_body(
                         }
                     }
                 }
-            } else if f.kind() == "attribute" {
+            } else if f.kind() == "attribute" && !skip_ids.contains(&node.id()) {
                 let attr = f
                     .child_by_field_name("attribute")
                     .map(|a| node_text(a, src).trim())

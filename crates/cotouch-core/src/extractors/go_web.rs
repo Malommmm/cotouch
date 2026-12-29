@@ -268,7 +268,7 @@ pub(crate) fn join_go_path(prefix: &str, sub: &str) -> String {
 }
 
 pub(crate) fn classify_go_file_role(rel_path: &str) -> NodeRole {
-    let norm = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let norm = format!("/{}", rel_path.replace('\\', "/").to_ascii_lowercase());
     if norm.ends_with("_test.go") {
         return NodeRole::TestSuite;
     }
@@ -327,27 +327,4 @@ pub(crate) fn resolve_var_type_from_expr(
         "identifier" => local_vars.get(node_text(node, src).trim()).cloned(),
         _ => None,
     }
-}
-
-pub(crate) fn split_ident_words(s: &str) -> Vec<String> {
-    let (mut words, mut cur, mut prev_lower) = (Vec::new(), String::new(), false);
-    for ch in s.chars() {
-        if !ch.is_ascii_alphanumeric() {
-            if !cur.is_empty() {
-                words.push(std::mem::take(&mut cur));
-            }
-            prev_lower = false;
-        } else if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
-            words.push(std::mem::take(&mut cur));
-            cur.push(ch.to_ascii_lowercase());
-            prev_lower = false;
-        } else {
-            prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-            cur.push(ch.to_ascii_lowercase());
-        }
-    }
-    if !cur.is_empty() {
-        words.push(cur);
-    }
-    words
 }

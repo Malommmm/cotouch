@@ -206,7 +206,7 @@ pub(crate) fn join_py_path(prefix: &str, sub: &str) -> String {
 }
 
 pub(crate) fn classify_py_file_role(rel_path: &str) -> NodeRole {
-    let norm = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let norm = format!("/{}", rel_path.replace('\\', "/").to_ascii_lowercase());
     let fname = norm.rsplit('/').next().unwrap_or(&norm);
     if fname.starts_with("test_") || fname.ends_with("_test.py") || norm.contains("/tests/") {
         NodeRole::TestSuite

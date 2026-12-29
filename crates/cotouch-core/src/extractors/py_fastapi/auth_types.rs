@@ -4,6 +4,7 @@ use tree_sitter::Node;
 
 use super::models::PyModelIndex;
 use super::{named_children_vec, node_text, unquote_py_string};
+use crate::extractors::split_ident_words;
 
 #[derive(Clone, Default)]
 pub(super) struct AuthInfo {
@@ -99,17 +100,38 @@ pub(super) fn parse_fn_params(fn_node: Node<'_>, src: &str) -> (AuthInfo, BTreeS
         if matches!(name, "self" | "cls") {
             continue;
         }
-        if let Some(val) = p.child_by_field_name("value") {
+        let val_node = p.child_by_field_name("value");
+        let ty_node = p.child_by_field_name("type");
+        let is_dep = val_node.is_some_and(|v| is_dep_or_security_expr(v, src))
+            || ty_node.is_some_and(|t| is_dep_or_security_expr(t, src));
+        if let Some(val) = val_node {
             auth.apply(&scan_dep_auth(val, src));
         }
-        if let Some(ty) = p.child_by_field_name("type") {
+        if let Some(ty) = ty_node {
             auth.apply(&scan_dep_auth(ty, src));
-            for c in extract_custom_py_types(ty, src) {
-                accepts.insert(c);
+            if !is_dep {
+                for c in extract_custom_py_types(ty, src) {
+                    accepts.insert(c);
+                }
             }
         }
     }
     (auth, accepts)
+}
+
+fn is_dep_or_security_expr(node: Node<'_>, src: &str) -> bool {
+    if node.kind() == "call" {
+        let fname = node
+            .child_by_field_name("function")
+            .map(|f| node_text(f, src).rsplit('.').next().unwrap_or("").trim())
+            .unwrap_or("");
+        if matches!(fname, "Depends" | "Security") {
+            return true;
+        }
+    }
+    named_children_vec(node)
+        .into_iter()
+        .any(|ch| is_dep_or_security_expr(ch, src))
 }
 
 pub(super) fn scan_dep_auth(node: Node<'_>, src: &str) -> AuthInfo {
@@ -183,31 +205,13 @@ pub(super) fn scan_dep_auth(node: Node<'_>, src: &str) -> AuthInfo {
 }
 
 fn is_auth_dep_name(raw: &str) -> bool {
-    let mut words = Vec::new();
-    let (mut cur, mut prev_lower) = (String::new(), false);
-    for ch in raw.chars() {
-        if !ch.is_ascii_alphanumeric() {
-            if !cur.is_empty() {
-                words.push(std::mem::take(&mut cur));
-            }
-            prev_lower = false;
-        } else if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
-            words.push(std::mem::take(&mut cur));
-            cur.push(ch.to_ascii_lowercase());
-            prev_lower = false;
-        } else {
-            prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-            cur.push(ch.to_ascii_lowercase());
-        }
-    }
-    if !cur.is_empty() {
-        words.push(cur);
-    }
     const AUTH_WORDS: &[&str] = &[
         "auth",
         "authn",
         "authz",
         "oauth",
+        "oauth2",
+        "bearer",
         "admin",
         "user",
         "perm",
@@ -223,7 +227,9 @@ fn is_auth_dep_name(raw: &str) -> bool {
         "security",
         "principal",
     ];
-    words.iter().any(|w| AUTH_WORDS.contains(&w.as_str()))
+    split_ident_words(raw)
+        .iter()
+        .any(|w| AUTH_WORDS.contains(&w.as_str()))
 }
 
 pub(super) fn body_sets_allow_any(body: Node<'_>, src: &str) -> bool {

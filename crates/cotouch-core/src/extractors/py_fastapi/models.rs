@@ -388,8 +388,8 @@ fn extract_column_name_from_call(node: Node<'_>, src: &str) -> Option<String> {
                     .child_by_field_name("value")
                     .and_then(|v| unquote_py_string(node_text(v, src)));
             }
-        } else {
-            return unquote_py_string(node_text(a, src));
+        } else if let Some(col) = unquote_py_string(node_text(a, src)) {
+            return Some(col);
         }
     }
     None

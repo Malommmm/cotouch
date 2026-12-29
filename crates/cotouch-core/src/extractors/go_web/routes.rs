@@ -6,9 +6,9 @@ use tree_sitter::Node;
 use super::gorm_effects::{collect_local_var_types, emit_effects, scan_body_effects, BodyEffects};
 use super::{
     join_go_path, named_children_vec, node_lines, node_text, resolve_var_type_from_expr,
-    split_ident_words, unquote_go_string, GoCollector,
+    unquote_go_string, GoCollector,
 };
-use crate::extractors::canonicalize_http_path;
+use crate::extractors::{canonicalize_http_path, split_ident_words};
 use crate::schema::{NodeKind, NodeRole};
 
 #[derive(Clone, Default)]
@@ -347,51 +347,34 @@ fn normalize_go_http_verb(m: &str) -> Option<&'static str> {
 }
 
 fn classify_args_auth(args: &[Node<'_>], src: &str) -> AuthState {
-    let mut state = AuthState::default();
-    let pub_keys = [
-        "allowany",
-        "public",
-        "anonymous",
-        "noauth",
-        "skipauth",
-        "permitall",
-    ];
-    let pub_pairs = [
+    const PUB_WORDS: &[&str] = &["allowany", "anonymous", "noauth", "skipauth", "permitall"];
+    const PUB_PAIRS: &[(&str, &str)] = &[
         ("allow", "any"),
         ("no", "auth"),
         ("skip", "auth"),
         ("permit", "all"),
     ];
-    let auth_words = [
-        "auth", "authn", "authz", "oauth", "jwt", "bearer", "rbac", "acl",
+    const AUTH_WORDS: &[&str] = &[
+        "auth", "authn", "authz", "oauth", "oauth2", "jwt", "bearer", "rbac", "acl",
     ];
-    let auth_sub = [
-        "authmiddleware",
-        "requireauth",
-        "requireadmin",
-        "verifytoken",
-        "authguard",
-        "loginrequired",
-        "checkauth",
-        "withauth",
-    ];
+    let mut state = AuthState::default();
     for a in args {
-        let raw = node_text(*a, src);
-        let lower = raw.to_ascii_lowercase();
-        let words = split_ident_words(raw);
-        let is_pub = pub_keys.iter().any(|k| lower.contains(k))
-            || pub_pairs
-                .iter()
-                .any(|(x, y)| words.windows(2).any(|w| w[0] == *x && w[1] == *y));
-        let is_auth = auth_sub.iter().any(|k| lower.contains(k))
-            || words.iter().any(|w| auth_words.contains(&w.as_str()))
+        let words = split_ident_words(node_text(*a, src));
+        let is_pub = words.iter().enumerate().any(|(i, w)| {
+            PUB_WORDS.contains(&w.as_str())
+                || (w == "public"
+                    && !words
+                        .get(i + 1)
+                        .is_some_and(|n| matches!(n.as_str(), "key" | "keys" | "cert" | "certs")))
+        }) || PUB_PAIRS
+            .iter()
+            .any(|(x, y)| words.windows(2).any(|w| w[0] == *x && w[1] == *y));
+        let is_auth = words.iter().any(|w| AUTH_WORDS.contains(&w.as_str()))
             || words.windows(2).any(|w| {
-                w[0] == "require"
-                    && matches!(w[1].as_str(), "auth" | "admin" | "role" | "perm" | "login")
-            })
-            || words
-                .windows(2)
-                .any(|w| w[0] == "verify" && matches!(w[1].as_str(), "token" | "jwt" | "auth"));
+                (w[0] == "require"
+                    && matches!(w[1].as_str(), "auth" | "admin" | "role" | "perm" | "login"))
+                    || (w[0] == "verify" && matches!(w[1].as_str(), "token" | "jwt" | "auth"))
+            });
         if is_pub {
             state.apply(&AuthState {
                 has_auth: false,

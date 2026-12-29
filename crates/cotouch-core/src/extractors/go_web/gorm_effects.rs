@@ -121,9 +121,6 @@ pub(super) fn scan_body_effects(
     skip_ids: &mut HashSet<usize>,
     fx: &mut BodyEffects,
 ) {
-    if skip_ids.contains(&node.id()) {
-        return;
-    }
     if node.kind() == "composite_literal" {
         if let Some(ty) = node
             .child_by_field_name("type")
@@ -139,17 +136,19 @@ pub(super) fn scan_body_effects(
             fx.type_refs.insert(t.to_string());
         }
     } else if node.kind() == "call_expression" {
-        let chain = peel_gorm_chain(node, src);
-        if let Some((tbl, is_write, is_read, ids)) =
-            classify_gorm_chain(&chain, src, local_vars, table_names)
-        {
-            if is_write {
-                fx.writes.insert(tbl.clone());
+        if !skip_ids.contains(&node.id()) {
+            let chain = peel_gorm_chain(node, src);
+            if let Some((tbl, is_write, is_read, ids)) =
+                classify_gorm_chain(&chain, src, local_vars, table_names)
+            {
+                if is_write {
+                    fx.writes.insert(tbl.clone());
+                }
+                if is_read {
+                    fx.reads.insert(tbl);
+                }
+                skip_ids.extend(ids);
             }
-            if is_read {
-                fx.reads.insert(tbl);
-            }
-            skip_ids.extend(ids);
         }
         if let Some(fn_node) = node.child_by_field_name("function") {
             let (_, method) = split_selector(fn_node, src);
@@ -273,7 +272,15 @@ fn classify_gorm_chain(
             }
         } else if matches!(
             m.as_str(),
-            "Find" | "First" | "Take" | "Last" | "Count" | "Scan" | "Pluck" | "FirstOrInit"
+            "Find"
+                | "First"
+                | "Take"
+                | "Last"
+                | "Count"
+                | "Scan"
+                | "Pluck"
+                | "FirstOrInit"
+                | "Select"
         ) {
             has_read = true;
             if tbl.is_none() {

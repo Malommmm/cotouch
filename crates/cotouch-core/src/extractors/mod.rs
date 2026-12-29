@@ -299,3 +299,46 @@ pub fn rel_under_root(path: &Path, root: &Path) -> Option<String> {
     }
     (!segs.is_empty()).then(|| segs.join("/"))
 }
+
+pub(crate) fn split_ident_words(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let (mut words, mut cur) = (Vec::new(), String::new());
+    for (i, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if ch.is_ascii_uppercase() && !cur.is_empty() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if prev.is_ascii_lowercase()
+                || prev.is_ascii_digit()
+                || (prev.is_ascii_uppercase() && next_lower)
+            {
+                words.push(std::mem::take(&mut cur));
+            }
+        }
+        cur.push(ch.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    let mut merged = Vec::with_capacity(words.len());
+    let mut i = 0;
+    while i < words.len() {
+        if words[i] == "o"
+            && words
+                .get(i + 1)
+                .is_some_and(|n| n == "auth" || n == "auth2")
+        {
+            merged.push(format!("o{}", words[i + 1]));
+            i += 2;
+        } else {
+            merged.push(words[i].clone());
+            i += 1;
+        }
+    }
+    merged
+}

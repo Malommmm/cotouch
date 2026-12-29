@@ -627,3 +627,161 @@ app.include_router(v1, prefix="/api")
         "table:items"
     ));
 }
+
+#[test]
+fn test_fix_r1_top_level_roles_nested_orm_columns_auth_acronyms_and_depends_accepts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+
+    // 1. Top-level Go dir role + 2. Nested GORM subquery + 4. Auth word boundaries & acronyms.
+    let go_src = r#"package handler
+type Order struct { ID int64 }
+func (Order) TableName() string { return "t_orders" }
+func publicationMiddleware() {}
+func publicKeyMiddleware() {}
+func JWTAuth() {}
+func RBACGuard() {}
+func setup(r *Engine) {
+    auth := r.Group("/secure", JWTAuth)
+    auth.POST("/pub", publicationMiddleware, updateWithSubquery)
+    auth.POST("/pkey", publicKeyMiddleware, updateWithSubquery)
+    r.GET("/rbac", RBACGuard, readHandler)
+}
+func updateWithSubquery() {
+    var o Order
+    db.Table("t_orders").Where("id IN (?)", db.Table("t_blacklist").Select("id")).Updates(&o)
+}
+func readHandler() {}
+"#;
+    let g_rel = "handler/order.go";
+    fs::create_dir_all(root.join("handler")).unwrap();
+    fs::write(root.join(g_rel), go_src).unwrap();
+    let g_ctx = RepoContext::new("go", root);
+    let g_unit = GoWebExtractor.extract(&g_ctx, g_rel, go_src).unwrap();
+    assert_eq!(
+        find_node(&g_unit, &format!("file:{}", g_ctx.qualify_file(g_rel))).role,
+        NodeRole::Controller
+    );
+    let pub_meta = parse_meta(&find_node(&g_unit, "api:POST:/secure/pub").meta_json);
+    assert_eq!(pub_meta["has_auth"], true);
+    assert_eq!(pub_meta["is_public"], false);
+    let pkey_meta = parse_meta(&find_node(&g_unit, "api:POST:/secure/pkey").meta_json);
+    assert_eq!(pkey_meta["has_auth"], true);
+    assert_eq!(pkey_meta["is_public"], false);
+    assert_eq!(
+        parse_meta(&find_node(&g_unit, "api:GET:/rbac").meta_json)["has_auth"],
+        true
+    );
+    assert!(has_edge(
+        &g_unit,
+        "api:POST:/secure/pub",
+        EdgeRelation::WritesTable,
+        "table:t_orders"
+    ));
+    assert!(has_edge(
+        &g_unit,
+        "api:POST:/secure/pub",
+        EdgeRelation::ReadsTable,
+        "table:t_blacklist"
+    ));
+
+    // 1. Top-level Py dir roles + 2. Enum inside query().filter().update()
+    // + 3. Column(String(32), name="...") + 4. OAuth2PasswordBearer/oauth2_scheme
+    // + 5. Depends/Annotated params excluded from AcceptsType.
+    let py_src = r#"from enum import Enum
+from typing import Annotated
+from fastapi import APIRouter, Depends
+from fastapi.security import OAuth2PasswordBearer
+from pydantic import BaseModel
+from sqlalchemy import Column, Integer, String
+from sqlalchemy.orm import DeclarativeBase, Session
+
+class Base(DeclarativeBase):
+    pass
+
+class OrderStatus(str, Enum):
+    CANCELLED = "CANCELLED"
+
+class User(BaseModel):
+    uid: int
+
+class OrderModel(Base):
+    __tablename__ = "trade_order"
+    id = Column(Integer, name="order_id", primary_key=True)
+    status = Column(String(32), name="order_status")
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+router = APIRouter(prefix="/orders")
+
+@router.post("/a")
+def act_a(current_user: User = Depends(oauth2_scheme), db: Session = None):
+    db.query(OrderModel).filter(OrderModel.status == OrderStatus.CANCELLED).update({"status": "X"})
+    return None
+
+@router.post("/b")
+def act_b(current_user: Annotated[User, Depends(require_admin)]):
+    return None
+"#;
+    let p_rel = "routers/orders.py";
+    fs::create_dir_all(root.join("routers")).unwrap();
+    fs::write(root.join(p_rel), py_src).unwrap();
+    let p_ctx = RepoContext::new("py", root);
+    let p_unit = PyFastApiExtractor.extract(&p_ctx, p_rel, py_src).unwrap();
+    assert_eq!(
+        find_node(&p_unit, &format!("file:{}", p_ctx.qualify_file(p_rel))).role,
+        NodeRole::Controller
+    );
+    let m_unit = PyFastApiExtractor
+        .extract(&p_ctx, "models/order.py", "pass\n")
+        .unwrap();
+    assert_eq!(
+        find_node(
+            &m_unit,
+            &format!("file:{}", p_ctx.qualify_file("models/order.py"))
+        )
+        .role,
+        NodeRole::Entity
+    );
+    let cols = parse_meta(&find_node(&p_unit, "type:OrderModel").meta_json);
+    let col_list: Vec<&str> = cols["db_columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(col_list.contains(&"order_id"), "got {col_list:?}");
+    assert!(col_list.contains(&"order_status"), "got {col_list:?}");
+
+    assert_eq!(
+        parse_meta(&find_node(&p_unit, "api:POST:/orders/a").meta_json)["has_auth"],
+        true
+    );
+    assert!(has_edge(
+        &p_unit,
+        "api:POST:/orders/a",
+        EdgeRelation::WritesTable,
+        "table:trade_order"
+    ));
+    assert!(has_edge(
+        &p_unit,
+        "api:POST:/orders/a",
+        EdgeRelation::DispatchesEnum,
+        "enum:OrderStatus"
+    ));
+    assert!(!has_edge(
+        &p_unit,
+        "api:POST:/orders/a",
+        EdgeRelation::AcceptsType,
+        "type:User"
+    ));
+    assert_eq!(
+        parse_meta(&find_node(&p_unit, "api:POST:/orders/b").meta_json)["has_auth"],
+        true
+    );
+    assert!(!has_edge(
+        &p_unit,
+        "api:POST:/orders/b",
+        EdgeRelation::AcceptsType,
+        "type:User"
+    ));
+}
