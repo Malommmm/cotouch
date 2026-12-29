@@ -623,3 +623,162 @@ object KtConstants {
         )
         .expect("store must persist JVM unit cleanly");
 }
+
+#[test]
+fn test_jvm_model_round1_mapper_leak_final_init_and_kotlin_bool_drift() {
+    let ext = JvmModelExtractor::new();
+    let ctx = RepoContext::new("mall", Path::new("."));
+
+    // 1. Co-located classes & auxiliary interface in OrderMapper.java must NOT inherit is_mapper
+    let mapper_src = r#"package com.example.dao;
+
+public interface OrderMapper {
+    OrderRow findOne(Long id);
+
+    class OrderRow {
+        Long id;
+    }
+}
+
+class SqlBuilder {
+    String build() {
+        return "SELECT 1";
+    }
+}
+
+interface RowHelper {
+    void help();
+}
+"#;
+    let (m_unit, m_sums) = ext
+        .extract_jvm_models(
+            &ctx,
+            "src/main/java/com/example/dao/OrderMapper.java",
+            mapper_src,
+        )
+        .expect("extract OrderMapper.java");
+
+    let mapper_sum = m_sums
+        .iter()
+        .find(|s| s.simple_name == "OrderMapper")
+        .unwrap();
+    assert!(mapper_sum.is_mapper);
+    assert_eq!(
+        find_node(&m_unit, "iface:OrderMapper").role,
+        NodeRole::Repository
+    );
+
+    for non_mapper in ["OrderRow", "SqlBuilder"] {
+        let s = m_sums.iter().find(|s| s.simple_name == non_mapper).unwrap();
+        assert!(
+            !s.is_mapper,
+            "{non_mapper} in OrderMapper.java must not be marked is_mapper"
+        );
+        assert_eq!(
+            find_node(&m_unit, &format!("type:{non_mapper}")).role,
+            NodeRole::Dto
+        );
+    }
+    let helper_sum = m_sums
+        .iter()
+        .find(|s| s.simple_name == "RowHelper")
+        .unwrap();
+    assert!(!helper_sum.is_mapper);
+    assert_eq!(
+        find_node(&m_unit, "iface:RowHelper").role,
+        NodeRole::Service
+    );
+
+    // 2. Initialized camelCase non-static final fields remain persisted/wire-visible
+    let final_src = r#"package com.example.model;
+
+import java.util.ArrayList;
+import java.util.List;
+
+@TableName("final_init_tbl")
+public class FinalInitEntity {
+    private final List<Long> ids = new ArrayList<>();
+    private final String version = "v1";
+    private final String KIND_CODE = "ORD";
+}
+"#;
+    let (f_unit, f_sums) = ext
+        .extract_jvm_models(
+            &ctx,
+            "src/main/java/com/example/model/FinalInitEntity.java",
+            final_src,
+        )
+        .expect("extract FinalInitEntity.java");
+
+    let f_meta = parse_meta(&find_node(&f_unit, "type:FinalInitEntity").meta_json);
+    let f_fields: Vec<&str> = f_meta["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let f_persisted: Vec<&str> = f_meta["persisted_fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let f_cols: Vec<&str> = f_meta["db_columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let f_risks: Vec<&str> = f_meta["js_precision_risks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(f_fields.contains(&"ids"));
+    assert!(f_fields.contains(&"version"));
+    assert!(!f_fields.contains(&"KIND_CODE"));
+    assert!(f_persisted.contains(&"ids"));
+    assert!(f_persisted.contains(&"version"));
+    assert!(!f_persisted.contains(&"KIND_CODE"));
+    assert!(f_cols.contains(&"ids"));
+    assert!(f_cols.contains(&"version"));
+    assert!(f_risks.contains(&"ids"));
+    let f_sum = f_sums
+        .iter()
+        .find(|s| s.simple_name == "FinalInitEntity")
+        .unwrap();
+    assert!(f_sum.fields["ids"].persisted);
+    assert!(f_sum.fields["version"].persisted);
+    assert!(!f_sum.fields["KIND_CODE"].persisted);
+
+    // 3. Kotlin data class non-null Boolean (without @Data) flags drift; nullable Boolean? (even with @Data) does NOT
+    let kt_src = r#"package com.shop.model
+
+data class PlainKtVO(
+    val isVip: Boolean,
+    val name: String
+)
+
+@Data
+data class AnnotatedNullableKtVO(
+    val isActive: Boolean?,
+    val isEnabled: kotlin.Boolean,
+    val isReady: kotlin.Boolean?
+)
+"#;
+    let (k_unit, _) = ext
+        .extract_jvm_models(&ctx, "src/main/kotlin/com/shop/model/BoolDrift.kt", kt_src)
+        .expect("extract BoolDrift.kt");
+
+    let plain_meta = parse_meta(&find_node(&k_unit, "type:PlainKtVO").meta_json);
+    assert_eq!(
+        plain_meta["lombok_boolean_is_drift"],
+        serde_json::json!([{"field": "isVip", "wire": "vip"}])
+    );
+    let ann_meta = parse_meta(&find_node(&k_unit, "type:AnnotatedNullableKtVO").meta_json);
+    assert_eq!(
+        ann_meta["lombok_boolean_is_drift"],
+        serde_json::json!([{"field": "isEnabled", "wire": "enabled"}])
+    );
+}

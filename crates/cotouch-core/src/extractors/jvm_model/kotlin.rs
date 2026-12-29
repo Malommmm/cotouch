@@ -146,7 +146,7 @@ fn visit_kotlin_type(
     if supertypes.iter().any(|s| s == "ContextualDeserializer") {
         out.contextual_deserializers.insert(simple_name.clone());
     }
-    let is_mapper = is_mapper_type(rel_path, &ann_names, &supertypes);
+    let is_mapper = is_mapper_type(is_interface, &simple_name, &ann_names, &supertypes);
     let role = resolve_type_role(
         is_enum,
         is_interface,

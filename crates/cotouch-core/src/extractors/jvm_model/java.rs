@@ -136,7 +136,7 @@ fn visit_java_type(
     if supertypes.iter().any(|s| s == "ContextualDeserializer") {
         out.contextual_deserializers.insert(simple_name.clone());
     }
-    let is_mapper = is_mapper_type(rel_path, &ann_names, &supertypes);
+    let is_mapper = is_mapper_type(is_interface, &simple_name, &ann_names, &supertypes);
     let role = resolve_type_role(
         is_enum,
         is_interface,
@@ -330,9 +330,7 @@ fn visit_java_body<'a>(
                         continue;
                     };
                     let fname = node_text(nm_node, src).trim().to_string();
-                    let has_init = decl.child_by_field_name("value").is_some();
-                    let is_final_const =
-                        is_final && (is_static || has_init || is_screaming_snake(&fname));
+                    let is_final_const = is_final && (is_static || is_screaming_snake(&fname));
                     let (meta, skip_wire) = build_field_meta(FieldMetaInput {
                         name: &fname,
                         field_type: f_type,

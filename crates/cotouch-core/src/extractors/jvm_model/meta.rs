@@ -111,14 +111,17 @@ pub(crate) fn is_inline_sql_annotation(simple: &str) -> bool {
     INLINE_SQL_ANNOTATIONS.contains(&simple)
 }
 
-pub(crate) fn is_mapper_type(rel_path: &str, ann_names: &[String], supertypes: &[String]) -> bool {
-    let lower = rel_path.to_ascii_lowercase();
+pub(crate) fn is_mapper_type(
+    is_interface: bool,
+    simple_name: &str,
+    ann_names: &[String],
+    supertypes: &[String],
+) -> bool {
     ann_names.iter().any(|a| a == "Mapper")
         || supertypes
             .iter()
             .any(|s| MAPPER_SUPERTYPES.contains(&s.as_str()))
-        || lower.ends_with("mapper.java")
-        || lower.ends_with("mapper.kt")
+        || (is_interface && simple_name.ends_with("Mapper"))
 }
 
 pub(crate) fn is_ignored_supertype(simple: &str) -> bool {
@@ -315,16 +318,18 @@ pub(crate) fn build_field_meta(input: FieldMetaInput<'_>) -> (JvmFieldMeta, bool
     let db_column = persisted.then(|| explicit_col.unwrap_or_else(|| camel_to_snake(input.name)));
     let has_explicit_json = wire_override.is_some();
     let wire_name = wire_override.unwrap_or_else(|| input.name.to_string());
+    let raw_ty = input.field_type.trim();
     let is_bool_drift_type = if input.is_kotlin {
-        simple_type_name(input.field_type) == "Boolean"
+        !raw_ty.ends_with('?') && raw_ty.rsplit('.').next().map(str::trim) == Some("Boolean")
     } else {
-        input.field_type.trim() == "boolean"
+        raw_ty == "boolean"
     };
-    let lombok_boolean_is_drift = (input.class_has_lombok_accessor || field_has_getter)
-        && !has_explicit_json
-        && !json_ignore
-        && is_bool_drift_type
-        && is_lombok_is_name(input.name);
+    let lombok_boolean_is_drift =
+        (input.is_kotlin || input.class_has_lombok_accessor || field_has_getter)
+            && !has_explicit_json
+            && !json_ignore
+            && is_bool_drift_type
+            && is_lombok_is_name(input.name);
     let is_js_precision_risk =
         !safe_str_fmt && !safe_str_ser && is_js_precision_type(input.field_type);
     let skip_wire = input.is_static
