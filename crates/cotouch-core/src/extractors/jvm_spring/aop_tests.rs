@@ -183,13 +183,36 @@ fn emit_sibling_overrides(idx: &TypeIndex<'_>, collector: &mut UnitCollector) {
     }
 }
 
+pub(super) fn method_node_id(prefix: &str, t: &ParsedType, mi: usize) -> String {
+    let m = &t.methods[mi];
+    let overloaded = t.methods.iter().filter(|x| x.name == m.name).count() > 1;
+    if !overloaded {
+        return format!("{prefix}:{}::{}.{}", t.qfile, t.simple_name, m.name);
+    }
+    let arity = m.params.len();
+    let same_arity = t
+        .methods
+        .iter()
+        .filter(|x| x.name == m.name && x.params.len() == arity)
+        .count()
+        > 1;
+    if same_arity {
+        format!(
+            "{prefix}:{}::{}.{}#{arity}_L{}",
+            t.qfile, t.simple_name, m.name, m.start_line
+        )
+    } else {
+        format!("{prefix}:{}::{}.{}#{arity}", t.qfile, t.simple_name, m.name)
+    }
+}
+
 fn emit_junit_tests(idx: &TypeIndex<'_>, collector: &mut UnitCollector) {
     for t in idx.types {
-        for m in &t.methods {
+        for (mi, m) in t.methods.iter().enumerate() {
             if !m.ann_names.iter().any(|a| is_test_ann(a)) {
                 continue;
             }
-            let test_id = format!("test:{}::{}.{}", t.qfile, t.simple_name, m.name);
+            let test_id = method_node_id("test", t, mi);
             collector.push_node(make_node(
                 test_id.clone(),
                 &t.qfile,

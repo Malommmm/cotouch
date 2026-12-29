@@ -387,6 +387,7 @@ fn parse_method(node: Node<'_>, src: &str, consts: &HashMap<String, String>) -> 
         ann_names: ann_names.clone(),
         return_type,
         params,
+        has_body: body_node.is_some(),
         calls: Vec::new(),
         inline_sqls,
         channels: extract_channel_anns(&annotations, start_line),

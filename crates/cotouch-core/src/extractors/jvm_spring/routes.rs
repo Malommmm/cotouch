@@ -18,22 +18,25 @@ pub(super) fn emit_spring_routes(
     idx: &TypeIndex<'_>,
     context_path: &str,
     collector: &mut UnitCollector,
-) -> HashMap<(usize, usize), Vec<String>> {
-    let mut ep_map: HashMap<(usize, usize), Vec<String>> = HashMap::new();
+) -> HashMap<(usize, usize), Vec<(String, String)>> {
+    let mut ep_map: HashMap<(usize, usize), Vec<(String, String)>> = HashMap::new();
     for (ti, t) in idx.types.iter().enumerate() {
         if t.is_interface || t.is_abstract || t.is_enum || t.is_annotation {
             continue;
         }
         let ancestors = collect_ancestors(idx, ti);
-        let (is_ctrl, meta_prefixes, meta_auth) = resolve_controller_status(idx, t, &ancestors);
+        let anc_refs: Vec<&ParsedType> = ancestors.iter().map(|(_, a)| *a).collect();
+        let (is_ctrl, meta_prefixes, meta_auth) = resolve_controller_status(idx, t, &anc_refs);
         if !is_ctrl {
             continue;
         }
-        let class_prefixes = resolve_class_prefixes(t, &ancestors, &meta_prefixes, context_path);
-        let class_auth = resolve_class_auth(t, &ancestors, &meta_auth);
+        let class_prefixes = resolve_class_prefixes(t, &anc_refs, &meta_prefixes, context_path);
+        let class_auth = resolve_class_auth(t, &anc_refs, &meta_auth);
+        let mut own_keys: HashSet<(&str, usize)> = HashSet::new();
 
         for (mi, m) in t.methods.iter().enumerate() {
-            let super_methods = find_overridden_methods(&ancestors, m);
+            own_keys.insert((m.name.as_str(), m.params.len()));
+            let super_methods = find_overridden_methods(&anc_refs, m);
             let mut routes = extract_method_routes(&m.annotations);
             if routes.is_empty() {
                 for sm in &super_methods {
@@ -47,56 +50,107 @@ pub(super) fn emit_spring_routes(
             if routes.is_empty() {
                 continue;
             }
-            let auth = resolve_method_auth(m, &super_methods, &class_auth);
-            let (body_dtos, path_dtos, untyped_body) = resolve_param_dtos(m, &super_methods);
-            let return_dtos = resolve_return_dtos(m, &super_methods);
+            let eps = emit_route_group(
+                idx,
+                collector,
+                t,
+                m,
+                &super_methods,
+                &class_prefixes,
+                &class_auth,
+                &routes,
+            );
+            ep_map.entry((ti, mi)).or_default().extend(eps);
+        }
 
-            let mut ep_ids = Vec::new();
-            for c_pref in &class_prefixes {
-                for (verb_opt, m_path) in &routes {
-                    let verb = verb_opt.as_deref().unwrap_or("ANY").to_ascii_uppercase();
-                    let canon = join_canon_path(c_pref, m_path);
-                    let ep_id = format!("api:{verb}:{canon}");
-                    let mut meta = json!({
-                        "method": verb,
-                        "canonical_path": canon,
-                        "controller": t.simple_name,
-                        "class_prefix": c_pref,
-                        "handler": m.name,
-                        "has_auth": auth.has_auth,
-                        "is_public": auth.is_public,
-                        "perm_codes": auth.perm_codes.iter().collect::<Vec<_>>(),
-                    });
-                    if untyped_body {
-                        meta["accepts_untyped_body"] = json!(true);
-                    }
-                    collector.push_node(make_node(
-                        ep_id.clone(),
-                        &t.qfile,
-                        NodeKind::Endpoint,
-                        NodeRole::Controller,
-                        format!("{verb} {canon}"),
-                        (m.start_line, m.end_line),
-                        meta,
-                    ));
-                    emit_endpoint_edges(
-                        idx,
-                        collector,
-                        &t.qfile,
-                        &ep_id,
-                        m,
-                        &auth,
-                        &return_dtos,
-                        &body_dtos,
-                        &path_dtos,
-                    );
-                    ep_ids.push(ep_id);
-                }
+        let mut emitted_inherited: HashSet<(&str, usize)> = HashSet::new();
+        for &(anc_ti, anc) in &ancestors {
+            if anc.is_interface {
+                continue;
             }
-            ep_map.insert((ti, mi), ep_ids);
+            for (ami, am) in anc.methods.iter().enumerate() {
+                let key = (am.name.as_str(), am.params.len());
+                if !am.has_body || own_keys.contains(&key) || !emitted_inherited.insert(key) {
+                    continue;
+                }
+                let routes = extract_method_routes(&am.annotations);
+                if routes.is_empty() {
+                    continue;
+                }
+                let eps = emit_route_group(
+                    idx,
+                    collector,
+                    t,
+                    am,
+                    &[],
+                    &class_prefixes,
+                    &class_auth,
+                    &routes,
+                );
+                ep_map.entry((anc_ti, ami)).or_default().extend(eps);
+            }
         }
     }
     ep_map
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_route_group(
+    idx: &TypeIndex<'_>,
+    collector: &mut UnitCollector,
+    t: &ParsedType,
+    m: &ParsedMethod,
+    super_methods: &[&ParsedMethod],
+    class_prefixes: &[String],
+    class_auth: &AuthSpec,
+    routes: &[(Option<String>, String)],
+) -> Vec<(String, String)> {
+    let auth = resolve_method_auth(m, super_methods, class_auth);
+    let (body_dtos, path_dtos, untyped_body) = resolve_param_dtos(m, super_methods);
+    let return_dtos = resolve_return_dtos(m, super_methods);
+    let mut ep_ids = Vec::new();
+    for c_pref in class_prefixes {
+        for (verb_opt, m_path) in routes {
+            let verb = verb_opt.as_deref().unwrap_or("ANY").to_ascii_uppercase();
+            let canon = join_canon_path(c_pref, m_path);
+            let ep_id = format!("api:{verb}:{canon}");
+            let mut meta = json!({
+                "method": verb,
+                "canonical_path": canon,
+                "controller": t.simple_name,
+                "class_prefix": c_pref,
+                "handler": m.name,
+                "has_auth": auth.has_auth,
+                "is_public": auth.is_public,
+                "perm_codes": auth.perm_codes.iter().collect::<Vec<_>>(),
+            });
+            if untyped_body {
+                meta["accepts_untyped_body"] = json!(true);
+            }
+            collector.push_node(make_node(
+                ep_id.clone(),
+                &t.qfile,
+                NodeKind::Endpoint,
+                NodeRole::Controller,
+                format!("{verb} {canon}"),
+                (m.start_line, m.end_line),
+                meta,
+            ));
+            emit_endpoint_edges(
+                idx,
+                collector,
+                &t.qfile,
+                &ep_id,
+                m,
+                &auth,
+                &return_dtos,
+                &body_dtos,
+                &path_dtos,
+            );
+            ep_ids.push((t.qfile.clone(), ep_id));
+        }
+    }
+    ep_ids
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -175,7 +229,7 @@ fn emit_endpoint_edges(
     }
 }
 
-fn collect_ancestors<'a>(idx: &'a TypeIndex<'a>, root: usize) -> Vec<&'a ParsedType> {
+fn collect_ancestors<'a>(idx: &'a TypeIndex<'a>, root: usize) -> Vec<(usize, &'a ParsedType)> {
     let (mut out, mut visited, mut q) = (Vec::new(), HashSet::new(), VecDeque::new());
     visited.insert(root);
     q.push_back((root, 0usize));
@@ -186,7 +240,7 @@ fn collect_ancestors<'a>(idx: &'a TypeIndex<'a>, root: usize) -> Vec<&'a ParsedT
         for sup in &idx.types[cur].supertypes {
             for si in idx.resolve_type_indices(sup) {
                 if visited.insert(si) {
-                    out.push(&idx.types[si]);
+                    out.push((si, &idx.types[si]));
                     q.push_back((si, depth + 1));
                 }
             }
@@ -278,17 +332,24 @@ struct EffectiveAuth {
 fn resolve_class_auth(t: &ParsedType, ancestors: &[&ParsedType], meta_auth: &AuthSpec) -> AuthSpec {
     let mut spec = meta_auth.clone();
     for anc in ancestors.iter().rev() {
-        merge_auth(&mut spec, &extract_auth_spec(&anc.annotations));
+        apply_auth_override(&mut spec, &extract_auth_spec(&anc.annotations));
     }
-    let own = extract_auth_spec(&t.annotations);
-    if own.explicit_public {
-        spec.explicit_public = true;
-        spec.guarded = false;
-        spec.perm_codes.clear();
-    } else {
-        merge_auth(&mut spec, &own);
-    }
+    apply_auth_override(&mut spec, &extract_auth_spec(&t.annotations));
     spec
+}
+
+fn apply_auth_override(dst: &mut AuthSpec, src: &AuthSpec) {
+    if src.explicit_public {
+        dst.explicit_public = true;
+        dst.guarded = false;
+        dst.perm_codes.clear();
+    } else if src.guarded {
+        dst.explicit_public = false;
+        dst.guarded = true;
+        if !src.perm_codes.is_empty() {
+            dst.perm_codes = src.perm_codes.clone();
+        }
+    }
 }
 
 fn resolve_method_auth(

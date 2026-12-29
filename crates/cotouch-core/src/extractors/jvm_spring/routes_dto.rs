@@ -78,6 +78,7 @@ const IGNORED_DTO_TYPES: &[&str] = &[
     "Model",
     "BindingResult",
     "MultipartFile",
+    "var",
     "?",
 ];
 

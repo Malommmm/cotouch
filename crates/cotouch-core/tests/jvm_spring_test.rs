@@ -879,3 +879,305 @@ class KtOrderController(private val redisTemplate: StringRedisTemplate) {
         "enum:OrderStatus"
     ));
 }
+
+#[test]
+fn test_jvm_spring_round1_all_review_fixes() {
+    let ctx = RepoContext::new("r1", Path::new("."));
+    let gateway = GatewayRewriteChain::default();
+    let files = vec![
+        (
+            "src/main/java/com/example/r1/Models.java".into(),
+            r#"package com.example.r1;
+@TableName("trade_order")
+public class TradeOrderDO {
+    private Long id;
+}
+@TableName("audit_log")
+public class AuditLogDO {
+    private Long id;
+}
+public class OrderDTO {
+    private Long id;
+}
+@Mapper
+public interface OrderMapper extends BaseMapper<TradeOrderDO> {
+    TradeOrderDO selectById(Long id);
+    int updateStatus(Long id, Integer status);
+    int updateCustomStatus(TradeOrderDO row);
+    int insertCustomLog(AuditLogDO row);
+}
+"#
+            .into(),
+        ),
+        (
+            "src/main/java/com/example/r1/Services.java".into(),
+            r#"package com.example.r1;
+public interface FlowService {
+    void execute(Long id);
+}
+public abstract class AbstractFlowService implements FlowService {
+}
+@Service
+public class FlowServiceImpl extends AbstractFlowService {
+    @Autowired
+    private OrderMapper orderMapper;
+
+    @Override
+    public void execute(Long id) {
+        orderMapper.updateStatus(id, 3);
+    }
+}
+@Service
+public class DeepAndOverloadService extends ServiceImpl<OrderMapper, TradeOrderDO> {
+    @Autowired
+    private OrderMapper orderMapper;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    public TradeOrderDO query(Long id) {
+        return orderMapper.selectById(id);
+    }
+
+    public void query(OrderDTO dto) {
+        orderMapper.updateStatus(1L, 2);
+    }
+
+    public void customBaseMapper(TradeOrderDO row, AuditLogDO log) {
+        baseMapper.updateCustomStatus(row);
+        this.getBaseMapper().insertCustomLog(log);
+    }
+
+    public void pgUtf8Sql(Long id) {
+        jdbcTemplate.update("UPDATE trade_order SET memo = '已支付' WHERE id::bigint = :id", id);
+    }
+
+    public void hop0(Long id) { hop1(id); }
+    private void hop1(Long id) { hop2(id); }
+    private void hop2(Long id) { hop3(id); }
+    private void hop3(Long id) { hop4(id); }
+    private void hop4(Long id) { orderMapper.updateStatus(id, 4); }
+}
+"#
+            .into(),
+        ),
+        (
+            "src/main/java/com/example/r1/Controllers.java".into(),
+            r#"package com.example.r1;
+@PermitAll
+public abstract class BaseCrudController {
+    @GetMapping("/health")
+    public String health() {
+        return "ok";
+    }
+}
+@RestController
+@RequestMapping("/api/r1")
+@PreAuthorize("hasRole('ADMIN')")
+public class ChildR1Controller extends BaseCrudController {
+    @Autowired
+    private FlowService flowService;
+
+    @PostMapping("/run/{id}")
+    @Async
+    public Object runWithSelfInv(@PathVariable Long id) {
+        this.txHelper();
+        flowService.execute(id);
+        var res = new OrderDTO();
+        return res;
+    }
+
+    @Transactional
+    public void txHelper() {}
+}
+"#
+            .into(),
+        ),
+        (
+            "src/main/java/com/example/r1/BudgetDiamond.java".into(),
+            r#"package com.example.r1;
+@Service
+public class BudgetEntry {
+    @Autowired
+    private BudgetMid mid;
+    public void entry() {
+        a1();
+        mid.hopCross1();
+    }
+    private void a1() { a2(); }
+    private void a2() { a3(); }
+    private void a3() { mid.sharedBridge(); }
+}
+@Service
+public class BudgetMid {
+    @Autowired
+    private BudgetLeaf leaf;
+    public void hopCross1() { sharedBridge(); }
+    public void sharedBridge() { leaf.writeFinal(); }
+}
+@Service
+public class BudgetLeaf {
+    @Autowired
+    private OrderMapper orderMapper;
+    public void writeFinal() {
+        orderMapper.updateStatus(9L, 9);
+    }
+}
+"#
+            .into(),
+        ),
+    ];
+
+    let mut xml_tables = HashMap::new();
+    xml_tables.insert(
+        ("com.example.r1.OrderMapper".into(), "selectById".into()),
+        (BTreeSet::from(["trade_order".into()]), BTreeSet::new()),
+    );
+    xml_tables.insert(
+        ("com.example.r1.OrderMapper".into(), "updateStatus".into()),
+        (BTreeSet::new(), BTreeSet::from(["trade_order".into()])),
+    );
+    xml_tables.insert(
+        (
+            "com.example.r1.OrderMapper".into(),
+            "updateCustomStatus".into(),
+        ),
+        (BTreeSet::new(), BTreeSet::from(["trade_order".into()])),
+    );
+    xml_tables.insert(
+        (
+            "com.example.r1.OrderMapper".into(),
+            "insertCustomLog".into(),
+        ),
+        (BTreeSet::new(), BTreeSet::from(["audit_log".into()])),
+    );
+
+    let models = extract_models(&ctx, &files);
+    let units = extract_jvm_spring_workspace(&ctx, &files, &models, &gateway, &xml_tables)
+        .expect("extract jvm spring round 1");
+    let (nodes, edges) = collect_all(&units);
+
+    // Fix #2: overloaded fn: IDs stay distinct; read-only overload has ZERO WRITES_TABLE
+    let svc_q = "r1:src/main/java/com/example/r1/Services.java";
+    let query_nodes: Vec<&&NodeRow> = nodes
+        .iter()
+        .filter(|n| {
+            n.node_id
+                .starts_with(&format!("fn:{svc_q}::DeepAndOverloadService.query#"))
+        })
+        .collect();
+    assert_eq!(
+        query_nodes.len(),
+        2,
+        "expected 2 disambiguated query overloads"
+    );
+    let ro_node = query_nodes
+        .iter()
+        .find(|n| {
+            has_edge(
+                &edges,
+                &n.node_id,
+                EdgeRelation::ReadsTable,
+                "table:trade_order",
+            ) && !has_edge(
+                &edges,
+                &n.node_id,
+                EdgeRelation::WritesTable,
+                "table:trade_order",
+            )
+        })
+        .expect("read-only query(Long) overload must not carry WRITES_TABLE");
+    let rw_node = query_nodes
+        .iter()
+        .find(|n| {
+            has_edge(
+                &edges,
+                &n.node_id,
+                EdgeRelation::WritesTable,
+                "table:trade_order",
+            )
+        })
+        .expect("write query(OrderDTO) overload must carry WRITES_TABLE");
+    assert_ne!(ro_node.node_id, rw_node.node_id);
+
+    // Fix #7: baseMapper.<custom> and this.getBaseMapper().<custom> hit xml_method_tables
+    let bm_id = format!("fn:{svc_q}::DeepAndOverloadService.customBaseMapper");
+    assert!(has_edge(
+        &edges,
+        &bm_id,
+        EdgeRelation::WritesTable,
+        "table:trade_order"
+    ));
+    assert!(has_edge(
+        &edges,
+        &bm_id,
+        EdgeRelation::WritesTable,
+        "table:audit_log"
+    ));
+
+    // Fix #1: UTF-8 literal + PG ::bigint cast SQL still extracts WRITES_TABLE
+    let pg_id = format!("fn:{svc_q}::DeepAndOverloadService.pgUtf8Sql");
+    assert!(has_edge(
+        &edges,
+        &pg_id,
+        EdgeRelation::WritesTable,
+        "table:trade_order"
+    ));
+
+    // Fix #8: exact 4th intra-class hop + Pareto non-dominating cross budget
+    let hop0_id = format!("fn:{svc_q}::DeepAndOverloadService.hop0");
+    assert!(has_edge(
+        &edges,
+        &hop0_id,
+        EdgeRelation::WritesTable,
+        "table:trade_order"
+    ));
+    let budget_id = "fn:r1:src/main/java/com/example/r1/BudgetDiamond.java::BudgetEntry.entry";
+    assert!(has_edge(
+        &edges,
+        budget_id,
+        EdgeRelation::WritesTable,
+        "table:trade_order"
+    ));
+
+    // Fix #3, #4, #5, #6: Endpoint carries deferred + self_inv, child @PreAuthorize beats ancestor @PermitAll,
+    // no bogus type:var, and abstract intermediate class resolves to FlowServiceImpl
+    let run_id = "api:POST:/api/r1/run/{}";
+    let run_meta = parse_meta(&find_node(&nodes, run_id).meta_json);
+    assert_eq!(run_meta["has_auth"], true);
+    assert_eq!(run_meta["is_public"], false);
+    assert_eq!(run_meta["deferred"], true);
+    assert!(has_edge(
+        &edges,
+        run_id,
+        EdgeRelation::GuardsAuth,
+        "perm:ADMIN"
+    ));
+    assert!(run_meta["spring_self_invocation"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|x| x["callee"] == "txHelper")));
+    assert!(!has_edge(
+        &edges,
+        run_id,
+        EdgeRelation::ReturnsType,
+        "type:var"
+    ));
+    assert!(has_edge(
+        &edges,
+        run_id,
+        EdgeRelation::WritesTable,
+        "table:trade_order"
+    ));
+
+    // Fix #9: unoverridden concrete endpoint from abstract base controller
+    let health_ep = find_node(&nodes, "api:GET:/api/r1/health");
+    let health_meta = parse_meta(&health_ep.meta_json);
+    assert_eq!(health_meta["controller"], "ChildR1Controller");
+    assert_eq!(health_meta["has_auth"], true);
+    assert_eq!(health_meta["is_public"], false);
+    assert!(has_edge(
+        &edges,
+        "api:GET:/api/r1/health",
+        EdgeRelation::GuardsAuth,
+        "perm:ADMIN"
+    ));
+}

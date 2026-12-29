@@ -17,13 +17,15 @@ pub(super) fn walk_body(
         "local_variable_declaration" => {
             if let Some(ty_n) = node.child_by_field_name("type") {
                 let vtype = node_text(ty_n, src).trim().to_string();
-                m.referenced_types.insert(base_simple_type(&vtype));
-                let mut dc = node.walk();
-                for d in node.named_children(&mut dc) {
-                    if d.kind() == "variable_declarator" {
-                        if let Some(nm) = d.child_by_field_name("name") {
-                            m.local_vars
-                                .insert(node_text(nm, src).trim().to_string(), vtype.clone());
+                if vtype != "var" {
+                    m.referenced_types.insert(base_simple_type(&vtype));
+                    let mut dc = node.walk();
+                    for d in node.named_children(&mut dc) {
+                        if d.kind() == "variable_declarator" {
+                            if let Some(nm) = d.child_by_field_name("name") {
+                                m.local_vars
+                                    .insert(node_text(nm, src).trim().to_string(), vtype.clone());
+                            }
                         }
                     }
                 }

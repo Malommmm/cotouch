@@ -393,6 +393,7 @@ fn parse_method(node: Node<'_>, src: &str, str_consts: &HashMap<String, String>)
         ann_names,
         return_type,
         params,
+        has_body: body_node.is_some(),
         calls: Vec::new(),
         inline_sqls,
         channels,

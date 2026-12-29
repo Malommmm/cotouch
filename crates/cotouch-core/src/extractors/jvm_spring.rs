@@ -81,6 +81,7 @@ pub(super) struct ParsedMethod {
     pub ann_names: Vec<String>,
     pub return_type: Option<String>,
     pub params: Vec<ParamInfo>,
+    pub has_body: bool,
     pub calls: Vec<CallSite>,
     pub inline_sqls: Vec<InlineSql>,
     pub channels: Vec<ChannelHit>,
@@ -125,6 +126,7 @@ pub(super) struct TypeIndex<'a> {
     pub entity_tables: HashMap<String, String>,
     pub mapper_entities: HashMap<String, String>,
     pub service_entities: HashMap<String, String>,
+    pub service_mappers: HashMap<String, String>,
     pub jpa_repo_entities: HashMap<String, String>,
     pub model_fqcn_by_simple: HashMap<String, Vec<String>>,
     pub model_methods_by_type: HashMap<String, BTreeSet<String>>,
@@ -138,8 +140,12 @@ impl<'a> TypeIndex<'a> {
     pub(super) fn build(types: &'a [ParsedType], models: &[JvmTypeSummary]) -> Self {
         let (mut by_fqcn, mut by_simple) = (HashMap::new(), HashMap::<&'a str, Vec<usize>>::new());
         let (mut known_enums, mut entity_tables) = (HashSet::new(), HashMap::new());
-        let (mut mapper_entities, mut service_entities, mut jpa_repo_entities) =
-            (HashMap::new(), HashMap::new(), HashMap::new());
+        let (mut mapper_entities, mut service_entities, mut service_mappers, mut jpa_repo_entities) = (
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
         let (mut model_fqcn_by_simple, mut model_methods_by_type) =
             (HashMap::<String, Vec<String>>::new(), HashMap::new());
         let mut model_is_mapper = HashMap::new();
@@ -163,6 +169,7 @@ impl<'a> TypeIndex<'a> {
                 &m.generic_super_args,
                 &mut mapper_entities,
                 &mut service_entities,
+                &mut service_mappers,
                 &mut jpa_repo_entities,
             );
             model_fqcn_by_simple
@@ -206,6 +213,7 @@ impl<'a> TypeIndex<'a> {
                 &t.generic_super_args,
                 &mut mapper_entities,
                 &mut service_entities,
+                &mut service_mappers,
                 &mut jpa_repo_entities,
             );
             for sup in &t.supertypes {
@@ -231,6 +239,7 @@ impl<'a> TypeIndex<'a> {
             entity_tables,
             mapper_entities,
             service_entities,
+            service_mappers,
             jpa_repo_entities,
             model_fqcn_by_simple,
             model_methods_by_type,
@@ -284,6 +293,7 @@ fn register_generic_entities(
     generic_super_args: &[(String, Vec<String>)],
     mapper_entities: &mut HashMap<String, String>,
     service_entities: &mut HashMap<String, String>,
+    service_mappers: &mut HashMap<String, String>,
     jpa_repo_entities: &mut HashMap<String, String>,
 ) {
     for (base, args) in generic_super_args {
@@ -301,6 +311,10 @@ fn register_generic_entities(
                 }
             }
             "ServiceImpl" | "MPJBaseServiceImpl" | "MpjBaseServiceImpl" => {
+                if let Some(mp) = args.first() {
+                    service_mappers.insert(simple.into(), mp.clone());
+                    service_mappers.insert(fqcn.into(), mp.clone());
+                }
                 if let Some(ent) = args.get(1) {
                     service_entities.insert(simple.into(), ent.clone());
                     service_entities.insert(fqcn.into(), ent.clone());
@@ -343,6 +357,24 @@ impl UnitCollector {
             (edge.src_id.clone(), edge.dst_id.clone(), edge.relation),
             edge,
         );
+    }
+
+    pub(super) fn merge_node_meta(&mut self, qfile: &str, node_id: &str, patch: &[(&str, Value)]) {
+        let Some(node) = self
+            .units
+            .get_mut(qfile)
+            .and_then(|(ns, _)| ns.get_mut(node_id))
+        else {
+            return;
+        };
+        if let Ok(mut meta) = serde_json::from_str::<Value>(&node.meta_json) {
+            if let Some(obj) = meta.as_object_mut() {
+                for (k, v) in patch {
+                    obj.insert((*k).to_string(), v.clone());
+                }
+                node.meta_json = meta.to_string();
+            }
+        }
     }
 
     pub(super) fn into_vec(self) -> Vec<(String, ExtractedUnit)> {

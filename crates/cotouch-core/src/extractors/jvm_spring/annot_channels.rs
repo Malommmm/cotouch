@@ -80,51 +80,53 @@ pub(in crate::extractors::jvm_spring) fn sanitize_sql(raw: &str) -> String {
     ] {
         s = s.replace(tag, " ");
     }
-    let bytes = s.as_bytes();
-    let (mut out, mut i, mut in_q) = (String::with_capacity(s.len()), 0usize, None::<u8>);
-    while i < bytes.len() {
-        let b = bytes[i];
+    let chars: Vec<char> = s.chars().collect();
+    let (mut out, mut i, mut in_q) = (String::with_capacity(s.len()), 0usize, None::<char>);
+    while i < chars.len() {
+        let c = chars[i];
         if let Some(q) = in_q {
-            out.push(b as char);
-            if b == q && (i == 0 || bytes[i - 1] != b'\\') {
+            out.push(c);
+            if c == '\\' && i + 1 < chars.len() {
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == q {
                 in_q = None;
             }
             i += 1;
             continue;
         }
-        if b == b'\'' || b == b'"' {
-            in_q = Some(b);
-            out.push(b as char);
+        let prev = i.checked_sub(1).map(|k| chars[k]);
+        let next = chars.get(i + 1).copied();
+        if c == '\'' || c == '"' {
+            in_q = Some(c);
+            out.push(c);
             i += 1;
-        } else if (b == b'#' || b == b'$') && bytes.get(i + 1) == Some(&b'{') {
+        } else if (c == '#' || c == '$') && next == Some('{') {
             out.push('?');
             i += 2;
-            while i < bytes.len() && bytes[i] != b'}' {
+            while i < chars.len() && chars[i] != '}' {
                 i += 1;
             }
-            i = (i + 1).min(bytes.len());
-        } else if b == b'<'
-            && bytes
-                .get(i + 1)
-                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'/')
-        {
+            i = (i + 1).min(chars.len());
+        } else if c == '<' && next.is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '/') {
             out.push(' ');
-            while i < bytes.len() && bytes[i] != b'>' {
+            while i < chars.len() && chars[i] != '>' {
                 i += 1;
             }
-            i = (i + 1).min(bytes.len());
-        } else if b == b':'
-            && bytes
-                .get(i + 1)
-                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+            i = (i + 1).min(chars.len());
+        } else if c == ':'
+            && prev != Some(':')
+            && next.is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
         {
             out.push('?');
             i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
         } else {
-            out.push(b as char);
+            out.push(c);
             i += 1;
         }
     }
@@ -155,4 +157,24 @@ pub(in crate::extractors::jvm_spring) fn split_top_level_plus(expr: &str) -> Vec
         out.push(cur.trim().to_string());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_sql;
+
+    #[test]
+    fn test_sanitize_sql_preserves_utf8_and_pg_casts() {
+        let raw = "UPDATE trade_order SET state = '已支付', uid = :uid WHERE id::bigint = #{id} /* 中文注释 */";
+        let got = sanitize_sql(raw);
+        assert!(got.contains("'已支付'"), "UTF-8 literal corrupted: {got}");
+        assert!(
+            got.contains("/* 中文注释 */"),
+            "UTF-8 comment corrupted: {got}"
+        );
+        assert!(got.contains("id::bigint"), "PG cast corrupted: {got}");
+        assert!(!got.contains("id:?"), "PG cast turned into param: {got}");
+        assert!(got.contains("uid = ?"), "named param not sanitized: {got}");
+        assert!(got.contains("= ?"), "MyBatis param not sanitized: {got}");
+    }
 }
