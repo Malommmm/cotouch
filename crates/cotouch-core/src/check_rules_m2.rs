@@ -86,6 +86,19 @@ fn rule_unbound_mapper_xml(
         {
             continue;
         }
+        let Some(xv) = parse_json(&xml.meta_json) else {
+            continue;
+        };
+        let mapper_fqcn = mv.get("fqcn").and_then(Value::as_str).unwrap_or("");
+        let xml_ns = xv.get("namespace").and_then(Value::as_str).unwrap_or("");
+        if !mapper_fqcn.is_empty()
+            && !xml_ns.is_empty()
+            && mapper_fqcn.contains('.')
+            && xml_ns.contains('.')
+            && mapper_fqcn != xml_ns
+        {
+            continue;
+        }
         if !opts.all
             && !touched_set.contains(mapper.file.as_str())
             && !touched_set.contains(xml.file.as_str())
@@ -173,7 +186,9 @@ fn rule_ddl_column_unsynced(
 
         for ent in entities {
             let mut ent_cols = BTreeSet::new();
-            collect_entity_db_columns(g, &ent.node_id, &mut ent_cols, &mut HashSet::new());
+            if collect_entity_db_columns(g, &ent.node_id, &mut ent_cols, &mut HashSet::new()) {
+                continue;
+            }
             let missing: Vec<&String> = cols
                 .iter()
                 .filter(|c| !ent_cols.contains(*c))
@@ -207,23 +222,25 @@ fn collect_entity_db_columns(
     nid: &str,
     out: &mut BTreeSet<String>,
     vis: &mut HashSet<String>,
-) {
+) -> bool {
     if !vis.insert(nid.to_string()) {
-        return;
+        return false;
     }
     let Some(n) = g.nodes.get(nid).filter(|n| !is_unresolved(n)) else {
-        return;
+        return true;
     };
     for c in json_str_set(&n.meta_json, "db_columns") {
         out.insert(c.to_ascii_lowercase());
     }
+    let mut incomplete = false;
     for e in g
         .edges
         .iter()
         .filter(|e| e.src_id == nid && e.relation == EdgeRelation::EmbedsStruct)
     {
-        collect_entity_db_columns(g, &e.dst_id, out, vis);
+        incomplete |= collect_entity_db_columns(g, &e.dst_id, out, vis);
     }
+    incomplete
 }
 
 fn rule_entity_field_unsynced(
@@ -338,6 +355,12 @@ fn rule_store_member_missing(
         else {
             continue;
         };
+        if parse_json(&store_node.meta_json)
+            .and_then(|v| v.get("members_incomplete")?.as_bool())
+            .unwrap_or(false)
+        {
+            continue;
+        }
         let members = json_str_set(&store_node.meta_json, "members");
         if members.is_empty() {
             continue;

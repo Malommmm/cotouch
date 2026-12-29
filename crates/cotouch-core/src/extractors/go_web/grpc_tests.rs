@@ -9,7 +9,7 @@ use super::gorm_effects::{collect_local_var_types, emit_effects, scan_body_effec
 use super::routes::scan_routes_and_grpc;
 use super::structs::extract_receiver_type;
 use super::{named_children_vec, node_lines, node_text, simple_go_type, GoCollector};
-use crate::extractors::{normalize_disk_path, rel_under_root, RepoContext};
+use crate::extractors::{normalize_disk_path, read_lossy, rel_under_root, RepoContext};
 use crate::schema::{EdgeRelation, NodeKind, NodeRole};
 
 struct FuncRecord<'a> {
@@ -340,7 +340,7 @@ fn scan_sibling_go_symbols(ctx: &RepoContext<'_>, rel_path: &str) -> HashMap<Str
         {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&p) else {
+        let Some(text) = read_lossy(&p) else {
             continue;
         };
         let qsib = ctx.qualify_file(&sib_rel);

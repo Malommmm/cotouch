@@ -34,6 +34,7 @@ pub(crate) struct StoreSpec {
     pub store_node_id: String,
     pub actions: BTreeSet<String>,
     pub members: BTreeSet<String>,
+    pub members_incomplete: bool,
 }
 #[derive(Debug, Default)]
 struct WorkspaceTables {

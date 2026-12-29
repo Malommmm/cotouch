@@ -103,6 +103,8 @@
       "command": "check_all",
       "assert_medium_codes": ["COHORT_AUTH_ASYMMETRY"],
       "assert_target_files": ["server/pub.go"],
+      "assert_stdout_contains": ["/api/pub/d"],
+      "assert_stdout_absent": ["/api/pub/c"],
       "assert_strict_exit_code": 0
     },
     {

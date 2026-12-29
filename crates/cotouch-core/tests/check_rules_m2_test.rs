@@ -1066,3 +1066,193 @@ fn test_fix_r1_sqlx_incremental_preserves_table_meta_and_migration_delete_update
         rep3.findings
     );
 }
+
+#[test]
+fn test_fix_r2_cross_package_same_name_mapper_no_false_unbound() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+    write_file(
+        repo,
+        "src/main/java/acme/alpha/OrderMapper.java",
+        "package acme.alpha;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { String selectAlpha(Long id); }\n",
+    );
+    write_file(
+        repo,
+        "src/main/resources/mapper/alpha/OrderMapper.xml",
+        "<mapper namespace=\"acme.alpha.OrderMapper\">\n  <select id=\"selectAlpha\">SELECT id FROM t_alpha WHERE id = #{id}</select>\n</mapper>\n",
+    );
+    write_file(
+        repo,
+        "src/main/java/acme/beta/OrderMapper.java",
+        "package acme.beta;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { String selectBeta(Long id); }\n",
+    );
+    write_file(
+        repo,
+        "src/main/resources/mapper/beta/OrderMapper.xml",
+        "<mapper namespace=\"acme.beta.OrderMapper\">\n  <select id=\"selectBeta\">SELECT id FROM t_beta WHERE id = #{id}</select>\n</mapper>\n",
+    );
+    init_git_repo(repo);
+    let store = index_workspace(repo, &[]).expect("index");
+    let rep = run_check(
+        repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("check");
+    assert!(
+        rep.findings
+            .iter()
+            .all(|f| f.code != "UNBOUND_MAPPER_XML_METHOD"),
+        "cross-package same-name mappers must NOT false-trigger UNBOUND_MAPPER_XML_METHOD: {:?}",
+        rep.findings
+    );
+}
+
+#[test]
+fn test_fix_r2_pinia_state_method_block_and_incomplete_guard() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+    write_file(
+        repo,
+        "web/src/store/useMethodStore.ts",
+        "import { defineStore } from 'pinia'\nexport const useMethodStore = defineStore('method-auth', {\n  state() {\n    return { token: '' }\n  },\n  actions: { setToken() {} },\n})\n",
+    );
+    write_file(
+        repo,
+        "web/src/store/useBlockStore.ts",
+        "import { defineStore } from 'pinia'\nexport const useBlockStore = defineStore('block-auth', {\n  state: () => {\n    return { token: '' }\n  },\n  actions: { setToken() {} },\n})\n",
+    );
+    write_file(
+        repo,
+        "web/src/store/useDynStore.ts",
+        "import { defineStore } from 'pinia'\ndeclare function createInitialState(): any\nexport const useDynStore = defineStore('dyn-auth', {\n  state: () => createInitialState(),\n  actions: { setToken() {} },\n})\n",
+    );
+    write_file(
+        repo,
+        "web/src/store/useSpreadStore.ts",
+        "import { defineStore } from 'pinia'\nconst defaults = { roles: [] }\nexport const useSpreadStore = defineStore('spread-auth', {\n  state: () => ({ ...defaults, token: '' }),\n})\n",
+    );
+    write_file(
+        repo,
+        "web/src/store/useZustandBlock.ts",
+        "import { create } from 'zustand'\nexport const useZustandBlock = create((set: any) => {\n  return { count: 0, inc: () => set({}) }\n})\n",
+    );
+    write_file(
+        repo,
+        "web/src/views/Consumer.ts",
+        "import { useMethodStore } from '../store/useMethodStore'\nimport { useBlockStore } from '../store/useBlockStore'\nimport { useDynStore } from '../store/useDynStore'\nimport { useSpreadStore } from '../store/useSpreadStore'\nimport { useZustandBlock } from '../store/useZustandBlock'\nexport function useAll() {\n  const m = useMethodStore()\n  m.$patch({ token: 'a' })\n  const b = useBlockStore()\n  b.$patch({ token: 'b' })\n  const d = useDynStore()\n  const sp = useSpreadStore()\n  const z = useZustandBlock((s: any) => s.count)\n  return [m.token, b.token, d.dynamicField, sp.roles, z]\n}\n",
+    );
+    init_git_repo(repo);
+    let store = index_workspace(repo, &[]).expect("index");
+    for nid in ["store:dyn-auth", "store:spread-auth"] {
+        let meta: String = store
+            .conn()
+            .query_row(
+                "SELECT meta_json FROM nodes WHERE node_id = ?1",
+                [nid],
+                |r| r.get(0),
+            )
+            .expect("store meta");
+        assert!(
+            meta.contains("\"members_incomplete\":true"),
+            "{nid} must record members_incomplete=true: {meta}"
+        );
+    }
+    let rep = run_check(
+        repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("check");
+    assert!(
+        rep.findings
+            .iter()
+            .all(|f| f.code != "STORE_MEMBER_MISSING"),
+        "expected 0 STORE_MEMBER_MISSING across method/block/dynamic/spread/zustand stores: {:?}",
+        rep.findings
+    );
+}
+
+#[test]
+fn test_fix_r2_go_gorm_model_embed_no_false_ddl_column_unsynced() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+    write_file(
+        repo,
+        "db/V1__orders.sql",
+        "CREATE TABLE t_orders (id BIGINT, created_at TIMESTAMP, order_no VARCHAR(64));\n",
+    );
+    write_file(
+        repo,
+        "models/order.go",
+        "package models\nimport \"gorm.io/gorm\"\ntype Order struct {\n\tgorm.Model\n\tOrderNo string `gorm:\"column:order_no\"`\n}\nfunc (Order) TableName() string { return \"t_orders\" }\n",
+    );
+    init_git_repo(repo);
+    let store = index_workspace(repo, &[]).expect("index");
+    let rep = run_check(
+        repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("check");
+    assert_eq!(
+        rep.high_count, 0,
+        "unexpected HIGH findings: {:?}",
+        rep.findings
+    );
+    assert!(
+        rep.findings.iter().all(|f| f.code != "DDL_COLUMN_UNSYNCED"),
+        "gorm.Model embedded entity must NOT false-trigger DDL_COLUMN_UNSYNCED: {:?}",
+        rep.findings
+    );
+}
+
+#[test]
+fn test_fix_r2_permission_code_all_mode_medium_only() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+    write_file(
+        repo,
+        "src/main/java/acme/web/OrderController.java",
+        "package acme.web;\nimport org.springframework.security.access.prepost.PreAuthorize;\nimport org.springframework.web.bind.annotation.PostMapping;\nimport org.springframework.web.bind.annotation.RestController;\n@RestController\npublic class OrderController {\n  @PostMapping(\"/admin\")\n  @PreAuthorize(\"hasRole('ADMIN')\")\n  public void adminOnly() {}\n  @PostMapping(\"/internal\")\n  @PreAuthorize(\"@ss.hasPermi('order:internal')\")\n  public void internalOp() {}\n  @PostMapping(\"/refund\")\n  @PreAuthorize(\"@ss.hasPermi('order:refund')\")\n  public void refund() {}\n}\n",
+    );
+    write_file(
+        repo,
+        "web/src/views/OrderRefund.vue",
+        "<template><button v-hasPermi=\"['order:refund']\">Refund</button></template>\n<script setup lang=\"ts\"></script>\n",
+    );
+    init_git_repo(repo);
+    let store = index_workspace(repo, &[]).expect("index");
+    let rep = run_check(
+        repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("check");
+    assert_eq!(
+        rep.high_count, 0,
+        "unpaired permission codes in --all mode must NOT be HIGH: {:?}",
+        rep.findings
+    );
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.severity == ChecklistSeverity::Medium
+                && f.code == "PERMISSION_CODE_UNSYNCED"
+                && f.message.contains("order:internal")
+        }),
+        "expected MEDIUM advisory for unpaired backend permission order:internal: {:?}",
+        rep.findings
+    );
+}

@@ -73,6 +73,11 @@ pub(super) fn rule_permission_code_unsynced(
         out
     };
 
+    let (sev, key_prefix) = if opts.all {
+        (ChecklistSeverity::Medium, "remind")
+    } else {
+        (ChecklistSeverity::High, "break")
+    };
     for (code, files) in &fe_perms {
         if be_perms.contains_key(code) {
             continue;
@@ -91,10 +96,10 @@ pub(super) fn rule_permission_code_unsynced(
                     }
                 }
                 findings.push(mk_finding(
-                    ChecklistSeverity::High,
+                    sev,
                     "PERMISSION_CODE_UNSYNCED",
                     (f, 1, 1),
-                    format!("break:PERMISSION_CODE_UNSYNCED:fe:{code}:{f}"),
+                    format!("{key_prefix}:PERMISSION_CODE_UNSYNCED:fe:{code}:{f}"),
                     format!("Frontend permission code '{code}' has no matching backend guard"),
                     rel,
                 ));
@@ -119,10 +124,10 @@ pub(super) fn rule_permission_code_unsynced(
                     }
                 }
                 findings.push(mk_finding(
-                    ChecklistSeverity::High,
+                    sev,
                     "PERMISSION_CODE_UNSYNCED",
                     (f, 1, 1),
-                    format!("break:PERMISSION_CODE_UNSYNCED:be:{code}:{f}"),
+                    format!("{key_prefix}:PERMISSION_CODE_UNSYNCED:be:{code}:{f}"),
                     format!("Backend permission code '{code}' has no matching frontend guard"),
                     rel,
                 ));

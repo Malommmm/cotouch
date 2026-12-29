@@ -33,6 +33,19 @@ pub(crate) use dto::{
 use dto::{extract_json_stringify_obj, extract_object_keys_info, obj_str};
 pub(crate) use stores::match_store_def;
 
+fn store_meta(hook: &str, st_keys: &[String], spec: &StoreSpec) -> Value {
+    let mut meta = json!({
+        "hook": hook,
+        "state": st_keys,
+        "actions": spec.actions,
+        "members": spec.members,
+    });
+    if spec.members_incomplete {
+        meta["members_incomplete"] = json!(true);
+    }
+    meta
+}
+
 pub(crate) fn merge_store_edge_meta(
     existing_json: &str,
     used: &[String],
@@ -341,13 +354,14 @@ impl<'a> FileExtractCtx<'a> {
                         .map(Expression::get_inner_expression)
                     {
                         if let Some((spec, st_keys)) = match_store_def("default", call) {
+                            let meta = store_meta("default", &st_keys, &spec);
                             self.add_node(
                                 spec.store_node_id.clone(),
                                 NodeKind::Store,
                                 NodeRole::FeStore,
                                 "default".into(),
                                 self.lines.span_lines(ed.span),
-                                json!({ "hook": "default", "state": st_keys, "actions": spec.actions, "members": spec.members }),
+                                meta,
                             );
                             self.st.local_stores.insert("default".into(), spec);
                         }
@@ -412,13 +426,14 @@ impl<'a> FileExtractCtx<'a> {
                                         self.st.local_axios.insert(vn, base);
                                     } else if let Some((spec, st_keys)) = match_store_def(&vn, call)
                                     {
+                                        let meta = store_meta(&vn, &st_keys, &spec);
                                         self.add_node(
                                             spec.store_node_id.clone(),
                                             NodeKind::Store,
                                             NodeRole::FeStore,
                                             vn.clone(),
                                             self.lines.span_lines(d.span),
-                                            json!({ "hook": vn, "state": st_keys, "actions": spec.actions, "members": spec.members }),
+                                            meta,
                                         );
                                         self.st.local_stores.insert(vn, spec);
                                     }

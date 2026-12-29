@@ -233,12 +233,14 @@
       "id": "GW_16_pure_node_server_router_isolation",
       "category": "node_server",
       "files": {
-        "server/package.json": "{\"name\":\"acme-node-api\",\"dependencies\":{\"express\":\"^4.19.0\",\"koa\":\"^2.15.0\",\"@nestjs/core\":\"^10.0.0\"}}\n",
-        "server/src/app.ts": "import express from 'express'\nconst app = express()\napp.get('/api/node/ping', (_req, res) => res.send('pong'))\nexport default app\n"
+        "package.json": "{\"name\":\"acme-node-api\",\"dependencies\":{\"express\":\"^4.19.0\"}}\n",
+        "src/router/orders.ts": "import express from 'express'\nconst app = express()\nconst routeMeta = { path: '/api/node/ping', component: 'Orders' }\napp.get('/api/node/ping', (_req, res) => res.send('pong'))\nexport { app, routeMeta }\n"
       },
-      "command": "check_all",
-      "assert_zero_findings": true,
-      "assert_strict_exit_code": 0
+      "command": "brief",
+      "query": "/api/node/ping",
+      "assert_brief_hits": ["api:GET:/api/node/ping"],
+      "assert_stdout_contains": ["\"kind\": \"endpoint\"", "\"role\": \"controller\""],
+      "assert_stdout_absent": ["fe_page", "FE_PAGE"]
     },
     {
       "id": "GW_17_prune_always_unpackage_and_uni_modules",
@@ -315,6 +317,8 @@
       "command": "check_all",
       "assert_medium_codes": ["COHORT_AUTH_ASYMMETRY"],
       "assert_target_files": ["src/main/java/acme/OrderAdminController.java"],
+      "assert_stdout_contains": ["/force-close"],
+      "assert_stdout_absent": ["/webhook", "/callback"],
       "assert_strict_exit_code": 0
     },
     {

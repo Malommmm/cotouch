@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use oxc_ast::ast::*;
 
-use super::dto::{expr_to_url_string, extract_object_keys, key_str, obj_prop, obj_str, stmt_decl};
+use super::dto::{expr_to_url_string, extract_object_keys, key_str, obj_str, stmt_decl};
 use super::FileExtractCtx;
 use crate::extractors::ts_resolver::StoreSpec;
 use crate::schema::EdgeRelation;
@@ -153,11 +153,12 @@ pub(crate) fn match_store_def(
     if cname != "defineStore" && cname != "create" {
         return None;
     }
-    let (mut skey, mut actions, mut state_keys, mut members) = (
+    let (mut skey, mut actions, mut state_keys, mut members, mut incomplete) = (
         var_name.to_string(),
         BTreeSet::new(),
         Vec::new(),
         BTreeSet::new(),
+        false,
     );
     if cname == "defineStore" {
         if let Some(s) = call
@@ -179,75 +180,74 @@ pub(crate) fn match_store_def(
                     if let Some(id_p) = obj_str(obj, "id") {
                         skey = id_p;
                     }
-                    if let Some(Expression::ObjectExpression(ao)) =
-                        obj_prop(obj, "actions").map(Expression::get_inner_expression)
-                    {
-                        actions.extend(extract_object_keys(ao));
-                    }
-                    if let Some(Expression::ObjectExpression(go)) =
-                        obj_prop(obj, "getters").map(Expression::get_inner_expression)
-                    {
-                        members.extend(extract_object_keys(go));
-                    }
-                    if let Some(Expression::ArrowFunctionExpression(af)) =
-                        obj_prop(obj, "state").map(Expression::get_inner_expression)
-                    {
-                        if let Some(Expression::ObjectExpression(so)) = af
-                            .body
-                            .as_expression()
-                            .map(Expression::get_inner_expression)
-                        {
-                            state_keys = extract_object_keys(so);
+                    for prop in &obj.properties {
+                        match prop {
+                            ObjectPropertyKind::SpreadProperty(_) => incomplete = true,
+                            ObjectPropertyKind::MethodProperty(m)
+                                if key_str(&m.key).as_deref() == Some("state") =>
+                            {
+                                incomplete |= visit_returned_objects(
+                                    m.value.body.as_deref(),
+                                    None,
+                                    &mut |so| state_keys.extend(extract_object_keys(so)),
+                                );
+                            }
+                            ObjectPropertyKind::ObjectProperty(op) => {
+                                let k = key_str(&op.key);
+                                let val = op.value.get_inner_expression();
+                                match k.as_deref() {
+                                    Some("actions") => {
+                                        if let Expression::ObjectExpression(ao) = val {
+                                            actions.extend(extract_object_keys(ao));
+                                            incomplete |= obj_has_spread(ao);
+                                        } else {
+                                            incomplete = true;
+                                        }
+                                    }
+                                    Some("getters") => {
+                                        if let Expression::ObjectExpression(go) = val {
+                                            members.extend(extract_object_keys(go));
+                                            incomplete |= obj_has_spread(go);
+                                        } else {
+                                            incomplete = true;
+                                        }
+                                    }
+                                    Some("state") => {
+                                        incomplete |= visit_fn_returned_objects(val, &mut |so| {
+                                            state_keys.extend(extract_object_keys(so));
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
-                Expression::ArrowFunctionExpression(af) => {
-                    if let ArrowFunctionBody::FunctionBody(fb) = &af.body {
-                        for s in &fb.statements {
-                            if let Statement::ReturnStatement(r) = s {
-                                if let Some(Expression::ObjectExpression(ro)) =
-                                    r.argument.as_ref().map(Expression::get_inner_expression)
-                                {
-                                    members.extend(extract_object_keys(ro));
-                                }
-                            } else if let Some((Declaration::FunctionDeclaration(f), _)) =
-                                stmt_decl(s)
-                            {
-                                if let Some(id) = &f.id {
-                                    actions.insert(id.name.to_string());
-                                }
-                            } else if let Some((Declaration::VariableDeclaration(vd), _)) =
-                                stmt_decl(s)
-                            {
-                                for d in &vd.declarations {
-                                    if let (Some(n), Some(init)) =
-                                        (d.id.get_identifier_name(), &d.init)
-                                    {
-                                        if init.get_inner_expression().is_function() {
-                                            actions.insert(n.to_string());
-                                        } else {
-                                            state_keys.push(n.to_string());
-                                        }
-                                    }
-                                }
-                            }
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
+                    incomplete |= visit_fn_returned_objects(arg, &mut |ro| {
+                        members.extend(extract_object_keys(ro));
+                    });
+                    if let Expression::ArrowFunctionExpression(af) = arg {
+                        if let ArrowFunctionBody::FunctionBody(fb) = &af.body {
+                            collect_setup_store_locals(fb, &mut actions, &mut state_keys);
+                        }
+                    } else if let Expression::FunctionExpression(f) = arg {
+                        if let Some(fb) = &f.body {
+                            collect_setup_store_locals(fb, &mut actions, &mut state_keys);
                         }
                     }
                 }
                 _ => {}
             }
         }
-    } else if let Some(Expression::ArrowFunctionExpression(af)) = call
+    } else if let Some(arg0) = call
         .arguments
         .first()
         .and_then(Argument::as_expression)
         .map(Expression::get_inner_expression)
     {
-        if let Some(Expression::ObjectExpression(so)) = af
-            .body
-            .as_expression()
-            .map(Expression::get_inner_expression)
-        {
+        incomplete |= visit_fn_returned_objects(arg0, &mut |so| {
             for p in &so.properties {
                 if let Some(k) = p.key().and_then(key_str) {
                     if p.as_property()
@@ -259,7 +259,7 @@ pub(crate) fn match_store_def(
                     }
                 }
             }
-        }
+        });
     }
     members.extend(state_keys.iter().cloned());
     members.extend(actions.iter().cloned());
@@ -268,9 +268,88 @@ pub(crate) fn match_store_def(
             store_node_id: format!("store:{skey}"),
             actions,
             members,
+            members_incomplete: incomplete,
         },
         state_keys,
     ))
+}
+
+fn obj_has_spread(obj: &ObjectExpression<'_>) -> bool {
+    obj.properties
+        .iter()
+        .any(|p| matches!(p, ObjectPropertyKind::SpreadProperty(_)))
+}
+
+fn visit_fn_returned_objects(
+    expr: &Expression<'_>,
+    on_obj: &mut impl FnMut(&ObjectExpression<'_>),
+) -> bool {
+    match expr.get_inner_expression() {
+        Expression::ArrowFunctionExpression(af) => match &af.body {
+            ArrowFunctionBody::FunctionBody(fb) => visit_returned_objects(Some(fb), None, on_obj),
+            _ => visit_returned_objects(None, af.body.as_expression(), on_obj),
+        },
+        Expression::FunctionExpression(f) => {
+            visit_returned_objects(f.body.as_deref(), None, on_obj)
+        }
+        _ => true,
+    }
+}
+
+fn visit_returned_objects(
+    body: Option<&FunctionBody<'_>>,
+    expr_body: Option<&Expression<'_>>,
+    on_obj: &mut impl FnMut(&ObjectExpression<'_>),
+) -> bool {
+    if let Some(e) = expr_body {
+        return match e.get_inner_expression() {
+            Expression::ObjectExpression(o) => {
+                on_obj(o);
+                obj_has_spread(o)
+            }
+            _ => true,
+        };
+    }
+    let Some(fb) = body else { return true };
+    let (mut saw_ret, mut incomplete) = (false, false);
+    for s in &fb.statements {
+        if let Statement::ReturnStatement(r) = s {
+            saw_ret = true;
+            if let Some(Expression::ObjectExpression(o)) =
+                r.argument.as_ref().map(Expression::get_inner_expression)
+            {
+                on_obj(o);
+                incomplete |= obj_has_spread(o);
+            } else {
+                incomplete = true;
+            }
+        }
+    }
+    !saw_ret || incomplete
+}
+
+fn collect_setup_store_locals(
+    fb: &FunctionBody<'_>,
+    actions: &mut BTreeSet<String>,
+    state_keys: &mut Vec<String>,
+) {
+    for s in &fb.statements {
+        if let Some((Declaration::FunctionDeclaration(f), _)) = stmt_decl(s) {
+            if let Some(id) = &f.id {
+                actions.insert(id.name.to_string());
+            }
+        } else if let Some((Declaration::VariableDeclaration(vd), _)) = stmt_decl(s) {
+            for d in &vd.declarations {
+                if let (Some(n), Some(init)) = (d.id.get_identifier_name(), &d.init) {
+                    if init.get_inner_expression().is_function() {
+                        actions.insert(n.to_string());
+                    } else {
+                        state_keys.push(n.to_string());
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn extract_selector_members(expr: &Expression<'_>) -> Vec<String> {

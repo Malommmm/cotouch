@@ -1,6 +1,6 @@
 use crate::brief_check::{query_requirements_for_files, run_check, CheckOptions};
 use crate::extractors::{canonicalize_http_path, normalize_disk_path};
-use crate::indexer::{has_own_git, is_pruned_rel_path, run_git_isolated};
+use crate::indexer::{has_own_git, is_pruned_rel_path, read_git_head_fast};
 use crate::schema::{ChecklistKind, ChecklistSeverity, ChecklistStatus};
 use crate::{Result, Store};
 use rusqlite::{params, Transaction, TransactionBehavior};
@@ -64,8 +64,8 @@ pub fn refresh_diff_ledger(
         normalize_disk_path(root),
     );
     let head_sha = if has_own_git(root, &norm_root) {
-        run_git_isolated(&norm_root, &["rev-parse", "--short=12", "HEAD"])
-            .map(|s| s.trim().to_string())
+        read_git_head_fast(&norm_root)
+            .map(|s| s.chars().take(12).collect())
             .unwrap_or_default()
     } else {
         String::new()
