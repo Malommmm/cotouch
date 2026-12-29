@@ -1329,9 +1329,14 @@ pub(crate) fn format_slice_bundle(b: &SliceBundle) -> String {
         b.sliced_lines, b.total_file_lines, b.seed_region_id
     );
     for r in &b.regions {
+        let ptag = if r.platform_tag != "*" && !r.platform_tag.is_empty() {
+            format!(" [platform: {}]", r.platform_tag)
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "### {} ({}) — {} [L{}-L{}]\n{}",
+            "### {} ({}) — {} [L{}-L{}]{ptag}\n{}",
             r.region_id, r.kind, r.label, r.start_line, r.end_line, r.code
         );
     }

@@ -146,7 +146,7 @@ impl PageBuilder {
             }
         }
     }
-    pub(super) fn emit_ast_region(
+    pub(crate) fn emit_ast_region(
         &mut self,
         prefix: &str,
         slug: &str,
@@ -175,7 +175,7 @@ impl PageBuilder {
         }
         self.drafts.push(d);
     }
-    pub(super) fn extract_style(
+    pub(crate) fn extract_style(
         &mut self,
         body: &str,
         base_off: usize,
@@ -331,7 +331,7 @@ impl PageBuilder {
     }
 }
 
-pub(super) fn tpl_to_hash(el: &TplEl) -> AstHashNode {
+pub(crate) fn tpl_to_hash(el: &TplEl) -> AstHashNode {
     let mut attrs: Vec<String> = el
         .attrs
         .iter()
@@ -359,7 +359,7 @@ pub(super) fn tpl_to_hash(el: &TplEl) -> AstHashNode {
     }
     AstHashNode::new(format!("Tag:{}", el.tag), Some(attrs.join(";")), children)
 }
-pub(super) fn js_span_hash(kind: &str, src: &str, sp: Span) -> AstHashNode {
+pub(crate) fn js_span_hash(kind: &str, src: &str, sp: Span) -> AstHashNode {
     let (raw, mut i, mut toks) = (slice_span(src, sp), 0usize, Vec::new());
     let b = raw.as_bytes();
     while i < b.len() {

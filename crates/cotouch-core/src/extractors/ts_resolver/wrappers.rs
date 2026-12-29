@@ -2,8 +2,9 @@ use std::collections::HashMap;
 
 use oxc_ast::ast::*;
 
+use super::config::http_method_from_prop;
 use super::HttpWrapperSpec;
-use crate::extractors::ts_contracts::{expr_to_url_string, key_str, obj_prop, template_to_raw_url};
+use crate::extractors::ts_contracts::{expr_to_url_string, key_str, template_to_raw_url};
 
 #[derive(Debug, Clone)]
 pub(super) enum ArgBind {
@@ -20,11 +21,34 @@ pub(super) struct FnCallStub {
     pub(super) callee_prop: Option<String>,
     pub(super) local_axios_base: Option<Option<String>>,
     pub(super) args: Vec<ArgBind>,
+    pub(super) param_defaults: Vec<(usize, String)>,
 }
 fn collect_expr_calls<'a>(e: &'a Expression<'a>, out: &mut Vec<&'a CallExpression<'a>>) {
     match e.get_inner_expression() {
         Expression::AwaitExpression(a) => collect_expr_calls(&a.argument, out),
         Expression::StaticMemberExpression(sm) => collect_expr_calls(&sm.object, out),
+        Expression::NewExpression(ne) if ne.callee.is_specific_id("Promise") => {
+            if let Some(exec) = ne.arguments.first().and_then(Argument::as_expression) {
+                match exec.get_inner_expression() {
+                    Expression::ArrowFunctionExpression(af) => match &af.body {
+                        ArrowFunctionBody::FunctionBody(fb) => {
+                            collect_stmt_calls(&fb.statements, false, out)
+                        }
+                        _ => {
+                            if let Some(eb) = af.body.as_expression() {
+                                collect_expr_calls(eb, out);
+                            }
+                        }
+                    },
+                    Expression::FunctionExpression(f) => {
+                        if let Some(b) = &f.body {
+                            collect_stmt_calls(&b.statements, false, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         Expression::CallExpression(c) => {
             out.push(c);
             if let Expression::StaticMemberExpression(sm) = c.callee.get_inner_expression() {
@@ -76,15 +100,27 @@ pub(super) fn push_stub(
     local_axios: &HashMap<String, Option<String>>,
     stubs: &mut Vec<FnCallStub>,
 ) {
-    let pnames: Vec<String> = params
-        .items
-        .iter()
-        .map(|p| {
-            p.pattern
+    let mut pnames = Vec::with_capacity(params.items.len());
+    let mut param_defaults = Vec::new();
+    for (idx, p) in params.items.iter().enumerate() {
+        let name = match &p.pattern {
+            BindingPattern::AssignmentPattern(ap) => {
+                if let Some(lit) = expr_to_url_string(&ap.right) {
+                    param_defaults.push((idx, lit));
+                }
+                ap.left
+                    .get_identifier_name()
+                    .map_or_else(String::new, |s| s.to_string())
+            }
+            other => other
                 .get_identifier_name()
-                .map_or_else(String::new, |s| s.to_string())
-        })
-        .collect();
+                .map_or_else(String::new, |s| s.to_string()),
+        };
+        if let Some(init) = p.initializer.as_deref().and_then(expr_to_url_string) {
+            param_defaults.push((idx, init));
+        }
+        pnames.push(name);
+    }
     let mut calls = Vec::new();
     if let Some(eb) = expr_body {
         collect_expr_calls(eb, &mut calls);
@@ -130,6 +166,7 @@ pub(super) fn push_stub(
             callee_prop,
             local_axios_base: local_axios.get(&raw_obj).cloned(),
             args,
+            param_defaults: param_defaults.clone(),
         });
     }
 }
@@ -169,6 +206,12 @@ pub(crate) fn builtin_seed_spec(
         return Some(HttpWrapperSpec {
             method: Some("GET".into()),
             url_param: Some(0),
+            ..Default::default()
+        });
+    }
+    if matches!(name, "uni" | "wx") && prop == Some("request") {
+        return Some(HttpWrapperSpec {
+            config_param: Some(0),
             ..Default::default()
         });
     }
@@ -212,12 +255,20 @@ fn build_bind(expr: &Expression<'_>, params: &[String]) -> ArgBind {
 pub(super) fn derive_wrapper_spec(
     parent: &HttpWrapperSpec,
     args: &[ArgBind],
+    param_defaults: &[(usize, String)],
 ) -> Option<HttpWrapperSpec> {
     let mut out = HttpWrapperSpec {
         method: parent.method.clone(),
+        default_method: parent.default_method.clone(),
         fixed_url: parent.fixed_url.clone(),
         base_url: parent.base_url.clone(),
         ..Default::default()
+    };
+    let lookup_def = |p: usize| {
+        param_defaults
+            .iter()
+            .find(|(i, _)| *i == p)
+            .map(|(_, v)| v.to_ascii_uppercase())
     };
     if let Some(ci) = parent.config_param {
         match args.get(ci)? {
@@ -227,8 +278,14 @@ pub(super) fn derive_wrapper_spec(
                     match (k.as_str(), v) {
                         ("url", ArgBind::Param(p)) => out.url_param = Some(*p),
                         ("url", ArgBind::Lit(s)) => out.fixed_url = Some(s.clone()),
-                        ("method", ArgBind::Lit(m)) => out.method = Some(m.to_ascii_uppercase()),
-                        ("method", ArgBind::Param(p)) => out.method_param = Some(*p),
+                        ("method", ArgBind::Lit(m)) => {
+                            out.method = Some(m.to_ascii_uppercase());
+                            out.default_method = None;
+                        }
+                        ("method", ArgBind::Param(p)) => {
+                            out.method_param = Some(*p);
+                            out.default_method = lookup_def(*p).or(out.default_method);
+                        }
                         ("data" | "params" | "body", ArgBind::Param(p)) => {
                             out.data_param = Some(*p)
                         }
@@ -247,11 +304,19 @@ pub(super) fn derive_wrapper_spec(
                 _ => {}
             }
         }
-        if let Some(ArgBind::Lit(m)) = parent.method_param.and_then(|i| args.get(i)) {
-            out.method = Some(m.to_ascii_uppercase());
-        }
-        if let Some(ArgBind::Param(p)) = parent.method_param.and_then(|i| args.get(i)) {
-            out.method_param = Some(*p);
+        match parent.method_param.and_then(|i| args.get(i)) {
+            Some(ArgBind::Lit(m)) => {
+                out.method = Some(m.to_ascii_uppercase());
+                out.default_method = None;
+            }
+            Some(ArgBind::Param(p)) => {
+                out.method_param = Some(*p);
+                out.default_method = lookup_def(*p).or(out.default_method);
+            }
+            None if parent.method_param.is_some() && out.method.is_none() => {
+                out.method = out.default_method.clone();
+            }
+            _ => {}
         }
         match parent.data_param.and_then(|i| args.get(i)) {
             Some(ArgBind::Param(p)) => {
@@ -272,157 +337,4 @@ pub(super) fn derive_wrapper_spec(
     }
     (out.config_param.is_some() || out.url_param.is_some() || out.fixed_url.is_some())
         .then_some(out)
-}
-pub(crate) fn find_proxy(expr: &Expression<'_>, out: &mut Vec<(String, String)>) {
-    match expr.get_inner_expression() {
-        Expression::AssignmentExpression(a) => find_proxy(&a.right, out),
-        Expression::CallExpression(c) => c
-            .arguments
-            .iter()
-            .filter_map(Argument::as_expression)
-            .for_each(|a| find_proxy(a, out)),
-        Expression::ArrowFunctionExpression(af) => match &af.body {
-            ArrowFunctionBody::FunctionBody(fb) => find_proxy_in_stmts(&fb.statements, out),
-            _ => {
-                if let Some(e) = af.body.as_expression() {
-                    find_proxy(e, out);
-                }
-            }
-        },
-        Expression::FunctionExpression(f) => {
-            if let Some(b) = &f.body {
-                find_proxy_in_stmts(&b.statements, out);
-            }
-        }
-        Expression::ObjectExpression(obj) => {
-            for p in obj
-                .properties
-                .iter()
-                .filter_map(ObjectPropertyKind::as_property)
-            {
-                if !p.key.is_specific_static_name("proxy") {
-                    find_proxy(&p.value, out);
-                    continue;
-                }
-                let Expression::ObjectExpression(pobj) = p.value.get_inner_expression() else {
-                    continue;
-                };
-                for ep in pobj
-                    .properties
-                    .iter()
-                    .filter_map(ObjectPropertyKind::as_property)
-                {
-                    let (Some(pref), Expression::ObjectExpression(cfg)) =
-                        (key_str(&ep.key), ep.value.get_inner_expression())
-                    else {
-                        continue;
-                    };
-                    let from = format!("/{}", pref.trim_matches(['^', '/']));
-                    if let Some(rw) = obj_prop(cfg, "rewrite").and_then(extract_replace_arg) {
-                        out.push((from, rw));
-                    } else if let Some(Expression::ObjectExpression(pr)) =
-                        obj_prop(cfg, "pathRewrite").map(Expression::get_inner_expression)
-                    {
-                        for rp in pr
-                            .properties
-                            .iter()
-                            .filter_map(ObjectPropertyKind::as_property)
-                        {
-                            if let (Some(rk), Some(to)) =
-                                (key_str(&rp.key), expr_to_url_string(&rp.value))
-                            {
-                                let r_from =
-                                    format!("/{}", rk.replace(r"\/", "/").trim_matches(['^', '/']));
-                                let eff_from = if r_from == "/" { from.clone() } else { r_from };
-                                out.push((eff_from, to));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-fn find_proxy_in_stmts(stmts: &[Statement<'_>], out: &mut Vec<(String, String)>) {
-    for stmt in stmts {
-        match stmt {
-            Statement::ReturnStatement(r) => {
-                if let Some(a) = &r.argument {
-                    find_proxy(a, out);
-                }
-            }
-            Statement::BlockStatement(b) => find_proxy_in_stmts(&b.body, out),
-            Statement::IfStatement(i) => {
-                find_proxy_in_stmts(std::slice::from_ref(&i.consequent), out);
-                if let Some(a) = &i.alternate {
-                    find_proxy_in_stmts(std::slice::from_ref(a), out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-fn extract_replace_arg(expr: &Expression<'_>) -> Option<String> {
-    match expr.get_inner_expression() {
-        Expression::ArrowFunctionExpression(af) => af
-            .body
-            .as_expression()
-            .and_then(extract_replace_arg)
-            .or_else(|| match &af.body {
-                ArrowFunctionBody::FunctionBody(fb) => fb.statements.iter().find_map(|s| match s {
-                    Statement::ReturnStatement(r) => {
-                        r.argument.as_ref().and_then(extract_replace_arg)
-                    }
-                    _ => None,
-                }),
-                _ => None,
-            }),
-        Expression::CallExpression(c) => match c.callee.get_inner_expression() {
-            Expression::StaticMemberExpression(sm) if sm.property.name == "replace" => c
-                .arguments
-                .get(1)?
-                .as_expression()
-                .and_then(expr_to_url_string),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-pub(super) fn extract_typeof_import(ty: &TSType<'_>) -> Option<(String, String)> {
-    match ty {
-        TSType::TSIndexedAccessType(idx) => Some((
-            extract_typeof_import(&idx.object_type)?.0,
-            match &idx.index_type {
-                TSType::TSLiteralType(l) => match &l.literal {
-                    TSLiteral::StringLiteral(s) => s.value.as_str()?.to_string(),
-                    _ => "default".into(),
-                },
-                _ => "default".into(),
-            },
-        )),
-        TSType::TSTypeQuery(q) => match &q.expr_name {
-            TSTypeQueryExprName::TSImportType(i) => {
-                Some((i.source.value.as_str()?.to_string(), "default".into()))
-            }
-            _ => None,
-        },
-        TSType::TSImportType(i) => Some((
-            i.source.value.as_str()?.to_string(),
-            match &i.qualifier {
-                Some(TSImportTypeQualifier::Identifier(id)) => id.name.to_string(),
-                _ => "default".into(),
-            },
-        )),
-        _ => None,
-    }
-}
-pub(crate) fn http_method_from_prop(prop: &str) -> Option<String> {
-    match prop.to_ascii_lowercase().as_str() {
-        "get" | "post" | "put" | "delete" | "patch" | "head" | "options" => {
-            Some(prop.to_ascii_uppercase())
-        }
-        "del" => Some("DELETE".into()),
-        _ => None,
-    }
 }

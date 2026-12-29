@@ -372,6 +372,7 @@ impl<'a> FileExtractCtx<'a> {
             spec.method_param
                 .and_then(|i| args.get(i)?.as_expression())
                 .and_then(expr_to_url_string)
+                .or(spec.default_method)
                 .unwrap_or_else(|| "GET".into())
                 .to_ascii_uppercase()
         });

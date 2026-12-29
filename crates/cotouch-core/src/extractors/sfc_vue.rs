@@ -28,14 +28,18 @@ mod script_builder;
 mod sfc_parser;
 
 use expr_visitor::ExprVisitor;
-use helpers::{
-    classify_ui_tag, collect_tpl_perm_codes, describe_ui_tag, extend_vfor_locals, find_attr,
-    is_builtin_ident, is_form_item_tag, is_table_col_tag,
+pub(crate) use helpers::{
+    classify_ui_tag, collect_param_locals, collect_tpl_perm_codes, derive_slug, describe_ui_tag,
+    find_attr, is_form_item_tag, is_lifecycle_hook, is_table_col_tag,
 };
-use options_style::tpl_to_hash;
-use sfc_parser::{parse_template_tree, scan_sfc_blocks, TplEl};
+use helpers::{extend_vfor_locals, is_builtin_ident};
+pub(crate) use options_style::{js_span_hash, tpl_to_hash};
+pub(crate) use sfc_parser::{
+    find_sub, parse_close_tag, skip_js_str_or_tpl, SfcBlock, TplAttr, TplEl,
+};
+use sfc_parser::{parse_template_tree, scan_sfc_blocks};
 
-pub(super) fn sk(
+pub(crate) fn sk(
     label: impl Into<String>,
     (start_line, end_line): (usize, usize),
     detail: Option<String>,
@@ -186,41 +190,43 @@ impl LanguageExtractor for VueTsxRegionExtractor {
                 confidence: Confidence::Exact,
                 meta_json: "{}".into(),
             });
-        Ok(ExtractedUnit {
+        let mut unit = ExtractedUnit {
             regions: bld.finalize(nodes.values()),
             nodes: nodes.into_values().collect(),
             edges: edges.into_values().collect(),
-        })
+        };
+        crate::extractors::uniapp::apply_platform_tags(src, &mut unit);
+        Ok(unit)
     }
 }
 
 #[derive(Default)]
-pub(super) struct RegionDraft {
-    region_id: String,
-    kind: Option<RegionKind>,
-    label: String,
-    span: (usize, usize),
-    reads: BTreeSet<String>,
-    writes: BTreeSet<String>,
-    raw_calls: BTreeSet<String>,
-    form_fields: BTreeSet<String>,
-    table_columns: BTreeSet<String>,
-    css_classes: BTreeSet<String>,
-    dynamic_assign_alias: bool,
-    fingerprint: String,
+pub(crate) struct RegionDraft {
+    pub(crate) region_id: String,
+    pub(crate) kind: Option<RegionKind>,
+    pub(crate) label: String,
+    pub(crate) span: (usize, usize),
+    pub(crate) reads: BTreeSet<String>,
+    pub(crate) writes: BTreeSet<String>,
+    pub(crate) raw_calls: BTreeSet<String>,
+    pub(crate) form_fields: BTreeSet<String>,
+    pub(crate) table_columns: BTreeSet<String>,
+    pub(crate) css_classes: BTreeSet<String>,
+    pub(crate) dynamic_assign_alias: bool,
+    pub(crate) fingerprint: String,
 }
-pub(super) struct PageBuilder {
+pub(crate) struct PageBuilder {
     qfile: String,
     total_lines: usize,
-    skel: PageSkeletonMeta,
-    reactive_objs: HashSet<String>,
-    scalar_refs: HashSet<String>,
+    pub(crate) skel: PageSkeletonMeta,
+    pub(crate) reactive_objs: HashSet<String>,
+    pub(crate) scalar_refs: HashSet<String>,
     setter_map: HashMap<String, String>,
     used_ids: HashSet<String>,
-    drafts: Vec<RegionDraft>,
+    pub(crate) drafts: Vec<RegionDraft>,
 }
 impl PageBuilder {
-    fn new(qfile: &str, total_lines: usize) -> Self {
+    pub(crate) fn new(qfile: &str, total_lines: usize) -> Self {
         Self {
             qfile: qfile.into(),
             total_lines,
@@ -232,7 +238,7 @@ impl PageBuilder {
             drafts: Vec::new(),
         }
     }
-    pub(super) fn alloc_id(&mut self, prefix: &str, slug: &str, sl: usize) -> String {
+    pub(crate) fn alloc_id(&mut self, prefix: &str, slug: &str, sl: usize) -> String {
         let b = format!("{}::{prefix}#{slug}", self.qfile);
         if self.used_ids.insert(b.clone()) {
             b
@@ -321,7 +327,7 @@ impl PageBuilder {
             }
         }
     }
-    fn parse_js_snippet(
+    pub(crate) fn parse_js_snippet(
         &self,
         code: &str,
         is_vmodel: bool,
@@ -365,7 +371,10 @@ impl PageBuilder {
         }
     }
 
-    fn finalize<'a>(self, nodes: impl Iterator<Item = &'a NodeRow>) -> Vec<PageRegionRow> {
+    pub(crate) fn finalize<'a>(
+        self,
+        nodes: impl Iterator<Item = &'a NodeRow>,
+    ) -> Vec<PageRegionRow> {
         let (call_nodes, sym_to_rid): (Vec<&NodeRow>, HashMap<String, String>) = (
             nodes.filter(|n| n.kind != NodeKind::File).collect(),
             self.drafts

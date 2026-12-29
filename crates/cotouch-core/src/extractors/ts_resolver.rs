@@ -8,20 +8,21 @@ use oxc_resolver::{
 use crate::extractors::{is_external_url, is_ts_js_ext, normalize_disk_path, rel_under_root};
 use crate::Result;
 
+mod config;
 mod prescan;
 mod wrappers;
 
+pub(crate) use config::{find_proxy, http_method_from_prop};
 use prescan::{collect_files, norm_slashes, seg_pref};
 use wrappers::derive_wrapper_spec;
-pub(crate) use wrappers::{
-    apply_member_prop, builtin_seed_spec, find_proxy, http_method_from_prop,
-};
+pub(crate) use wrappers::{apply_member_prop, builtin_seed_spec};
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HttpWrapperSpec {
     pub is_axios: bool,
     pub is_axios_query_cfg: bool,
     pub method: Option<String>,
+    pub default_method: Option<String>,
     pub fixed_url: Option<String>,
     pub url_param: Option<usize>,
     pub method_param: Option<usize>,
@@ -61,7 +62,8 @@ impl TsModuleResolver {
     pub fn discover(repo_root: &Path) -> Result<Self> {
         let repo_root_norm = normalize_disk_path(repo_root);
         let exts = [
-            ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".d.ts", ".json",
+            ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte",
+            ".d.ts", ".json",
         ]
         .into_iter()
         .map(String::from)
@@ -157,7 +159,9 @@ impl TsModuleResolver {
                     };
                     apply_member_prop(&raw, st.callee_prop.as_deref())
                 });
-                if let Some(d) = eff.and_then(|p| derive_wrapper_spec(&p, &st.args)) {
+                if let Some(d) =
+                    eff.and_then(|p| derive_wrapper_spec(&p, &st.args, &st.param_defaults))
+                {
                     this.t
                         .http_wrappers
                         .insert((st.file.clone(), st.export_name.clone()), d);

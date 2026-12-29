@@ -178,7 +178,9 @@ impl LanguageExtractor for TsContractsExtractor {
         is_ts_js_ext(rel_path, true)
     }
     fn extract(&self, ctx: &RepoContext<'_>, rel_path: &str, src: &str) -> Result<ExtractedUnit> {
-        self.extract_script_block(ctx, rel_path, src, 0, "*")
+        let mut unit = self.extract_script_block(ctx, rel_path, src, 0, "*")?;
+        crate::extractors::uniapp::apply_platform_tags(src, &mut unit);
+        Ok(unit)
     }
 }
 #[derive(Default)]

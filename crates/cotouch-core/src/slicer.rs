@@ -1,6 +1,7 @@
 use crate::extractors::{
-    normalize_disk_path, rel_under_root, sfc_vue::VueTsxRegionExtractor, LanguageExtractor,
-    RepoContext, TsContractsExtractor, TsModuleResolver,
+    normalize_disk_path, rel_under_root, sfc_svelte::SvelteRegionExtractor,
+    sfc_vue::VueTsxRegionExtractor, LanguageExtractor, RepoContext, TsContractsExtractor,
+    TsModuleResolver,
 };
 use crate::schema::{
     Confidence, NodeKind, NodeRole, NodeRow, PageRegionRow, Provenance, RegionKind,
@@ -34,6 +35,10 @@ pub(crate) struct PageSkeletonMeta {
     pub css_classes: Vec<SkeletonItem>,
 }
 
+fn default_platform_tag() -> String {
+    "*".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlicedRegionChunk {
     pub region_id: String,
@@ -41,6 +46,8 @@ pub struct SlicedRegionChunk {
     pub label: String,
     pub start_line: usize,
     pub end_line: usize,
+    #[serde(default = "default_platform_tag")]
+    pub platform_tag: String,
     pub code: String,
 }
 
@@ -81,15 +88,14 @@ pub fn slice_region(
     }
     if all_rows.is_empty() {
         let resolver = Arc::new(TsModuleResolver::discover(&eff_root)?);
-        let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+        let ts_ext = Arc::new(TsContractsExtractor::new(resolver));
+        let vue_ext = VueTsxRegionExtractor::new(Arc::clone(&ts_ext));
+        let svelte_ext = SvelteRegionExtractor::new(ts_ext);
+        let ctx = RepoContext::new(&eff_alias, &eff_root);
         if vue_ext.supports(&clean_rel) {
-            all_rows = vue_ext
-                .extract(
-                    &RepoContext::new(&eff_alias, &eff_root),
-                    &clean_rel,
-                    &raw_src,
-                )?
-                .regions;
+            all_rows = vue_ext.extract(&ctx, &clean_rel, &raw_src)?.regions;
+        } else if svelte_ext.supports(&clean_rel) {
+            all_rows = svelte_ext.extract(&ctx, &clean_rel, &raw_src)?.regions;
         }
     }
 
@@ -154,6 +160,11 @@ pub fn slice_region(
             label: pr.row.label.clone(),
             start_line: sl,
             end_line: el,
+            platform_tag: if pr.row.platform_tag.is_empty() {
+                "*".into()
+            } else {
+                pr.row.platform_tag.clone()
+            },
             code,
         });
     }

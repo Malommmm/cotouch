@@ -12,7 +12,7 @@ use crate::schema::{
     Confidence, EdgeRelation, EdgeRow, NodeKind, NodeRole, NodeRow, Provenance, RegionKind,
 };
 
-pub(super) fn collect_tpl_perm_codes(
+pub(crate) fn collect_tpl_perm_codes(
     el: &TplEl,
     qfile: &str,
     file_id: &str,
@@ -97,7 +97,7 @@ pub(super) fn lit_str(e: &Expression<'_>) -> Option<String> {
         _ => None,
     }
 }
-pub(super) fn is_lifecycle_hook(n: &str) -> bool {
+pub(crate) fn is_lifecycle_hook(n: &str) -> bool {
     matches!(
         n,
         "onBeforeMount"
@@ -151,7 +151,7 @@ pub(super) fn is_builtin_ident(n: &str) -> bool {
             | "emit"
     )
 }
-pub(super) fn is_form_item_tag(t: &str) -> bool {
+pub(crate) fn is_form_item_tag(t: &str) -> bool {
     matches!(
         t,
         "el-form-item"
@@ -164,7 +164,7 @@ pub(super) fn is_form_item_tag(t: &str) -> bool {
             | "formitem"
     )
 }
-pub(super) fn is_table_col_tag(t: &str) -> bool {
+pub(crate) fn is_table_col_tag(t: &str) -> bool {
     matches!(
         t,
         "el-table-column"
@@ -177,7 +177,7 @@ pub(super) fn is_table_col_tag(t: &str) -> bool {
             | "column"
     )
 }
-pub(super) fn find_attr(attrs: &[TplAttr], keys: &[&str]) -> Option<String> {
+pub(crate) fn find_attr(attrs: &[TplAttr], keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|&k| {
         attrs
             .iter()
@@ -186,7 +186,7 @@ pub(super) fn find_attr(attrs: &[TplAttr], keys: &[&str]) -> Option<String> {
             .filter(|v| !v.trim().is_empty())
     })
 }
-pub(super) fn classify_ui_tag(tag: &str, attrs: &[TplAttr], depth: usize) -> Option<RegionKind> {
+pub(crate) fn classify_ui_tag(tag: &str, attrs: &[TplAttr], depth: usize) -> Option<RegionKind> {
     let local = tag.rsplit('.').next().unwrap_or(tag);
     if matches!(
         tag,
@@ -200,6 +200,9 @@ pub(super) fn classify_ui_tag(tag: &str, attrs: &[TplAttr], depth: usize) -> Opt
             | "n-drawer"
             | "u-popup"
             | "u-modal"
+            | "uni-popup"
+            | "uni-modal"
+            | "uni-drawer"
     ) || matches!(local, "modal" | "dialog" | "drawer")
     {
         Some(RegionKind::UiModal)
@@ -222,7 +225,7 @@ pub(super) fn classify_ui_tag(tag: &str, attrs: &[TplAttr], depth: usize) -> Opt
         None
     }
 }
-pub(super) fn describe_ui_tag(
+pub(crate) fn describe_ui_tag(
     kind: RegionKind,
     attrs: &[TplAttr],
     sl: usize,
@@ -278,7 +281,7 @@ pub(super) fn describe_ui_tag(
         detail,
     )
 }
-fn derive_slug(raw: &str) -> String {
+pub(crate) fn derive_slug(raw: &str) -> String {
     let toks: Vec<&str> = raw
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|s| !s.is_empty())
@@ -332,7 +335,7 @@ pub(super) fn extend_vfor_locals(attrs: &[TplAttr], base: &HashSet<String>) -> H
     }
     out
 }
-pub(super) fn collect_param_locals(params: &FormalParameters<'_>) -> HashSet<String> {
+pub(crate) fn collect_param_locals(params: &FormalParameters<'_>) -> HashSet<String> {
     let mut out = HashSet::new();
     for p in &params.items {
         collect_pat_locals(&p.pattern, &mut out);

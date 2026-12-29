@@ -4,26 +4,26 @@ use oxc_span::{GetSpan, Span};
 use super::helpers::slice_span;
 use crate::extractors::LineIndex;
 
-pub(super) struct SfcBlock {
-    pub(super) tag: String,
-    pub(super) attrs: Vec<(String, Option<String>)>,
-    pub(super) outer: (usize, usize),
-    pub(super) inner: (usize, usize),
+pub(crate) struct SfcBlock {
+    pub(crate) tag: String,
+    pub(crate) attrs: Vec<(String, Option<String>)>,
+    pub(crate) outer: (usize, usize),
+    pub(crate) inner: (usize, usize),
 }
-pub(super) struct TplAttr {
-    pub(super) k: String,
-    pub(super) v: Option<String>,
-    pub(super) is_expr: bool,
-    pub(super) is_event: bool,
+pub(crate) struct TplAttr {
+    pub(crate) k: String,
+    pub(crate) v: Option<String>,
+    pub(crate) is_expr: bool,
+    pub(crate) is_event: bool,
 }
-pub(super) struct TplEl {
-    pub(super) tag: String,
-    pub(super) attrs: Vec<TplAttr>,
-    pub(super) lines: (usize, usize),
-    pub(super) mustaches: Vec<String>,
-    pub(super) children: Vec<TplEl>,
+pub(crate) struct TplEl {
+    pub(crate) tag: String,
+    pub(crate) attrs: Vec<TplAttr>,
+    pub(crate) lines: (usize, usize),
+    pub(crate) mustaches: Vec<String>,
+    pub(crate) children: Vec<TplEl>,
 }
-pub(super) fn find_sub(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
+pub(crate) fn find_sub(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
     b.get(from..)?
         .windows(pat.len())
         .position(|w| w == pat)
@@ -129,7 +129,7 @@ fn parse_open_tag(
     }
     None
 }
-fn parse_close_tag(src: &str, start: usize) -> Option<(String, usize)> {
+pub(crate) fn parse_close_tag(src: &str, start: usize) -> Option<(String, usize)> {
     let b = src.as_bytes();
     if !b.get(start..)?.starts_with(b"</")
         || start + 2 >= b.len()
@@ -147,7 +147,7 @@ fn parse_close_tag(src: &str, start: usize) -> Option<(String, usize)> {
     }
     (i < b.len() && b[i] == b'>').then(|| (tag, i + 1))
 }
-pub(super) fn skip_js_str_or_tpl(b: &[u8], start: usize) -> usize {
+pub(crate) fn skip_js_str_or_tpl(b: &[u8], start: usize) -> usize {
     let (q, mut i) = (b[start], start + 1);
     while i < b.len() {
         if b[i] == b'\\' {

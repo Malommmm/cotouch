@@ -6,7 +6,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_parser::Parser;
 
-use super::wrappers::{extract_typeof_import, find_proxy, push_stub, FnCallStub};
+use super::config::{extract_typeof_import, find_proxy};
+use super::wrappers::{push_stub, FnCallStub};
 use super::{HttpWrapperSpec, TsModuleResolver};
 use crate::extractors::ts_contracts::{
     collect_program_dtos, match_axios_create, match_store_def, stmt_decl,

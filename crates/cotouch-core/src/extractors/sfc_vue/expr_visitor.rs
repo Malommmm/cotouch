@@ -6,10 +6,10 @@ use super::helpers::{collect_param_locals, collect_pat_locals, is_builtin_ident}
 use super::{PageBuilder, RegionDraft};
 use crate::extractors::ts_contracts::{key_str, stmt_decl};
 
-pub(super) struct ExprVisitor<'a> {
-    pub(super) bld: &'a PageBuilder,
-    pub(super) locals: HashSet<String>,
-    pub(super) d: &'a mut RegionDraft,
+pub(crate) struct ExprVisitor<'a> {
+    pub(crate) bld: &'a PageBuilder,
+    pub(crate) locals: HashSet<String>,
+    pub(crate) d: &'a mut RegionDraft,
 }
 impl<'a> ExprVisitor<'a> {
     fn normalize_segs(&self, mut segs: Vec<&str>) -> Option<String> {
@@ -65,7 +65,7 @@ impl<'a> ExprVisitor<'a> {
         segs.push(sm.property.name.as_str());
         self.normalize_segs(segs)
     }
-    pub(super) fn visit_stmt(&mut self, stmt: &Statement<'_>) {
+    pub(crate) fn visit_stmt(&mut self, stmt: &Statement<'_>) {
         match stmt {
             Statement::BlockStatement(b) => {
                 for s in &b.body {
@@ -149,7 +149,7 @@ impl<'a> ExprVisitor<'a> {
             collect_pat_locals(&d.id, &mut self.locals);
         }
     }
-    pub(super) fn visit_expr(&mut self, expr: &Expression<'_>, is_write: bool) {
+    pub(crate) fn visit_expr(&mut self, expr: &Expression<'_>, is_write: bool) {
         match expr.get_inner_expression() {
             Expression::Identifier(_) | Expression::StaticMemberExpression(_) => {
                 if let Some(p) = self.var_path(expr) {
@@ -269,7 +269,7 @@ impl<'a> ExprVisitor<'a> {
             _ => {}
         }
     }
-    pub(super) fn visit_call(&mut self, call: &CallExpression<'_>) {
+    pub(crate) fn visit_call(&mut self, call: &CallExpression<'_>) {
         if call.callee.is_specific_member_access("Object", "assign") {
             let tbase = call
                 .arguments

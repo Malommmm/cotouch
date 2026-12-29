@@ -1,8 +1,9 @@
 use crate::extractors::{
     ingest_rust_sqlx_and_passive_contracts, is_minified, normalize_disk_path, rel_under_root,
+    uniapp::{apply_platform_tags, UniAppPagesExtractor},
     GatewayRewriteChain, GoWebExtractor, LanguageExtractor, NextJsExtractor, PyFastApiExtractor,
-    RepoContext, RustTauriExtractor, TsContractsExtractor, TsModuleResolver, TsOrmQueryExtractor,
-    VueTsxRegionExtractor,
+    RepoContext, RustTauriExtractor, SvelteRegionExtractor, TsContractsExtractor, TsModuleResolver,
+    TsOrmQueryExtractor, VueTsxRegionExtractor,
 };
 use crate::indexer_m2::{
     compute_gw_config_fingerprint, is_go_file, is_gw_config_file, is_jvm_file,
@@ -44,6 +45,8 @@ pub const INDEXER_PRUNE_DIRS: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileRoute {
     VueTsx,
+    Svelte,
+    UniPages,
     TsJs,
     Rust,
     Passive,
@@ -376,7 +379,11 @@ fn scan_single_repo(
             .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
             .unwrap_or(0);
         let size_bytes = meta.len();
-        let needs_ts = force_ts && matches!(route, FileRoute::VueTsx | FileRoute::TsJs);
+        let needs_ts = force_ts
+            && matches!(
+                route,
+                FileRoute::VueTsx | FileRoute::Svelte | FileRoute::TsJs
+            );
         let is_mig_sql = is_migration_sql(&rel);
 
         if !needs_ts {
@@ -464,14 +471,22 @@ fn scan_single_repo(
                 if !rel.to_ascii_lowercase().ends_with(".vue") {
                     merge_unit_into(&mut u, pipe.2.extract(&ctx, &rel, &src)?);
                     merge_unit_into(&mut u, orm_ext.extract(&ctx, &rel, &src)?);
+                    apply_platform_tags(&src, &mut u);
                 }
                 (0u8, u)
             }
+            FileRoute::Svelte => {
+                let pipe = ensure_ts_pipeline(repo_dir, &mut ts_pipe, &known_actions)?;
+                let svelte_ext = SvelteRegionExtractor::new(Arc::clone(&pipe.1));
+                (0u8, svelte_ext.extract(&ctx, &rel, &src)?)
+            }
+            FileRoute::UniPages => (0u8, UniAppPagesExtractor.extract(&ctx, &rel, &src)?),
             FileRoute::TsJs => {
                 let pipe = ensure_ts_pipeline(repo_dir, &mut ts_pipe, &known_actions)?;
                 let mut u = pipe.1.extract(&ctx, &rel, &src)?;
                 merge_unit_into(&mut u, pipe.2.extract(&ctx, &rel, &src)?);
                 merge_unit_into(&mut u, orm_ext.extract(&ctx, &rel, &src)?);
+                apply_platform_tags(&src, &mut u);
                 (0u8, u)
             }
             FileRoute::Prisma => (1u8, orm_ext.extract(&ctx, &rel, &src)?),
@@ -628,6 +643,10 @@ fn classify_file_route(rel: &str) -> Option<FileRoute> {
     let f = l.rsplit('/').next().unwrap_or(&l);
     if [".vue", ".tsx", ".jsx"].iter().any(|e| l.ends_with(e)) {
         Some(FileRoute::VueTsx)
+    } else if l.ends_with(".svelte") {
+        Some(FileRoute::Svelte)
+    } else if f == "pages.json" {
+        Some(FileRoute::UniPages)
     } else if [".d.ts", ".ts", ".js", ".mts", ".mjs", ".cts", ".cjs"]
         .iter()
         .any(|e| l.ends_with(e))

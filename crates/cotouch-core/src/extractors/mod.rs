@@ -17,11 +17,13 @@ pub mod mybatis_xml;
 pub mod py_fastapi;
 pub mod rust_axum_sqlx;
 pub mod rust_tauri;
+pub mod sfc_svelte;
 pub mod sfc_vue;
 pub mod ts_contracts;
 pub mod ts_nextjs;
 pub mod ts_orm_query;
 pub mod ts_resolver;
+pub mod uniapp;
 pub use gateway::GatewayRewriteChain;
 pub use go_web::GoWebExtractor;
 pub use jvm_model::{JvmFieldMeta, JvmMethodDecl, JvmModelExtractor, JvmTypeSummary};
@@ -30,6 +32,7 @@ pub use mybatis_xml::{extract_mybatis_and_sql_workspace, MybatisWorkspaceSummary
 pub use py_fastapi::PyFastApiExtractor;
 pub use rust_axum_sqlx::ingest_rust_sqlx_and_passive_contracts;
 pub use rust_tauri::{discover_rust_crate_roots, RustTauriExtractor};
+pub use sfc_svelte::SvelteRegionExtractor;
 pub use sfc_vue::VueTsxRegionExtractor;
 pub use ts_contracts::TsContractsExtractor;
 pub use ts_nextjs::NextJsExtractor;
@@ -255,6 +258,7 @@ pub(crate) fn classify_ts_role(rel: &str, is_server: bool) -> NodeRole {
     } else if ["/store/", "/stores/"].iter().any(|p| l.contains(p)) {
         NodeRole::FeStore
     } else if l.ends_with(".vue")
+        || l.ends_with(".svelte")
         || l.ends_with(".tsx")
         || l.ends_with(".jsx")
         || l.contains("/components/")
