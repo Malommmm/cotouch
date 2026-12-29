@@ -460,6 +460,16 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                             break;
                         }
                     }
+                    if ep_opt.is_none() {
+                        for cand in &cands {
+                            ep_opt = crate::check_rules_m2::server_actions::match_param_endpoint(
+                                &g, m, cand,
+                            );
+                            if ep_opt.is_some() {
+                                break;
+                            }
+                        }
+                    }
                 }
                 match ep_opt {
                     None => {

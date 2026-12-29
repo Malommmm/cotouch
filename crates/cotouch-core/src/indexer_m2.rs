@@ -316,7 +316,7 @@ pub(crate) fn merge_changed_units_by_qfile(
     changed_units.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let mut out: BTreeMap<String, (FileDigest, ExtractedUnit)> = BTreeMap::new();
     for (tier, qf, dg, mut unit) in changed_units {
-        if tier == 1 && !sql_table_overrides.is_empty() {
+        if tier <= 1 && !sql_table_overrides.is_empty() {
             unit.nodes
                 .retain(|n| !sql_table_overrides.contains(&n.node_id));
         }

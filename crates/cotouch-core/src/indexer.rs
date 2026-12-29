@@ -1,12 +1,13 @@
 use crate::extractors::{
     ingest_rust_sqlx_and_passive_contracts, is_minified, normalize_disk_path, rel_under_root,
-    GatewayRewriteChain, GoWebExtractor, LanguageExtractor, PyFastApiExtractor, RepoContext,
-    RustTauriExtractor, TsContractsExtractor, TsModuleResolver, VueTsxRegionExtractor,
+    GatewayRewriteChain, GoWebExtractor, LanguageExtractor, NextJsExtractor, PyFastApiExtractor,
+    RepoContext, RustTauriExtractor, TsContractsExtractor, TsModuleResolver, TsOrmQueryExtractor,
+    VueTsxRegionExtractor,
 };
 use crate::indexer_m2::{
     compute_gw_config_fingerprint, is_go_file, is_gw_config_file, is_jvm_file,
     is_mapper_xml_candidate, is_py_file, is_sql_file, merge_changed_units_by_qfile,
-    merge_gateway_units, run_m2_repo_pipeline, RepoM2Inputs,
+    merge_gateway_units, merge_unit_into, run_m2_repo_pipeline, RepoM2Inputs,
 };
 use crate::schema::{Confidence, EdgeRelation, ExtractedUnit, Provenance};
 use crate::timeline::{rebind_anchors_by_fingerprint, sync_external_timeline_to_store};
@@ -51,6 +52,7 @@ enum FileRoute {
     Sql,
     Go,
     Python,
+    Prisma,
     GatewayCfg,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -350,10 +352,15 @@ fn scan_single_repo(
         .ok();
     let force_ts = prev_cfg_fp.as_deref() != Some(cur_cfg_fp.as_str());
 
-    let mut ts_pipe: Option<(VueTsxRegionExtractor, Arc<TsContractsExtractor>)> = None;
+    let mut ts_pipe: Option<(
+        VueTsxRegionExtractor,
+        Arc<TsContractsExtractor>,
+        NextJsExtractor,
+    )> = None;
     let rust_ext = RustTauriExtractor::new();
     let go_ext = GoWebExtractor;
     let py_ext = PyFastApiExtractor;
+    let orm_ext = TsOrmQueryExtractor;
     let (mut passive_files, mut passive_changed) = (Vec::new(), false);
     let mut m2 = RepoM2Inputs::new();
 
@@ -450,18 +457,23 @@ fn scan_single_repo(
         }
         let src = String::from_utf8_lossy(&raw_bytes);
         let (tier, unit) = match route {
-            FileRoute::VueTsx => (
-                0u8,
-                ensure_ts_pipeline(repo_dir, &mut ts_pipe)?
-                    .0
-                    .extract(&ctx, &rel, &src)?,
-            ),
-            FileRoute::TsJs => (
-                0u8,
-                ensure_ts_pipeline(repo_dir, &mut ts_pipe)?
-                    .1
-                    .extract(&ctx, &rel, &src)?,
-            ),
+            FileRoute::VueTsx => {
+                let pipe = ensure_ts_pipeline(repo_dir, &mut ts_pipe)?;
+                let mut u = pipe.0.extract(&ctx, &rel, &src)?;
+                if !rel.to_ascii_lowercase().ends_with(".vue") {
+                    merge_unit_into(&mut u, pipe.2.extract(&ctx, &rel, &src)?);
+                    merge_unit_into(&mut u, orm_ext.extract(&ctx, &rel, &src)?);
+                }
+                (0u8, u)
+            }
+            FileRoute::TsJs => {
+                let pipe = ensure_ts_pipeline(repo_dir, &mut ts_pipe)?;
+                let mut u = pipe.1.extract(&ctx, &rel, &src)?;
+                merge_unit_into(&mut u, pipe.2.extract(&ctx, &rel, &src)?);
+                merge_unit_into(&mut u, orm_ext.extract(&ctx, &rel, &src)?);
+                (0u8, u)
+            }
+            FileRoute::Prisma => (1u8, orm_ext.extract(&ctx, &rel, &src)?),
             FileRoute::Rust => (1u8, rust_ext.extract(&ctx, &rel, &src)?),
             FileRoute::Go => (1u8, go_ext.extract(&ctx, &rel, &src)?),
             FileRoute::Python => (1u8, py_ext.extract(&ctx, &rel, &src)?),
@@ -525,13 +537,25 @@ fn is_migration_sql(rel: &str) -> bool {
 
 fn ensure_ts_pipeline<'a>(
     repo_dir: &Path,
-    slot: &'a mut Option<(VueTsxRegionExtractor, Arc<TsContractsExtractor>)>,
-) -> Result<&'a (VueTsxRegionExtractor, Arc<TsContractsExtractor>)> {
+    slot: &'a mut Option<(
+        VueTsxRegionExtractor,
+        Arc<TsContractsExtractor>,
+        NextJsExtractor,
+    )>,
+) -> Result<&'a (
+    VueTsxRegionExtractor,
+    Arc<TsContractsExtractor>,
+    NextJsExtractor,
+)> {
     if slot.is_none() {
-        let ts_ext = Arc::new(TsContractsExtractor::new(Arc::new(
-            TsModuleResolver::discover(repo_dir)?,
-        )));
-        *slot = Some((VueTsxRegionExtractor::new(Arc::clone(&ts_ext)), ts_ext));
+        let resolver = Arc::new(TsModuleResolver::discover(repo_dir)?);
+        let ts_ext = Arc::new(TsContractsExtractor::new(Arc::clone(&resolver)));
+        let next_ext = NextJsExtractor::new(resolver);
+        *slot = Some((
+            VueTsxRegionExtractor::new(Arc::clone(&ts_ext)),
+            ts_ext,
+            next_ext,
+        ));
     }
     Ok(slot.as_ref().unwrap())
 }
@@ -596,6 +620,8 @@ fn classify_file_route(rel: &str) -> Option<FileRoute> {
         .any(|e| l.ends_with(e))
     {
         Some(FileRoute::TsJs)
+    } else if l.ends_with(".prisma") {
+        Some(FileRoute::Prisma)
     } else if l.ends_with(".rs") {
         Some(FileRoute::Rust)
     } else if is_jvm_file(rel) {

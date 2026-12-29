@@ -19,6 +19,8 @@ pub mod rust_axum_sqlx;
 pub mod rust_tauri;
 pub mod sfc_vue;
 pub mod ts_contracts;
+pub mod ts_nextjs;
+pub mod ts_orm_query;
 pub mod ts_resolver;
 pub use gateway::GatewayRewriteChain;
 pub use go_web::GoWebExtractor;
@@ -30,6 +32,8 @@ pub use rust_axum_sqlx::ingest_rust_sqlx_and_passive_contracts;
 pub use rust_tauri::{discover_rust_crate_roots, RustTauriExtractor};
 pub use sfc_vue::VueTsxRegionExtractor;
 pub use ts_contracts::TsContractsExtractor;
+pub use ts_nextjs::NextJsExtractor;
+pub use ts_orm_query::TsOrmQueryExtractor;
 pub use ts_resolver::TsModuleResolver;
 
 pub const PRUNE_ALWAYS: &[&str] = &[

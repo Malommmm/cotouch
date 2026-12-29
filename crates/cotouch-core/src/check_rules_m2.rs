@@ -15,6 +15,7 @@ use crate::{Result, Store};
 mod advisory;
 mod advisory_static;
 mod rbac_ack;
+pub(crate) mod server_actions;
 
 const STORE_BUILTINS: &[&str] = &[
     "$patch",
@@ -44,6 +45,7 @@ pub(crate) fn evaluate_m2_rules(
     rule_ddl_column_unsynced(g, opts, &touched_set, raw_diff_by_file, findings);
     rule_entity_field_unsynced(g, opts, &touched_set, raw_diff_by_file, findings);
     rule_store_member_missing(g, opts, &touched_set, findings);
+    server_actions::rule_server_action_broken(g, opts, &touched_set, findings);
     rbac_ack::rule_permission_code_unsynced(g, opts, &touched_set, raw_diff_by_file, findings);
 
     advisory::evaluate_m2_diff_advisories(
