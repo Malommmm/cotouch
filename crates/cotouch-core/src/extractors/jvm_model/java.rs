@@ -217,6 +217,8 @@ fn visit_java_type(
         fields,
         methods,
         enum_constants,
+        skipped_wire_fields: BTreeSet::new(),
+        jackson_format_conflicts: Vec::new(),
     });
     out.internals.push(inner);
 

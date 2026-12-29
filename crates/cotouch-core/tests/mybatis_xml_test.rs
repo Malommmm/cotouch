@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use cotouch_core::extractors::gateway::GatewayRewriteChain;
@@ -401,6 +401,9 @@ public class OrderRecord {
     private Long amountCents;
     private String status;
 }
+class OrderRecordHelper {
+    private String tag;
+}
 "#
             .into(),
         ),
@@ -469,11 +472,12 @@ public class TradeOrderService {
         extract_jvm_spring_workspace(&ctx, &java_files, &jvm_models, &gateway, &mb.method_tables)
             .expect("spring");
 
+    let mut unit_map: BTreeMap<String, ExtractedUnit> = jvm_units.into_iter().collect();
+    mb.merge_promoted_entities_into_units(&mut unit_map);
     let mut store = Store::open_in_memory().expect("store");
     let mut batch: Vec<(String, FileDigest, ExtractedUnit)> = Vec::new();
-    for (f, u) in jvm_units
+    for (f, u) in unit_map
         .into_iter()
-        .chain(mb.promoted_entity_units)
         .chain(mb.xml_units)
         .chain(mb.sql_units)
         .chain(spring_units)
@@ -481,6 +485,26 @@ public class TradeOrderService {
         batch.push((f.clone(), dummy_digest(&f), u));
     }
     store.sync_incremental(&batch, &[]).expect("sync");
+
+    let file_exists: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM nodes WHERE node_id = 'file:mall:src/main/java/acme/OrderRecord.java'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(file_exists, 1, "merge must preserve file:<qfile> node");
+
+    let sibling_exists: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM nodes WHERE node_id = 'type:OrderRecordHelper'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sibling_exists, 1, "merge must preserve sibling types");
 
     let (role, meta_str): (String, String) = store
         .conn()
@@ -621,4 +645,88 @@ fn test_mybatis_xml_hostile_cdata_cycles_comments_and_collisions() {
     assert!(sql_nodes
         .iter()
         .any(|n| n.node_id == "file:svc:sql/02_drop.sql"));
+}
+
+#[test]
+fn test_mybatis_promoted_pojo_preserves_wire_filters_and_jackson_conflicts() {
+    let ctx = RepoContext::new("mall", Path::new("."));
+    let java_files = vec![(
+        "src/main/java/acme/InvoiceRecord.java".into(),
+        r#"package acme;
+import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import java.time.LocalDateTime;
+
+public class InvoiceRecord {
+    private static final long serialVersionUID = 1L;
+    private Long id;
+    @JsonIgnore
+    private String secret;
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+    @JsonDeserialize(using = CustomDeser.class)
+    private LocalDateTime issuedAt;
+}
+"#
+        .into(),
+    )];
+    let xml_files = vec![(
+        "src/main/resources/mapper/InvoiceMapper.xml".into(),
+        r#"<mapper namespace="acme.InvoiceMapper">
+  <resultMap id="BaseResultMap" type="acme.InvoiceRecord">
+    <id column="id" property="id"/>
+    <result column="issued_at" property="issuedAt"/>
+  </resultMap>
+  <select id="findById" resultMap="BaseResultMap">
+    SELECT id, issued_at FROM invoice WHERE id = #{id}
+  </select>
+</mapper>"#
+            .into(),
+    )];
+
+    let (jvm_units, mut jvm_models) = extract_models(&ctx, &java_files);
+    let orig_node = jvm_units[0]
+        .1
+        .nodes
+        .iter()
+        .find(|n| n.node_id == "type:InvoiceRecord")
+        .expect("orig InvoiceRecord");
+    let orig_meta = parse_meta(&orig_node.meta_json);
+
+    let mb =
+        extract_mybatis_and_sql_workspace(&ctx, &xml_files, &[], &mut jvm_models).expect("mybatis");
+    let (prom_nodes, _) = collect_all(&mb.promoted_entity_units);
+    let prom_node = find_node(&prom_nodes, "type:InvoiceRecord");
+    assert_eq!(prom_node.role, NodeRole::Entity);
+    let prom_meta = parse_meta(&prom_node.meta_json);
+
+    let fields: BTreeSet<&str> = prom_meta["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(!fields.contains("serialVersionUID"));
+    assert!(!fields.contains("secret"));
+    assert!(fields.contains("id"));
+    assert!(fields.contains("issuedAt"));
+
+    let js_risks: BTreeSet<&str> = prom_meta["js_precision_risks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(!js_risks.contains("serialVersionUID"));
+
+    let conflicts = prom_meta["jackson_format_conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0]["field"], "issuedAt");
+    assert_eq!(conflicts[0]["deserializer"], "CustomDeser");
+
+    // Byte-for-byte parity with original jvm_model metadata plus table_name & promotion flag
+    let mut expected = orig_meta;
+    expected["table_name"] = serde_json::json!("invoice");
+    expected["promoted_from_result_map"] = serde_json::json!(true);
+    assert_eq!(prom_meta, expected);
 }

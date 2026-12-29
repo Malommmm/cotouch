@@ -81,8 +81,6 @@ pub(crate) fn emit_unit(
             qfile,
             t,
             inner,
-            mp_entity,
-            &parsed.contextual_deserializers,
             &local_ifaces,
             &mut nodes,
             &mut edges,
@@ -160,23 +158,11 @@ fn emit_interface_node(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_type_node(
-    qfile: &str,
-    t: &JvmTypeSummary,
-    inner: &super::TypeInternals,
-    mp_entity: Option<String>,
-    contextual_desers: &HashSet<String>,
-    local_ifaces: &HashSet<&str>,
-    nodes: &mut Vec<NodeRow>,
-    edges: &mut Vec<EdgeRow>,
-    seen: &mut HashSet<(String, String, EdgeRelation)>,
-) {
-    let nid = format!("type:{}", t.simple_name);
+pub(crate) fn build_type_meta(t: &JvmTypeSummary) -> Value {
     let wire_iter = t
         .fields
         .values()
-        .filter(|f| !inner.skipped_wire_fields.contains(&f.name));
+        .filter(|f| !t.skipped_wire_fields.contains(&f.name));
     let wire_fields: Vec<&str> = wire_iter.clone().map(|f| f.wire_name.as_str()).collect();
     let field_types: BTreeMap<&str, &str> = wire_iter
         .clone()
@@ -200,16 +186,13 @@ fn emit_type_node(
         .map(|f| f.wire_name.as_str())
         .collect();
     let lombok_drifts: Vec<Value> = wire_iter
-        .clone()
         .filter(|f| f.lombok_boolean_is_drift)
         .map(|f| json!({"field": f.name, "wire": strip_lombok_is(&f.name)}))
         .collect();
-    let jackson_conflicts: Vec<Value> = wire_iter
-        .filter(|f| f.has_json_format)
-        .filter_map(|f| {
-            let d = f.custom_deserializer.as_deref()?;
-            (!contextual_desers.contains(d)).then(|| json!({"field": f.name, "deserializer": d}))
-        })
+    let jackson_conflicts: Vec<Value> = t
+        .jackson_format_conflicts
+        .iter()
+        .map(|(field, deser)| json!({"field": field, "deserializer": deser}))
         .collect();
     let mut meta = json!({
         "fqcn": t.fqcn,
@@ -224,6 +207,26 @@ fn emit_type_node(
     });
     if let Some(tbl) = &t.table_name {
         meta["table_name"] = json!(tbl);
+    }
+    if let Some(ent) = extract_mp_entity(&t.generic_super_args) {
+        meta["mp_entity"] = json!(ent);
+    }
+    meta
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_type_node(
+    qfile: &str,
+    t: &JvmTypeSummary,
+    inner: &super::TypeInternals,
+    local_ifaces: &HashSet<&str>,
+    nodes: &mut Vec<NodeRow>,
+    edges: &mut Vec<EdgeRow>,
+    seen: &mut HashSet<(String, String, EdgeRelation)>,
+) {
+    let nid = format!("type:{}", t.simple_name);
+    let meta = build_type_meta(t);
+    if let Some(tbl) = &t.table_name {
         push_edge(
             edges,
             seen,
@@ -233,9 +236,6 @@ fn emit_type_node(
             qfile,
             t.start_line,
         );
-    }
-    if let Some(ent) = mp_entity {
-        meta["mp_entity"] = json!(ent);
     }
     nodes.push(make_node(
         nid.clone(),

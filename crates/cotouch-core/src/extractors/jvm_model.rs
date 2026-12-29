@@ -13,7 +13,7 @@ mod kotlin;
 mod meta;
 
 pub(crate) use annot::{ann_body, split_top_level_args};
-pub(crate) use emit::{emit_unit, resolve_type_role};
+pub(crate) use emit::{build_type_meta, emit_unit, resolve_type_role};
 pub(crate) use meta::{
     annotation_simple_name, build_field_meta, is_entity_annotation, is_inline_sql_annotation,
     is_lombok_accessor_annotation, is_mapper_type, is_screaming_snake, parse_super_with_generics,
@@ -66,6 +66,8 @@ pub struct JvmTypeSummary {
     pub fields: BTreeMap<String, JvmFieldMeta>,
     pub methods: Vec<JvmMethodDecl>,
     pub enum_constants: Vec<String>,
+    pub skipped_wire_fields: BTreeSet<String>,
+    pub jackson_format_conflicts: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -106,11 +108,24 @@ impl JvmModelExtractor {
     ) -> Result<(ExtractedUnit, Vec<JvmTypeSummary>)> {
         let qfile = ctx.qualify_file(rel_path);
         let lower = rel_path.to_ascii_lowercase();
-        let parsed = if lower.ends_with(".kt") || lower.ends_with(".kts") {
+        let mut parsed = if lower.ends_with(".kt") || lower.ends_with(".kts") {
             kotlin::parse_kotlin_file(&qfile, rel_path, src)
         } else {
             java::parse_java_file(&qfile, rel_path, src)
         };
+        for (t, inner) in parsed.types.iter_mut().zip(parsed.internals.iter()) {
+            t.skipped_wire_fields = inner.skipped_wire_fields.clone();
+            t.jackson_format_conflicts = t
+                .fields
+                .values()
+                .filter(|f| !t.skipped_wire_fields.contains(&f.name) && f.has_json_format)
+                .filter_map(|f| {
+                    let d = f.custom_deserializer.as_deref()?;
+                    (!parsed.contextual_deserializers.contains(d))
+                        .then(|| (f.name.clone(), d.to_string()))
+                })
+                .collect();
+        }
         let unit = emit_unit(&qfile, rel_path, src, &parsed);
         Ok((unit, parsed.types))
     }

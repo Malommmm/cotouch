@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::xml_parse::{ParsedMapperXml, ParsedResultMap};
-use crate::extractors::jvm_model::JvmTypeSummary;
+use crate::extractors::jvm_model::{build_type_meta, JvmTypeSummary};
 use crate::schema::{
     Confidence, EdgeRelation, EdgeRow, ExtractedUnit, NodeKind, NodeRole, NodeRow, Provenance,
 };
@@ -61,7 +61,7 @@ pub(super) fn try_promote_pojo(
     }
     let unit = promoted_by_file.entry(model.file.clone()).or_default();
     let nid = format!("type:{}", model.simple_name);
-    let mut meta = build_promoted_meta(model, &table);
+    let mut meta = build_type_meta(model);
     meta["promoted_from_result_map"] = json!(true);
     unit.nodes.push(NodeRow {
         node_id: nid.clone(),
@@ -168,61 +168,4 @@ fn is_builtin_rm_type(ty: &str) -> bool {
                 | "boolean"
                 | "bigdecimal"
         )
-}
-
-fn strip_lombok_is(name: &str) -> String {
-    if let Some(rest) = name.strip_prefix("is") {
-        let mut chars = rest.chars();
-        if let Some(first) = chars.next() {
-            if first.is_ascii_uppercase() {
-                return format!("{}{}", first.to_ascii_lowercase(), chars.as_str());
-            }
-        }
-    }
-    name.to_string()
-}
-
-fn build_promoted_meta(m: &JvmTypeSummary, table: &str) -> Value {
-    let fields: Vec<&str> = m.fields.values().map(|f| f.wire_name.as_str()).collect();
-    let field_types: BTreeMap<&str, &str> = m
-        .fields
-        .values()
-        .map(|f| (f.wire_name.as_str(), f.field_type.as_str()))
-        .collect();
-    let persisted_fields: Vec<&str> = m
-        .fields
-        .values()
-        .filter(|f| f.persisted)
-        .map(|f| f.name.as_str())
-        .collect();
-    let db_columns: Vec<&str> = m
-        .fields
-        .values()
-        .filter(|f| f.persisted)
-        .filter_map(|f| f.db_column.as_deref())
-        .collect();
-    let js_risks: Vec<&str> = m
-        .fields
-        .values()
-        .filter(|f| f.is_js_precision_risk)
-        .map(|f| f.wire_name.as_str())
-        .collect();
-    let lombok_drifts: Vec<Value> = m
-        .fields
-        .values()
-        .filter(|f| f.lombok_boolean_is_drift)
-        .map(|f| json!({"field": f.name, "wire": strip_lombok_is(&f.name)}))
-        .collect();
-    json!({
-        "fqcn": m.fqcn,
-        "fields": fields,
-        "field_types": field_types,
-        "persisted_fields": persisted_fields,
-        "db_columns": db_columns,
-        "js_precision_risks": js_risks,
-        "lombok_boolean_is_drift": lombok_drifts,
-        "jackson_format_conflicts": [],
-        "supertypes": m.supertypes,
-        "table_name": table,
-    })
 }

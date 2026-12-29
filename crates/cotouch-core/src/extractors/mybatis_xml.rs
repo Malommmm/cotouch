@@ -26,7 +26,45 @@ pub struct MybatisWorkspaceSummary {
     pub method_tables: HashMap<(String, String), (BTreeSet<String>, BTreeSet<String>)>,
     pub xml_units: Vec<(String, ExtractedUnit)>,
     pub sql_units: Vec<(String, ExtractedUnit)>,
+    /// Partial patch units keyed by `model.file` containing ONLY promoted `type:<SimpleName>`
+    /// nodes (`NodeRole::Entity`, `"table_name"`, `"promoted_from_result_map": true`) and their
+    /// `ReadsTable -> table:<lower_name>` edges — NOT `file:<qfile>` or sibling types.
+    ///
+    /// Do NOT pass this alone or before `jvm_units` into `Store::sync_incremental`, or sibling
+    /// nodes/file rows may be dropped or reverted. Call [`Self::merge_promoted_entities_into_units`]
+    /// to patch the owning full file `ExtractedUnit`s in place before syncing.
     pub promoted_entity_units: Vec<(String, ExtractedUnit)>,
+}
+
+impl MybatisWorkspaceSummary {
+    /// Merge promoted `type:<SimpleName>` node patches and `ReadsTable` edges into the owning
+    /// full JVM file units in place, preserving `file:<qfile>` and any sibling types/edges.
+    pub fn merge_promoted_entities_into_units(
+        &self,
+        target_units: &mut BTreeMap<String, ExtractedUnit>,
+    ) {
+        for (file, patch) in &self.promoted_entity_units {
+            let entry = target_units.entry(file.clone()).or_default();
+            for pnode in &patch.nodes {
+                if let Some(existing) = entry.nodes.iter_mut().find(|n| n.node_id == pnode.node_id)
+                {
+                    *existing = pnode.clone();
+                } else {
+                    entry.nodes.push(pnode.clone());
+                }
+            }
+            for pedge in &patch.edges {
+                let exists = entry.edges.iter().any(|e| {
+                    e.src_id == pedge.src_id
+                        && e.dst_id == pedge.dst_id
+                        && e.relation == pedge.relation
+                });
+                if !exists {
+                    entry.edges.push(pedge.clone());
+                }
+            }
+        }
+    }
 }
 
 pub fn extract_mybatis_and_sql_workspace(
