@@ -1,24 +1,23 @@
-FROM python:3.12-alpine
+FROM rust:alpine AS builder
 
-RUN apk add --no-cache git \
+RUN apk add --no-cache build-base pkgconfig git
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release --locked -p cotouch-cli
+
+FROM alpine:3.21
+
+RUN apk add --no-cache git libgcc libstdc++ \
     && addgroup -S cotouch \
     && adduser -S -G cotouch -h /home/cotouch cotouch \
-    && mkdir -p /app /workspace \
-    && chown -R cotouch:cotouch /app /workspace
+    && mkdir -p /workspace \
+    && chown -R cotouch:cotouch /workspace
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PYTHONIOENCODING=utf-8
-
-WORKDIR /app
-COPY --chown=cotouch:cotouch engine ./engine
-COPY --chown=cotouch:cotouch scripts ./scripts
-COPY --chown=cotouch:cotouch schemas ./schemas
-COPY --chown=cotouch:cotouch references ./references
-COPY --chown=cotouch:cotouch skills ./skills
-COPY --chown=cotouch:cotouch plugin.json mcp.json LICENSE README.md ./
+COPY --from=builder /src/target/release/cotouch /usr/local/bin/cotouch
 
 USER cotouch
 WORKDIR /workspace
 
-ENTRYPOINT ["python", "/app/scripts/cotouch_cli.py", "mcp"]
+ENTRYPOINT ["cotouch", "mcp"]

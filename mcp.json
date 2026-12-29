@@ -3,9 +3,8 @@
   "mcpServers": {
     "cotouch": {
       "type": "stdio",
-      "command": "python",
+      "command": "cotouch",
       "args": [
-        "${PLUGIN_ROOT}/scripts/cotouch_cli.py",
         "mcp"
       ]
     }

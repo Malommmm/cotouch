@@ -1,47 +1,11 @@
 #!/usr/bin/env sh
-# Optional opt-in cotouch pre-commit hook (0 LLM tokens).
+# Optional opt-in cotouch pre-commit hook (0 LLM tokens, 100% offline).
 # Enable manually: cp hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 set -eu
 
-ROOT="$(git rev-parse --show-toplevel)"
-GRAPH_DIR="${COTOUCH_DIR:-docs/cotouch}"
-PROFILE="$ROOT/$GRAPH_DIR/_meta/project-profile.json"
-
 if command -v cotouch >/dev/null 2>&1; then
-  cotouch check-diff --root "$ROOT" --staged --format compact --strict
-  if [ ! -f "$PROFILE" ]; then
-    exit 0
-  fi
-  echo "[cotouch] Checking T0/T1/T2 triage & watermark alignment..."
-  cotouch triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
-  cotouch sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned
-  exit 0
+  ROOT="$(git rev-parse --show-toplevel)"
+  exec cotouch --root "$ROOT" check --strict
 fi
 
-if [ ! -f "$PROFILE" ]; then
-  exit 0
-fi
-
-PY=""
-if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
-  PY="python3"
-elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
-  PY="python"
-fi
-
-if [ -z "$PY" ]; then
-  exit 0
-fi
-
-ENGINE_DIR="$("$PY" -c "import json, sys; print((json.load(open(sys.argv[1], encoding='utf-8')).get('engineDir') or '').strip('/'))" "$PROFILE" 2>/dev/null || true)"
-if [ -n "$ENGINE_DIR" ] && [ -f "$ROOT/$ENGINE_DIR/cotouch/cli.py" ]; then
-  export PYTHONPATH="$ROOT/$ENGINE_DIR:${PYTHONPATH:-}"
-elif [ -f "$ROOT/scripts/cotouch_engine/cotouch/cli.py" ]; then
-  export PYTHONPATH="$ROOT/scripts/cotouch_engine:${PYTHONPATH:-}"
-else
-  exit 0
-fi
-
-echo "[cotouch] Checking T0/T1/T2 triage & watermark alignment..."
-"$PY" -m cotouch triage --root "$ROOT" --graph-dir "$GRAPH_DIR" >/dev/null
-"$PY" -m cotouch sync --root "$ROOT" --graph-dir "$GRAPH_DIR" --status --require-aligned
+exit 0

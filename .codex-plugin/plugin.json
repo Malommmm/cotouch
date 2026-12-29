@@ -1,7 +1,7 @@
 {
   "name": "cotouch",
-  "version": "4.0.0",
-  "description": "Zero-token code knowledge graph, full-stack blast radius & cross-repo contract guard (Spring/MyBatis, FastAPI, Vue/Pinia). Catches DTO-to-Vue field drift, MyBatis XML omissions, and @Scheduled/MQ/store bypass writers before & after AI edits.",
+  "version": "5.0.0",
+  "description": "100% offline native Rust cross-layer contract verifier, giant-page slicer, and compaction-immune MCP server for full-stack and multi-repo projects.",
   "license": "MIT",
   "skills": "./skills/"
 }

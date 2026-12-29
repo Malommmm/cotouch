@@ -1,27 +1,32 @@
 # Contributing to `cotouch`
 
-Thank you for contributing to `cotouch`. To keep the engine deterministic, portable, and tamper-evident across projects, every change must respect the following invariants:
+Thank you for contributing to `cotouch`. Every change must preserve the offline native Rust architecture, strict workspace boundaries, and cross-language fingerprint parity:
 
 ## 1. Core Invariants
 
-1. **Zero Runtime Dependencies**: `engine/cotouch/` and `gates/` must use only the language standard library (Python 3.10+ stdlib for the engine and Pytest gate; Node 18+ built-ins for `cotouchGate.mjs`; JDK 17 + JUnit 5 + Jackson in test scope for `CotouchGateTest.java`) plus local `git`. Never add PyPI runtime dependencies or network calls.
-2. **Zero Project Hardcoding**: Project-specific paths, package prefixes, table names, or sibling repo names belong strictly in `<graphDir>/_meta/project-profile.json`, never in `engine/cotouch/`.
-3. **Fingerprint Spec v1 & Schema Compatibility**:
-   - Changing `FINGERPRINT_ALGO` (`v1`) invalidates pinned watermarks in downstream repositories and is treated as a major breaking change.
-   - Any addition to `project-profile.json` or `graph-state.json` must be backward-compatible with existing v2 files and reflected in `schemas/*.schema.json` and `references/profile-reference.md`.
-   - Python (`engine/cotouch/common.py`), Pytest (`gates/pytest/test_cotouch_gate.py`), Node (`gates/vitest/cotouchGate.mjs`), and JUnit (`gates/junit/CotouchGateTest.java`) must remain byte-for-byte identical on `engine/cotouch/fingerprint_vectors.json` (including Unicode code-point path ordering and CRLF normalization).
-4. **Agent Plugin & Skill Spec Compliance**: Keep `skills/cotouch/SKILL.md` as the single canonical Agent Skills v1.0.0 manifest (folder name matching `name: cotouch`, self-contained links) alongside root `plugin.json` and `mcp.json`.
+1. **100% Local Offline Native Rust Engine**: `crates/cotouch-core` and `crates/cotouch-cli` must never invoke LLMs or make outbound network calls. Extractor and rule modules (`extractors/`, `check_rules_m2/`, `check_rules_m2.rs`, `export_html.rs`) stay strictly `< 500` lines each.
+2. **Root-Only Default Scope**: Bare calls must never traverse `root.parent` unless explicit `--peer` paths are passed.
+3. **Frozen Fingerprint Spec v1 & Portable Gates**:
+   - `gates/fingerprint_vectors.json` SHA-256 is frozen and verified in `tests/test_repo_hygiene.py`.
+   - Rust `fingerprint_v1`, Python (`gates/pytest/test_cotouch_gate.py`), Node (`gates/vitest/cotouchGate.mjs`), and JUnit (`gates/junit/CotouchGateTest.java`) must remain byte-for-byte identical on `gates/fingerprint_vectors.json` (including Unicode code-point path ordering and CRLF normalization).
+4. **Zero-Dependency Portable Gates**: `gates/pytest/` uses Python stdlib only; `gates/vitest/` uses Node 18+ built-ins only; `gates/junit/` uses JDK 17 + JUnit 5 + Jackson in test scope.
+5. **Single Canonical Skill & Manifest Sync**: Keep `skills/cotouch/SKILL.md` as the single canonical Agent Skills manifest (folder name matching `name: cotouch`, all external URLs `https://`) alongside all 7 synchronized package/plugin manifests and `README.md` / `README.zh-CN.md` (`< 160` lines each).
 
 ## 2. Running Verification Locally
 
 ```bash
-# 1. Engine & multi-stack E2E regression suite
-python tests/test_engine.py -v
+# 1. Format & full Rust workspace tests (warnings denied)
+cargo fmt --all -- --check
+RUSTFLAGS="-D warnings" cargo test --workspace
 
-# 2. Cross-language native watermark gates & golden vectors
+# 2. Repository hygiene guardrails (versions, vectors, README length, legacy refs, paths, <500 LOC)
+python tests/test_repo_hygiene.py -v
+
+# 3. Cross-language native watermark gates & golden vectors
 python gates/pytest/test_cotouch_gate.py -v
 node --test gates/vitest/cotouchGate.mjs
 
-# 3. Synthetic demo-shop showcase dogfooding
-python scripts/cotouch_cli.py verify --root examples/demo-shop --strict-100
+# 4. Cross-layer omission benchmark (requires release binary)
+cargo build --release -p cotouch-cli
+python benchmarks/run_omission_benchmark.py
 ```

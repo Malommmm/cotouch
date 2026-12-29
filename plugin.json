@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "cotouch",
-  "version": "4.0.0",
-  "description": "Zero-token code knowledge graph, full-stack blast radius & cross-repo frontend-backend contract guard (Spring/MyBatis, FastAPI, Vue/Pinia). Traces DTO-to-Vue field lineage, MyBatis XMLs, and @Scheduled/MQ/route-guard bypass writers across single or separated Git repos.",
+  "version": "5.0.0",
+  "description": "100% offline native Rust cross-layer contract verifier, giant-page slicer, and compaction-immune MCP server (Rust/Axum/SQLx/Tauri, Java/Kotlin Spring/MyBatis/JPA, Python FastAPI/SQLAlchemy, Go web/GORM/gRPC, Vue/Svelte/React/Next.js/Prisma/Drizzle/Zod/uni-app).",
   "author": {
     "name": "Malommmm",
     "url": "https://github.com/Malommmm"
@@ -11,25 +11,28 @@
   "homepage": "https://github.com/Malommmm/cotouch",
   "repository": "https://github.com/Malommmm/cotouch",
   "keywords": [
-    "code-knowledge-graph",
+    "code-property-graph",
+    "contract-verifier",
+    "giant-page-slicer",
     "blast-radius",
-    "impact-analysis",
-    "multi-repo",
-    "contract-testing",
+    "rust",
+    "tauri",
     "spring-boot",
     "mybatis",
     "fastapi",
+    "nextjs",
     "vue3",
+    "svelte",
     "mcp"
   ],
   "extensions": {
     "com.github.copilot": {
-      "displayName": "CoTouch — Code Knowledge Graph & Full-Stack Blast Radius Guard",
+      "displayName": "CoTouch — Native Cross-Layer Contract Verifier & Giant-Page Slicer",
       "logo": "assets/logo.svg",
       "suggestedPrompts": [
-        "Before editing OrderService, check what XMLs, DTOs, frontend views, and background jobs touch the same DB tables",
-        "Find every service, @Scheduled job, and MQ listener that modifies our order or user table",
-        "Audit our frontend and backend repos for 404 orphan API calls or DTO field mismatches"
+        "Slice OrderWorkspace.vue around submitCoupon before reading the whole file",
+        "Before editing OrderService, check coupled XMLs, DTOs, frontend views, and background writers",
+        "Check our workspace for 404 orphan API calls, DTO mismatches, or SQL schema drift"
       ]
     }
   }

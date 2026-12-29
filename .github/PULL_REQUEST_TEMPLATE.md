@@ -1,14 +1,16 @@
 ## Summary
 
-- What problem or scanner/gate gap does this PR solve?
+- What problem or extractor/contract-rule gap does this PR solve?
 
 ## Checklist
 
-- [ ] **Zero runtime dependencies**: Uses only Python 3.10+ stdlib (and Node 18+ / JDK 17 test stdlib for portable gates).
-- [ ] **Zero project hardcoding**: Project-specific facts remain strictly in `project-profile.json`.
-- [ ] **Tests & golden vectors pass**:
-  - `python tests/test_engine.py -v`
+- [ ] **100% local offline native Rust engine**: Changes stay inside `crates/cotouch-core` / `crates/cotouch-cli` (no LLM calls, no outbound network calls, extractor and rule modules `< 500` lines).
+- [ ] **Root-only boundary & frozen Fingerprint Spec v1**: No traversal of `root.parent` without explicit `--peer`; `gates/fingerprint_vectors.json` SHA-256 unchanged.
+- [ ] **Verification suite passes**:
+  - `cargo fmt --all -- --check`
+  - `RUSTFLAGS="-D warnings" cargo test --workspace`
+  - `python tests/test_repo_hygiene.py -v`
   - `python gates/pytest/test_cotouch_gate.py -v`
   - `node --test gates/vitest/cotouchGate.mjs`
-  - `python scripts/cotouch_cli.py verify --root examples/demo-shop --strict-100`
-- [ ] **Docs & schemas synced** (if profile/state keys or `SKILL.md` changed, updated both `SKILL.md` and `skills/cotouch/SKILL.md`).
+  - `python benchmarks/run_omission_benchmark.py`
+- [ ] **Docs & manifests synced**: `skills/cotouch/SKILL.md` remains the single canonical skill (all external links `https://`), `README.md` / `README.zh-CN.md` stay `< 160` lines, and all 7 manifest versions match when bumping.

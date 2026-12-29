@@ -1,5 +1,20 @@
 # Changelog
 
+## 5.0.0 — 2026-12-29
+
+Rewrite `cotouch` into a **100% offline native Rust single-binary workspace (`crates/cotouch-core` + `crates/cotouch-cli`)**, retire the legacy 50k-LOC Python regex engine, unify all 7 package/plugin manifests on `5.0.0`, and ship dual-channel `pip` (`maturin` `bindings = "bin"`) + `npx` (`@cotouch/cli-*`) distribution (zero LLM calls, zero outbound network traffic, strict `root-only` default scope, frozen `gates/fingerprint_vectors.json` SHA-256):
+
+- **Native Rust CPG, Giant-Page Slicer & Requirement Timeline**:
+  - `cotouch slice`: Full-Page Structural Skeleton TOC (`<=85` lines) + 1–2 hop field-sensitive coupled regions across Vue 2/3, Svelte 4/5 Runes, React/TSX, and uni-app (`pages.json` + `#ifdef` + `uni.request`). Deterministic 3,200-line Vue SFC compresses to 15 lines (`99.53%` compression, `56.09ms` warm CLI median / `67.93ms` p95).
+  - `cotouch brief` / `cotouch status` / `cotouch check`: PPR+BM25 blast radius, same-table bypass writers, affected tests, path trace (`--to`), deterministic `HIGH` contract rules (`TAURI_ARG_MISMATCH`, `FE_ORPHAN_API`, `DTO_FIELD_MISSING`, `SQLX_SCHEMA_DRIFT`, `UNBOUND_MAPPER_XML_METHOD`, `DDL_COLUMN_UNSYNCED`, `ENTITY_FIELD_UNSYNCED`, `STORE_MEMBER_MISSING`, `PERMISSION_CODE_UNSYNCED`, `SERVER_ACTION_BROKEN`), and `MEDIUM` advisories (`BYPASS_WRITER_UNTOUCHED`, `ENUM_CONSUMER_UNTOUCHED`, `STORE_BYPASS_MUTATOR_UNTOUCHED`, `EVENT_CONSUMER_UNTOUCHED`, `CACHE_CHANNEL_UNTOUCHED`, `SIBLING_OVERRIDE_ASYMMETRY`, `COHORT_AUTH_ASYMMETRY`, `SPRING_PROXY_SELF_INVOCATION`, `LOMBOK_BOOLEAN_IS_WIRE_DRIFT`, `JACKSON_FORMAT_CONFLICT`, `JS_PRECISION_LOSS_RISK`, `COCHANGE_REMINDER`).
+  - `cotouch timeline` & compaction-immune `[cotouch ledger]`: human-confirmed versioned requirement evolution anchored to files/regions, on-demand region Git history, and automatic `[cotouch ledger]` footer appended on every `cotouch mcp` tool call and `SessionStart(compact)` / `Stop` hook.
+- **Modular Multi-Stack AST Extractors (`< 500` LOC each)**: Rust (Axum, SQLx, Postgres migrations, OpenAPI, Tauri, `.proto`), Java/Kotlin (Spring MVC & AOP, MyBatis/MyBatis-Plus XML & `<include>`, JPA, SQL DDL), Python (FastAPI, SQLAlchemy, Flask, Django), Go (Gin/Echo/Fiber/Chi, GORM, gRPC `.proto`), TypeScript/JS (`oxc` parser/resolver, Next.js App/Pages & Server Actions, Prisma, Drizzle, Zod, Pinia/Zustand), Vue, Svelte 4/5 Runes, uni-app, and gateway rewrites (Nginx / Spring Cloud Gateway / Vite).
+- **Offline Multi-Lane HTML Dashboard (`cotouch export`)**: zero-CDN single-file HTML CPG & checklist dashboard verified at `1440x900`.
+- **Legacy Cutover, Unified Manifests & Dual-Channel CI/CD**:
+  - Retired legacy Python regex engine, `pre-search` (`Grep|Glob`) hook, and duplicate skill manifests; consolidated onto single canonical `skills/cotouch/SKILL.md` (all links `https://`) and `hooks/hooks.json` (`post-edit`, `stop`, `session-start` with offline `command -v cotouch` guard).
+  - Synced all 7 manifests (`Cargo.toml`, `pyproject.toml`, `npm/cotouch/package.json`, `plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `gemini-extension.json`) to `5.0.0`, added `npm/scripts/stage-platform-packages.mjs`, switched `Dockerfile` to multi-stage Alpine Rust (`ENTRYPOINT ["cotouch", "mcp"]`), updated `.github/workflows/{ci.yml,publish-pypi.yml}`, and rewrote `<160`-line bilingual READMEs.
+- **Measured `v5.0.0` Benchmarks**: `10/10` omission faults caught & `0/6` false alarms (`F1 = 1.0000`); `0/80 (0.0%)` `--strict` HIGH false blocks on `mall` + `RuoYi-Vue-Plus` (`3.8%` MEDIUM) and `0/93 (0.0%)` adding `realworld-axum-sqlx` (`3.2%` MEDIUM); `6/6` real-repo adversarial faults caught & `0/7` false alarms (`13/13` passed); `ruoyi-vue-pro` (8,653 files / 212k edges) full `--all` check in `4.43s`.
+
 ## 4.0.0 — 2026-12-28
 
 升级为**自进化跨层契约引擎（Self-Evolving Cross-Layer Contract Engine）与 44 模块平铺无环架构（L0–L15 DAG）**，同时裁撤 `v1/v2` 历史兼容命令行壳（严格保持纯 Python 3.10+ 标准库零依赖、0 大模型 Token、100% 本地离线、不改动 `Fingerprint Spec v1`、`--strict` 0.0% 启发式误拦；143 项单元测试 + Python/Node 原生门禁 + 10 故障遗漏基准 `10/10` 捕获 / `0/6` 误报全绿）：

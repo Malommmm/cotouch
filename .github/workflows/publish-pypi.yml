@@ -1,4 +1,4 @@
-name: Publish to PyPI
+name: Publish Release Distributions
 
 on:
   release:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Actually publish to PyPI (leave false for build + smoke dry-run only)"
+        description: "Actually publish Python distributions to PyPI (leave false for build + stage dry-run)"
         required: false
         default: false
         type: boolean
@@ -15,52 +15,145 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Test, build & smoke-verify sdist and wheel
+  verify:
+    name: Verify manifest parity & repo hygiene
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Configure git identity for test fixtures
-        run: |
-          git config --global user.email "ci@example.com"
-          git config --global user.name "CI"
-      - name: Verify release tag matches package version
+      - name: Run repository hygiene guardrails
+        run: python tests/test_repo_hygiene.py -v
+      - name: Verify release tag matches workspace version
         if: github.event_name == 'release'
         run: |
-          python -c "import sys; sys.path.insert(0, 'engine'); from cotouch import __version__; tag = '${{ github.event.release.tag_name }}'.lstrip('v'); assert tag == __version__, f'Tag {tag} != __version__ {__version__}'"
-      - name: Run full engine unit test suite
+          python -c "import json, re; from pathlib import Path; tag = '${{ github.event.release.tag_name }}'.lstrip('v'); cargo = re.search(r'^version\s*=\s*\"([^\"]+)\"', Path('Cargo.toml').read_text(encoding='utf-8'), re.M).group(1); py = re.search(r'^version\s*=\s*\"([^\"]+)\"', Path('pyproject.toml').read_text(encoding='utf-8'), re.M).group(1); npm = json.loads(Path('npm/cotouch/package.json').read_text(encoding='utf-8'))['version']; assert tag == cargo == py == npm, f'Version mismatch: tag={tag} cargo={cargo} py={py} npm={npm}'"
+
+  build-wheels:
+    name: Build maturin wheel & binary (${{ matrix.npm_target }})
+    needs: [verify]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            npm_target: linux-x64
+            bin_name: cotouch
+          - os: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            npm_target: linux-arm64
+            bin_name: cotouch
+          - os: macos-latest
+            rust_target: aarch64-apple-darwin
+            npm_target: darwin-arm64
+            bin_name: cotouch
+          - os: macos-latest
+            rust_target: x86_64-apple-darwin
+            npm_target: darwin-x64
+            bin_name: cotouch
+          - os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            npm_target: win32-x64
+            bin_name: cotouch.exe
+          - os: windows-latest
+            rust_target: aarch64-pc-windows-msvc
+            npm_target: win32-arm64
+            bin_name: cotouch.exe
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.rust_target }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build maturin binary wheel
+        shell: bash
         run: |
-          python tests/test_engine.py
-          python -m unittest tests/test_p1_p4_upgrades.py tests/test_adaptive.py tests/test_evolve.py tests/test_grammar_fuzz.py
-          python benchmarks/run_omission_benchmark.py
-      - name: Install build & twine
-        run: python -m pip install --upgrade pip build twine
-      - name: Build distribution packages
-        run: python -m build
-      - name: Validate package metadata, wheel & sdist smoke tests
+          set -euo pipefail
+          python -m pip install --upgrade pip "maturin>=1.7,<2.0" twine
+          maturin build --release --locked --target "${{ matrix.rust_target }}" --out dist
+          twine check dist/*.whl
+      - name: Stage raw native binary for npm platform package
+        shell: bash
         run: |
-          twine check dist/*
-          python -m venv .venv-wheel
-          .venv-wheel/bin/pip install dist/*.whl
-          .venv-wheel/bin/cotouch --version
-          .venv-wheel/bin/python -c "import json, subprocess; out = subprocess.check_output(['.venv-wheel/bin/cotouch', 'brief', '--root', 'examples/demo-shop', 'OrderService', '--format', 'json'], text=True); d = json.loads(out); assert d['ok'] is True and d['decision']['verdict'] in ('ALLOW','WARN','HOLD')"
-          .venv-wheel/bin/cotouch export --root examples/demo-shop --out /tmp/wheel-graph.html
-          test -s /tmp/wheel-graph.html
-          .venv-wheel/bin/python -c "from pathlib import Path; import cotouch; d = Path(cotouch.__file__).parent / 'bundled_skills'; assert all((d / s / 'SKILL.md').is_file() for s in ('cotouch', 'cotouch-audit', 'cotouch-curate'))"
-          python -m venv .venv-sdist
-          .venv-sdist/bin/pip install dist/*.tar.gz
-          .venv-sdist/bin/cotouch --version
+          set -euo pipefail
+          mkdir -p "binaries/${{ matrix.npm_target }}"
+          cp "target/${{ matrix.rust_target }}/release/${{ matrix.bin_name }}" "binaries/${{ matrix.npm_target }}/${{ matrix.bin_name }}"
       - uses: actions/upload-artifact@v7
         with:
-          name: python-package-distributions
-          path: dist/
+          name: wheel-${{ matrix.npm_target }}
+          path: dist/*.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.npm_target }}
+          path: binaries/${{ matrix.npm_target }}/${{ matrix.bin_name }}
+
+  build-sdist:
+    name: Build Python source distribution
+    needs: [verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build and verify sdist
+        run: |
+          python -m pip install --upgrade pip "maturin>=1.7,<2.0" twine
+          maturin sdist --out dist
+          twine check dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-sdist
+          path: dist/*.tar.gz
+
+  stage-npm:
+    name: Stage @cotouch/cli-* npm platform packages
+    needs: [build-wheels]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          path: binaries
+          merge-multiple: false
+      - name: Normalize downloaded binary paths & stage npm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p staging-in
+          for dir in binaries/binary-*; do
+            target="${dir#binaries/binary-}"
+            mkdir -p "staging-in/$target"
+            cp "$dir"/* "staging-in/$target/"
+          done
+          node npm/scripts/stage-platform-packages.mjs --input-dir staging-in --out npm/dist --all
+          chmod +x npm/dist/cli-linux-x64/bin/cotouch
+          mkdir -p /tmp/npm-smoke/node_modules/@cotouch
+          cp -r npm/dist/cli-linux-x64 /tmp/npm-smoke/node_modules/@cotouch/
+          OUT="$(NODE_PATH=/tmp/npm-smoke/node_modules node npm/cotouch/bin/cotouch.js --version)"
+          echo "Staged linux-x64 npm launcher: $OUT"
+          test "$OUT" = "cotouch 5.0.0"
+          rm -rf /tmp/npm-smoke
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-platform-packages
+          path: npm/dist/
 
   pypi-publish:
-    name: Publish distribution to PyPI (OIDC Trusted Publisher)
-    needs: [build]
+    name: Publish wheels & sdist to PyPI (OIDC Trusted Publisher)
+    needs: [build-wheels, build-sdist]
     if: github.event_name == 'release' || inputs.publish == true
     runs-on: ubuntu-latest
     environment:
@@ -71,6 +164,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: python-package-distributions
-          path: dist/
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-sdist
+          path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
