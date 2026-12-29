@@ -727,3 +727,83 @@ export default defineConfig(({ mode }) => {
         "regex quantifier location block failed: {quant:?}"
     );
 }
+
+#[test]
+fn test_gateway_nginx_regex_utf8_backtrack_literal_dot_and_class_escape() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let deploy = tmp.path().join("deploy");
+
+    write_fixture(
+        &deploy,
+        "nginx.conf",
+        r#"server {
+  location /i18n/ {
+    rewrite ^/api/([^/]{1,2})/(.*)$ /u/$2 break;
+    proxy_pass http://svc;
+  }
+  location /bt/ {
+    rewrite ^/api/v[0-9]{1,2}0/(.*)$ /bt/$1 break;
+    proxy_pass http://svc;
+  }
+  location /dot/ {
+    rewrite ^/api/v1\.0/[0-9]+/(.*)$ /dot/$1 break;
+    proxy_pass http://svc;
+  }
+  location /cls/ {
+    rewrite ^/api/d[\d]{2}/(.*)$ /cls/$1 break;
+    proxy_pass http://svc;
+  }
+  location /prefix_u/ {
+    rewrite ^/u/[^/]{1,2}/(.*)$ /pref/$1 break;
+    proxy_pass http://svc;
+  }
+}
+"#,
+    );
+
+    let (chain, _units) =
+        GatewayRewriteChain::discover(&[("deploy".into(), deploy)]).expect("discover regex edges");
+
+    // 1. Non-ASCII UTF-8 char boundary safety (must NOT panic!)
+    let utf8_ok = chain.expand_fe_url_candidates("fe", "/u/中文/ping");
+    assert!(
+        utf8_ok.contains(&"/pref/ping".to_string()),
+        "UTF-8 2-char class match failed: {utf8_ok:?}"
+    );
+    let utf8_long = chain.expand_fe_url_candidates("fe", "/u/中文字/ping");
+    assert!(
+        !utf8_long.contains(&"/pref/ping".to_string()),
+        "UTF-8 3-char path must not match {{1,2}}: {utf8_long:?}"
+    );
+
+    // 2. Bounded backtracking: `/api/v[0-9]{1,2}0/` must match `/api/v10/ping`
+    let bt = chain.expand_fe_url_candidates("fe", "/api/v10/ping");
+    assert!(
+        bt.contains(&"/bt/ping".to_string()),
+        "backtracking quantifier failed on /api/v10/ping: {bt:?}"
+    );
+
+    // 3. Literal `\.`: must accept `/api/v1.0/123/ok` and reject `/api/v1X0/123/ok`
+    let dot_ok = chain.expand_fe_url_candidates("fe", "/api/v1.0/123/ok");
+    assert!(
+        dot_ok.contains(&"/dot/ok".to_string()),
+        "literal escaped dot failed: {dot_ok:?}"
+    );
+    let dot_bad = chain.expand_fe_url_candidates("fe", "/api/v1X0/123/ok");
+    assert!(
+        !dot_bad.contains(&"/dot/ok".to_string()),
+        "escaped dot must NOT act as wildcard on /api/v1X0/123/ok: {dot_bad:?}"
+    );
+
+    // 4. Escaped `[\d]` inside character class
+    let cls_ok = chain.expand_fe_url_candidates("fe", "/api/d42/item");
+    assert!(
+        cls_ok.contains(&"/cls/item".to_string()),
+        "escaped [\\d] class failed: {cls_ok:?}"
+    );
+    let cls_bad = chain.expand_fe_url_candidates("fe", "/api/dab/item");
+    assert!(
+        !cls_bad.contains(&"/cls/item".to_string()),
+        "[\\d] must not match letters: {cls_bad:?}"
+    );
+}

@@ -99,6 +99,8 @@ pub(super) fn scan_fn_body(
             let name = node_text(obj, src).trim();
             if model_idx.enums.contains(name) {
                 fx.enums.insert(name.to_string());
+            } else if let Some(canon) = model_idx.enum_aliases.get(name) {
+                fx.enums.insert(canon.clone());
             }
         }
     } else if node.kind() == "call" {

@@ -105,22 +105,18 @@ pub(super) fn seg_prefix(path: &str, pref: &str) -> bool {
 }
 
 pub(super) fn parse_capture_rule(raw_pat: &str, raw_repl: &str) -> Option<RewriteRule> {
-    let unesc = raw_pat
-        .trim()
-        .trim_matches(['"', '\''])
-        .replace(r"\/", "/")
-        .replace(r"\.", ".");
+    let unesc = raw_pat.trim().trim_matches(['"', '\'']).replace(r"\/", "/");
     let trimmed = unesc.trim_start_matches('^').trim_end_matches('$');
     let repl = raw_repl.trim().trim_matches(['"', '\'']).to_string();
     let Some(lp) = trimmed.find('(') else {
-        let from = canonicalize_http_path(trimmed);
+        let from = canonicalize_http_path(&trimmed.replace(r"\.", "."));
         return (from != "/").then_some(RewriteRule::Prefix { from, to: repl });
     };
     let rp = trimmed[lp..].find(')').map(|k| lp + k)?;
     let (prefix, inner, suffix) = (
         trimmed[..lp].to_string(),
         &trimmed[lp + 1..rp],
-        trimmed[rp + 1..].to_string(),
+        trimmed[rp + 1..].replace(r"\.", "."),
     );
     let (cap_name, pat) = if let Some(rest) = inner
         .strip_prefix("?P<")
@@ -144,70 +140,141 @@ fn strip_prefix_or_regex<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     if !prefix.contains(['[', '{', '\\', '+', '*', '?']) {
         return path.strip_prefix(prefix);
     }
-    let pb = prefix.as_bytes();
-    let sb = path.as_bytes();
+    let p_chars: Vec<char> = prefix.chars().collect();
+    let mut atoms = Vec::new();
     let mut pi = 0usize;
-    let mut si = 0usize;
-    while pi < pb.len() {
-        let (atom_len, atom) = parse_regex_atom(pb, pi)?;
-        let (q_len, min_rep, max_rep) = parse_regex_quantifier(pb, pi + atom_len);
-        let mut count = 0usize;
-        while count < max_rep && si < sb.len() && atom_matches(&atom, sb[si]) {
-            si += 1;
-            count += 1;
-        }
-        if count < min_rep {
-            return None;
-        }
-        pi += atom_len + q_len;
+    while pi < p_chars.len() {
+        let (alen, atom) = parse_regex_atom(&p_chars, pi)?;
+        let (qlen, min_rep, max_rep) = parse_regex_quantifier(&p_chars, pi + alen);
+        atoms.push((atom, min_rep, max_rep));
+        pi += alen + qlen;
     }
-    Some(&path[si..])
+    let s_chars: Vec<(usize, char)> = path.char_indices().collect();
+    let mut steps = 0usize;
+    let end_idx = match_atoms(&atoms, &s_chars, 0, 0, &mut steps)?;
+    let byte_off = s_chars.get(end_idx).map_or(path.len(), |&(off, _)| off);
+    Some(&path[byte_off..])
 }
 
-enum RxAtom<'a> {
-    Lit(u8),
+fn match_atoms(
+    atoms: &[(RxAtom, usize, usize)],
+    s: &[(usize, char)],
+    ai: usize,
+    si: usize,
+    steps: &mut usize,
+) -> Option<usize> {
+    *steps += 1;
+    if *steps > 4096 {
+        return None;
+    }
+    let Some((atom, min_rep, max_rep)) = atoms.get(ai) else {
+        return Some(si);
+    };
+    let mut matched = 0usize;
+    while matched < *max_rep && si + matched < s.len() && atom_matches(atom, s[si + matched].1) {
+        matched += 1;
+    }
+    if matched < *min_rep {
+        return None;
+    }
+    for rep in (*min_rep..=matched).rev() {
+        if let Some(end) = match_atoms(atoms, s, ai + 1, si + rep, steps) {
+            return Some(end);
+        }
+    }
+    None
+}
+
+enum ClassItem {
+    Single(char),
+    Range(char, char),
+    Digit,
+    Word,
+    Space,
+}
+
+enum RxAtom {
+    Lit(char),
     AnyNonSlash,
     Digit,
     Word,
-    Class(&'a [u8]),
+    Space,
+    Class { neg: bool, items: Vec<ClassItem> },
 }
 
-fn parse_regex_atom(pb: &[u8], i: usize) -> Option<(usize, RxAtom<'_>)> {
-    match pb[i] {
-        b'\\' => {
-            let next = *pb.get(i + 1)?;
+fn parse_regex_atom(p: &[char], i: usize) -> Option<(usize, RxAtom)> {
+    match p[i] {
+        '\\' => {
+            let next = *p.get(i + 1)?;
             let atom = match next {
-                b'd' => RxAtom::Digit,
-                b'w' => RxAtom::Word,
+                'd' => RxAtom::Digit,
+                'w' => RxAtom::Word,
+                's' => RxAtom::Space,
                 c => RxAtom::Lit(c),
             };
             Some((2, atom))
         }
-        b'[' => {
+        '[' => {
             let mut j = i + 1;
-            while j < pb.len() && pb[j] != b']' {
-                j += if pb[j] == b'\\' { 2 } else { 1 };
+            let neg = p.get(j) == Some(&'^');
+            if neg {
+                j += 1;
             }
-            (j < pb.len()).then_some((j + 1 - i, RxAtom::Class(&pb[i + 1..j])))
+            let mut items = Vec::new();
+            while j < p.len() && p[j] != ']' {
+                let (c1, step1) = parse_class_unit(p, j)?;
+                if let ClassItem::Single(start) = c1 {
+                    if p.get(j + step1) == Some(&'-')
+                        && p.get(j + step1 + 1).is_some_and(|&c| c != ']')
+                    {
+                        let (c2, step2) = parse_class_unit(p, j + step1 + 1)?;
+                        if let ClassItem::Single(end) = c2 {
+                            items.push(ClassItem::Range(start, end));
+                            j += step1 + 1 + step2;
+                            continue;
+                        }
+                    }
+                    items.push(ClassItem::Single(start));
+                } else {
+                    items.push(c1);
+                }
+                j += step1;
+            }
+            (j < p.len()).then_some((j + 1 - i, RxAtom::Class { neg, items }))
         }
-        b'.' => Some((1, RxAtom::AnyNonSlash)),
+        '.' => Some((1, RxAtom::AnyNonSlash)),
         c => Some((1, RxAtom::Lit(c))),
     }
 }
 
-fn parse_regex_quantifier(pb: &[u8], i: usize) -> (usize, usize, usize) {
-    let Some(&b) = pb.get(i) else {
+fn parse_class_unit(p: &[char], i: usize) -> Option<(ClassItem, usize)> {
+    if p[i] == '\\' {
+        let next = *p.get(i + 1)?;
+        let item = match next {
+            'd' => ClassItem::Digit,
+            'w' => ClassItem::Word,
+            's' => ClassItem::Space,
+            c => ClassItem::Single(c),
+        };
+        Some((item, 2))
+    } else {
+        Some((ClassItem::Single(p[i]), 1))
+    }
+}
+
+fn parse_regex_quantifier(p: &[char], i: usize) -> (usize, usize, usize) {
+    let Some(&ch) = p.get(i) else {
         return (0, 1, 1);
     };
-    match b {
-        b'?' => (1, 0, 1),
-        b'+' => (1, 1, usize::MAX),
-        b'*' => (1, 0, usize::MAX),
-        b'{' => {
-            let Some(close_rel) = pb[i + 1..].iter().position(|&c| c == b'}') else {
+    match ch {
+        '?' => (1, 0, 1),
+        '+' => (1, 1, usize::MAX),
+        '*' => (1, 0, usize::MAX),
+        '{' => {
+            let Some(close_rel) = p[i + 1..].iter().position(|&c| c == '}') else {
                 return (0, 1, 1);
             };
-            let inner = std::str::from_utf8(&pb[i + 1..i + 1 + close_rel]).unwrap_or("");
+            let inner: String = p[i + 1..i + 1 + close_rel].iter().collect();
             if let Some((a, b)) = inner.split_once(',') {
                 let min_r = a.trim().parse::<usize>().ok();
                 let max_r = if b.trim().is_empty() {
@@ -227,34 +294,22 @@ fn parse_regex_quantifier(pb: &[u8], i: usize) -> (usize, usize, usize) {
     }
 }
 
-fn atom_matches(atom: &RxAtom<'_>, c: u8) -> bool {
+fn atom_matches(atom: &RxAtom, c: char) -> bool {
     match atom {
         RxAtom::Lit(x) => c == *x,
-        RxAtom::AnyNonSlash => c != b'/',
+        RxAtom::AnyNonSlash => c != '/',
         RxAtom::Digit => c.is_ascii_digit(),
-        RxAtom::Word => c.is_ascii_alphanumeric() || c == b'_',
-        RxAtom::Class(cls) => {
-            let (neg, body) = match cls.first() {
-                Some(&b'^') => (true, &cls[1..]),
-                _ => (false, *cls),
-            };
-            let mut hit = false;
-            let mut k = 0usize;
-            while k < body.len() {
-                if k + 2 < body.len() && body[k + 1] == b'-' {
-                    if c >= body[k] && c <= body[k + 2] {
-                        hit = true;
-                        break;
-                    }
-                    k += 3;
-                } else if body[k] == c {
-                    hit = true;
-                    break;
-                } else {
-                    k += 1;
-                }
-            }
-            hit != neg
+        RxAtom::Word => c.is_ascii_alphanumeric() || c == '_',
+        RxAtom::Space => c.is_whitespace(),
+        RxAtom::Class { neg, items } => {
+            let hit = items.iter().any(|it| match it {
+                ClassItem::Single(x) => c == *x,
+                ClassItem::Range(a, b) => c >= *a && c <= *b,
+                ClassItem::Digit => c.is_ascii_digit(),
+                ClassItem::Word => c.is_ascii_alphanumeric() || c == '_',
+                ClassItem::Space => c.is_whitespace(),
+            });
+            hit != *neg
         }
     }
 }

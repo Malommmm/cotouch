@@ -72,9 +72,9 @@ impl LanguageExtractor for PyFastApiExtractor {
         });
 
         let root = tree.root_node();
-        let imported_files = collect_py_imports(root, src, ctx, rel_path);
+        let (imported_files, import_symbols) = collect_py_imports(root, src, ctx, rel_path);
         let mut model_idx = models::extract_models_and_enums(root, src, &qfile, &mut col);
-        extend_imported_enums(ctx, &imported_files, &mut model_idx);
+        extend_imported_enums(ctx, &import_symbols, &mut model_idx);
         routes::extract_routes_and_tests(
             root,
             src,
@@ -241,8 +241,8 @@ fn collect_py_imports(
     src: &str,
     ctx: &RepoContext<'_>,
     rel_path: &str,
-) -> HashMap<String, String> {
-    let mut out = HashMap::new();
+) -> (HashMap<String, String>, HashMap<String, (String, String)>) {
+    let (mut out, mut syms) = (HashMap::new(), HashMap::new());
     let norm_root = normalize_disk_path(ctx.repo_root);
     let mut c = root.walk();
     for ch in root.named_children(&mut c) {
@@ -274,6 +274,7 @@ fn collect_py_imports(
                 }
                 if let Some(ref f) = resolved {
                     out.insert(local.to_string(), ctx.qualify_file(f));
+                    syms.insert(local.to_string(), (f.clone(), orig.to_string()));
                 } else if !orig.is_empty() {
                     let sub_mod = if mod_raw.is_empty() {
                         orig.to_string()
@@ -309,7 +310,7 @@ fn collect_py_imports(
             }
         }
     }
-    out
+    (out, syms)
 }
 
 fn resolve_py_module(
@@ -356,39 +357,40 @@ fn resolve_py_module(
 
 fn extend_imported_enums(
     ctx: &RepoContext<'_>,
-    imported_files: &HashMap<String, String>,
+    import_symbols: &HashMap<String, (String, String)>,
     model_idx: &mut models::PyModelIndex,
 ) {
+    if import_symbols.is_empty() {
+        return;
+    }
     let norm_root = normalize_disk_path(ctx.repo_root);
-    let mut file_cache: HashMap<String, Option<String>> = HashMap::new();
-    for (sym, qf) in imported_files {
-        if model_idx.enums.contains(sym) {
-            continue;
-        }
-        let rel = match qf.split_once(':') {
-            Some((a, r)) if !a.is_empty() && a == ctx.repo_alias => r,
-            _ => qf.as_str(),
-        };
-        let content = file_cache.entry(rel.to_string()).or_insert_with(|| {
+    let mut file_cache: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    let mut parser = Parser::new();
+    if parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .is_err()
+    {
+        return;
+    }
+    for (local, (rel, orig)) in import_symbols {
+        let enums = file_cache.entry(rel.clone()).or_insert_with(|| {
             let full = normalize_disk_path(&norm_root.join(rel));
-            (full.starts_with(&norm_root) && full.is_file())
+            let Some(src) = (full.starts_with(&norm_root) && full.is_file())
                 .then(|| crate::extractors::read_lossy(&full))
                 .flatten()
+            else {
+                return std::collections::HashSet::new();
+            };
+            parser
+                .parse(&src, None)
+                .map(|t| models::extract_enum_names(t.root_node(), &src))
+                .unwrap_or_default()
         });
-        let Some(src) = content.as_deref() else {
-            continue;
-        };
-        for line in src.lines() {
-            let t = line.trim();
-            if let Some(rest) = t.strip_prefix(&format!("class {sym}(")) {
-                let bases = rest.split(')').next().unwrap_or("");
-                if bases.split(',').any(|b| {
-                    let s = b.trim().rsplit('.').next().unwrap_or("");
-                    matches!(s, "Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag")
-                }) {
-                    model_idx.enums.insert(sym.clone());
-                    break;
-                }
+        if enums.contains(orig) {
+            if local == orig {
+                model_idx.enums.insert(orig.clone());
+            } else {
+                model_idx.enum_aliases.insert(local.clone(), orig.clone());
             }
         }
     }

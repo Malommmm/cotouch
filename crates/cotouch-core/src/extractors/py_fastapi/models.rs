@@ -9,6 +9,7 @@ use crate::schema::{EdgeRelation, NodeKind, NodeRole};
 #[derive(Default)]
 pub(super) struct PyModelIndex {
     pub(super) enums: HashSet<String>,
+    pub(super) enum_aliases: HashMap<String, String>,
     pub(super) table_by_model: HashMap<String, String>,
     pub(super) known_types: HashSet<String>,
 }
@@ -43,12 +44,15 @@ const IGNORED_BASES: &[&str] = &[
     "int",
 ];
 
-pub(super) fn extract_models_and_enums(
-    root: Node<'_>,
-    src: &str,
-    qfile: &str,
-    col: &mut PyCollector,
-) -> PyModelIndex {
+pub(super) fn extract_enum_names(root: Node<'_>, src: &str) -> HashSet<String> {
+    collect_top_classes(root, src)
+        .into_iter()
+        .filter(|cls| cls.bases.iter().any(|b| ENUM_BASES.contains(&b.as_str())))
+        .map(|cls| cls.name)
+        .collect()
+}
+
+fn collect_top_classes<'a>(root: Node<'a>, src: &'a str) -> Vec<ClassDecl<'a>> {
     let mut classes = Vec::new();
     let mut c = root.walk();
     for ch in root.named_children(&mut c) {
@@ -76,6 +80,16 @@ pub(super) fn extract_models_and_enums(
             _ => {}
         }
     }
+    classes
+}
+
+pub(super) fn extract_models_and_enums(
+    root: Node<'_>,
+    src: &str,
+    qfile: &str,
+    col: &mut PyCollector,
+) -> PyModelIndex {
+    let classes = collect_top_classes(root, src);
 
     let mut idx = PyModelIndex::default();
     let mut dto_names: HashSet<String> = HashSet::new();

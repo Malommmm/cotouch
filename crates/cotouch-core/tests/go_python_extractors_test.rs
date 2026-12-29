@@ -785,3 +785,73 @@ def act_b(current_user: Annotated[User, Depends(require_admin)]):
         "type:User"
     ));
 }
+
+#[test]
+fn test_python_aliased_multiline_imported_enum_and_docstring_immunity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::write(
+        root.join("app/enums.py"),
+        r#"from enum import Enum
+
+"""
+class FakeEnum(Enum):
+    NOPE = "nope"
+"""
+
+class PayState(
+    str,
+    Enum,
+):
+    PENDING = "pending"
+    PAID = "paid"
+
+class SpacedState (Enum):
+    OPEN = "open"
+"#,
+    )
+    .unwrap();
+    let worker_src = r#"from app.enums import PayState as PS, SpacedState, FakeEnum
+
+def handle(s):
+    if s == PS.PAID:
+        return 1
+    if s == SpacedState.OPEN:
+        return 2
+    if s == FakeEnum.NOPE:
+        return 3
+    return 0
+"#;
+    let w_rel = "app/worker.py";
+    fs::write(root.join(w_rel), worker_src).unwrap();
+    let ctx = RepoContext::new("py", root);
+    let unit = PyFastApiExtractor.extract(&ctx, w_rel, worker_src).unwrap();
+    let fn_id = format!("fn:{}::handle", ctx.qualify_file(w_rel));
+
+    assert!(
+        has_edge(&unit, &fn_id, EdgeRelation::DispatchesEnum, "enum:PayState"),
+        "aliased multiline imported enum PS.PAID must emit enum:PayState: {:?}",
+        unit.edges
+    );
+    assert!(
+        has_edge(
+            &unit,
+            &fn_id,
+            EdgeRelation::DispatchesEnum,
+            "enum:SpacedState"
+        ),
+        "spaced class header SpacedState (Enum): must emit enum:SpacedState: {:?}",
+        unit.edges
+    );
+    assert!(
+        !has_edge(&unit, &fn_id, EdgeRelation::DispatchesEnum, "enum:FakeEnum"),
+        "FakeEnum inside docstring must NOT emit DISPATCHES_ENUM: {:?}",
+        unit.edges
+    );
+    assert!(
+        !has_edge(&unit, &fn_id, EdgeRelation::DispatchesEnum, "enum:PS"),
+        "alias name PS must map to canonical enum:PayState, not enum:PS: {:?}",
+        unit.edges
+    );
+}

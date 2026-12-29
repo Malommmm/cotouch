@@ -304,6 +304,8 @@ pub(super) fn extract_custom_py_types(node: Node<'_>, src: &str) -> Vec<String> 
 pub(super) fn type_node_id(name: &str, model_idx: &PyModelIndex) -> String {
     if model_idx.enums.contains(name) {
         format!("enum:{name}")
+    } else if let Some(canon) = model_idx.enum_aliases.get(name) {
+        format!("enum:{canon}")
     } else {
         format!("type:{name}")
     }
