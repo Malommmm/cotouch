@@ -45,7 +45,7 @@ impl GatewayRewriteChain {
             let ctx = RepoContext::new(alias, &norm_root);
             let mut files = Vec::new();
             walk_repo_files(&norm_root, &norm_root, &mut files)?;
-            files.sort();
+            files.sort_by(|a, b| file_sort_key(a).cmp(&file_sort_key(b)));
             for rel in files {
                 let lower = rel.rsplit('/').next().unwrap_or(&rel).to_ascii_lowercase();
                 let Some(src) = is_candidate(&lower)
@@ -182,6 +182,13 @@ fn is_vite_or_vue_config(name: &str) -> bool {
 
 fn is_spring_yaml(name: &str) -> bool {
     name.starts_with("application") && (name.ends_with(".yml") || name.ends_with(".yaml"))
+}
+
+fn file_sort_key(rel: &str) -> (bool, String) {
+    let lower = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    let is_profile = lower.starts_with("application-")
+        && (lower.ends_with(".yml") || lower.ends_with(".yaml") || lower.ends_with(".properties"));
+    (is_profile, rel.to_string())
 }
 
 fn walk_repo_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {

@@ -275,14 +275,23 @@ pub(super) fn derive_wrapper_spec(
 }
 pub(crate) fn find_proxy(expr: &Expression<'_>, out: &mut Vec<(String, String)>) {
     match expr.get_inner_expression() {
+        Expression::AssignmentExpression(a) => find_proxy(&a.right, out),
         Expression::CallExpression(c) => c
             .arguments
             .iter()
             .filter_map(Argument::as_expression)
             .for_each(|a| find_proxy(a, out)),
-        Expression::ArrowFunctionExpression(af) => {
-            if let Some(e) = af.body.as_expression() {
-                find_proxy(e, out);
+        Expression::ArrowFunctionExpression(af) => match &af.body {
+            ArrowFunctionBody::FunctionBody(fb) => find_proxy_in_stmts(&fb.statements, out),
+            _ => {
+                if let Some(e) = af.body.as_expression() {
+                    find_proxy(e, out);
+                }
+            }
+        },
+        Expression::FunctionExpression(f) => {
+            if let Some(b) = &f.body {
+                find_proxy_in_stmts(&b.statements, out);
             }
         }
         Expression::ObjectExpression(obj) => {
@@ -319,8 +328,13 @@ pub(crate) fn find_proxy(expr: &Expression<'_>, out: &mut Vec<(String, String)>)
                             .iter()
                             .filter_map(ObjectPropertyKind::as_property)
                         {
-                            if let Some(to) = expr_to_url_string(&rp.value) {
-                                out.push((from.clone(), to));
+                            if let (Some(rk), Some(to)) =
+                                (key_str(&rp.key), expr_to_url_string(&rp.value))
+                            {
+                                let r_from =
+                                    format!("/{}", rk.replace(r"\/", "/").trim_matches(['^', '/']));
+                                let eff_from = if r_from == "/" { from.clone() } else { r_from };
+                                out.push((eff_from, to));
                             }
                         }
                     }
@@ -328,6 +342,25 @@ pub(crate) fn find_proxy(expr: &Expression<'_>, out: &mut Vec<(String, String)>)
             }
         }
         _ => {}
+    }
+}
+fn find_proxy_in_stmts(stmts: &[Statement<'_>], out: &mut Vec<(String, String)>) {
+    for stmt in stmts {
+        match stmt {
+            Statement::ReturnStatement(r) => {
+                if let Some(a) = &r.argument {
+                    find_proxy(a, out);
+                }
+            }
+            Statement::BlockStatement(b) => find_proxy_in_stmts(&b.body, out),
+            Statement::IfStatement(i) => {
+                find_proxy_in_stmts(std::slice::from_ref(&i.consequent), out);
+                if let Some(a) = &i.alternate {
+                    find_proxy_in_stmts(std::slice::from_ref(a), out);
+                }
+            }
+            _ => {}
+        }
     }
 }
 fn extract_replace_arg(expr: &Expression<'_>) -> Option<String> {

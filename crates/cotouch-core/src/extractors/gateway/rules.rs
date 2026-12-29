@@ -24,8 +24,14 @@ pub(super) enum RewriteRule {
 impl RewriteRule {
     pub(super) fn apply(&self, path: &str) -> Option<String> {
         match self {
-            Self::Prefix { from, to } => seg_prefix(path, from)
-                .then(|| canonicalize_http_path(&format!("{to}{}", &path[from.len()..]))),
+            Self::Prefix { from, to } => seg_prefix(path, from).then(|| {
+                let joined = format!(
+                    "{}/{}",
+                    to.trim_end_matches('/'),
+                    path[from.len()..].trim_start_matches('/')
+                );
+                canonicalize_http_path(&joined)
+            }),
             Self::Strip { from, strip_n } => {
                 if from != "/" && !seg_prefix(path, from) {
                     return None;
@@ -66,6 +72,11 @@ impl RewriteRule {
                         .replace(&format!("$\\{{{cap_name}}}"), captured)
                         .replace(&format!("${{{cap_name}}}"), captured);
                 }
+                let out = if out.starts_with("//") {
+                    format!("/{}", out.trim_start_matches('/'))
+                } else {
+                    out
+                };
                 Some(canonicalize_http_path(&out))
             }
         }

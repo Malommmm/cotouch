@@ -3,8 +3,14 @@ use crate::extractors::canonicalize_http_path;
 
 pub(super) fn parse_nginx_rules(src: &str) -> Vec<(usize, RewriteRule)> {
     let clean = strip_nginx_comments(src);
+    let mut out = Vec::new();
+    parse_nginx_block(&clean, 1, &mut out);
+    out
+}
+
+fn parse_nginx_block(clean: &str, base_line: usize, out: &mut Vec<(usize, RewriteRule)>) {
     let bytes = clean.as_bytes();
-    let (mut out, mut i) = (Vec::new(), 0usize);
+    let mut i = 0usize;
     while i < bytes.len() {
         let Some(pos) = clean[i..].find("location") else {
             break;
@@ -17,21 +23,23 @@ pub(super) fn parse_nginx_rules(src: &str) -> Vec<(usize, RewriteRule)> {
             i = after;
             continue;
         }
-        let Some(brace_rel) = clean[after..].find('{') else {
-            break;
+        let Some(open) = find_location_open_brace(clean, after) else {
+            i = after;
+            continue;
         };
-        let open = after + brace_rel;
         let header = clean[after..open].trim();
-        let Some(close) = find_matching_brace(&clean, open) else {
+        let Some(close) = find_matching_brace(clean, open) else {
             break;
         };
-        let line = clean[..abs].bytes().filter(|&b| b == b'\n').count() + 1;
+        let line = base_line + clean[..abs].bytes().filter(|&b| b == b'\n').count();
+        let body = &clean[open + 1..close];
+        let body_line = base_line + clean[..open + 1].bytes().filter(|&b| b == b'\n').count();
         let loc_path = header
             .split_whitespace()
             .find(|t| !matches!(*t, "=" | "~" | "~*" | "^~"))
             .unwrap_or("");
         let mut saw_rewrite = false;
-        for stmt in split_nginx_stmts(&clean[open + 1..close]) {
+        for stmt in split_nginx_stmts(body) {
             let toks: Vec<&str> = stmt.split_whitespace().collect();
             match toks.as_slice() {
                 ["rewrite", pat, repl, ..] => {
@@ -51,9 +59,65 @@ pub(super) fn parse_nginx_rules(src: &str) -> Vec<(usize, RewriteRule)> {
                 _ => {}
             }
         }
+        parse_nginx_block(body, body_line, out);
         i = close + 1;
     }
-    out
+}
+
+fn find_location_open_brace(s: &str, start: usize) -> Option<usize> {
+    let (bytes, mut quote, mut in_class, mut i) = (s.as_bytes(), None, false, start);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            } else if b == q {
+                quote = None;
+            }
+        } else if in_class {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            } else if b == b']' {
+                in_class = false;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' => quote = Some(b),
+                b'[' => in_class = true,
+                b'{' => {
+                    if let Some(end) = regex_quantifier_end(bytes, i) {
+                        i = end + 1;
+                        continue;
+                    }
+                    return Some(i);
+                }
+                b';' => return None,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn regex_quantifier_end(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut i = open + 1;
+    let d1_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == d1_start {
+        return None;
+    }
+    if bytes.get(i) == Some(&b',') {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    (bytes.get(i) == Some(&b'}')).then_some(i)
 }
 
 fn strip_nginx_comments(src: &str) -> String {

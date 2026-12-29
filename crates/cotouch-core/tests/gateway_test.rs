@@ -575,3 +575,155 @@ export function Toolbar() {
     assert_eq!(wui_meta["used_members"], serde_json::json!(["sidebarOpen"]));
     assert_eq!(wui_meta["is_bypass_mutator"], true);
 }
+
+#[test]
+fn test_gateway_vue_module_exports_block_vite_base_profile_and_nginx_nested_quantifier() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vue_app = tmp.path().join("vue-app");
+    let vite_app = tmp.path().join("vite-app");
+    let svc = tmp.path().join("svc");
+    let nginx_dir = tmp.path().join("nginx");
+
+    // 1. vue.config.js with module.exports and inner pathRewrite key more specific than outer proxy key
+    write_fixture(
+        &vue_app,
+        "vue.config.js",
+        r#"module.exports = {
+  devServer: {
+    proxy: {
+      '/dev-api': {
+        target: 'http://localhost:8080',
+        pathRewrite: {
+          '^/dev-api/v1': '/v2',
+        },
+      },
+    },
+  },
+};
+"#,
+    );
+
+    // 2. vite.config.ts with block-body arrow returning object + function expression variant
+    write_fixture(
+        &vite_app,
+        "vite.config.ts",
+        r#"import { defineConfig } from 'vite';
+export default defineConfig(({ mode }) => {
+  if (mode === 'dev') {
+    return {
+      server: {
+        proxy: {
+          '/edge-api': {
+            target: 'http://localhost:9000',
+            rewrite: (path) => path.replace(/^\/edge-api/, '/gw'),
+          },
+        },
+      },
+    };
+  }
+  return {};
+});
+"#,
+    );
+    write_fixture(
+        &vite_app,
+        "vite.config.mjs",
+        r#"export default defineConfig(function () {
+  return {
+    server: {
+      proxy: {
+        '/fn-api': {
+          target: 'http://localhost:9001',
+          rewrite: (p) => p.replace(/^\/fn-api/, '/fn-gw'),
+        },
+      },
+    },
+  };
+});
+"#,
+    );
+
+    // 3. Base application.yml must win over profile-specific application-dev.yml despite '-' < '.' in ASCII
+    write_fixture(
+        &svc,
+        "src/main/resources/application-dev.yml",
+        "server:\n  servlet:\n    context-path: /dev-ctx\n",
+    );
+    write_fixture(
+        &svc,
+        "src/main/resources/application.yml",
+        "server:\n  servlet:\n    context-path: /base-ctx\n",
+    );
+
+    // 4. Nested location blocks AND regex {1,2} quantifier in location header
+    write_fixture(
+        &nginx_dir,
+        "nginx.conf",
+        r#"server {
+  location /outer/ {
+    location /outer/inner/ {
+      proxy_pass http://inner_svc/v3/;
+    }
+    proxy_pass http://outer_svc/;
+  }
+  location ~ ^/api/v[0-9]{1,2}/ {
+    rewrite ^/api/v1/(.*)$ /ver1/$1 break;
+  }
+}
+"#,
+    );
+
+    let (chain, _units) = GatewayRewriteChain::discover(&[
+        ("vue-app".into(), vue_app),
+        ("vite-app".into(), vite_app),
+        ("svc".into(), svc),
+        ("nginx".into(), nginx_dir),
+    ])
+    .expect("discover fix round 1 cases");
+
+    // Verify inner pathRewrite key (`^/dev-api/v1` -> `/v2`) does not clobber `/dev-api/other`
+    let vue_v1 = chain.expand_fe_url_candidates("vue-app", "/dev-api/v1/orders/1");
+    assert!(
+        vue_v1.contains(&"/v2/orders/1".to_string()),
+        "vue.config.js module.exports + inner pathRewrite failed: {vue_v1:?}"
+    );
+    let vue_other = chain.expand_fe_url_candidates("vue-app", "/dev-api/other/1");
+    assert!(
+        !vue_other.contains(&"/v2/other/1".to_string()),
+        "inner pathRewrite key leaked to outer prefix /dev-api: {vue_other:?}"
+    );
+
+    // Verify block-body arrow & function expression vite configs
+    let vite_arrow = chain.expand_fe_url_candidates("vite-app", "/edge-api/items/2");
+    assert!(
+        vite_arrow.contains(&"/gw/items/2".to_string()),
+        "block-body arrow defineConfig failed: {vite_arrow:?}"
+    );
+    let vite_fn = chain.expand_fe_url_candidates("vite-app", "/fn-api/items/3");
+    assert!(
+        vite_fn.contains(&"/fn-gw/items/3".to_string()),
+        "function-expression defineConfig failed: {vite_fn:?}"
+    );
+
+    // Verify base application.yml beats application-dev.yml
+    assert_eq!(chain.context_path_for_repo("svc"), "/base-ctx");
+
+    // Verify nested location blocks both emit rules
+    let outer = chain.expand_fe_url_candidates("fe", "/outer/health");
+    assert!(
+        outer.contains(&"/health".to_string()),
+        "outer nginx location failed: {outer:?}"
+    );
+    let inner = chain.expand_fe_url_candidates("fe", "/outer/inner/orders");
+    assert!(
+        inner.contains(&"/v3/orders".to_string()),
+        "nested inner nginx location failed: {inner:?}"
+    );
+
+    // Verify regex {1,2} quantifier in location header does not break block parsing
+    let quant = chain.expand_fe_url_candidates("fe", "/api/v1/users/9");
+    assert!(
+        quant.contains(&"/ver1/users/9".to_string()),
+        "regex quantifier location block failed: {quant:?}"
+    );
+}
