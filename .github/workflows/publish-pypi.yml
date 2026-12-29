@@ -53,44 +53,44 @@ jobs:
             rust_target: x86_64-unknown-linux-gnu
             npm_target: linux-x64
             bin_name: cotouch
-            manylinux: auto
+            manylinux: "2_28"
+            docker_opts: "-e CARGO_TARGET_DIR=/tmp/target-manylinux"
             expected_wheel_tag: manylinux
-            shell: bash
           - os: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu
             npm_target: linux-arm64
             bin_name: cotouch
-            manylinux: auto
+            manylinux: "2_28"
+            docker_opts: "-e CARGO_TARGET_DIR=/tmp/target-manylinux"
             expected_wheel_tag: manylinux
-            shell: bash
-          - os: macos-latest
+          - os: macos-15-intel
             rust_target: aarch64-apple-darwin
             npm_target: darwin-arm64
             bin_name: cotouch
             manylinux: ""
+            docker_opts: ""
             expected_wheel_tag: macosx
-            shell: bash
-          - os: macos-latest
+          - os: macos-15-intel
             rust_target: x86_64-apple-darwin
             npm_target: darwin-x64
             bin_name: cotouch
             manylinux: ""
+            docker_opts: ""
             expected_wheel_tag: macosx
-            shell: bash
           - os: windows-latest
             rust_target: x86_64-pc-windows-msvc
             npm_target: win32-x64
             bin_name: cotouch.exe
             manylinux: ""
+            docker_opts: ""
             expected_wheel_tag: win_amd64
-            shell: pwsh
           - os: windows-latest
             rust_target: aarch64-pc-windows-msvc
             npm_target: win32-arm64
             bin_name: cotouch.exe
             manylinux: ""
+            docker_opts: ""
             expected_wheel_tag: win_arm64
-            shell: pwsh
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -102,18 +102,19 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Build maturin binary wheel (manylinux container on Linux)
+      - name: Build maturin binary wheel (manylinux_2_28 container on Linux)
         uses: PyO3/maturin-action@v1
         with:
           command: build
           target: ${{ matrix.rust_target }}
           args: --release --locked --out dist
           manylinux: ${{ matrix.manylinux }}
+          docker-options: ${{ matrix.docker_opts }}
       - name: Install twine
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: python -m pip install --upgrade pip twine
       - name: Verify wheel tag, run twine check & extract exact binary for npm platform package
-        shell: ${{ matrix.shell }}
+        shell: bash
         env:
           EXPECTED_TAG: ${{ matrix.expected_wheel_tag }}
           NPM_TARGET: ${{ matrix.npm_target }}

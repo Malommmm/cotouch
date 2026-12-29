@@ -28,17 +28,20 @@ jobs:
           - os: ubuntu-latest
             npm_target: linux-x64
             bin_name: cotouch
-            manylinux: auto
+            manylinux: "2_28"
+            docker_opts: "-e CARGO_TARGET_DIR=/tmp/target-manylinux"
             expected_wheel_tag: manylinux
           - os: windows-latest
             npm_target: win32-x64
             bin_name: cotouch.exe
             manylinux: ""
+            docker_opts: ""
             expected_wheel_tag: win_amd64
-          - os: macos-latest
-            npm_target: darwin-arm64
+          - os: macos-15-intel
+            npm_target: darwin-x64
             bin_name: cotouch
             manylinux: ""
+            docker_opts: ""
             expected_wheel_tag: macosx
     runs-on: ${{ matrix.os }}
     steps:
@@ -88,12 +91,13 @@ jobs:
           STAGED_OUT="$(NODE_PATH="$STAGE_DIR/node_modules" node npm/cotouch/bin/cotouch.js --version)"
           echo "Staged @cotouch/cli-${{ matrix.npm_target }} launcher: $STAGED_OUT"
           test "$STAGED_OUT" = "cotouch 5.0.0"
-      - name: Build maturin wheel (manylinux on Linux)
+      - name: Build maturin wheel (manylinux_2_28 on Linux)
         uses: PyO3/maturin-action@v1
         with:
           command: build
           args: --release --locked --out dist
           manylinux: ${{ matrix.manylinux }}
+          docker-options: ${{ matrix.docker_opts }}
       - name: Smoke-test maturin wheel tag & CLI entry point
         shell: bash
         env:
