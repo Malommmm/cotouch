@@ -276,19 +276,36 @@ fn resolve_action_target(
         if known_actions.contains(&sa_id) || (form_action_hint && !info.inline_actions.is_empty()) {
             return Some((rt, rs, false));
         }
-        // Multi-source `export *` barrel: flag only when all reachable star targets are
-        // file-level `'use server'` modules (or one matches a prior known ServerAction).
+        // Multi-source `export *` barrel (including nested pure intermediate barrels): flag only
+        // when a leaf matches a prior known ServerAction or `rt` itself is a pure barrel whose
+        // leaf targets are all file-level `'use server'`.
+        let is_pure_intermediate = |st: &str, st_info: &ActionModuleInfo| {
+            !st_info.file_level
+                && st_info.inline_actions.is_empty()
+                && st_info.all_value_exports.is_empty()
+                && st_info.type_exports.is_empty()
+                && resolver.has_star_reexports(st)
+        };
         let star_targets = resolver.star_reexport_targets_recursive(&rt);
         if !star_targets.is_empty() {
-            if let Some(hit) = star_targets.iter().find(|st| {
+            let mut leaf_infos = Vec::new();
+            for st in &star_targets {
                 let st_info = inspect(st);
+                if !is_pure_intermediate(st, &st_info) {
+                    leaf_infos.push((st, st_info));
+                }
+            }
+            if let Some((hit, hit_info)) = leaf_infos.iter().find(|(st, st_info)| {
                 !st_info.all_value_exports.contains(&rs)
                     && !st_info.type_exports.contains(&rs)
                     && known_actions.contains(&format!("server_action:{}:{rs}", qualify(st)))
             }) {
-                return Some((hit.clone(), rs, false));
+                return Some(((*hit).clone(), rs, hit_info.file_level));
             }
-            if star_targets.iter().all(|st| inspect(st).file_level) {
+            if is_pure_intermediate(&rt, &info)
+                && !leaf_infos.is_empty()
+                && leaf_infos.iter().all(|(_, st_info)| st_info.file_level)
+            {
                 return Some((rt, rs, true));
             }
         }

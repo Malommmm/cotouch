@@ -252,6 +252,12 @@ impl TsModuleResolver {
         self.t.star_reexports.contains_key(rel)
             || self.t.named_reexports.keys().any(|(f, _)| f == rel)
     }
+    pub(crate) fn has_star_reexports(&self, rel: &str) -> bool {
+        self.t
+            .star_reexports
+            .get(rel)
+            .is_some_and(|v| !v.is_empty())
+    }
     pub(crate) fn star_reexport_targets_recursive(&self, start_rel: &str) -> Vec<String> {
         let (mut out, mut vis, mut stack) =
             (Vec::new(), HashSet::new(), vec![start_rel.to_string()]);
@@ -300,7 +306,12 @@ impl TsModuleResolver {
             }) {
                 return hit;
             }
-            if ts.len() == 1 {
+            let has_own = self
+                .t
+                .defined_exports
+                .get(&cf)
+                .is_some_and(|s| !s.is_empty());
+            if ts.len() == 1 && !has_own {
                 cf = ts[0].clone();
             } else {
                 break;

@@ -1330,3 +1330,95 @@ export function Form() { return <form action={missingInline}><button>Go</button>
         chk_form.findings
     );
 }
+
+#[test]
+fn test_fix_r2_nested_multi_star_barrel_all_use_server_vs_mixed_intermediate() {
+    // 2-level pure intermediate barrel -> all leaf targets are file-level `'use server'`.
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+    write_file(
+        repo,
+        "app/actions/sub/order.ts",
+        "'use server';\nexport async function submitOrderV2(id: string) { return id; }\n",
+    );
+    write_file(
+        repo,
+        "app/actions/sub/refund.ts",
+        "'use server';\nexport async function refundOrder(id: string) { return id; }\n",
+    );
+    write_file(
+        repo,
+        "app/actions/sub/index.ts",
+        "export * from './order';\nexport * from './refund';\n",
+    );
+    write_file(
+        repo,
+        "app/actions/pay.ts",
+        "'use server';\nexport async function payOrder(id: string) { return id; }\n",
+    );
+    write_file(
+        repo,
+        "app/actions/index.ts",
+        "export * from './sub';\nexport * from './pay';\n",
+    );
+    write_file(
+        repo,
+        "app/Client.tsx",
+        "'use client';\nimport * as actions from './actions';\nexport const go = () => actions.submitOrder('1');\n",
+    );
+    let store = index_workspace(repo, &[]).expect("cold nested index");
+    let chk = run_check(
+        repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("cold nested check");
+    assert!(
+        chk.findings
+            .iter()
+            .any(|f| { f.severity == ChecklistSeverity::High && f.code == "SERVER_ACTION_BROKEN" }),
+        "cold index through nested pure `'use server'` star barrels must flag HIGH SERVER_ACTION_BROKEN: {:?}",
+        chk.findings
+    );
+
+    // Control: intermediate barrel with its own non-`'use server'` export must NOT false-block.
+    let ws2 = tempfile::tempdir().expect("tempdir2");
+    let repo2 = ws2.path();
+    write_file(
+        repo2,
+        "app/actions/sub/order.ts",
+        "'use server';\nexport async function submitOrder(id: string) { return id; }\n",
+    );
+    write_file(
+        repo2,
+        "app/actions/sub/index.ts",
+        "export * from './order';\nexport function helperV2() { return 1; }\n",
+    );
+    write_file(repo2, "app/actions/index.ts", "export * from './sub';\n");
+    write_file(
+        repo2,
+        "app/Client.tsx",
+        "'use client';\nimport * as actions from './actions';\nexport const h = () => actions.helper();\n",
+    );
+    let store2 = index_workspace(repo2, &[]).expect("mixed nested index");
+    let chk2 = run_check(
+        repo2,
+        &store2,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("mixed nested check");
+    assert!(
+        !chk2
+            .findings
+            .iter()
+            .any(|f| f.code == "SERVER_ACTION_BROKEN"),
+        "nested barrel with own non-'use server' export must NOT false-block: {:?}",
+        chk2.findings
+    );
+}
