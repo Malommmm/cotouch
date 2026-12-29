@@ -43,7 +43,11 @@ exclude = [
         "crates/domain/Cargo.toml",
         "[package]\nname = \"domain\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nbroken_ws_inherit_probe = { workspace = true }\n",
     );
-    write_fixture(root, "crates/domain/src/lib.rs", "pub struct OrderId(pub i64);\n");
+    write_fixture(
+        root,
+        "crates/domain/src/lib.rs",
+        "pub struct OrderId(pub i64);\n",
+    );
     write_fixture(
         root,
         "crates/excluded-bench/Cargo.toml",
@@ -60,7 +64,14 @@ exclude = [
         "fixture must NOT have Cargo.lock"
     );
     if let Ok(meta_out) = std::process::Command::new("cargo")
-        .args(["metadata", "--offline", "--no-deps", "--format-version", "1", "--manifest-path"])
+        .args([
+            "metadata",
+            "--offline",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
         .arg(root.join("Cargo.toml"))
         .current_dir(root)
         .output()
@@ -74,12 +85,7 @@ exclude = [
     let crate_roots = discover_rust_crate_roots(root);
     let rel_names: Vec<String> = crate_roots
         .iter()
-        .map(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        })
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     assert_eq!(
         rel_names,
@@ -321,8 +327,12 @@ members = [
         2,
         "must include ONLY root-pkg and crates/valid-core, rejecting ../outside-secret, target/*, and node_modules/*: {roots:?}"
     );
-    assert!(roots.iter().all(|p| !p.to_string_lossy().contains("outside-secret")));
-    assert!(roots.iter().all(|p| !p.to_string_lossy().contains("cached-pkg")));
+    assert!(roots
+        .iter()
+        .all(|p| !p.to_string_lossy().contains("outside-secret")));
+    assert!(roots
+        .iter()
+        .all(|p| !p.to_string_lossy().contains("cached-pkg")));
 
     let ctx = RepoContext::new("backend", &root);
     let unit = ingest_rust_sqlx_and_passive_contracts(&ctx).unwrap();
@@ -541,12 +551,30 @@ impl OrderRepo {{
         .map(|n| n.node_id.as_str())
         .collect();
 
-    assert!(endpoint_ids.contains(&"api:GET:/api/orders"), "got: {endpoint_ids:?}");
-    assert!(endpoint_ids.contains(&"api:POST:/api/orders"), "got: {endpoint_ids:?}");
-    assert!(endpoint_ids.contains(&"api:DELETE:/api/orders/{}"), "got: {endpoint_ids:?}");
-    assert!(endpoint_ids.contains(&"api:PUT:/api/users/{}/profile"), "got: {endpoint_ids:?}");
-    assert!(endpoint_ids.contains(&"api:POST:/v1/shop/checkout"), "got: {endpoint_ids:?}");
-    assert!(endpoint_ids.contains(&"api:GET:/ping"), "got: {endpoint_ids:?}");
+    assert!(
+        endpoint_ids.contains(&"api:GET:/api/orders"),
+        "got: {endpoint_ids:?}"
+    );
+    assert!(
+        endpoint_ids.contains(&"api:POST:/api/orders"),
+        "got: {endpoint_ids:?}"
+    );
+    assert!(
+        endpoint_ids.contains(&"api:DELETE:/api/orders/{}"),
+        "got: {endpoint_ids:?}"
+    );
+    assert!(
+        endpoint_ids.contains(&"api:PUT:/api/users/{}/profile"),
+        "got: {endpoint_ids:?}"
+    );
+    assert!(
+        endpoint_ids.contains(&"api:POST:/v1/shop/checkout"),
+        "got: {endpoint_ids:?}"
+    );
+    assert!(
+        endpoint_ids.contains(&"api:GET:/ping"),
+        "got: {endpoint_ids:?}"
+    );
     assert!(
         !endpoint_ids.contains(&"api:DELETE:/{}"),
         "nested sub-router routes must not leak unprefixed root route: {endpoint_ids:?}"
@@ -558,22 +586,74 @@ impl OrderRepo {{
             .iter()
             .any(|e| e.src_id == src_id && e.dst_id == dst_id && e.relation == rel)
     };
-    assert!(has_edge("api:GET:/api/orders", "type:OrderFilter", EdgeRelation::AcceptsType));
-    assert!(has_edge("api:GET:/api/orders", "type:OrderView", EdgeRelation::ReturnsType));
-    assert!(has_edge("api:POST:/api/orders", "type:CreateOrderBody", EdgeRelation::AcceptsType));
-    assert!(has_edge("api:POST:/api/orders", "type:OrderView", EdgeRelation::ReturnsType));
-    assert!(has_edge("api:POST:/v1/shop/checkout", "type:CheckoutPayload", EdgeRelation::AcceptsType));
-    assert!(has_edge("api:POST:/v1/shop/checkout", "type:CheckoutReceipt", EdgeRelation::ReturnsType));
+    assert!(has_edge(
+        "api:GET:/api/orders",
+        "type:OrderFilter",
+        EdgeRelation::AcceptsType
+    ));
+    assert!(has_edge(
+        "api:GET:/api/orders",
+        "type:OrderView",
+        EdgeRelation::ReturnsType
+    ));
+    assert!(has_edge(
+        "api:POST:/api/orders",
+        "type:CreateOrderBody",
+        EdgeRelation::AcceptsType
+    ));
+    assert!(has_edge(
+        "api:POST:/api/orders",
+        "type:OrderView",
+        EdgeRelation::ReturnsType
+    ));
+    assert!(has_edge(
+        "api:POST:/v1/shop/checkout",
+        "type:CheckoutPayload",
+        EdgeRelation::AcceptsType
+    ));
+    assert!(has_edge(
+        "api:POST:/v1/shop/checkout",
+        "type:CheckoutReceipt",
+        EdgeRelation::ReturnsType
+    ));
     // Primitive Path<i64> must NOT emit AcceptsType -> type:i64
-    assert!(!has_edge("api:DELETE:/api/orders/{}", "type:i64", EdgeRelation::AcceptsType));
+    assert!(!has_edge(
+        "api:DELETE:/api/orders/{}",
+        "type:i64",
+        EdgeRelation::AcceptsType
+    ));
 
     // Inline SQLx table edges
-    assert!(has_edge("api:GET:/api/orders", "table:orders", EdgeRelation::ReadsTable));
-    assert!(has_edge("api:GET:/api/orders", "table:order_tags", EdgeRelation::ReadsTable));
-    assert!(has_edge("api:POST:/api/orders", "table:orders", EdgeRelation::WritesTable));
-    assert!(has_edge("api:DELETE:/api/orders/{}", "table:orders", EdgeRelation::WritesTable));
-    assert!(has_edge("api:PUT:/api/users/{}/profile", "table:user_profiles", EdgeRelation::WritesTable));
-    assert!(has_edge("file:src/routes.rs", "table:archived_orders", EdgeRelation::WritesTable));
+    assert!(has_edge(
+        "api:GET:/api/orders",
+        "table:orders",
+        EdgeRelation::ReadsTable
+    ));
+    assert!(has_edge(
+        "api:GET:/api/orders",
+        "table:order_tags",
+        EdgeRelation::ReadsTable
+    ));
+    assert!(has_edge(
+        "api:POST:/api/orders",
+        "table:orders",
+        EdgeRelation::WritesTable
+    ));
+    assert!(has_edge(
+        "api:DELETE:/api/orders/{}",
+        "table:orders",
+        EdgeRelation::WritesTable
+    ));
+    assert!(has_edge(
+        "api:PUT:/api/users/{}/profile",
+        "table:user_profiles",
+        EdgeRelation::WritesTable
+    ));
+    assert!(has_edge(
+        "file:src/routes.rs",
+        "table:archived_orders",
+        EdgeRelation::WritesTable
+    ));
 }
 
 #[test]
@@ -798,7 +878,9 @@ mod tests {
             ],
             &[],
         )
-        .expect("Store::sync_incremental must persist all Rust/OpenAPI/Proto nodes & edges cleanly");
+        .expect(
+            "Store::sync_incremental must persist all Rust/OpenAPI/Proto nodes & edges cleanly",
+        );
 
     let persisted_count: i64 = store
         .conn()
@@ -878,7 +960,10 @@ fn test_fix_r1_unclosed_proto_blocks_at_eof_never_panic() {
     let unit = ingest_rust_sqlx_and_passive_contracts(&ctx)
         .expect("unclosed .proto blocks at EOF must not panic");
 
-    assert!(unit.nodes.iter().any(|n| n.node_id == "type:TruncatedAtOpenBrace"));
+    assert!(unit
+        .nodes
+        .iter()
+        .any(|n| n.node_id == "type:TruncatedAtOpenBrace"));
     let partial = unit
         .nodes
         .iter()
@@ -886,7 +971,10 @@ fn test_fix_r1_unclosed_proto_blocks_at_eof_never_panic() {
         .expect("type:PartialOrder must be emitted");
     let meta: Value = serde_json::from_str(&partial.meta_json).unwrap();
     assert_eq!(meta["fields"], serde_json::json!(["last_field"]));
-    assert!(unit.nodes.iter().any(|n| n.node_id == "api:GRPC:/PartialSvc/Create"));
+    assert!(unit
+        .nodes
+        .iter()
+        .any(|n| n.node_id == "api:GRPC:/PartialSvc/Create"));
 }
 
 #[test]
@@ -921,9 +1009,18 @@ pub struct PublicOrderDto {
 
     let ids: Vec<&str> = unit.nodes.iter().map(|n| n.node_id.as_str()).collect();
     assert!(ids.contains(&"type:PublicOrderDto"), "got: {ids:?}");
-    assert!(!ids.contains(&"type:AppState"), "non-DTO pub struct must not emit TypeContract: {ids:?}");
-    assert!(!ids.contains(&"type:OrderRepository"), "non-DTO pub(crate) struct must not emit TypeContract: {ids:?}");
-    assert!(!ids.contains(&"enum:InternalError"), "non-DTO pub enum must not emit EnumType: {ids:?}");
+    assert!(
+        !ids.contains(&"type:AppState"),
+        "non-DTO pub struct must not emit TypeContract: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"type:OrderRepository"),
+        "non-DTO pub(crate) struct must not emit TypeContract: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"enum:InternalError"),
+        "non-DTO pub enum must not emit EnumType: {ids:?}"
+    );
 }
 
 #[test]
@@ -973,7 +1070,11 @@ fn test_fix_r1_sqlx_db_name_dialect_unknown_views_ctes_and_schema_qualified_inse
 
     let drifts_for = |qfile: &str| -> Vec<Value> {
         let nid = format!("sqlx_query:{qfile}");
-        let node = unit.nodes.iter().find(|n| n.node_id == nid).unwrap_or_else(|| panic!("missing {nid}"));
+        let node = unit
+            .nodes
+            .iter()
+            .find(|n| n.node_id == nid)
+            .unwrap_or_else(|| panic!("missing {nid}"));
         let meta: Value = serde_json::from_str(&node.meta_json).unwrap();
         meta["sqlx_schema_drift"].as_array().unwrap().clone()
     };
@@ -995,7 +1096,11 @@ fn test_fix_r1_sqlx_db_name_dialect_unknown_views_ctes_and_schema_qualified_inse
     );
 
     let ins_drifts = drifts_for(".sqlx/query-schema-insert.json");
-    assert_eq!(ins_drifts.len(), 1, "schema-qualified INSERT must detect dropped legacy_discount: {ins_drifts:?}");
+    assert_eq!(
+        ins_drifts.len(),
+        1,
+        "schema-qualified INSERT must detect dropped legacy_discount: {ins_drifts:?}"
+    );
     assert_eq!(ins_drifts[0]["table"], "orders");
     assert_eq!(ins_drifts[0]["missing_column"], "legacy_discount");
     assert!(unit.edges.iter().any(|e| {
@@ -1041,5 +1146,8 @@ async fn mark_ready() -> &'static str { "ready" }
         .collect();
     assert!(eps.contains(&"api:GET:/api/items/{}"), "got: {eps:?}");
     assert!(eps.contains(&"api:POST:/api/ready"), "got: {eps:?}");
-    assert!(!eps.contains(&"api:GET:/{}"), "nested sub-router must not leak unprefixed route: {eps:?}");
+    assert!(
+        !eps.contains(&"api:GET:/{}"),
+        "nested sub-router must not leak unprefixed route: {eps:?}"
+    );
 }

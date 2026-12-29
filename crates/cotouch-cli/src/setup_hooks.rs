@@ -11,10 +11,23 @@ use crate::format_check_report;
 
 const PRE_COMMIT_BEGIN: &str = "# >>> cotouch pre-commit >>>";
 const PRE_COMMIT_END: &str = "# <<< cotouch pre-commit <<<";
+const CODEX_TOML_BEGIN: &str = "# >>> cotouch mcp >>>";
+const CODEX_TOML_END: &str = "# <<< cotouch mcp <<<";
+const AGENTS_MD_BEGIN: &str = "<!-- >>> cotouch rules >>> -->";
+const AGENTS_MD_END: &str = "<!-- <<< cotouch rules <<< -->";
+
+const ALWAYS_ON_RULE_BODY: &str = "For >300-line UI pages call `cotouch_slice` before reading whole files; before editing cross-layer APIs/DTOs/SQL/Tauri commands call `cotouch_brief`, and resolve `[!] HIGH` breaks in `[cotouch ledger]`.";
 
 const CURSOR_ALWAYS_ON_RULE: &str = concat!(
     "---\n",
     "alwaysApply: true # always_on\n",
+    "---\n",
+    "For >300-line UI pages call `cotouch_slice` before reading whole files; before editing cross-layer APIs/DTOs/SQL/Tauri commands call `cotouch_brief`, and resolve `[!] HIGH` breaks in `[cotouch ledger]`.\n",
+);
+
+const WINDSURF_ALWAYS_ON_RULE: &str = concat!(
+    "---\n",
+    "trigger: always_on\n",
     "---\n",
     "For >300-line UI pages call `cotouch_slice` before reading whole files; before editing cross-layer APIs/DTOs/SQL/Tauri commands call `cotouch_brief`, and resolve `[!] HIGH` breaks in `[cotouch ledger]`.\n",
 );
@@ -70,7 +83,10 @@ pub fn run_setup_demo() -> Result<String> {
     )?;
 
     let mut lines = Vec::new();
-    lines.push("[cotouch demo] Zero-pollution temp sandbox walkthrough (0 files written to your repo)".to_string());
+    lines.push(
+        "[cotouch demo] Zero-pollution temp sandbox walkthrough (0 files written to your repo)"
+            .to_string(),
+    );
     lines.push(format!(
         "1. Giant-page slicer: {} ({} lines -> {} coupled lines sliced for '{}')",
         slice.file, slice.total_file_lines, slice.sliced_lines, slice.seed_region_id
@@ -94,25 +110,80 @@ pub fn run_setup_install(
     peers: &[(String, PathBuf)],
     strict_check: bool,
 ) -> Result<(String, i32)> {
-    // Validate pre-existing JSON configs BEFORE mutating any workspace files so malformed
-    // user files fail atomically with zero partial writes or data loss.
+    let has_cursor = root.join(".cursor").is_dir();
+    let has_windsurf = root.join(".windsurf").is_dir();
+    let has_codex = root.join(".codex").is_dir();
+    let has_claude = root.join(".claude").is_dir();
+    let has_agents_md = root.join("AGENTS.md").is_file();
+    let any_specific = has_cursor || has_windsurf || has_codex || has_claude || has_agents_md;
+
+    let write_cursor_rule_flag = has_cursor || !any_specific;
+    let write_cursor_mcp_flag = has_cursor;
+    let write_windsurf_flag = has_windsurf;
+    let write_codex_flag = has_codex;
+    let write_agents_flag = has_codex || has_agents_md;
+    let write_claude_flag = has_claude || !any_specific;
+
+    // Validate ALL target pre-existing JSON configs BEFORE mutating any workspace files so
+    // malformed user files fail atomically with zero partial writes or data loss.
     let _ = load_existing_json_object(&root.join(".mcp.json"))?;
-    let _ = load_existing_json_object(&root.join(".claude/settings.local.json"))?;
+    if write_claude_flag {
+        let _ = load_existing_json_object(&root.join(".claude/settings.local.json"))?;
+    }
+    if write_cursor_mcp_flag {
+        let _ = load_existing_json_object(&root.join(".cursor/mcp.json"))?;
+    }
+    if write_windsurf_flag {
+        let _ = load_existing_json_object(&root.join(".windsurf/mcp.json"))?;
+    }
 
     let store = index_workspace(root, peers)?;
 
-    let mcp_path = write_mcp_json(root, peers)?;
-    let rule_path = write_cursor_rule(root)?;
-    let claude_path = write_claude_hooks(root, peers)?;
-    let hook_opt = write_git_pre_commit(root, peers)?;
-
+    let mcp_path = write_mcp_json_at(&root.join(".mcp.json"), peers)?;
     let mut lines = vec![
         format!("[cotouch setup] Indexed workspace at {}", root.display()),
         format!("  + MCP config: {}", mcp_path.display()),
-        format!("  + 4-line always_on rule: {}", rule_path.display()),
-        format!("  + Claude SessionStart/Stop hooks: {}", claude_path.display()),
     ];
-    if let Some(hp) = hook_opt {
+
+    if write_cursor_mcp_flag {
+        let cur_mcp = write_mcp_json_at(&root.join(".cursor/mcp.json"), peers)?;
+        lines.push(format!("  + Cursor MCP config: {}", cur_mcp.display()));
+    }
+    if write_cursor_rule_flag {
+        let rule_path = write_cursor_rule(root)?;
+        lines.push(format!(
+            "  + 4-line always_on rule: {}",
+            rule_path.display()
+        ));
+    }
+    if write_windsurf_flag {
+        let ws_mcp = write_mcp_json_at(&root.join(".windsurf/mcp.json"), peers)?;
+        let ws_rule = write_windsurf_rule(root)?;
+        lines.push(format!("  + Windsurf MCP config: {}", ws_mcp.display()));
+        lines.push(format!(
+            "  + Windsurf always_on rule: {}",
+            ws_rule.display()
+        ));
+    }
+    if write_codex_flag {
+        let codex_path = write_codex_config(root, peers)?;
+        lines.push(format!("  + Codex MCP config: {}", codex_path.display()));
+    }
+    if write_agents_flag {
+        let agents_path = write_agents_md_block(root)?;
+        lines.push(format!(
+            "  + AGENTS.md rule block: {}",
+            agents_path.display()
+        ));
+    }
+    if write_claude_flag {
+        let claude_path = write_claude_hooks(root, peers)?;
+        lines.push(format!(
+            "  + Claude SessionStart/Stop hooks: {}",
+            claude_path.display()
+        ));
+    }
+    if let Some(hp) = write_git_pre_commit(root, peers)? {
         lines.push(format!("  + Git pre-commit hook: {}", hp.display()));
     }
 
@@ -141,17 +212,14 @@ pub fn run_setup_install(
 
 pub fn run_setup_uninstall(root: &Path) -> Result<String> {
     let mcp_path = root.join(".mcp.json");
+    let cursor_mcp_path = root.join(".cursor/mcp.json");
+    let windsurf_mcp_path = root.join(".windsurf/mcp.json");
     let claude_path = root.join(".claude/settings.local.json");
-    let pre_mcp = if mcp_path.is_file() {
-        Some(load_existing_json_object(&mcp_path)?)
-    } else {
-        None
-    };
-    let pre_claude = if claude_path.is_file() {
-        Some(load_existing_json_object(&claude_path)?)
-    } else {
-        None
-    };
+
+    let pre_mcp = load_if_exists(&mcp_path)?;
+    let pre_cursor_mcp = load_if_exists(&cursor_mcp_path)?;
+    let pre_windsurf_mcp = load_if_exists(&windsurf_mcp_path)?;
+    let pre_claude = load_if_exists(&claude_path)?;
 
     let mut removed = Vec::new();
 
@@ -184,23 +252,22 @@ pub fn run_setup_uninstall(root: &Path) -> Result<String> {
         }
     }
 
-    if let Some(mut doc) = pre_mcp {
-        let mut empty_file = false;
-        if let Some(obj) = doc.as_object_mut() {
-            if let Some(servers) = obj.get_mut("mcpServers").and_then(Value::as_object_mut) {
-                servers.remove("cotouch");
-                if servers.is_empty() {
-                    obj.remove("mcpServers");
-                }
-            }
-            empty_file = obj.is_empty();
+    if let Some(doc) = pre_mcp {
+        if prune_mcp_json_at(&mcp_path, doc)? {
+            removed.push(".mcp.json".to_string());
         }
-        if empty_file {
-            fs::remove_file(&mcp_path)?;
-        } else {
-            fs::write(&mcp_path, format!("{}\n", serde_json::to_string_pretty(&doc)?))?;
+    }
+    if let Some(doc) = pre_cursor_mcp {
+        if prune_mcp_json_at(&cursor_mcp_path, doc)? {
+            remove_dir_if_empty(&root.join(".cursor"));
+            removed.push(".cursor/mcp.json".to_string());
         }
-        removed.push(".mcp.json".to_string());
+    }
+    if let Some(doc) = pre_windsurf_mcp {
+        if prune_mcp_json_at(&windsurf_mcp_path, doc)? {
+            remove_dir_if_empty(&root.join(".windsurf"));
+            removed.push(".windsurf/mcp.json".to_string());
+        }
     }
 
     if let Some(mut doc) = pre_claude {
@@ -235,6 +302,21 @@ pub fn run_setup_uninstall(root: &Path) -> Result<String> {
         removed.push(".cursor/rules/cotouch.mdc".to_string());
     }
 
+    let ws_rule_path = root.join(".windsurf/rules/cotouch.md");
+    if ws_rule_path.is_file() {
+        fs::remove_file(&ws_rule_path)?;
+        remove_dir_if_empty(&root.join(".windsurf/rules"));
+        remove_dir_if_empty(&root.join(".windsurf"));
+        removed.push(".windsurf/rules/cotouch.md".to_string());
+    }
+
+    if prune_codex_config(root)? {
+        removed.push(".codex/config.toml".to_string());
+    }
+    if prune_agents_md_block(root)? {
+        removed.push("AGENTS.md".to_string());
+    }
+
     Ok(format!(
         "[cotouch setup --uninstall] Removed cotouch integrations: {}",
         if removed.is_empty() {
@@ -243,6 +325,14 @@ pub fn run_setup_uninstall(root: &Path) -> Result<String> {
             removed.join(", ")
         }
     ))
+}
+
+fn load_if_exists(path: &Path) -> Result<Option<Value>> {
+    if path.is_file() {
+        Ok(Some(load_existing_json_object(path)?))
+    } else {
+        Ok(None)
+    }
 }
 
 fn load_existing_json_object(path: &Path) -> Result<Value> {
@@ -283,9 +373,11 @@ fn format_posix_peer_args(peers: &[(String, PathBuf)]) -> String {
     out
 }
 
-fn write_mcp_json(root: &Path, peers: &[(String, PathBuf)]) -> Result<PathBuf> {
-    let mcp_path = root.join(".mcp.json");
-    let mut doc = load_existing_json_object(&mcp_path)?;
+fn write_mcp_json_at(mcp_path: &Path, peers: &[(String, PathBuf)]) -> Result<PathBuf> {
+    if let Some(parent) = mcp_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let mut doc = load_existing_json_object(mcp_path)?;
     let obj = doc.as_object_mut().expect("validated JSON object");
     let servers_val = obj.entry("mcpServers").or_insert_with(|| json!({}));
     let Some(servers_obj) = servers_val.as_object_mut() else {
@@ -309,8 +401,39 @@ fn write_mcp_json(root: &Path, peers: &[(String, PathBuf)]) -> Result<PathBuf> {
         }),
     );
 
-    fs::write(&mcp_path, format!("{}\n", serde_json::to_string_pretty(&doc)?))?;
-    Ok(mcp_path)
+    fs::write(
+        mcp_path,
+        format!("{}\n", serde_json::to_string_pretty(&doc)?),
+    )?;
+    Ok(mcp_path.to_path_buf())
+}
+
+fn prune_mcp_json_at(mcp_path: &Path, mut doc: Value) -> Result<bool> {
+    let mut changed = false;
+    let mut empty_file = false;
+    if let Some(obj) = doc.as_object_mut() {
+        if let Some(servers) = obj.get_mut("mcpServers").and_then(Value::as_object_mut) {
+            if servers.remove("cotouch").is_some() {
+                changed = true;
+            }
+            if servers.is_empty() {
+                obj.remove("mcpServers");
+            }
+        }
+        empty_file = obj.is_empty();
+    }
+    if !changed {
+        return Ok(false);
+    }
+    if empty_file {
+        fs::remove_file(mcp_path)?;
+    } else {
+        fs::write(
+            mcp_path,
+            format!("{}\n", serde_json::to_string_pretty(&doc)?),
+        )?;
+    }
+    Ok(true)
 }
 
 fn write_cursor_rule(root: &Path) -> Result<PathBuf> {
@@ -319,6 +442,145 @@ fn write_cursor_rule(root: &Path) -> Result<PathBuf> {
     let rule_path = rules_dir.join("cotouch.mdc");
     fs::write(&rule_path, CURSOR_ALWAYS_ON_RULE)?;
     Ok(rule_path)
+}
+
+fn write_windsurf_rule(root: &Path) -> Result<PathBuf> {
+    let rules_dir = root.join(".windsurf/rules");
+    fs::create_dir_all(&rules_dir)?;
+    let rule_path = rules_dir.join("cotouch.md");
+    fs::write(&rule_path, WINDSURF_ALWAYS_ON_RULE)?;
+    Ok(rule_path)
+}
+
+fn escape_toml_basic_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn write_codex_config(root: &Path, peers: &[(String, PathBuf)]) -> Result<PathBuf> {
+    let codex_dir = root.join(".codex");
+    fs::create_dir_all(&codex_dir)?;
+    let cfg_path = codex_dir.join("config.toml");
+
+    let mut args = vec!["\"mcp\"".to_string()];
+    for (alias, peer_dir) in peers {
+        let posix_path = peer_dir.to_string_lossy().replace('\\', "/");
+        args.push("\"--peer\"".to_string());
+        args.push(format!(
+            "\"{}\"",
+            escape_toml_basic_string(&format!("{alias}={posix_path}"))
+        ));
+    }
+    let block = format!(
+        "{CODEX_TOML_BEGIN}\n[mcp_servers.cotouch]\ncommand = \"cotouch\"\nargs = [{}]\n{CODEX_TOML_END}\n",
+        args.join(", ")
+    );
+
+    let existing = if cfg_path.is_file() {
+        fs::read_to_string(&cfg_path)?
+    } else {
+        String::new()
+    };
+    let base = strip_codex_cotouch_section(&existing).unwrap_or(existing);
+    let trimmed_base = base.trim_end_matches(['\r', '\n']);
+    let next = if trimmed_base.is_empty() {
+        block
+    } else {
+        format!("{trimmed_base}\n\n{block}")
+    };
+    fs::write(&cfg_path, next)?;
+    Ok(cfg_path)
+}
+
+fn prune_codex_config(root: &Path) -> Result<bool> {
+    let cfg_path = root.join(".codex/config.toml");
+    if !cfg_path.is_file() {
+        return Ok(false);
+    }
+    let existing = fs::read_to_string(&cfg_path)?;
+    let Some(cleaned) = strip_codex_cotouch_section(&existing) else {
+        return Ok(false);
+    };
+    let normalized = cleaned.trim();
+    if normalized.is_empty() {
+        fs::remove_file(&cfg_path)?;
+        remove_dir_if_empty(&root.join(".codex"));
+    } else {
+        fs::write(&cfg_path, format!("{normalized}\n"))?;
+    }
+    Ok(true)
+}
+
+fn strip_codex_cotouch_section(raw: &str) -> Option<String> {
+    if let Some(stripped) = strip_marked_block(raw, CODEX_TOML_BEGIN, CODEX_TOML_END) {
+        return Some(stripped);
+    }
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out = Vec::new();
+    let mut skipping = false;
+    let mut removed = false;
+    for line in lines {
+        let t = line.trim();
+        if t == "[mcp_servers.cotouch]" {
+            skipping = true;
+            removed = true;
+            continue;
+        }
+        if skipping && t.starts_with('[') && t.ends_with(']') {
+            skipping = false;
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    removed.then(|| out.join("\n"))
+}
+
+fn write_agents_md_block(root: &Path) -> Result<PathBuf> {
+    let path = root.join("AGENTS.md");
+    let block = format!("{AGENTS_MD_BEGIN}\n{ALWAYS_ON_RULE_BODY}\n{AGENTS_MD_END}\n");
+    let existing = if path.is_file() {
+        fs::read_to_string(&path)?
+    } else {
+        String::new()
+    };
+    let base = strip_marked_block(&existing, AGENTS_MD_BEGIN, AGENTS_MD_END).unwrap_or(existing);
+    let trimmed_base = base.trim_end_matches(['\r', '\n']);
+    let next = if trimmed_base.is_empty() {
+        block
+    } else {
+        format!("{trimmed_base}\n\n{block}")
+    };
+    fs::write(&path, next)?;
+    Ok(path)
+}
+
+fn prune_agents_md_block(root: &Path) -> Result<bool> {
+    let path = root.join("AGENTS.md");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let existing = fs::read_to_string(&path)?;
+    let Some(cleaned) = strip_marked_block(&existing, AGENTS_MD_BEGIN, AGENTS_MD_END) else {
+        return Ok(false);
+    };
+    let normalized = cleaned.trim();
+    if normalized.is_empty() {
+        fs::remove_file(&path)?;
+    } else {
+        fs::write(&path, format!("{normalized}\n"))?;
+    }
+    Ok(true)
 }
 
 fn write_claude_hooks(root: &Path, peers: &[(String, PathBuf)]) -> Result<PathBuf> {
@@ -377,7 +639,9 @@ fn upsert_claude_stage(
             settings_path.display()
         ))
     })?;
-    let arr_val = hooks_obj.entry(stage.to_string()).or_insert_with(|| json!([]));
+    let arr_val = hooks_obj
+        .entry(stage.to_string())
+        .or_insert_with(|| json!([]));
     let Some(arr) = arr_val.as_array_mut() else {
         return Err(CotouchError::Message(format!(
             "refusing to overwrite non-array 'hooks.{stage}' in {}",
@@ -417,10 +681,7 @@ fn prune_cotouch_claude_stage(
     Ok(())
 }
 
-fn write_git_pre_commit(
-    root: &Path,
-    peers: &[(String, PathBuf)],
-) -> Result<Option<PathBuf>> {
+fn write_git_pre_commit(root: &Path, peers: &[(String, PathBuf)]) -> Result<Option<PathBuf>> {
     let Some(git_dir) = resolve_git_dir(root) else {
         return Ok(None);
     };
@@ -461,8 +722,12 @@ fn write_git_pre_commit(
 }
 
 fn strip_pre_commit_block(raw: &str) -> Option<String> {
-    let start = raw.find(PRE_COMMIT_BEGIN)?;
-    let end_marker = raw[start..].find(PRE_COMMIT_END)? + start + PRE_COMMIT_END.len();
+    strip_marked_block(raw, PRE_COMMIT_BEGIN, PRE_COMMIT_END)
+}
+
+fn strip_marked_block(raw: &str, begin: &str, end: &str) -> Option<String> {
+    let start = raw.find(begin)?;
+    let end_marker = raw[start..].find(end)? + start + end.len();
     let mut out = String::with_capacity(raw.len());
     out.push_str(&raw[..start]);
     let rest = raw[end_marker..]

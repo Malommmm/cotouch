@@ -50,6 +50,8 @@ struct Cli {
 enum Commands {
     /// Explicitly configure IDE MCP, 4-line always_on rule, Claude hooks, and Git pre-commit
     Setup(SetupArgs),
+    /// Run a zero-pollution sandbox walkthrough showcasing slicing & contract checking
+    Demo,
     /// Return Full-Page Structural Skeleton TOC + 1-2 hop coupled regions & contracts
     Slice(SliceArgs),
     /// Compute cross-layer blast radius, same-table writers, affected tests & path trace
@@ -228,6 +230,10 @@ fn execute_cli(cli: Cli) -> Result<i32> {
             run_bare_readonly(&root, &peers)?;
             Ok(0)
         }
+        Some(Commands::Demo) => {
+            println!("{}", setup_hooks::run_setup_demo()?);
+            Ok(0)
+        }
         Some(Commands::Setup(args)) => {
             if args.demo {
                 println!("{}", setup_hooks::run_setup_demo()?);
@@ -237,8 +243,7 @@ fn execute_cli(cli: Cli) -> Result<i32> {
                 Ok(0)
             } else {
                 let peers = resolve_peers(&root, &cli.peers, None)?;
-                let (msg, exit_code) =
-                    setup_hooks::run_setup_install(&root, &peers, args.strict)?;
+                let (msg, exit_code) = setup_hooks::run_setup_install(&root, &peers, args.strict)?;
                 println!("{msg}");
                 Ok(exit_code)
             }
@@ -352,22 +357,22 @@ fn run_bare_readonly(root: &Path, peers: &[(String, PathBuf)]) -> Result<()> {
         return Ok(());
     }
 
-    let (head_label, git_range) =
-        if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD"]).is_some() {
-            let label = git_isolated(&norm_root, &["log", "-1", "--pretty=format:%h %s", "HEAD"])
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "HEAD".to_string());
-            let range = if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD~1"]).is_some()
-            {
-                "HEAD~1..HEAD".to_string()
-            } else {
-                format!("{GIT_EMPTY_TREE_SHA1}..HEAD")
-            };
-            (label, Some(range))
+    let (head_label, git_range) = if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD"])
+        .is_some()
+    {
+        let label = git_isolated(&norm_root, &["log", "-1", "--pretty=format:%h %s", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "HEAD".to_string());
+        let range = if git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD~1"]).is_some() {
+            "HEAD~1..HEAD".to_string()
         } else {
-            ("clean workspace".to_string(), None)
+            format!("{GIT_EMPTY_TREE_SHA1}..HEAD")
         };
+        (label, Some(range))
+    } else {
+        ("clean workspace".to_string(), None)
+    };
 
     let report = run_check(
         root,
@@ -439,7 +444,11 @@ fn run_check_cmd(root: &Path, raw_peers: &[String], args: CheckArgs) -> Result<i
             println!("{note}");
         }
     }
-    Ok(if args.strict && report.high_count > 0 { 1 } else { 0 })
+    Ok(if args.strict && report.high_count > 0 {
+        1
+    } else {
+        0
+    })
 }
 
 fn read_existing_last_mined_sha(root: &Path) -> Option<String> {
@@ -1126,7 +1135,13 @@ fn sanitize_alias(s: &str) -> String {
     let cleaned: String = s
         .trim()
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     if cleaned.is_empty() {
         "peer".into()
@@ -1219,9 +1234,7 @@ pub(crate) fn resolve_history_span(
     let (file, sel_opt) = parse_file_and_selector(raw_target);
     let trimmed_file = file.trim();
     if trimmed_file.is_empty() || trimmed_file.starts_with('-') {
-        return Err(CotouchError::Message(format!(
-            "invalid file path '{file}'"
-        )));
+        return Err(CotouchError::Message(format!("invalid file path '{file}'")));
     }
     let (alias_opt, raw_rel, eff_root) = match trimmed_file.split_once(':') {
         Some((a, rest)) if a.len() > 1 && !a.contains(['/', '\\']) => {
@@ -1235,12 +1248,13 @@ pub(crate) fn resolve_history_span(
         _ => (None, trimmed_file, normalize_disk_path(root)),
     };
     if raw_rel.is_empty() || raw_rel.starts_with('-') {
-        return Err(CotouchError::Message(format!(
-            "invalid file path '{file}'"
-        )));
+        return Err(CotouchError::Message(format!("invalid file path '{file}'")));
     }
     let req_p = Path::new(raw_rel);
-    if req_p.components().any(|c| matches!(c, Component::ParentDir)) {
+    if req_p
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
         return Err(CotouchError::Message(format!(
             "path '{file}' escapes repository root (root-only boundary)"
         )));
@@ -1324,7 +1338,11 @@ pub(crate) fn format_slice_bundle(b: &SliceBundle) -> String {
         );
     }
     if !b.coupled_contracts.is_empty() {
-        let _ = writeln!(out, "\n## Coupled Contracts ({})", b.coupled_contracts.len());
+        let _ = writeln!(
+            out,
+            "\n## Coupled Contracts ({})",
+            b.coupled_contracts.len()
+        );
         for c in &b.coupled_contracts {
             let _ = writeln!(
                 out,

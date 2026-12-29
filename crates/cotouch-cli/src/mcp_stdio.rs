@@ -285,7 +285,11 @@ fn validate_mcp_root_and_peers(
                 continue;
             };
             let (alias_opt, path_part) = match spec.split_once('=') {
-                Some((a, r)) if !a.trim().is_empty() && !a.contains(['/', '\\', ':']) && !r.trim().is_empty() => {
+                Some((a, r))
+                    if !a.trim().is_empty()
+                        && !a.contains(['/', '\\', ':'])
+                        && !r.trim().is_empty() =>
+                {
                     (Some(a.trim()), Some(r.trim()))
                 }
                 _ if !spec.contains(['/', '\\', '.']) => (Some(spec), None),
@@ -301,9 +305,9 @@ fn validate_mcp_root_and_peers(
                     } else {
                         normalize_disk_path(&norm_default_root.join(p))
                     };
-                    authorized_peers.iter().any(|(pa, pp)| {
-                        pp == &resolved && alias_m.is_none_or(|ea| ea == pa)
-                    })
+                    authorized_peers
+                        .iter()
+                        .any(|(pa, pp)| pp == &resolved && alias_m.is_none_or(|ea| ea == pa))
                 }
                 (None, None) => false,
             };
@@ -380,30 +384,33 @@ fn handle_tools_call(
         .map(|(a, p)| (a.clone(), normalize_disk_path(p)))
         .collect();
 
-    let (tool_root, authorized_peers) =
-        match validate_mcp_root_and_peers(args, &norm_default_root, &norm_default_peers) {
-            Ok(pair) => pair,
-            Err(sec_err) => {
-                let footer = index_workspace(&norm_default_root, &norm_default_peers)
-                    .and_then(|mut s| {
-                        refresh_diff_ledger(&norm_default_root, &mut s, "mcp:stdio")
-                            .map(|snap| format_mcp_ledger_footer(&snap))
-                    })
-                    .unwrap_or_else(|_| {
-                        "[cotouch ledger] unavailable (workspace index error)".to_string()
-                    });
-                return rpc_ok(
-                    id,
-                    json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!("cotouch tool error ({tool_name}): {sec_err}\n\n{footer}")
-                        }],
-                        "isError": true
-                    }),
-                );
-            }
-        };
+    let (tool_root, authorized_peers) = match validate_mcp_root_and_peers(
+        args,
+        &norm_default_root,
+        &norm_default_peers,
+    ) {
+        Ok(pair) => pair,
+        Err(sec_err) => {
+            let footer = index_workspace(&norm_default_root, &norm_default_peers)
+                .and_then(|mut s| {
+                    refresh_diff_ledger(&norm_default_root, &mut s, "mcp:stdio")
+                        .map(|snap| format_mcp_ledger_footer(&snap))
+                })
+                .unwrap_or_else(|_| {
+                    "[cotouch ledger] unavailable (workspace index error)".to_string()
+                });
+            return rpc_ok(
+                id,
+                json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!("cotouch tool error ({tool_name}): {sec_err}\n\n{footer}")
+                    }],
+                    "isError": true
+                }),
+            );
+        }
+    };
 
     let mut store = match index_workspace(&tool_root, &authorized_peers) {
         Ok(s) => s,
@@ -507,14 +514,15 @@ fn execute_mcp_tool(
                     git_range: None,
                 },
             )?;
-            let label = if all { "workspace --all" } else { "uncommitted diff" };
+            let label = if all {
+                "workspace --all"
+            } else {
+                "uncommitted diff"
+            };
             Ok(format_check_report(&report, label))
         }
         "cotouch_timeline" => {
-            let action = args
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("list");
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
             match action {
                 "list" => {
                     let flt = args.get("file").and_then(Value::as_str);
@@ -539,8 +547,7 @@ fn execute_mcp_tool(
                             .and_then(Value::as_str)
                             .unwrap_or("ACTIVE"),
                     )?;
-                    let supersedes_version =
-                        args.get("supersedes_version").and_then(Value::as_i64);
+                    let supersedes_version = args.get("supersedes_version").and_then(Value::as_i64);
                     let change_reason = args
                         .get("change_reason")
                         .and_then(Value::as_str)
@@ -595,7 +602,9 @@ fn execute_mcp_tool(
                     let version = args.get("version").and_then(Value::as_i64);
                     let anc_id =
                         bind_requirement_anchor(tool_root, store, req_id, version, pf, target_id)?;
-                    Ok(format!("Bound anchor {anc_id} for {req_id} -> {pf}::{target_id}"))
+                    Ok(format!(
+                        "Bound anchor {anc_id} for {req_id} -> {pf}::{target_id}"
+                    ))
                 }
                 "history" => {
                     let raw = args

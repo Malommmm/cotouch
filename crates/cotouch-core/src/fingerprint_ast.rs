@@ -173,7 +173,12 @@ mod tests {
                 .map(|d| AstHashNode {
                     kind: "VariableDeclarator".to_string(),
                     label: d.id.get_identifier_name().map(|s| s.as_str().to_string()),
-                    children: d.init.as_ref().map(ts_expr_to_hash_node).into_iter().collect(),
+                    children: d
+                        .init
+                        .as_ref()
+                        .map(ts_expr_to_hash_node)
+                        .into_iter()
+                        .collect(),
                 })
                 .collect(),
         }
@@ -235,7 +240,9 @@ mod tests {
             "GumTree Merkle hash must be 16-byte lowercase hex (32 chars)"
         );
         assert!(
-            h_compact.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            h_compact
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
             "Merkle hash must be lowercase hex"
         );
         assert_eq!(

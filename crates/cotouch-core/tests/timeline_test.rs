@@ -113,7 +113,10 @@ fn test_external_timeline_leaves_zero_repo_files_and_survives_git_revert() {
     let mut store = Store::open(&repo).expect("open store");
     write_and_index_vue(&repo, &mut store, vue_rel, v1_src);
     run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "feat: add V1 OrderWorkbench coupon modal"]);
+    run_git(
+        &repo,
+        &["commit", "-m", "feat: add V1 OrderWorkbench coupon modal"],
+    );
 
     // Pure read-only check: resolving path and syncing missing ledger must NOT create files/dirs
     let (repo_id, ledger_file) = resolve_external_ledger_path(&repo).expect("resolve ledger path");
@@ -144,13 +147,19 @@ fn test_external_timeline_leaves_zero_repo_files_and_survives_git_revert() {
     )
     .expect("add REQ-ORDER-11 v1");
     assert_eq!(v1_ver, 1);
-    assert!(ledger_file.is_file(), "external timeline.jsonl must be created outside repo");
+    assert!(
+        ledger_file.is_file(),
+        "external timeline.jsonl must be created outside repo"
+    );
 
     // Commit V2 business code and record REQ-ORDER-11 v2 superseding v1
     let v2_src = v1_src.replace("FIRST20", "VIP_STACK20");
     write_and_index_vue(&repo, &mut store, vue_rel, &v2_src);
     run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "feat: allow VIP stackable coupon in V2"]);
+    run_git(
+        &repo,
+        &["commit", "-m", "feat: allow VIP stackable coupon in V2"],
+    );
 
     let v2_ver = add_requirement_event(
         &repo,
@@ -219,7 +228,9 @@ fn test_external_timeline_leaves_zero_repo_files_and_survives_git_revert() {
     );
 
     // 3. Reformat `OrderWorkbench.vue` shifting `modal#coupon` by +42 lines (CRLF + comments)
-    let orig_modal_line = entries[1].anchors[0].start_line.expect("v1 modal start_line");
+    let orig_modal_line = entries[1].anchors[0]
+        .start_line
+        .expect("v1 modal start_line");
     let mut prefix = String::new();
     for i in 1..=42 {
         let _ = writeln!(prefix, "<!-- 顶部排版占位注释第 {i} 行 -->");
@@ -251,7 +262,10 @@ fn test_external_timeline_leaves_zero_repo_files_and_survives_git_revert() {
     write_and_index_vue(&repo, &mut fresh_store, vue_rel, &reformatted_src);
 
     let rebound = rebind_anchors_by_fingerprint(&mut fresh_store, vue_rel).expect("rebind");
-    assert_eq!(rebound, 2, "Both v1 and v2 coupon anchors must verify/rebind as BOUND");
+    assert_eq!(
+        rebound, 2,
+        "Both v1 and v2 coupon anchors must verify/rebind as BOUND"
+    );
 
     let shifted_entries =
         list_requirements(&fresh_store, Some(vue_rel)).expect("list after +42 shift");
@@ -275,7 +289,10 @@ fn test_external_timeline_leaves_zero_repo_files_and_survives_git_revert() {
     assert!(md.contains("REQ-ORDER-11@v2"));
     assert!(md.contains("双十二大促业务规则升级"));
     assert!(md.contains(&format!("[L{new_modal_line}-L")));
-    assert!(md.contains("Z`") || md.contains("Z"), "Expected UTC ISO-8601 Z timestamp in:\n{md}");
+    assert!(
+        md.contains("Z`") || md.contains("Z"),
+        "Expected UTC ISO-8601 Z timestamp in:\n{md}"
+    );
     assert!(!entries[1].commit_sha.is_empty() && md.contains(&entries[1].commit_sha));
 }
 
@@ -296,11 +313,17 @@ fn test_fresh_git_clone_reconnects_repo_id_and_non_git_subfolder_stays_isolated(
     // Non-git subfolder inside origin_repo MUST NOT leak parent git repo_id if tested as standalone root
     fs::write(origin_repo.join("README.md"), "# Shop\n").expect("write readme");
     run_git(&origin_repo, &["add", "."]);
-    run_git(&origin_repo, &["commit", "-m", "chore: initial root commit"]);
+    run_git(
+        &origin_repo,
+        &["commit", "-m", "chore: initial root commit"],
+    );
 
     let (origin_id, origin_ledger) =
         resolve_external_ledger_path(&origin_repo).expect("origin repo_id");
-    assert_ne!(origin_id, unborn_id, "Committed repo must switch to root commit SHA");
+    assert_ne!(
+        origin_id, unborn_id,
+        "Committed repo must switch to root commit SHA"
+    );
 
     let plain_sub = origin_repo.join("plain-non-git-dir");
     fs::create_dir_all(&plain_sub).expect("create plain subdir");
@@ -342,7 +365,10 @@ fn test_fresh_git_clone_reconnects_repo_id_and_non_git_subfolder_stays_isolated(
 
     let (cloned_id, cloned_ledger) =
         resolve_external_ledger_path(&cloned_repo).expect("cloned repo_id");
-    assert_eq!(cloned_id, origin_id, "Cloned repo must derive identical <repo_id>");
+    assert_eq!(
+        cloned_id, origin_id,
+        "Cloned repo must derive identical <repo_id>"
+    );
     assert_eq!(cloned_ledger, origin_ledger);
 
     let mut cloned_store = Store::open(&cloned_repo).expect("open cloned store");
@@ -526,7 +552,10 @@ fn test_gumtree_rebind_region_rename_intentional_edit_and_deleted_needs_review()
         .expect("sync deleted modal");
 
     let count_b = rebind_anchors_by_fingerprint(&mut store, file).expect("rebind step B");
-    assert_eq!(count_b, 1, "Only surviving handler#payNow should count as BOUND");
+    assert_eq!(
+        count_b, 1,
+        "Only surviving handler#payNow should count as BOUND"
+    );
     let list_b = list_requirements(&store, Some(file)).expect("list step B");
     let deleted_anc = list_b[0]
         .anchors
@@ -535,7 +564,8 @@ fn test_gumtree_rebind_region_rename_intentional_edit_and_deleted_needs_review()
         .expect("deleted modal anchor");
     assert_eq!(deleted_anc.bind_state, AnchorBindState::NeedsReview);
 
-    let md = export_client_timeline_markdown(&store, Some(file)).expect("markdown with NEEDS_REVIEW");
+    let md =
+        export_client_timeline_markdown(&store, Some(file)).expect("markdown with NEEDS_REVIEW");
     assert!(md.contains("NEEDS_REVIEW"));
 }
 
@@ -570,7 +600,12 @@ fn test_git_region_history_on_demand_and_root_only_security_guards() {
 
     // Bounded max_count = 2 returns only latest 2 commits touching lines 1..=3
     let hist = query_git_region_history_on_demand(&repo, rel, 1, 3, 2).expect("git log -L");
-    assert_eq!(hist.len(), 2, "Expected 2 bounded history lines, got {:?}", hist);
+    assert_eq!(
+        hist.len(),
+        2,
+        "Expected 2 bounded history lines, got {:?}",
+        hist
+    );
     assert!(hist[0].contains("支持跨境税费重算"));
     assert!(hist[1].contains("修复满减券分摊精度舍入"));
 
@@ -694,7 +729,11 @@ fn test_fix_r1_deleted_node_anchor_in_rs_ts_and_emptied_sfc_transitions_to_needs
     let vue_rel = "src/views/Emptyable.vue";
     fs::create_dir_all(repo.join("src-tauri/src")).expect("mkdir rs");
     fs::create_dir_all(repo.join("src/views")).expect("mkdir vue");
-    fs::write(repo.join(rs_rel), "#[tauri::command]\npub fn submit_order() {}\n").expect("write rs");
+    fs::write(
+        repo.join(rs_rel),
+        "#[tauri::command]\npub fn submit_order() {}\n",
+    )
+    .expect("write rs");
     fs::write(repo.join(vue_rel), "<template><div/></template>\n").expect("write vue");
 
     let mut store = Store::open_in_memory().expect("store");
@@ -823,10 +862,17 @@ fn test_fix_r1_deleted_node_anchor_in_rs_ts_and_emptied_sfc_transitions_to_needs
         )
         .expect("sync emptied rs + vue");
 
-    assert_eq!(rebind_anchors_by_fingerprint(&mut store, rs_rel).expect("rebind rs"), 0);
-    assert_eq!(rebind_anchors_by_fingerprint(&mut store, vue_rel).expect("rebind vue"), 0);
     assert_eq!(
-        rebind_anchors_by_fingerprint(&mut store, "src/views/NotCreatedYet.vue").expect("rebind unindexed"),
+        rebind_anchors_by_fingerprint(&mut store, rs_rel).expect("rebind rs"),
+        0
+    );
+    assert_eq!(
+        rebind_anchors_by_fingerprint(&mut store, vue_rel).expect("rebind vue"),
+        0
+    );
+    assert_eq!(
+        rebind_anchors_by_fingerprint(&mut store, "src/views/NotCreatedYet.vue")
+            .expect("rebind unindexed"),
         0
     );
 
@@ -936,7 +982,10 @@ fn test_fix_r1_sync_preserves_rebound_anchor_after_rename_plus_inplace_edit_unti
             &[],
         )
         .expect("sync rename");
-    assert_eq!(rebind_anchors_by_fingerprint(&mut store, file).expect("rebind rename"), 1);
+    assert_eq!(
+        rebind_anchors_by_fingerprint(&mut store, file).expect("rebind rename"),
+        1
+    );
 
     // Step 2: Edit `modal#coupon_renamed` in place (`aaaa...` -> `dddd...`)
     store
@@ -956,7 +1005,10 @@ fn test_fix_r1_sync_preserves_rebound_anchor_after_rename_plus_inplace_edit_unti
             &[],
         )
         .expect("sync inplace edit");
-    assert_eq!(rebind_anchors_by_fingerprint(&mut store, file).expect("rebind edit"), 1);
+    assert_eq!(
+        rebind_anchors_by_fingerprint(&mut store, file).expect("rebind edit"),
+        1
+    );
 
     // Step 3: Trigger `sync_external_timeline_to_store` AND another `add_requirement_event`
     sync_external_timeline_to_store(repo, &mut store).expect("sync after rename+edit");
@@ -1028,8 +1080,7 @@ fn test_fix_r1_sync_preserves_rebound_anchor_after_rename_plus_inplace_edit_unti
 
     let reqs_rebound = list_requirements(&store, Some(file)).expect("list after explicit bind");
     assert_eq!(
-        reqs_rebound[0].anchors[0].target_id,
-        "src/views/CouponSheet.vue::modal#coupon_old",
+        reqs_rebound[0].anchors[0].target_id, "src/views/CouponSheet.vue::modal#coupon_old",
         "Newer BindAnchor event must supersede older SQLite snapshot"
     );
     assert_eq!(
@@ -1136,7 +1187,10 @@ fn test_fix_r1_sibling_ast_fingerprint_collision_never_hijacks_inplace_edited_re
         )
         .expect("sync edited closeOrderModal");
 
-    assert_eq!(rebind_anchors_by_fingerprint(&mut store, file).expect("rebind"), 1);
+    assert_eq!(
+        rebind_anchors_by_fingerprint(&mut store, file).expect("rebind"),
+        1
+    );
     let after_edit = list_requirements(&store, Some(file)).expect("list after edit");
     assert_eq!(
         after_edit[0].anchors[0].target_id,
@@ -1176,7 +1230,10 @@ fn test_fix_r1_sibling_ast_fingerprint_collision_never_hijacks_inplace_edited_re
         )
         .expect("sync ambiguous candidates");
 
-    assert_eq!(rebind_anchors_by_fingerprint(&mut store, file).expect("rebind ambiguous"), 0);
+    assert_eq!(
+        rebind_anchors_by_fingerprint(&mut store, file).expect("rebind ambiguous"),
+        0
+    );
     let after_ambig = list_requirements(&store, Some(file)).expect("list after ambiguous");
     assert_eq!(
         after_ambig[0].anchors[0].bind_state,

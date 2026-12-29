@@ -130,11 +130,7 @@ export function fetchOrderDetail(orderId: string) {
 "#,
     );
 
-    write_fixture(
-        &root,
-        "src/api/index.ts",
-        "export * from './order';\n",
-    );
+    write_fixture(&root, "src/api/index.ts", "export * from './order';\n");
 
     // 3. Pinia & Zustand stores + auto-imports.d.ts
     write_fixture(
@@ -315,25 +311,29 @@ export const router = createRouter({
         .expect("extract Checkout.tsx");
 
     assert!(
-        checkout_unit.edges.iter().any(|e| {
-            e.relation == EdgeRelation::ReadsStore && e.dst_id == "store:order"
-        }),
+        checkout_unit
+            .edges
+            .iter()
+            .any(|e| { e.relation == EdgeRelation::ReadsStore && e.dst_id == "store:order" }),
         "Auto-imported useOrderStore property read must emit READS_STORE -> store:order, got: {:?}",
         checkout_unit.edges
     );
     assert!(
-        checkout_unit.edges.iter().any(|e| {
-            e.relation == EdgeRelation::WritesStore && e.dst_id == "store:order"
-        }),
+        checkout_unit
+            .edges
+            .iter()
+            .any(|e| { e.relation == EdgeRelation::WritesStore && e.dst_id == "store:order" }),
         "Auto-imported useOrderStore action call must emit WRITES_STORE -> store:order, got: {:?}",
         checkout_unit.edges
     );
-    assert!(checkout_unit.edges.iter().any(|e| {
-        e.relation == EdgeRelation::ReadsStore && e.dst_id == "store:useCartStore"
-    }));
-    assert!(checkout_unit.edges.iter().any(|e| {
-        e.relation == EdgeRelation::WritesStore && e.dst_id == "store:useCartStore"
-    }));
+    assert!(checkout_unit
+        .edges
+        .iter()
+        .any(|e| { e.relation == EdgeRelation::ReadsStore && e.dst_id == "store:useCartStore" }));
+    assert!(checkout_unit
+        .edges
+        .iter()
+        .any(|e| { e.relation == EdgeRelation::WritesStore && e.dst_id == "store:useCartStore" }));
     assert!(
         checkout_unit.edges.iter().any(|e| {
             e.relation == EdgeRelation::CallsHttp && e.dst_id == "api:POST:/api/orders/pay"
@@ -441,10 +441,26 @@ export default router;
         .sync_incremental(
             &[
                 ("src/api/index.ts".into(), dummy_digest.clone(), barrel_unit),
-                ("src/api/order.ts".into(), dummy_digest.clone(), order_api_unit),
-                ("src/stores/order.ts".into(), dummy_digest.clone(), pinia_unit),
-                ("src/stores/cart.ts".into(), dummy_digest.clone(), zustand_unit),
-                ("src/views/Checkout.tsx".into(), dummy_digest.clone(), checkout_unit),
+                (
+                    "src/api/order.ts".into(),
+                    dummy_digest.clone(),
+                    order_api_unit,
+                ),
+                (
+                    "src/stores/order.ts".into(),
+                    dummy_digest.clone(),
+                    pinia_unit,
+                ),
+                (
+                    "src/stores/cart.ts".into(),
+                    dummy_digest.clone(),
+                    zustand_unit,
+                ),
+                (
+                    "src/views/Checkout.tsx".into(),
+                    dummy_digest.clone(),
+                    checkout_unit,
+                ),
                 ("router/order.ts".into(), dummy_digest, koa_unit),
             ],
             &[],
@@ -576,7 +592,9 @@ fn test_vitest_tests_target_and_crlf_chinese_utf8_line_offsets() {
     let test_node = test_unit
         .nodes
         .iter()
-        .find(|n| n.kind == NodeKind::TestCase && n.role == NodeRole::TestSuite && n.start_line == 6)
+        .find(|n| {
+            n.kind == NodeKind::TestCase && n.role == NodeRole::TestSuite && n.start_line == 6
+        })
         .unwrap_or_else(|| {
             panic!(
                 "Expected TestCase node on CRLF line 6 without UTF-8 drift, got: {:?}",
@@ -647,7 +665,8 @@ export const postHostile = (url: string, data?: unknown) => internalSend({ url, 
     assert!(hostile_caller.len() > 300);
     write_fixture(tmp.path(), "src/api/hostile.ts", hostile_caller);
 
-    let hostile_resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover hostile"));
+    let hostile_resolver =
+        Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover hostile"));
     let hostile_ext = TsContractsExtractor::new(hostile_resolver);
     let hostile_unit = hostile_ext
         .extract(&ctx, "src/api/hostile.ts", hostile_caller)
@@ -853,9 +872,9 @@ export default function OrderCheckoutPanel(props: { extra?: Record<string, unkno
 
     // JSX + Class HTTP calls
     assert!(
-        unit.edges
-            .iter()
-            .any(|e| e.relation == EdgeRelation::CallsHttp && e.dst_id == "api:POST:/api/orders/pay"),
+        unit.edges.iter().any(
+            |e| e.relation == EdgeRelation::CallsHttp && e.dst_id == "api:POST:/api/orders/pay"
+        ),
         "JSX onClick calling payOrder(...) must emit CALLS_HTTP -> api:POST:/api/orders/pay"
     );
     assert!(
@@ -874,7 +893,10 @@ export default function OrderCheckoutPanel(props: { extra?: Record<string, unkno
         })
         .expect("JSX onClick invoke<OrderResp>('jsx_submit_order') must emit TAURI_INVOKE");
     let jsx_meta: Value = serde_json::from_str(&jsx_tauri.meta_json).unwrap();
-    assert_eq!(jsx_meta["arg_keys"], serde_json::json!(["channel", "userId"]));
+    assert_eq!(
+        jsx_meta["arg_keys"],
+        serde_json::json!(["channel", "userId"])
+    );
     assert!(unit.edges.iter().any(|e| {
         e.src_id == jsx_tauri.src_id
             && e.relation == EdgeRelation::ReturnsType
@@ -889,7 +911,10 @@ export default function OrderCheckoutPanel(props: { extra?: Record<string, unkno
         })
         .expect("Class method invoke('class_cancel_order') must emit TAURI_INVOKE");
     let cls_meta: Value = serde_json::from_str(&cls_tauri.meta_json).unwrap();
-    assert_eq!(cls_meta["arg_keys"], serde_json::json!(["orderId", "source"]));
+    assert_eq!(
+        cls_meta["arg_keys"],
+        serde_json::json!(["orderId", "source"])
+    );
 }
 
 #[test]
@@ -999,7 +1024,10 @@ export async function processRefund(orderId: string, amountCents: number) {
             .find(|e| e.relation == EdgeRelation::CallsHttp && e.dst_id == dst)
             .unwrap_or_else(|| panic!("Expected CALLS_HTTP to {dst}, got: {:?}", unit.edges));
         let meta: Value = serde_json::from_str(&edge.meta_json).unwrap();
-        assert_eq!(meta["payload_fields"], expected_fields, "payload_fields mismatch for {dst}");
+        assert_eq!(
+            meta["payload_fields"], expected_fields,
+            "payload_fields mismatch for {dst}"
+        );
     };
 
     check_http(
@@ -1108,7 +1136,9 @@ export function syncLegacyOrder(orderId: string) {
 #[test]
 fn test_minified_files_pruned_across_supports_discover_and_resolve_import() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    for ext in ["min.js", "min.mjs", "min.cjs", "min.ts", "min.tsx", "min.jsx"] {
+    for ext in [
+        "min.js", "min.mjs", "min.cjs", "min.ts", "min.tsx", "min.jsx",
+    ] {
         write_fixture(
             tmp.path(),
             &format!("src/vendor/sdk.{ext}"),
@@ -1120,7 +1150,9 @@ fn test_minified_files_pruned_across_supports_discover_and_resolve_import() {
     let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
     let extractor = TsContractsExtractor::new(Arc::clone(&resolver));
 
-    for ext in ["min.js", "min.mjs", "min.cjs", "min.ts", "min.tsx", "min.jsx"] {
+    for ext in [
+        "min.js", "min.mjs", "min.cjs", "min.ts", "min.tsx", "min.jsx",
+    ] {
         let rel = format!("src/vendor/sdk.{ext}");
         assert!(
             !extractor.supports(&rel),
@@ -1415,7 +1447,10 @@ export async function runMultiStmtFlows(orderId: string, couponCode: string) {
             .find(|e| e.relation == EdgeRelation::CallsHttp && e.dst_id == dst)
             .unwrap_or_else(|| panic!("Expected CALLS_HTTP to {dst}, got: {:?}", unit.edges));
         let meta: Value = serde_json::from_str(&edge.meta_json).unwrap();
-        assert_eq!(meta["payload_fields"], expected_fields, "payload_fields mismatch on {dst}");
+        assert_eq!(
+            meta["payload_fields"], expected_fields,
+            "payload_fields mismatch on {dst}"
+        );
     };
 
     assert_call(
@@ -1435,5 +1470,3 @@ export async function runMultiStmtFlows(orderId: string, couponCode: string) {
         serde_json::json!(["force", "orderId"]),
     );
 }
-
-

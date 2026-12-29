@@ -108,7 +108,10 @@ fn test_bare_cotouch_is_100_percent_readonly_and_consistent_after_commit() {
         ),
     );
     run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "feat: baseline repo with legacy old.ts"]);
+    run_git(
+        &repo,
+        &["commit", "-m", "feat: baseline repo with legacy old.ts"],
+    );
 
     let assert_zero_pollution = |repo_dir: &Path, led_dir: &Path| {
         for forbidden in [
@@ -187,7 +190,10 @@ fn test_bare_cotouch_is_100_percent_readonly_and_consistent_after_commit() {
 
     // 2. Commit `src/Order.vue` so worktree becomes clean, then immediately run bare `cotouch`
     run_git(&repo, &["add", "src/Order.vue"]);
-    run_git(&repo, &["commit", "-m", "refactor: update Order.vue invoke"]);
+    run_git(
+        &repo,
+        &["commit", "-m", "refactor: update Order.vue invoke"],
+    );
     assert_eq!(run_git(&repo, &["status", "--porcelain"]).trim(), "");
 
     let after_commit_out = run_cotouch(&repo, &ledger_dir, &[]);
@@ -565,7 +571,13 @@ fn test_check_strict_blocks_only_high_and_stop_hook_trips_2_strike_breaker() {
     let med_strict = run_cotouch(
         &repo,
         &ledger_dir,
-        &["--root", repo.to_str().unwrap(), "check", "--all", "--strict"],
+        &[
+            "--root",
+            repo.to_str().unwrap(),
+            "check",
+            "--all",
+            "--strict",
+        ],
     );
     let med_stdout = String::from_utf8_lossy(&med_strict.stdout);
     assert!(
@@ -670,10 +682,17 @@ fn test_cli_fingerprint_vectors_setup_uninstall_timeline_and_offline_html_export
             case["name"],
             String::from_utf8_lossy(&fp_out.stderr)
         );
-        let parsed: Value =
-            serde_json::from_slice(&fp_out.stdout).expect("valid fingerprint JSON");
-        assert_eq!(parsed["expectedRels"], case["expectedRels"], "case {}", case["name"]);
-        assert_eq!(parsed["files"], case["expectedRels"], "case {}", case["name"]);
+        let parsed: Value = serde_json::from_slice(&fp_out.stdout).expect("valid fingerprint JSON");
+        assert_eq!(
+            parsed["expectedRels"], case["expectedRels"],
+            "case {}",
+            case["name"]
+        );
+        assert_eq!(
+            parsed["files"], case["expectedRels"],
+            "case {}",
+            case["name"]
+        );
         assert_eq!(
             parsed["fingerprint"], case["expectedFingerprint"],
             "case {}",
@@ -729,7 +748,11 @@ fn test_cli_fingerprint_vectors_setup_uninstall_timeline_and_offline_html_export
     run_git(&app, &["add", "."]);
     run_git(&app, &["commit", "-m", "feat: initial coupon slice"]);
 
-    let setup_out = run_cotouch(&app, &ledger_dir, &["--root", app.to_str().unwrap(), "setup"]);
+    let setup_out = run_cotouch(
+        &app,
+        &ledger_dir,
+        &["--root", app.to_str().unwrap(), "setup"],
+    );
     assert!(
         setup_out.status.success(),
         "cotouch setup failed: stderr={}",
@@ -750,11 +773,9 @@ fn test_cli_fingerprint_vectors_setup_uninstall_timeline_and_offline_html_export
         "expected 4-line always_on rule in .cursor/rules/cotouch.mdc, got:\n{rule_text}"
     );
     assert!(app.join(".git/hooks/pre-commit").is_file());
-    assert!(
-        fs::read_to_string(app.join(".git/hooks/pre-commit"))
-            .unwrap()
-            .contains("cotouch check --strict")
-    );
+    assert!(fs::read_to_string(app.join(".git/hooks/pre-commit"))
+        .unwrap()
+        .contains("cotouch check --strict"));
     let claude_cfg: Value =
         serde_json::from_str(&fs::read_to_string(app.join(".claude/settings.local.json")).unwrap())
             .unwrap();
@@ -762,22 +783,36 @@ fn test_cli_fingerprint_vectors_setup_uninstall_timeline_and_offline_html_export
     assert!(claude_cfg["hooks"]["Stop"].is_array());
 
     // Verify `status` has NO `--ack` flag, while `status`, `slice`, `brief`, `hook compact`, `timeline bind/list`, and `--mesh-registry` work cleanly
-    let status_ack = run_cotouch(&app, &ledger_dir, &["--root", app.to_str().unwrap(), "status", "--ack"]);
+    let status_ack = run_cotouch(
+        &app,
+        &ledger_dir,
+        &["--root", app.to_str().unwrap(), "status", "--ack"],
+    );
     assert!(
         !status_ack.status.success(),
         "cotouch status MUST reject removed --ack bureaucracy flag"
     );
-    let status_ok = run_cotouch(&app, &ledger_dir, &["--root", app.to_str().unwrap(), "status"]);
+    let status_ok = run_cotouch(
+        &app,
+        &ledger_dir,
+        &["--root", app.to_str().unwrap(), "status"],
+    );
     assert!(status_ok.status.success());
 
     let slice_cli = run_cotouch(
         &app,
         &ledger_dir,
-        &["--root", app.to_str().unwrap(), "slice", "src/views/Coupon.vue:coupon"],
+        &[
+            "--root",
+            app.to_str().unwrap(),
+            "slice",
+            "src/views/Coupon.vue:coupon",
+        ],
     );
     assert!(
         slice_cli.status.success()
-            && String::from_utf8_lossy(&slice_cli.stdout).contains("# Page Skeleton: src/views/Coupon.vue")
+            && String::from_utf8_lossy(&slice_cli.stdout)
+                .contains("# Page Skeleton: src/views/Coupon.vue")
     );
 
     let brief_cli = run_cotouch(
@@ -960,10 +995,15 @@ fn test_cli_fingerprint_vectors_setup_uninstall_timeline_and_offline_html_export
     assert!(pyproj_v5.contains("bindings = \"bin\"") && pyproj_v5.contains("version = \"5.0.0\""));
 
     let npm_launcher = repo_root.join("npm/cotouch/bin/cotouch.js");
-    assert!(npm_launcher.is_file(), "npm/cotouch/bin/cotouch.js must exist");
+    assert!(
+        npm_launcher.is_file(),
+        "npm/cotouch/bin/cotouch.js must exist"
+    );
     let launcher_src = fs::read_to_string(&npm_launcher).unwrap();
     assert!(
-        !launcher_src.contains("http://") && !launcher_src.contains("https://") && !launcher_src.contains("fetch("),
+        !launcher_src.contains("http://")
+            && !launcher_src.contains("https://")
+            && !launcher_src.contains("fetch("),
         "npm launcher must be 100% offline with 0 network download logic"
     );
     let node_ver = Command::new("node")
@@ -973,8 +1013,7 @@ fn test_cli_fingerprint_vectors_setup_uninstall_timeline_and_offline_html_export
         .output()
         .expect("run node npm launcher");
     assert!(
-        node_ver.status.success()
-            && String::from_utf8_lossy(&node_ver.stdout).contains("5.0.0"),
+        node_ver.status.success() && String::from_utf8_lossy(&node_ver.stdout).contains("5.0.0"),
         "npm launcher must forward args to cotouch binary: stdout={} stderr={}",
         String::from_utf8_lossy(&node_ver.stdout),
         String::from_utf8_lossy(&node_ver.stderr)
@@ -1213,7 +1252,11 @@ fn test_fix_r1_setup_preserves_existing_configs_rejects_malformed_json_and_guard
     // 1. Malformed / JSONC `.mcp.json` MUST return an error and MUST NOT be overwritten
     let malformed_mcp = "{\n  // user comment in JSONC\n  \"mcpServers\": {\n";
     write_file(&repo, ".mcp.json", malformed_mcp);
-    let bad_setup = run_cotouch(&repo, &ledger_dir, &["--root", repo.to_str().unwrap(), "setup"]);
+    let bad_setup = run_cotouch(
+        &repo,
+        &ledger_dir,
+        &["--root", repo.to_str().unwrap(), "setup"],
+    );
     assert!(
         !bad_setup.status.success(),
         "setup must fail rather than wipe malformed .mcp.json"
@@ -1238,7 +1281,11 @@ fn test_fix_r1_setup_preserves_existing_configs_rejects_malformed_json_and_guard
     let user_pre_commit = "#!/usr/bin/env sh\n# user custom hook failing without set -e\nfalse\n";
     write_file(&repo, ".git/hooks/pre-commit", user_pre_commit);
 
-    let ok_setup = run_cotouch(&repo, &ledger_dir, &["--root", repo.to_str().unwrap(), "setup"]);
+    let ok_setup = run_cotouch(
+        &repo,
+        &ledger_dir,
+        &["--root", repo.to_str().unwrap(), "setup"],
+    );
     assert!(
         ok_setup.status.success(),
         "setup failed on valid pre-existing configs: stderr={}",
@@ -1265,7 +1312,8 @@ fn test_fix_r1_setup_preserves_existing_configs_rejects_malformed_json_and_guard
     let merged_hook = fs::read_to_string(repo.join(".git/hooks/pre-commit")).unwrap();
     assert!(
         merged_hook.contains("_cotouch_prev_rc=$?")
-            && merged_hook.contains("[ \"$_cotouch_prev_rc\" -ne 0 ] && exit \"$_cotouch_prev_rc\"")
+            && merged_hook
+                .contains("[ \"$_cotouch_prev_rc\" -ne 0 ] && exit \"$_cotouch_prev_rc\"")
             && merged_hook.contains("cotouch check --strict || exit $?"),
         "pre-commit block must preserve prior non-zero $? and guard cotouch exit:\n{merged_hook}"
     );
@@ -1338,14 +1386,17 @@ fn test_fix_r1_mcp_root_only_containment_and_dual_file_selector_slice() {
     run_git(&repo, &["commit", "-m", "feat: contained coupon page"]);
 
     // CLI `timeline history` MUST reject both relative `../` and outside absolute paths via `rel_under_root`
-    for escaped in [
-        "../outside-secret.vue",
-        outside_secret.to_str().unwrap(),
-    ] {
+    for escaped in ["../outside-secret.vue", outside_secret.to_str().unwrap()] {
         let hist_bad = run_cotouch(
             &repo,
             &ledger_dir,
-            &["--root", repo.to_str().unwrap(), "timeline", "history", escaped],
+            &[
+                "--root",
+                repo.to_str().unwrap(),
+                "timeline",
+                "history",
+                escaped,
+            ],
         );
         assert!(
             !hist_bad.status.success(),
@@ -1406,12 +1457,10 @@ fn test_fix_r1_mcp_root_only_containment_and_dual_file_selector_slice() {
         json!(false),
         "dual file:selector + selector must succeed: {dual_sel}"
     );
-    assert!(
-        dual_sel["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("优惠券弹窗")
-    );
+    assert!(dual_sel["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("优惠券弹窗"));
 
     // Finding #3a: `arguments.root` escaping startup `default_root` must be rejected
     let bad_root = call_mcp(
@@ -1422,12 +1471,10 @@ fn test_fix_r1_mcp_root_only_containment_and_dual_file_selector_slice() {
         json!({ "root": ws.path().to_str().unwrap() }),
     );
     assert_eq!(bad_root["result"]["isError"], json!(true));
-    assert!(
-        bad_root["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("root-only boundary")
-    );
+    assert!(bad_root["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("root-only boundary"));
 
     // Finding #3b: `arguments.peers` not pre-authorized in startup `--peer` must be rejected
     let bad_peer = call_mcp(
@@ -1438,12 +1485,10 @@ fn test_fix_r1_mcp_root_only_containment_and_dual_file_selector_slice() {
         json!({ "all": true, "peers": [unauth_peer.to_str().unwrap()] }),
     );
     assert_eq!(bad_peer["result"]["isError"], json!(true));
-    assert!(
-        bad_peer["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("not pre-authorized")
-    );
+    assert!(bad_peer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("not pre-authorized"));
 
     // Finding #3c: `cotouch_timeline(export)` must reject `..`, outside absolute paths, and `.git/` targets
     let abs_escape_md = ws.path().join("escaped-export.md");
@@ -1536,7 +1581,15 @@ fn test_fix_r1_ruling_r7_setup_strict_since_watermark_deep_typecheck_and_hidden_
         "#[tauri::command]\npub fn submit_order(order_id: String, missing_sig: String) -> String { format!(\"{order_id}:{missing_sig}\") }\n",
     );
     run_git(&repo, &["add", "src-tauri/src/lib.rs"]);
-    run_git(&repo, &["commit", "--no-verify", "-m", "refactor: add required missing_sig"]);
+    run_git(
+        &repo,
+        &[
+            "commit",
+            "--no-verify",
+            "-m",
+            "refactor: add required missing_sig",
+        ],
+    );
 
     // `setup --strict` MUST exit 1 when existing HIGH breaks are present!
     let strict_broken = run_cotouch(
@@ -1602,7 +1655,12 @@ fn test_fix_r1_ruling_r7_setup_strict_since_watermark_deep_typecheck_and_hidden_
     let deep_out = run_cotouch(
         &repo,
         &ledger_dir,
-        &["--root", repo.to_str().unwrap(), "check", "--deep-typecheck"],
+        &[
+            "--root",
+            repo.to_str().unwrap(),
+            "check",
+            "--deep-typecheck",
+        ],
     );
     assert!(deep_out.status.success());
     assert!(
@@ -1638,7 +1696,11 @@ fn test_fix_wave_peer_alias_slice_and_timeline_history_plus_escape_rejection() {
     let ledger_dir = ws.path().join("ledgers");
     let fe_repo = ws.path().join("mall-web");
     let be_repo = ws.path().join("mall-server");
-    write_file(&ws.path(), "outside-peer-secret.vue", "<template><div>secret</div></template>\n");
+    write_file(
+        &ws.path(),
+        "outside-peer-secret.vue",
+        "<template><div>secret</div></template>\n",
+    );
 
     init_git_repo(&fe_repo);
     write_file(
@@ -1661,7 +1723,10 @@ fn test_fix_wave_peer_alias_slice_and_timeline_history_plus_escape_rejection() {
         ),
     );
     run_git(&fe_repo, &["add", "."]);
-    run_git(&fe_repo, &["commit", "-m", "feat: peer coupon modal initial"]);
+    run_git(
+        &fe_repo,
+        &["commit", "-m", "feat: peer coupon modal initial"],
+    );
 
     init_git_repo(&be_repo);
     write_file(
@@ -1800,7 +1865,11 @@ fn test_fix_wave_unreachable_watermark_fallback_and_precommit_missing_binary_exi
     run_git(&repo, &["commit", "-m", "feat: clean v1"]);
 
     // Install setup hooks
-    let setup_out = run_cotouch(&repo, &ledger_dir, &["--root", repo.to_str().unwrap(), "setup"]);
+    let setup_out = run_cotouch(
+        &repo,
+        &ledger_dir,
+        &["--root", repo.to_str().unwrap(), "setup"],
+    );
     assert!(setup_out.status.success());
 
     let hook_path = repo.join(".git/hooks/pre-commit");
@@ -1823,7 +1892,15 @@ fn test_fix_wave_unreachable_watermark_fallback_and_precommit_missing_binary_exi
         r#"{"repos": {"primary": {"baseCommitSha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}}}"#,
     );
     run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "--no-verify", "-m", "refactor: add required_channel + unreachable watermark"]);
+    run_git(
+        &repo,
+        &[
+            "commit",
+            "--no-verify",
+            "-m",
+            "refactor: add required_channel + unreachable watermark",
+        ],
+    );
 
     // 1. `check --since-watermark --strict` MUST NOT crash on unreachable SHA; falls back to HEAD~1..HEAD and exits 1 with TAURI_ARG_MISMATCH
     let wm_out = run_cotouch(
@@ -1904,4 +1981,148 @@ fn test_fix_wave_unreachable_watermark_fallback_and_precommit_missing_binary_exi
             );
         }
     }
+}
+
+#[test]
+fn test_setup_autodetects_cursor_windsurf_codex_without_spurious_dirs_and_demo_alias_works() {
+    let ws = tempfile::tempdir().expect("workspace tempdir");
+    let ledger_dir = ws.path().join("ledgers");
+
+    // 1. Top-level `cotouch demo` alias works with 0 files written to cwd.
+    let demo_dir = ws.path().join("demo-alias-cwd");
+    fs::create_dir_all(&demo_dir).unwrap();
+    let demo_out = run_cotouch(&demo_dir, &ledger_dir, &["demo"]);
+    assert!(
+        demo_out.status.success(),
+        "top-level `cotouch demo` failed: stderr={}",
+        String::from_utf8_lossy(&demo_out.stderr)
+    );
+    let demo_stdout = String::from_utf8_lossy(&demo_out.stdout);
+    assert!(
+        demo_stdout.contains("[cotouch demo]")
+            && demo_stdout.contains("HIGH")
+            && demo_stdout.contains("cotouch setup"),
+        "expected sandbox walkthrough from `cotouch demo`:\n{demo_stdout}"
+    );
+    assert_eq!(fs::read_dir(&demo_dir).unwrap().count(), 0);
+
+    // 2. Repo with `.cursor/` and `AGENTS.md` only (no `.windsurf/`, `.codex/`, `.claude/`).
+    let repo_a = ws.path().join("cursor-agents-repo");
+    init_git_repo(&repo_a);
+    write_file(&repo_a, "src/index.ts", "export const ok = 1;\n");
+    fs::create_dir_all(repo_a.join(".cursor")).unwrap();
+    write_file(
+        &repo_a,
+        ".cursor/mcp.json",
+        r#"{"mcpServers": {"other_cursor": {"command": "echo", "args": []}}}"#,
+    );
+    write_file(
+        &repo_a,
+        "AGENTS.md",
+        "# Project Charter\nKeep things simple.\n",
+    );
+    run_git(&repo_a, &["add", "."]);
+    run_git(&repo_a, &["commit", "-m", "feat: cursor + AGENTS.md"]);
+
+    let setup_a = run_cotouch(
+        &repo_a,
+        &ledger_dir,
+        &["--root", repo_a.to_str().unwrap(), "setup"],
+    );
+    assert!(
+        setup_a.status.success(),
+        "setup on cursor+AGENTS repo failed: stderr={}",
+        String::from_utf8_lossy(&setup_a.stderr)
+    );
+    assert!(repo_a.join(".mcp.json").is_file());
+    assert!(repo_a.join(".cursor/mcp.json").is_file());
+    assert!(repo_a.join(".cursor/rules/cotouch.mdc").is_file());
+    assert!(repo_a.join(".git/hooks/pre-commit").is_file());
+    let cur_mcp: Value =
+        serde_json::from_str(&fs::read_to_string(repo_a.join(".cursor/mcp.json")).unwrap())
+            .unwrap();
+    assert!(cur_mcp["mcpServers"]["other_cursor"].is_object());
+    assert!(cur_mcp["mcpServers"]["cotouch"].is_object());
+    let agents_txt = fs::read_to_string(repo_a.join("AGENTS.md")).unwrap();
+    assert!(agents_txt.contains("Keep things simple."));
+    assert!(agents_txt.contains("cotouch_slice"));
+    assert!(
+        !repo_a.join(".windsurf").exists(),
+        "must not create .windsurf/"
+    );
+    assert!(!repo_a.join(".codex").exists(), "must not create .codex/");
+    assert!(!repo_a.join(".claude").exists(), "must not create .claude/");
+
+    let uninst_a = run_cotouch(
+        &repo_a,
+        &ledger_dir,
+        &["--root", repo_a.to_str().unwrap(), "setup", "--uninstall"],
+    );
+    assert!(uninst_a.status.success());
+    let cur_mcp_after: Value =
+        serde_json::from_str(&fs::read_to_string(repo_a.join(".cursor/mcp.json")).unwrap())
+            .unwrap();
+    assert!(cur_mcp_after["mcpServers"]["other_cursor"].is_object());
+    assert!(cur_mcp_after["mcpServers"].get("cotouch").is_none());
+    assert!(!repo_a.join(".cursor/rules/cotouch.mdc").exists());
+    let agents_after = fs::read_to_string(repo_a.join("AGENTS.md")).unwrap();
+    assert!(agents_after.contains("Keep things simple."));
+    assert!(!agents_after.contains("cotouch_slice"));
+
+    // 3. Repo with `.windsurf/` and `.codex/` only (no `.cursor/`, `.claude/`).
+    let repo_b = ws.path().join("windsurf-codex-repo");
+    init_git_repo(&repo_b);
+    write_file(&repo_b, "src/index.ts", "export const ok = 2;\n");
+    fs::create_dir_all(repo_b.join(".windsurf")).unwrap();
+    fs::create_dir_all(repo_b.join(".codex")).unwrap();
+    write_file(
+        &repo_b,
+        ".codex/config.toml",
+        "[mcp_servers.other]\ncommand = \"node\"\nargs = [\"other.js\"]\n",
+    );
+    run_git(&repo_b, &["add", "."]);
+    run_git(&repo_b, &["commit", "-m", "feat: windsurf + codex"]);
+
+    let setup_b = run_cotouch(
+        &repo_b,
+        &ledger_dir,
+        &["--root", repo_b.to_str().unwrap(), "setup"],
+    );
+    assert!(
+        setup_b.status.success(),
+        "setup on windsurf+codex repo failed: stderr={}",
+        String::from_utf8_lossy(&setup_b.stderr)
+    );
+    assert!(repo_b.join(".windsurf/mcp.json").is_file());
+    assert!(repo_b.join(".windsurf/rules/cotouch.md").is_file());
+    assert!(repo_b.join(".codex/config.toml").is_file());
+    assert!(repo_b.join("AGENTS.md").is_file());
+    let codex_toml = fs::read_to_string(repo_b.join(".codex/config.toml")).unwrap();
+    assert!(codex_toml.contains("[mcp_servers.other]"));
+    assert!(codex_toml.contains("[mcp_servers.cotouch]"));
+    assert!(!repo_b.join(".cursor").exists(), "must not create .cursor/");
+    assert!(!repo_b.join(".claude").exists(), "must not create .claude/");
+
+    let uninst_b = run_cotouch(
+        &repo_b,
+        &ledger_dir,
+        &["--root", repo_b.to_str().unwrap(), "setup", "--uninstall"],
+    );
+    assert!(uninst_b.status.success());
+    assert!(!repo_b.join(".windsurf/mcp.json").exists());
+    assert!(!repo_b.join(".windsurf/rules/cotouch.md").exists());
+    let codex_after = fs::read_to_string(repo_b.join(".codex/config.toml")).unwrap();
+    assert!(codex_after.contains("[mcp_servers.other]"));
+    assert!(!codex_after.contains("[mcp_servers.cotouch]"));
+    assert!(!repo_b.join("AGENTS.md").exists());
+
+    // 4. Malformed `.windsurf/mcp.json` must abort atomically without touching `.mcp.json`.
+    write_file(&repo_b, ".windsurf/mcp.json", "{ broken json");
+    let bad_b = run_cotouch(
+        &repo_b,
+        &ledger_dir,
+        &["--root", repo_b.to_str().unwrap(), "setup"],
+    );
+    assert!(!bad_b.status.success());
+    assert!(!repo_b.join(".mcp.json").exists());
 }

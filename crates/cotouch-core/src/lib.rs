@@ -16,9 +16,7 @@ pub use brief_check::{
 };
 pub use fingerprint_ast::{ast_merkle_hash, ddmin_shrink, AstHashNode};
 pub use indexer::{index_into_store, index_workspace, index_workspace_readonly};
-pub use ledger::{
-    format_mcp_ledger_footer, refresh_diff_ledger, ChecklistItemRow, LedgerSnapshot,
-};
+pub use ledger::{format_mcp_ledger_footer, refresh_diff_ledger, ChecklistItemRow, LedgerSnapshot};
 pub use store::{fingerprint_v1, FileDigest, Store};
 
 #[derive(Debug)]
@@ -174,8 +172,8 @@ mod tests {
 
     #[test]
     fn test_step0_bundled_sqlite_fts5_and_oxc_static_link_spike() {
-        let report = verify_toolchain_spike()
-            .expect("Step 0 static C/Rust toolchain spike must succeed");
+        let report =
+            verify_toolchain_spike().expect("Step 0 static C/Rust toolchain spike must succeed");
         assert_eq!(
             report.fts5_matched_rows, 1,
             "FTS5 unicode61 query for Chinese payload must match 1 row"
@@ -194,6 +192,22 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         let entries = ignore::WalkBuilder::new(tmp.path()).build().count();
-        assert!(entries >= 1, "ignore WalkBuilder must traverse tempdir root");
+        assert!(
+            entries >= 1,
+            "ignore WalkBuilder must traverse tempdir root"
+        );
+    }
+
+    #[test]
+    fn test_m2_task0_treesitter_grammars_and_quick_xml_link_cleanly() {
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_java::LANGUAGE.into()).unwrap();
+        p.set_language(&tree_sitter_kotlin_ng::LANGUAGE.into())
+            .unwrap();
+        p.set_language(&tree_sitter_go::LANGUAGE.into()).unwrap();
+        p.set_language(&tree_sitter_python::LANGUAGE.into())
+            .unwrap();
+        let mut xml = quick_xml::Reader::from_str("<mapper namespace=\"a.B\"/>");
+        assert!(xml.read_event().is_ok());
     }
 }

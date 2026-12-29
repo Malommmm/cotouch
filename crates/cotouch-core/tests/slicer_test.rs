@@ -30,32 +30,44 @@ fn build_3200_line_crlf_chinese_vue() -> String {
     lines.push("    <div v-if=\"step === 1\" class=\"step-panel\">".into());
     lines.push("      <h2>第一步：订单筛选与批次校验</h2>".into());
     for i in 1..=20 {
-        lines.push(format!("      <p class=\"step-tip\">步骤一校验规则说明第 {i} 条：核对跨境清关与税费明细</p>"));
+        lines.push(format!(
+            "      <p class=\"step-tip\">步骤一校验规则说明第 {i} 条：核对跨境清关与税费明细</p>"
+        ));
     }
     lines.push("    </div>".into());
 
     lines.push("    <div v-if=\"step === 2\" class=\"step-panel\">".into());
     lines.push("      <h2>第二步：订单结算与优惠券核销工作台</h2>".into());
     for i in 1..=20 {
-        lines.push(format!("      <p class=\"step-tip\">步骤二结算审计提示第 {i} 条：支持满减券与门店折扣叠加</p>"));
+        lines.push(format!(
+            "      <p class=\"step-tip\">步骤二结算审计提示第 {i} 条：支持满减券与门店折扣叠加</p>"
+        ));
     }
     lines.push("    </div>".into());
 
     // Query form with <el-form-item prop="queryKeyword"> (must NEVER be classified as table_columns)
-    lines.push("    <el-form ref=\"queryFormRef\" :model=\"queryForm\" label-width=\"110px\">".into());
+    lines.push(
+        "    <el-form ref=\"queryFormRef\" :model=\"queryForm\" label-width=\"110px\">".into(),
+    );
     lines.push("      <el-form-item label=\"订单检索词\" prop=\"queryKeyword\">".into());
     lines.push("        <el-input v-model=\"queryForm.queryKeyword\" placeholder=\"输入订单号/手机号/收件人\" />".into());
     lines.push("      </el-form-item>".into());
     lines.push("      <el-form-item label=\"渠道来源\" prop=\"channelCode\">".into());
     lines.push("        <el-input v-model=\"queryForm.channelCode\" />".into());
     lines.push("      </el-form-item>".into());
-    lines.push("      <el-button type=\"primary\" @click=\"handleSearchOrders\">查询订单</el-button>".into());
+    lines.push(
+        "      <el-button type=\"primary\" @click=\"handleSearchOrders\">查询订单</el-button>"
+            .into(),
+    );
     lines.push("    </el-form>".into());
 
     // Main response display table with <el-table-column prop="orderNo">
     lines.push("    <el-table ref=\"orderTableRef\" :data=\"state.orderRows\" border>".into());
-    lines.push("      <el-table-column label=\"订单编号\" prop=\"orderNo\" width=\"180\" />".into());
-    lines.push("      <el-table-column label=\"实付分值\" prop=\"paidCents\" width=\"140\" />".into());
+    lines
+        .push("      <el-table-column label=\"订单编号\" prop=\"orderNo\" width=\"180\" />".into());
+    lines.push(
+        "      <el-table-column label=\"实付分值\" prop=\"paidCents\" width=\"140\" />".into(),
+    );
     lines.push("      <el-table-column label=\"履约状态\" prop=\"fulfillStatus\" />".into());
     lines.push("    </el-table>".into());
 
@@ -80,7 +92,9 @@ fn build_3200_line_crlf_chinese_vue() -> String {
             "    <el-dialog v-model=\"state.{slug}Visible\" title=\"{cn_title}\" width=\"720px\">"
         ));
         lines.push(format!("      <div class=\"modal-body-{slug}\">"));
-        lines.push(format!("        <span>当前子模块：{cn_title}（编号 #{n}）</span>"));
+        lines.push(format!(
+            "        <span>当前子模块：{cn_title}（编号 #{n}）</span>"
+        ));
         lines.push(format!(
             "        <el-table :data=\"state.unrelatedRows{n}\" stripe>"
         ));
@@ -109,12 +123,18 @@ fn build_3200_line_crlf_chinese_vue() -> String {
     lines.push("    <el-dialog v-model=\"state.couponVisible\" title=\"优惠券核销与重算\" width=\"560px\">".into());
     lines.push("      <div class=\"coupon-panel\">".into());
     lines.push("        <span class=\"coupon-badge\">{{ couponSummary }}</span>".into());
-    lines.push("        <el-input v-model=\"state.couponCode\" placeholder=\"请输入大促满减优惠券码\" />".into());
+    lines.push(
+        "        <el-input v-model=\"state.couponCode\" placeholder=\"请输入大促满减优惠券码\" />"
+            .into(),
+    );
     lines.push("        <p class=\"coupon-hint\">核销后将实时同步实付金额与风控流水</p>".into());
     lines.push("      </div>".into());
     lines.push("      <template #footer>".into());
     lines.push("        <el-button @click=\"resetCouponModal\">重置券码</el-button>".into());
-    lines.push("        <el-button type=\"primary\" @click=\"handleApplyCoupon\">确认核销</el-button>".into());
+    lines.push(
+        "        <el-button type=\"primary\" @click=\"handleApplyCoupon\">确认核销</el-button>"
+            .into(),
+    );
     lines.push("      </template>".into());
     lines.push("    </el-dialog>".into());
 
@@ -125,7 +145,9 @@ fn build_3200_line_crlf_chinese_vue() -> String {
     // <script setup lang="ts"> (~1,050 lines)
     lines.push("<script setup lang=\"ts\">".into());
     lines.push("import axios from 'axios';".into());
-    lines.push("import { computed, inject, onMounted, provide, reactive, ref, watch } from 'vue';".into());
+    lines.push(
+        "import { computed, inject, onMounted, provide, reactive, ref, watch } from 'vue';".into(),
+    );
     lines.push("import { invoke } from '@tauri-apps/api/core';".into());
     lines.push(String::new());
     lines.push("export interface CouponVerifyDto {".into());
@@ -135,7 +157,10 @@ fn build_3200_line_crlf_chinese_vue() -> String {
     lines.push("}".into());
     lines.push(String::new());
     lines.push("const props = defineProps<{ merchantId: string; tenantName?: string }>();".into());
-    lines.push("const emit = defineEmits<{ (e: 'coupon-applied', discountCents: number): void }>();".into());
+    lines.push(
+        "const emit = defineEmits<{ (e: 'coupon-applied', discountCents: number): void }>();"
+            .into(),
+    );
     lines.push("const tenantTheme = inject('tenantTheme', 'light');".into());
     lines.push("provide('orderCtx', { merchantId: props.merchantId, tenantTheme });".into());
     lines.push(String::new());
@@ -148,11 +173,16 @@ fn build_3200_line_crlf_chinese_vue() -> String {
 
     // Giant reactive state object covering all 12 modals
     lines.push("const state = reactive({".into());
-    lines.push("  orderRows: [] as Array<{ orderNo: string; paidCents: number; fulfillStatus: string }>,".into());
+    lines.push(
+        "  orderRows: [] as Array<{ orderNo: string; paidCents: number; fulfillStatus: string }>,"
+            .into(),
+    );
     for (idx, (slug, cn_title)) in modal_slugs.iter().enumerate() {
         let n = idx + 1;
         lines.push(format!("  {slug}Visible: false,"));
-        lines.push(format!("  unrelatedRows{n}: [] as Array<Record<string, unknown>>,"));
+        lines.push(format!(
+            "  unrelatedRows{n}: [] as Array<Record<string, unknown>>,"
+        ));
         lines.push(format!("  unrelatedSummary{n}: '{cn_title}默认摘要',"));
     }
     lines.push("  couponVisible: false,".into());
@@ -183,7 +213,9 @@ fn build_3200_line_crlf_chinese_vue() -> String {
                 "  const localCheck{n}_{step_i} = `{cn_title}-校验步骤-{step_i}-${{state.unrelatedSummary{n}}}`;"
             ));
             if step_i == 65 {
-                lines.push(format!("  state.unrelatedSummary{n} = localCheck{n}_{step_i};"));
+                lines.push(format!(
+                    "  state.unrelatedSummary{n} = localCheck{n}_{step_i};"
+                ));
             }
         }
         lines.push(format!(
@@ -205,7 +237,9 @@ fn build_3200_line_crlf_chinese_vue() -> String {
     lines.push("watch(".into());
     lines.push("  () => state.couponDiscountCents,".into());
     lines.push("  (nextCents) => {".into());
-    lines.push("    state.couponAuditNote = nextCents > 0 ? `优惠生效:${nextCents}` : '无优惠';".into());
+    lines.push(
+        "    state.couponAuditNote = nextCents > 0 ? `优惠生效:${nextCents}` : '无优惠';".into(),
+    );
     lines.push("    emit('coupon-applied', nextCents);".into());
     lines.push("  }".into());
     lines.push(");".into());
@@ -221,12 +255,16 @@ fn build_3200_line_crlf_chinese_vue() -> String {
     lines.push("  if (!cleanCode) {".into());
     lines.push("    return;".into());
     lines.push("  }".into());
-    lines.push("  const verifyRes = await axios.post<CouponVerifyDto>('/api/coupons/verify', {".into());
+    lines.push(
+        "  const verifyRes = await axios.post<CouponVerifyDto>('/api/coupons/verify', {".into(),
+    );
     lines.push("    couponCode: cleanCode,".into());
     lines.push("    merchantId: props.merchantId,".into());
     lines.push("  });".into());
     lines.push("  state.couponDiscountCents = verifyRes.data.discountCents;".into());
-    lines.push("  await invoke<CouponVerifyDto>('apply_coupon_cmd', { couponCode: cleanCode });".into());
+    lines.push(
+        "  await invoke<CouponVerifyDto>('apply_coupon_cmd', { couponCode: cleanCode });".into(),
+    );
     lines.push("}".into());
     lines.push("</script>".into());
     lines.push(String::new());
@@ -662,7 +700,11 @@ fn test_gumtree_ast_fingerprint_invariant_across_formatting_comments_and_40_line
 #[test]
 fn test_react_tsx_slicing_active_requirements_and_root_only_guard() {
     let outer = tempfile::tempdir().expect("outer");
-    write_fixture(outer.path(), "SecretOutside.vue", "<template><div/></template>\n");
+    write_fixture(
+        outer.path(),
+        "SecretOutside.vue",
+        "<template><div/></template>\n",
+    );
     let root = outer.path().join("react-shop");
     fs::create_dir_all(&root).expect("create react-shop");
     write_fixture(
@@ -737,7 +779,9 @@ export function CheckoutBench(props: { orderId: string }) {
     assert!(vue_ext.supports(tsx_rel));
 
     let ctx = RepoContext::new("", &root);
-    let unit = vue_ext.extract(&ctx, tsx_rel, tsx_src).expect("extract tsx");
+    let unit = vue_ext
+        .extract(&ctx, tsx_rel, tsx_src)
+        .expect("extract tsx");
 
     // Verify Form.Item vs Table.Column isolation in JSX
     for reg in &unit.regions {
@@ -872,7 +916,12 @@ export const ArrowPromo = (props: { shopId: string }) => {
     write_fixture(&root, arrow_tsx_rel, arrow_tsx_src);
     let arrow_slice = slice_region(&root, &store, arrow_tsx_rel, Some("promo"), 2)
         .expect("cold fallback slice on arrow-fn .tsx component");
-    let arrow_code = arrow_slice.regions.iter().map(|r| r.code.as_str()).collect::<Vec<_>>().join("\n");
+    let arrow_code = arrow_slice
+        .regions
+        .iter()
+        .map(|r| r.code.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(arrow_code.contains("clearPromo"));
     assert!(!arrow_code.contains("touchNoise"));
 }
@@ -988,7 +1037,9 @@ fn test_fix1_unclosed_style_brace_ending_in_multibyte_cjk_and_emoji_never_panics
     let mut store = Store::open_in_memory().expect("store");
     for (rel, src, expected_cls) in cases {
         write_fixture(tmp.path(), rel, src);
-        let unit = vue_ext.extract(&ctx, rel, src).expect("must not panic mid-codepoint");
+        let unit = vue_ext
+            .extract(&ctx, rel, src)
+            .expect("must not panic mid-codepoint");
         let digest = FileDigest::compute(&tmp.path().join(rel)).expect("digest");
         store
             .sync_incremental(&[(rel.to_string(), digest, unit)], &[])
@@ -1161,19 +1212,37 @@ fn test_fix4_vue2_options_api_this_method_calls_link_handlers_and_mounted_hook()
         .sync_incremental(&[(vue_rel.to_string(), digest, unit)], &[])
         .expect("sync");
 
-    let coupon_slice = slice_region(tmp.path(), &store, vue_rel, Some("coupon"), 2).expect("slice coupon");
-    let coupon_code = coupon_slice.regions.iter().map(|r| r.code.as_str()).collect::<Vec<_>>().join("\n");
-    assert!(coupon_code.contains("applyPromo"), "hop 1 handler missing:\n{coupon_code}");
+    let coupon_slice =
+        slice_region(tmp.path(), &store, vue_rel, Some("coupon"), 2).expect("slice coupon");
+    let coupon_code = coupon_slice
+        .regions
+        .iter()
+        .map(|r| r.code.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        coupon_code.contains("applyPromo"),
+        "hop 1 handler missing:\n{coupon_code}"
+    );
     assert!(
         coupon_code.contains("this.internalDiscountCents = 800"),
         "hop 2 this.recalcDiscount() target body missing:\n{coupon_code}"
     );
     assert!(!coupon_code.contains("touchUnrelated"));
 
-    let mounted_slice = slice_region(tmp.path(), &store, vue_rel, Some("mounted"), 1).expect("slice mounted");
-    let mounted_code = mounted_slice.regions.iter().map(|r| r.code.as_str()).collect::<Vec<_>>().join("\n");
+    let mounted_slice =
+        slice_region(tmp.path(), &store, vue_rel, Some("mounted"), 1).expect("slice mounted");
+    let mounted_code = mounted_slice
+        .regions
+        .iter()
+        .map(|r| r.code.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(mounted_code.contains("this.bootstrapPromo()"));
-    assert!(mounted_code.contains("this.bootFlag = true"), "mounted -> this.bootstrapPromo() missing:\n{mounted_code}");
+    assert!(
+        mounted_code.contains("this.bootFlag = true"),
+        "mounted -> this.bootstrapPromo() missing:\n{mounted_code}"
+    );
 }
 
 #[test]
@@ -1212,12 +1281,18 @@ fn test_fix5_aliased_store_file_lookup_escapes_sqlite_like_wildcards() {
         [],
     ).expect("insert req_anchor");
 
-    let bundle = slice_region(tmp.path(), &store, target_rel, Some("coupon"), 1).expect("slice underscore file");
+    let bundle = slice_region(tmp.path(), &store, target_rel, Some("coupon"), 1)
+        .expect("slice underscore file");
     assert_eq!(bundle.file, "web:src/views/order_workbench.vue");
-    assert_eq!(bundle.active_requirements.len(), 1, "must resolve aliased store rows and requirements");
+    assert_eq!(
+        bundle.active_requirements.len(),
+        1,
+        "must resolve aliased store rows and requirements"
+    );
     assert!(bundle.active_requirements[0].contains("REQ-ALIAS-1@v1"));
 
-    let pct_bundle = slice_region(tmp.path(), &store, pct_target_rel, Some("coupon"), 1).expect("slice percent file");
+    let pct_bundle = slice_region(tmp.path(), &store, pct_target_rel, Some("coupon"), 1)
+        .expect("slice percent file");
     assert_eq!(pct_bundle.file, "web:src/views/promo%100_modal.vue");
 }
 
@@ -1256,10 +1331,14 @@ fn test_fix6_nested_template_literal_with_inner_quotes_and_script_close_tag() {
         .expect("sync");
 
     let bundle = slice_region(tmp.path(), &store, vue_rel, Some("coupon"), 2).expect("slice");
-    let code = bundle.regions.iter().map(|r| r.code.as_str()).collect::<Vec<_>>().join("\n");
+    let code = bundle
+        .regions
+        .iter()
+        .map(|r| r.code.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         code.contains("function applyCouponAfterTemplate()"),
         "find_raw_close prematurely truncated <script> on nested template quote:\n{code}"
     );
 }
-

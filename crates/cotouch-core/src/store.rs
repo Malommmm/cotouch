@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -195,6 +196,187 @@ impl Store {
         Self::init_conn(conn, Some(db_path))
     }
 
+    pub fn open_readonly_if_exists(repo_root: &Path) -> Result<Option<Self>> {
+        let Some(db_path) = locate_sqlite_path(repo_root, false)? else {
+            return Ok(None);
+        };
+        if !db_path.is_file() {
+            return Ok(None);
+        }
+        let mut wal_os = OsString::from(db_path.as_os_str());
+        wal_os.push("-wal");
+        let wal_exists = Path::new(&wal_os).exists();
+        let conn = if wal_exists {
+            Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        } else {
+            let uri = sqlite_ro_immutable_uri(&db_path);
+            Connection::open_with_flags(
+                &uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+            )
+        };
+        let Ok(conn) = conn else {
+            return Ok(None);
+        };
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
+        let ver: std::result::Result<String, _> = conn.query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        );
+        if ver.ok().as_deref() != Some("5") {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            conn,
+            db_path: Some(db_path),
+        }))
+    }
+
+    pub(crate) fn seed_cache_from(&mut self, src: &Store) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        {
+            let mut sel = src.conn().prepare("SELECT key, value FROM meta")?;
+            let mut ins = tx.prepare(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?;
+            let rows =
+                sel.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (k, v) = row?;
+                ins.execute(params![k, v])?;
+            }
+        }
+        {
+            let mut sel = src
+                .conn()
+                .prepare("SELECT file, mtime_ns, size_bytes, content_sha256 FROM file_digests")?;
+            let mut ins = tx.prepare(
+                "INSERT INTO file_digests (file, mtime_ns, size_bytes, content_sha256)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            let rows = sel.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (f, m, s, h) = row?;
+                ins.execute(params![f, m, s, h])?;
+            }
+        }
+        {
+            let mut sel = src.conn().prepare(
+                "SELECT node_id, file, kind, role, name, start_line, end_line, platform_tag, provenance, confidence, meta_json FROM nodes",
+            )?;
+            let mut ins = tx.prepare(
+                "INSERT INTO nodes (node_id, file, kind, role, name, start_line, end_line, platform_tag, provenance, confidence, meta_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )?;
+            let rows = sel.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, String>(10)?,
+                ))
+            })?;
+            for row in rows {
+                let (a, b, c, d, e, f, g, h, i, j, k) = row?;
+                ins.execute(params![a, b, c, d, e, f, g, h, i, j, k])?;
+            }
+        }
+        {
+            let mut sel = src.conn().prepare(
+                "SELECT src_id, dst_id, relation, confidence, evidence, meta_json FROM edges",
+            )?;
+            let mut ins = tx.prepare(
+                "INSERT INTO edges (src_id, dst_id, relation, confidence, evidence, meta_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            let rows = sel.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })?;
+            for row in rows {
+                let (a, b, c, d, e, f) = row?;
+                ins.execute(params![a, b, c, d, e, f])?;
+            }
+        }
+        {
+            let mut sel = src.conn().prepare(
+                "SELECT region_id, file, region_kind, label, start_line, end_line, platform_tag, reads_vars_json, writes_vars_json, calls_nodes_json, meta_json, ast_fingerprint FROM page_regions",
+            )?;
+            let mut ins = tx.prepare(
+                "INSERT INTO page_regions (region_id, file, region_kind, label, start_line, end_line, platform_tag, reads_vars_json, writes_vars_json, calls_nodes_json, meta_json, ast_fingerprint)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            let rows = sel.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
+                ))
+            })?;
+            for row in rows {
+                let (a, b, c, d, e, f, g, h, i, j, k, l) = row?;
+                ins.execute(params![a, b, c, d, e, f, g, h, i, j, k, l])?;
+            }
+        }
+        {
+            let mut sel = src
+                .conn()
+                .prepare("SELECT target_id, file, symbols, tokens FROM lex_fts")?;
+            let mut ins = tx.prepare(
+                "INSERT INTO lex_fts (target_id, file, symbols, tokens) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            let rows = sel.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (a, b, c, d) = row?;
+                ins.execute(params![a, b, c, d])?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         Self::init_conn(conn, None)
@@ -337,9 +519,8 @@ impl Store {
                 }
             }
 
-            let mut del_evidenced_edges = tx.prepare(
-                "DELETE FROM edges WHERE evidence = ?1 OR substr(evidence, 1, ?2) = ?3",
-            )?;
+            let mut del_evidenced_edges = tx
+                .prepare("DELETE FROM edges WHERE evidence = ?1 OR substr(evidence, 1, ?2) = ?3")?;
             for file in &touched_files {
                 let prefix = format!("{file}:");
                 let prefix_chars = prefix.chars().count();
@@ -350,9 +531,8 @@ impl Store {
         // Step 4: Downgrade stale nodes that still have incoming edges from OTHER files to
         // unresolved placeholders; delete stale nodes that have zero remaining edges.
         {
-            let mut count_edges = tx.prepare(
-                "SELECT COUNT(*) FROM edges WHERE dst_id = ?1 OR src_id = ?1",
-            )?;
+            let mut count_edges =
+                tx.prepare("SELECT COUNT(*) FROM edges WHERE dst_id = ?1 OR src_id = ?1")?;
             let mut downgrade_node = tx.prepare(
                 "UPDATE nodes
                  SET file = '',
@@ -542,9 +722,14 @@ impl Store {
 }
 
 fn resolve_sqlite_path(repo_root: &Path) -> Result<PathBuf> {
+    locate_sqlite_path(repo_root, true)?
+        .ok_or_else(|| crate::CotouchError::Message("failed to resolve sqlite path".into()))
+}
+
+fn locate_sqlite_path(repo_root: &Path, create_parent_dirs: bool) -> Result<Option<PathBuf>> {
     let dot_git = repo_root.join(".git");
     if dot_git.is_dir() {
-        return Ok(dot_git.join("cotouch.sqlite"));
+        return Ok(Some(dot_git.join("cotouch.sqlite")));
     }
     if dot_git.is_file() {
         let raw = fs::read(&dot_git)?;
@@ -560,7 +745,7 @@ fn resolve_sqlite_path(repo_root: &Path) -> Result<PathBuf> {
                         repo_root.join(gitdir_path)
                     };
                     if resolved.is_dir() {
-                        return Ok(resolved.join("cotouch.sqlite"));
+                        return Ok(Some(resolved.join("cotouch.sqlite")));
                     }
                 }
             }
@@ -572,10 +757,44 @@ fn resolve_sqlite_path(repo_root: &Path) -> Result<PathBuf> {
         _ => std::env::temp_dir().join("cotouch-cache"),
     };
     let canonical = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let repo_hash = format!("{:x}", Sha256::digest(canonical.to_string_lossy().as_bytes()));
+    let repo_hash = format!(
+        "{:x}",
+        Sha256::digest(canonical.to_string_lossy().as_bytes())
+    );
     let cache_dir = base_dir.join(&repo_hash);
-    fs::create_dir_all(&cache_dir)?;
-    Ok(cache_dir.join("cotouch.sqlite"))
+    if create_parent_dirs {
+        fs::create_dir_all(&cache_dir)?;
+    } else if !cache_dir.is_dir() {
+        return Ok(None);
+    }
+    Ok(Some(cache_dir.join("cotouch.sqlite")))
+}
+
+fn sqlite_ro_immutable_uri(db_path: &Path) -> String {
+    let abs = fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_path_buf());
+    let raw = abs.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|r| format!(r"\\{r}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(String::from))
+        .unwrap_or_else(|| raw.into_owned());
+    let slashed = stripped.replace('\\', "/");
+    let mut encoded = String::with_capacity(slashed.len() + 32);
+    encoded.push_str("file:");
+    if !slashed.starts_with('/') {
+        encoded.push_str("///");
+    } else {
+        encoded.push_str("//");
+    }
+    for byte in slashed.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded.push_str("?mode=ro&immutable=1");
+    encoded
 }
 
 fn infer_placeholder_kind_role(node_id: &str) -> (NodeKind, NodeRole) {
@@ -1065,8 +1284,7 @@ mod tests {
                 fs::write(&target, content.as_bytes()).unwrap();
             }
 
-            let (rels, fp) =
-                fingerprint_v1(tmp.path(), &case.walk_base, &case.extensions).unwrap();
+            let (rels, fp) = fingerprint_v1(tmp.path(), &case.walk_base, &case.extensions).unwrap();
             assert_eq!(
                 rels, case.expected_rels,
                 "expectedRels mismatch in case '{}'",
@@ -1301,7 +1519,10 @@ mod tests {
                 .conn()
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(count, 0, "table '{table}' must be empty after deleting all files");
+            assert_eq!(
+                count, 0,
+                "table '{table}' must be empty after deleting all files"
+            );
         }
     }
 
@@ -1621,5 +1842,71 @@ mod tests {
             db_path.is_file() && !db_path.starts_with(sandbox.path()),
             "broken gitdir must fall back cleanly to external cache directory"
         );
+    }
+
+    #[test]
+    fn test_open_readonly_if_exists_never_writes_wal_shm_and_checks_schema_version() {
+        let ws = tempfile::tempdir().unwrap();
+        let repo = ws.path().join("ro-repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+
+        assert!(
+            Store::open_readonly_if_exists(&repo).unwrap().is_none(),
+            "missing cotouch.sqlite must return Ok(None) without creating db"
+        );
+        assert!(!repo.join(".git/cotouch.sqlite").exists());
+        assert!(!repo.join(".git/cotouch.sqlite-wal").exists());
+        assert!(!repo.join(".git/cotouch.sqlite-shm").exists());
+
+        // Create schema v5 DB and close so no -wal/-shm remains after checkpoint.
+        {
+            let store = Store::open(&repo).unwrap();
+            store
+                .conn()
+                .execute("INSERT INTO meta (key, value) VALUES ('probe', 'ok')", [])
+                .unwrap();
+            let _ = store
+                .conn()
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        for sidecar in ["cotouch.sqlite-wal", "cotouch.sqlite-shm"] {
+            let p = repo.join(".git").join(sidecar);
+            if p.exists() {
+                fs::remove_file(p).unwrap();
+            }
+        }
+
+        let ro = Store::open_readonly_if_exists(&repo)
+            .unwrap()
+            .expect("schema v5 db must open read-only");
+        let val: String = ro
+            .conn()
+            .query_row("SELECT value FROM meta WHERE key = 'probe'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(val, "ok");
+        assert!(!repo.join(".git/cotouch.sqlite-wal").exists());
+        assert!(!repo.join(".git/cotouch.sqlite-shm").exists());
+        drop(ro);
+
+        // Downgrade schema_version to '4' -> open_readonly_if_exists must return Ok(None).
+        {
+            let store = Store::open(&repo).unwrap();
+            store
+                .conn()
+                .execute(
+                    "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
+                    [],
+                )
+                .unwrap();
+        }
+        assert!(Store::open_readonly_if_exists(&repo).unwrap().is_none());
+
+        // Non-git repo without cache db must return Ok(None) and leave 0 files.
+        let non_git = ws.path().join("non-git-empty");
+        fs::create_dir_all(&non_git).unwrap();
+        assert!(Store::open_readonly_if_exists(&non_git).unwrap().is_none());
+        assert_eq!(fs::read_dir(&non_git).unwrap().count(), 0);
     }
 }

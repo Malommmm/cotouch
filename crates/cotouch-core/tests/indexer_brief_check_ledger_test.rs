@@ -161,7 +161,10 @@ fn test_check_and_ledger_catch_tauri_http_sqlx_breaks_and_ignore_comment_log_edi
     write_file(&repo, rs_rel, rs_v1);
 
     run_git(&repo, &["add", "-f", "."]);
-    run_git(&repo, &["commit", "-m", "feat: baseline Tauri order workbench"]);
+    run_git(
+        &repo,
+        &["commit", "-m", "feat: baseline Tauri order workbench"],
+    );
 
     let mut store = index_workspace(&repo, &[]).expect("index_workspace baseline");
 
@@ -228,7 +231,10 @@ fn test_check_and_ledger_catch_tauri_http_sqlx_breaks_and_ignore_comment_log_edi
         },
     )
     .expect("baseline full check");
-    assert_eq!(base_chk.high_count, 0, "Expected 0 HIGH on baseline: {base_chk:?}");
+    assert_eq!(
+        base_chk.high_count, 0,
+        "Expected 0 HIGH on baseline: {base_chk:?}"
+    );
 
     // 3. Comment-only and log-only (`console.log`, `tracing::info!`, `println!`) edits -> 0 HIGH, 0 MEDIUM
     let vue_comment_log = vue_v1
@@ -284,10 +290,9 @@ fn test_check_and_ledger_catch_tauri_http_sqlx_breaks_and_ignore_comment_log_edi
     assert_eq!(comment_chk.medium_count, 0);
 
     // 2. Rename Rust `#[tauri::command] submit_order` arg `pay_method -> payment_channel` without updating Vue
-    let rs_broken = rs_v1.replace("pay_method: String", "payment_channel: String").replace(
-        "{user_id}:{pay_method}",
-        "{user_id}:{payment_channel}",
-    );
+    let rs_broken = rs_v1
+        .replace("pay_method: String", "payment_channel: String")
+        .replace("{user_id}:{pay_method}", "{user_id}:{payment_channel}");
     write_file(&repo, rs_rel, &rs_broken);
     write_file(&repo, vue_rel, vue_v1);
 
@@ -301,18 +306,27 @@ fn test_check_and_ledger_catch_tauri_http_sqlx_breaks_and_ignore_comment_log_edi
         },
     )
     .expect("run_check broken tauri arg");
-    assert_eq!(broken_chk.high_count, 1, "Expected 1 HIGH break, got {broken_chk:?}");
+    assert_eq!(
+        broken_chk.high_count, 1,
+        "Expected 1 HIGH break, got {broken_chk:?}"
+    );
     assert!(broken_chk
         .findings
         .iter()
         .any(|f| f.severity == ChecklistSeverity::High && f.code == "TAURI_ARG_MISMATCH"));
 
-    let snap =
-        refresh_diff_ledger(&repo, &mut store_broken, "mcp-session-1").expect("refresh_diff_ledger");
+    let snap = refresh_diff_ledger(&repo, &mut store_broken, "mcp-session-1")
+        .expect("refresh_diff_ledger");
     assert_eq!(snap.high_breaks.len(), 1);
     let footer = format_mcp_ledger_footer(&snap);
-    assert!(footer.contains("[cotouch ledger]"), "Missing header in:\n{footer}");
-    assert!(footer.contains("[!] HIGH"), "Missing [!] HIGH in:\n{footer}");
+    assert!(
+        footer.contains("[cotouch ledger]"),
+        "Missing header in:\n{footer}"
+    );
+    assert!(
+        footer.contains("[!] HIGH"),
+        "Missing [!] HIGH in:\n{footer}"
+    );
     assert!(
         footer.contains("TAURI_ARG_MISMATCH"),
         "Missing TAURI_ARG_MISMATCH in:\n{footer}"
@@ -365,11 +379,16 @@ fn test_incremental_file_digests_skip_and_readonly_zero_disk_writes() {
     assert_eq!(run_git(&repo, &["status", "--porcelain"]), "");
     let ro_nodes: i64 = ro_store
         .conn()
-        .query_row("SELECT COUNT(*) FROM nodes WHERE file = 'src/app.ts'", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM nodes WHERE file = 'src/app.ts'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert!(ro_nodes >= 2, "Expected in-memory nodes for src/app.ts, got {ro_nodes}");
+    assert!(
+        ro_nodes >= 2,
+        "Expected in-memory nodes for src/app.ts, got {ro_nodes}"
+    );
 
     // Persistent index_workspace creates .git/cotouch.sqlite and caches file_digests
     let store1 = index_workspace(&repo, &[]).expect("index_workspace #1");
@@ -560,7 +579,10 @@ fn test_run_brief_fts5_chinese_cold_start_ppr_rrf_and_path_trace() {
     )
     .expect("run_brief with Chinese + hostile FTS5 chars");
 
-    assert!(!report.seeds.is_empty(), "Expected seeds for Chinese/symbol query");
+    assert!(
+        !report.seeds.is_empty(),
+        "Expected seeds for Chinese/symbol query"
+    );
     assert!(
         report
             .coupled_hits
@@ -570,8 +592,10 @@ fn test_run_brief_fts5_chinese_cold_start_ppr_rrf_and_path_trace() {
         report.coupled_hits
     );
     assert!(
-        report.table_writers.iter().any(|w| w.table == "coupons"
-            && w.writer_node_id == "tauri_cmd:redeem_coupon"),
+        report
+            .table_writers
+            .iter()
+            .any(|w| w.table == "coupons" && w.writer_node_id == "tauri_cmd:redeem_coupon"),
         "Expected redeem_coupon writer on table coupons: {:?}",
         report.table_writers
     );
@@ -622,7 +646,11 @@ fn test_run_brief_fts5_chinese_cold_start_ppr_rrf_and_path_trace() {
         "Expected path trace from CouponPage.vue to table:coupons, got: {:?}",
         traced.path_trace
     );
-    assert!(traced.path_trace.first().unwrap().contains("CouponPage.vue"));
+    assert!(traced
+        .path_trace
+        .first()
+        .unwrap()
+        .contains("CouponPage.vue"));
     assert!(traced.path_trace.last().unwrap().contains("table:coupons"));
 }
 
@@ -646,7 +674,10 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
         ),
     );
     run_git(&fe_repo, &["add", "."]);
-    run_git(&fe_repo, &["commit", "-m", "feat: frontend order api calls"]);
+    run_git(
+        &fe_repo,
+        &["commit", "-m", "feat: frontend order api calls"],
+    );
 
     // Standalone pure-FE repo WITHOUT `--peer` must emit 0 FE_ORPHAN_API false positives
     let pure_fe_store = index_workspace(&fe_repo, &[]).expect("index pure FE");
@@ -695,36 +726,66 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
             "}\n",
         ),
     );
-    write_file(&be_repo, "src/audit_partner.rs", "pub const AUDIT_VER: u32 = 1;\n");
+    write_file(
+        &be_repo,
+        "src/audit_partner.rs",
+        "pub const AUDIT_VER: u32 = 1;\n",
+    );
     run_git(&be_repo, &["add", "."]);
-    run_git(&be_repo, &["commit", "-m", "feat: commit 1 routes + audit_partner"]);
+    run_git(
+        &be_repo,
+        &["commit", "-m", "feat: commit 1 routes + audit_partner"],
+    );
 
     // 2nd focused co-change commit touching routes.rs + audit_partner.rs
     write_file(
         &be_repo,
         "src/routes.rs",
-        &format!("{}\npub const V: u32 = 2;\n", fs::read_to_string(be_repo.join("src/routes.rs")).unwrap()),
+        &format!(
+            "{}\npub const V: u32 = 2;\n",
+            fs::read_to_string(be_repo.join("src/routes.rs")).unwrap()
+        ),
     );
-    write_file(&be_repo, "src/audit_partner.rs", "pub const AUDIT_VER: u32 = 2;\n");
+    write_file(
+        &be_repo,
+        "src/audit_partner.rs",
+        "pub const AUDIT_VER: u32 = 2;\n",
+    );
     run_git(&be_repo, &["add", "."]);
-    run_git(&be_repo, &["commit", "-m", "feat: commit 2 routes + audit_partner"]);
+    run_git(
+        &be_repo,
+        &["commit", "-m", "feat: commit 2 routes + audit_partner"],
+    );
 
     // 3rd focused co-change commit touching routes.rs + audit_partner.rs
     write_file(
         &be_repo,
         "src/routes.rs",
-        &env_replace_v(&fs::read_to_string(be_repo.join("src/routes.rs")).unwrap(), 3),
+        &env_replace_v(
+            &fs::read_to_string(be_repo.join("src/routes.rs")).unwrap(),
+            3,
+        ),
     );
-    write_file(&be_repo, "src/audit_partner.rs", "pub const AUDIT_VER: u32 = 3;\n");
+    write_file(
+        &be_repo,
+        "src/audit_partner.rs",
+        "pub const AUDIT_VER: u32 = 3;\n",
+    );
     run_git(&be_repo, &["add", "."]);
-    run_git(&be_repo, &["commit", "-m", "feat: commit 3 routes + audit_partner"]);
+    run_git(
+        &be_repo,
+        &["commit", "-m", "feat: commit 3 routes + audit_partner"],
+    );
 
     // Two >30-file tangled commits touching routes.rs + 31 noise files (must be discarded by ROSE!)
     for wave in 1..=2 {
         write_file(
             &be_repo,
             "src/routes.rs",
-            &env_replace_v(&fs::read_to_string(be_repo.join("src/routes.rs")).unwrap(), 10 + wave),
+            &env_replace_v(
+                &fs::read_to_string(be_repo.join("src/routes.rs")).unwrap(),
+                10 + wave,
+            ),
         );
         for n in 0..31 {
             write_file(
@@ -734,7 +795,10 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
             );
         }
         run_git(&be_repo, &["add", "."]);
-        run_git(&be_repo, &["commit", "-m", &format!("chore: tangled sweep {wave}")]);
+        run_git(
+            &be_repo,
+            &["commit", "-m", &format!("chore: tangled sweep {wave}")],
+        );
     }
 
     // Now add uncommitted migration dropping `legacy_col` + edit `src/routes.rs` (leaving `src/audit_partner.rs` untouched)
@@ -746,7 +810,10 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
     write_file(
         &be_repo,
         "src/routes.rs",
-        &env_replace_v(&fs::read_to_string(be_repo.join("src/routes.rs")).unwrap(), 99),
+        &env_replace_v(
+            &fs::read_to_string(be_repo.join("src/routes.rs")).unwrap(),
+            99,
+        ),
     );
 
     let peers: Vec<(String, PathBuf)> = vec![("web".into(), fe_repo.clone())];
@@ -773,7 +840,10 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
         "Expected HIGH FE_ORPHAN_API in {codes:?}"
     );
     assert!(
-        !all_chk.findings.iter().any(|f| f.message.contains("stripe.com")),
+        !all_chk
+            .findings
+            .iter()
+            .any(|f| f.message.contains("stripe.com")),
         "External https:// URLs must never trigger FE_ORPHAN_API"
     );
     assert!(
@@ -812,9 +882,12 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
         .iter()
         .any(|f| f.code == "DTO_FIELD_MISSING" && f.severity == ChecklistSeverity::High));
     assert!(
-        diff_chk.findings.iter().any(|f| f.code == "COCHANGE_REMINDER"
-            && f.severity == ChecklistSeverity::Medium
-            && f.target_file == "src/audit_partner.rs"),
+        diff_chk
+            .findings
+            .iter()
+            .any(|f| f.code == "COCHANGE_REMINDER"
+                && f.severity == ChecklistSeverity::Medium
+                && f.target_file == "src/audit_partner.rs"),
         "Expected MEDIUM COCHANGE_REMINDER for src/audit_partner.rs, got: {:?}",
         diff_chk.findings
     );
@@ -827,8 +900,7 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
     );
 
     // 2-strike Stop-hook circuit breaker (`fail_streak >= 2` trips `stop_circuit_tripped = true`)
-    let snap1 =
-        refresh_diff_ledger(&be_repo, &mut store, "stop:test").expect("stop strike 1");
+    let snap1 = refresh_diff_ledger(&be_repo, &mut store, "stop:test").expect("stop strike 1");
     assert!(!snap1.high_breaks.is_empty());
     assert!(snap1.high_breaks.iter().all(|b| b.fail_streak == 1));
     assert!(
@@ -836,8 +908,7 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
         "1st strike must NOT trip stop_circuit_tripped"
     );
 
-    let snap2 =
-        refresh_diff_ledger(&be_repo, &mut store, "stop:test").expect("stop strike 2");
+    let snap2 = refresh_diff_ledger(&be_repo, &mut store, "stop:test").expect("stop strike 2");
     assert!(snap2.high_breaks.iter().all(|b| b.fail_streak >= 2));
     assert!(
         snap2.stop_circuit_tripped,
@@ -887,7 +958,9 @@ fn test_multi_repo_http_dto_sqlx_checks_rose_cochange_and_2strike_circuit_breake
         },
     )
     .expect("git range check");
-    assert!(range_chk.touched_files.contains(&"src/routes.rs".to_string()));
+    assert!(range_chk
+        .touched_files
+        .contains(&"src/routes.rs".to_string()));
 }
 
 fn env_replace_v(src: &str, v: u32) -> String {
@@ -1108,7 +1181,10 @@ fn test_fix_r1_rust_lifetimes_in_log_stripping_preserve_breaking_diffs_and_cance
         },
     )
     .expect("check breaking lifetime");
-    assert_eq!(chk_brk.touched_files, vec!["src-tauri/src/cmd.rs".to_string()]);
+    assert_eq!(
+        chk_brk.touched_files,
+        vec!["src-tauri/src/cmd.rs".to_string()]
+    );
     assert!(
         chk_brk
             .findings
@@ -1178,7 +1254,10 @@ fn test_fix_r1_peer_repo_uncommitted_diff_and_root_only_peer_reset() {
         },
     )
     .expect("diff check across dirty peer");
-    assert_eq!(diff_chk.touched_files, vec!["web:src/api/orders.ts".to_string()]);
+    assert_eq!(
+        diff_chk.touched_files,
+        vec!["web:src/api/orders.ts".to_string()]
+    );
     assert!(diff_chk
         .findings
         .iter()
@@ -1188,7 +1267,8 @@ fn test_fix_r1_peer_repo_uncommitted_diff_and_root_only_peer_reset() {
         .iter()
         .any(|f| f.code == "FE_ORPHAN_API" && f.severity == ChecklistSeverity::High));
 
-    let snap = refresh_diff_ledger(&be_repo, &mut store, "mcp:peer").expect("ledger with dirty peer");
+    let snap =
+        refresh_diff_ledger(&be_repo, &mut store, "mcp:peer").expect("ledger with dirty peer");
     assert_eq!(snap.high_breaks.len(), 2);
     let footer = format_mcp_ledger_footer(&snap);
     assert!(footer.contains("[!] HIGH"));
@@ -1358,7 +1438,14 @@ fn test_fix_r1_diff_double_minus_plus_hunk_lines_and_sole_parameterized_endpoint
         ),
     );
     run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "feat: baseline counter + sole parameterized route"]);
+    run_git(
+        &repo,
+        &[
+            "commit",
+            "-m",
+            "feat: baseline counter + sole parameterized route",
+        ],
+    );
 
     // 1. Replace `--mutRetries;` (`---mutRetries;` in unified diff) with `++mutRetries;` (`+++mutRetries;` in unified diff)
     write_file(
@@ -1403,7 +1490,8 @@ fn test_fix_r1_diff_double_minus_plus_hunk_lines_and_sole_parameterized_endpoint
 }
 
 #[test]
-fn test_fix_wave_tauri_optional_spread_dynamic_args_and_axum_path_untyped_unresolved_zero_false_blocks() {
+fn test_fix_wave_tauri_optional_spread_dynamic_args_and_axum_path_untyped_unresolved_zero_false_blocks(
+) {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ledger_tmp = tempfile::tempdir().expect("ledger tempdir");
     let _env = LedgerEnvGuard::set(ledger_tmp.path());
@@ -1631,8 +1719,14 @@ fn test_fix_wave_same_name_fe_vs_be_dto_isolation_catches_response_field_missing
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(fe_dto_exists, 1, "Expected type:fe:OrderResp preserved in Store");
-    assert_eq!(be_dto_exists, 1, "Expected type:OrderResp preserved in Store");
+    assert_eq!(
+        fe_dto_exists, 1,
+        "Expected type:fe:OrderResp preserved in Store"
+    );
+    assert_eq!(
+        be_dto_exists, 1,
+        "Expected type:OrderResp preserved in Store"
+    );
 
     let chk = run_check(
         &repo,
@@ -1684,7 +1778,14 @@ fn test_fix_wave_deleted_anchored_file_transitions_to_needs_review_and_global_re
         ),
     );
     run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "feat: baseline files for req anchor lifecycle"]);
+    run_git(
+        &repo,
+        &[
+            "commit",
+            "-m",
+            "feat: baseline files for req anchor lifecycle",
+        ],
+    );
 
     let mut store = index_workspace(&repo, &[]).expect("index baseline");
 

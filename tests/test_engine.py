@@ -345,6 +345,8 @@ class EngineTest(unittest.TestCase):
             if (
                 not fp.is_file()
                 or ".git" in rel_parts
+                or "target" in rel_parts
+                or "node_modules" in rel_parts
                 or "__pycache__" in rel_parts
                 or any(p.endswith(".egg-info") for p in rel_parts)
             ):
