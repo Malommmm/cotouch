@@ -200,13 +200,39 @@ impl<'a> OrmQueryWalker<'a> {
 
     fn walk_class(&mut self, cls: &Class<'_>) {
         for el in &cls.body.body {
-            if let ClassElement::MethodDefinition(m) = el {
-                if let Some(b) = &m.value.body {
-                    let (sl, el_l) = self.lines.span_lines(m.span);
-                    let nm = key_str(&m.key).unwrap_or_else(|| "method".into());
-                    self.fn_stack.push((nm, sl, el_l));
-                    self.walk_stmts(&b.statements);
-                    self.fn_stack.pop();
+            match el {
+                ClassElement::MethodDefinition(m) => {
+                    if let Some(b) = &m.value.body {
+                        let (sl, el_l) = self.lines.span_lines(m.span);
+                        let nm = key_str(&m.key).unwrap_or_else(|| "method".into());
+                        self.fn_stack.push((nm, sl, el_l));
+                        self.walk_stmts(&b.statements);
+                        self.fn_stack.pop();
+                    }
+                }
+                ClassElement::PropertyDefinition(p) => {
+                    if let Some(v) = &p.value {
+                        let (sl, el_l) = self.lines.span_lines(p.span);
+                        let nm = key_str(&p.key).unwrap_or_else(|| "field".into());
+                        self.fn_stack.push((nm, sl, el_l));
+                        self.walk_expr(v);
+                        self.fn_stack.pop();
+                    }
+                }
+                ClassElement::StaticBlock(sb) => self.walk_stmts(&sb.body),
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_args(&mut self, args: &[Argument<'_>]) {
+        for a in args {
+            match a {
+                Argument::SpreadElement(s) => self.walk_expr(&s.argument),
+                _ => {
+                    if let Some(e) = a.as_expression() {
+                        self.walk_expr(e);
+                    }
                 }
             }
         }
@@ -271,23 +297,40 @@ impl<'a> OrmQueryWalker<'a> {
                 self.try_extract_drizzle(None, c, self.lines.span_lines(c.span));
                 self.try_extract_cache_call(c);
                 self.walk_expr(&c.callee);
-                for a in &c.arguments {
-                    if let Some(e) = a.as_expression() {
-                        self.walk_expr(e);
-                    }
+                self.walk_args(&c.arguments);
+            }
+            Expression::NewExpression(n) => {
+                self.walk_expr(&n.callee);
+                self.walk_args(&n.arguments);
+            }
+            Expression::AssignmentExpression(a) => {
+                if let Some(MemberExpression::StaticMemberExpression(sm)) = a
+                    .left
+                    .as_simple_assignment_target()
+                    .and_then(|s| s.as_member_expression())
+                {
+                    self.walk_expr(&sm.object);
+                } else if let Some(MemberExpression::ComputedMemberExpression(cm)) = a
+                    .left
+                    .as_simple_assignment_target()
+                    .and_then(|s| s.as_member_expression())
+                {
+                    self.walk_expr(&cm.object);
+                    self.walk_expr(&cm.expression);
                 }
+                self.walk_expr(&a.right);
             }
             Expression::ChainExpression(ch) => match &ch.expression {
                 ChainElement::CallExpression(c) => {
                     self.try_extract_cache_call(c);
                     self.walk_expr(&c.callee);
-                    for a in &c.arguments {
-                        if let Some(e) = a.as_expression() {
-                            self.walk_expr(e);
-                        }
-                    }
+                    self.walk_args(&c.arguments);
                 }
                 ChainElement::StaticMemberExpression(sm) => self.walk_expr(&sm.object),
+                ChainElement::ComputedMemberExpression(cm) => {
+                    self.walk_expr(&cm.object);
+                    self.walk_expr(&cm.expression);
+                }
                 _ => {}
             },
             Expression::AwaitExpression(a) => self.walk_expr(&a.argument),
@@ -340,22 +383,31 @@ impl<'a> OrmQueryWalker<'a> {
             }
             Expression::ArrayExpression(arr) => {
                 for el in &arr.elements {
-                    if let Some(e) = el.as_expression() {
-                        self.walk_expr(e);
+                    match el {
+                        ArrayExpressionElement::SpreadElement(s) => self.walk_expr(&s.argument),
+                        _ => {
+                            if let Some(e) = el.as_expression() {
+                                self.walk_expr(e);
+                            }
+                        }
                     }
                 }
             }
             Expression::JSXElement(el) => self.walk_jsx_el(el),
             Expression::JSXFragment(fr) => self.walk_jsx_children(&fr.children),
             Expression::StaticMemberExpression(sm) => self.walk_expr(&sm.object),
+            Expression::ComputedMemberExpression(cm) => {
+                self.walk_expr(&cm.object);
+                self.walk_expr(&cm.expression);
+            }
             _ => {}
         }
     }
 
     fn walk_jsx_el(&mut self, el: &JSXElement<'_>) {
         for attr in &el.opening_element.attributes {
-            if let JSXAttributeItem::Attribute(a) = attr {
-                match &a.value {
+            match attr {
+                JSXAttributeItem::Attribute(a) => match &a.value {
                     Some(JSXAttributeValue::ExpressionContainer(ec)) => {
                         if let Some(e) = ec.expression.as_expression() {
                             self.walk_expr(e);
@@ -364,7 +416,8 @@ impl<'a> OrmQueryWalker<'a> {
                     Some(JSXAttributeValue::Element(ce)) => self.walk_jsx_el(ce),
                     Some(JSXAttributeValue::Fragment(fr)) => self.walk_jsx_children(&fr.children),
                     _ => {}
-                }
+                },
+                JSXAttributeItem::SpreadAttribute(s) => self.walk_expr(&s.argument),
             }
         }
         self.walk_jsx_children(&el.children);

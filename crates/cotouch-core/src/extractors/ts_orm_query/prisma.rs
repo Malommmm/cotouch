@@ -54,17 +54,32 @@ pub(super) fn extract_prisma_schema(
         if cur.is_none() {
             if let Some(rest) = line.strip_prefix("model") {
                 if rest.starts_with(char::is_whitespace) {
-                    if let Some((head, _)) = rest.split_once('{') {
+                    if let Some((head, after_open)) = rest.split_once('{') {
                         let name = head.trim();
                         if is_ident(name) {
                             depth = brace_delta(line);
-                            cur = Some(PrismaModel {
+                            let mut model = PrismaModel {
                                 name: name.to_string(),
                                 table_name: name.to_ascii_lowercase(),
                                 start_line: line_no,
                                 end_line: line_no,
                                 fields: Vec::new(),
-                            });
+                            };
+                            if depth <= 0 {
+                                let inline_body = after_open
+                                    .rsplit_once('}')
+                                    .map_or(after_open, |(b, _)| b)
+                                    .trim();
+                                parse_inline_model_body(inline_body, &mut model);
+                                models.push(model);
+                                depth = 0;
+                            } else {
+                                let trailing = after_open.trim();
+                                if !trailing.is_empty() {
+                                    parse_model_line(trailing, &mut model);
+                                }
+                                cur = Some(model);
+                            }
                         }
                     }
                 }
@@ -75,6 +90,12 @@ pub(super) fn extract_prisma_schema(
         depth += brace_delta(line);
         if depth <= 0 {
             if let Some(mut m) = cur.take() {
+                if let Some((before_close, _)) = line.split_once('}') {
+                    let tail = before_close.trim();
+                    if !tail.is_empty() {
+                        parse_model_line(tail, &mut m);
+                    }
+                }
                 m.end_line = line_no;
                 models.push(m);
             }
@@ -82,26 +103,7 @@ pub(super) fn extract_prisma_schema(
             continue;
         }
 
-        let m = cur.as_mut().unwrap();
-        if line.starts_with("@@") {
-            if let Some(mapped) = extract_attr_string(line, "@@map") {
-                m.table_name = mapped.to_ascii_lowercase();
-            }
-            continue;
-        }
-
-        let mut parts = line.split_whitespace();
-        let (Some(fname), Some(raw_ty)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        if !is_ident(fname) || raw_ty.starts_with('@') {
-            continue;
-        }
-        let rest_attrs = parts.collect::<Vec<_>>().join(" ");
-        let has_relation = rest_attrs.contains("@relation");
-        let db_col = extract_attr_string(&rest_attrs, "@map").unwrap_or_else(|| fname.to_string());
-        m.fields
-            .push((fname.to_string(), raw_ty.to_string(), db_col, has_relation));
+        parse_model_line(line, cur.as_mut().unwrap());
     }
 
     let model_names: HashSet<&str> = models.iter().map(|m| m.name.as_str()).collect();
@@ -182,6 +184,38 @@ pub(super) fn extract_prisma_schema(
     }
 }
 
+fn parse_model_line(line: &str, m: &mut PrismaModel) {
+    if line.starts_with("@@") {
+        if let Some(mapped) = extract_attr_string(line, "@@map") {
+            m.table_name = mapped.to_ascii_lowercase();
+        }
+        return;
+    }
+    let mut parts = line.split_whitespace();
+    let (Some(fname), Some(raw_ty)) = (parts.next(), parts.next()) else {
+        return;
+    };
+    if !is_ident(fname) || raw_ty.starts_with('@') {
+        return;
+    }
+    let rest_attrs = parts.collect::<Vec<_>>().join(" ");
+    let has_relation = rest_attrs.contains("@relation");
+    let db_col = extract_attr_string(&rest_attrs, "@map").unwrap_or_else(|| fname.to_string());
+    m.fields
+        .push((fname.to_string(), raw_ty.to_string(), db_col, has_relation));
+}
+
+fn parse_inline_model_body(body: &str, m: &mut PrismaModel) {
+    if let Some(pos) = body.find("@@") {
+        parse_model_line(&body[..pos], m);
+        if let Some(mapped) = extract_attr_string(&body[pos..], "@@map") {
+            m.table_name = mapped.to_ascii_lowercase();
+        }
+    } else {
+        parse_model_line(body, m);
+    }
+}
+
 fn is_ident(s: &str) -> bool {
     let mut chars = s.chars();
     chars
@@ -193,8 +227,16 @@ fn is_ident(s: &str) -> bool {
 fn strip_block_comments(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let bytes = src.as_bytes();
-    let (mut i, mut in_str, mut in_blk) = (0, false, false);
+    let (mut i, mut in_str, mut in_blk, mut in_line) = (0, false, false, false);
     while i < bytes.len() {
+        if in_line {
+            if bytes[i] == b'\n' {
+                in_line = false;
+                out.push('\n');
+            }
+            i += 1;
+            continue;
+        }
         if in_blk {
             if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
                 in_blk = false;
@@ -205,6 +247,11 @@ fn strip_block_comments(src: &str) -> String {
                 }
                 i += 1;
             }
+            continue;
+        }
+        if !in_str && bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            in_line = true;
+            i += 2;
             continue;
         }
         if !in_str && bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {

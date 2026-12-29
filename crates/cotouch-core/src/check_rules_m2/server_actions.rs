@@ -29,7 +29,28 @@ pub(super) fn rule_server_action_broken(
         else {
             continue;
         };
-        let rel_files = non_empty_files(&[&caller.file, target_file]);
+        let mut rel_files = non_empty_files(&[&caller.file, target_file]);
+        if !opts.all && !rel_files.iter().any(|f| touched_set.contains(f.as_str())) {
+            let mut vis = HashSet::new();
+            let mut stack = vec![format!("file:{target_file}")];
+            vis.insert(stack[0].clone());
+            while let Some(cur) = stack.pop() {
+                for re in g
+                    .edges
+                    .iter()
+                    .filter(|re| re.relation == EdgeRelation::ReExports && re.src_id == cur)
+                {
+                    if vis.insert(re.dst_id.clone()) {
+                        if let Some(rf) = re.dst_id.strip_prefix("file:") {
+                            if touched_set.contains(rf) && !rel_files.iter().any(|x| x == rf) {
+                                rel_files.push(rf.to_string());
+                            }
+                        }
+                        stack.push(re.dst_id.clone());
+                    }
+                }
+            }
+        }
         if !opts.all && !rel_files.iter().any(|f| touched_set.contains(f.as_str())) {
             continue;
         }

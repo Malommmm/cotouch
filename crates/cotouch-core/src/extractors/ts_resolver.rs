@@ -248,6 +248,26 @@ impl TsModuleResolver {
                 norm_slashes(&format!("{to}{}", &path[from.len()..]))
             })
     }
+    pub(crate) fn has_reexports(&self, rel: &str) -> bool {
+        self.t.star_reexports.contains_key(rel)
+            || self.t.named_reexports.keys().any(|(f, _)| f == rel)
+    }
+    pub(crate) fn star_reexport_targets_recursive(&self, start_rel: &str) -> Vec<String> {
+        let (mut out, mut vis, mut stack) =
+            (Vec::new(), HashSet::new(), vec![start_rel.to_string()]);
+        vis.insert(start_rel.to_string());
+        while let Some(cur) = stack.pop() {
+            if let Some(targets) = self.t.star_reexports.get(&cur) {
+                for t in targets {
+                    if vis.insert(t.clone()) {
+                        out.push(t.clone());
+                        stack.push(t.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
     pub(crate) fn unwind_export(&self, start_file: &str, symbol: &str) -> (String, String) {
         let (mut cf, mut cs, mut vis) =
             (start_file.to_string(), symbol.to_string(), HashSet::new());

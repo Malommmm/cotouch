@@ -146,7 +146,7 @@ pub(super) fn eval_zod_schema(
                 .map(Expression::get_inner_expression)
             {
                 for p in &obj.properties {
-                    if let Some(k) = p.key().and_then(key_str) {
+                    if let Some(k) = true_flag_prop_key(p) {
                         base.remove(&k);
                     }
                 }
@@ -162,7 +162,7 @@ pub(super) fn eval_zod_schema(
                 let keep: HashSet<String> = obj
                     .properties
                     .iter()
-                    .filter_map(|p| p.key().and_then(key_str))
+                    .filter_map(true_flag_prop_key)
                     .collect();
                 base.retain(|k, _| keep.contains(k));
             }
@@ -170,6 +170,16 @@ pub(super) fn eval_zod_schema(
         _ => {}
     }
     Some(base)
+}
+
+fn true_flag_prop_key(p: &ObjectPropertyKind<'_>) -> Option<String> {
+    let ObjectPropertyKind::ObjectProperty(op) = p else {
+        return None;
+    };
+    let Expression::BooleanLiteral(b) = op.value.get_inner_expression() else {
+        return None;
+    };
+    b.value.then(|| key_str(&op.key)).flatten()
 }
 
 fn unwrap_drizzle_columns_obj<'a>(expr: &'a Expression<'a>) -> Option<&'a ObjectExpression<'a>> {

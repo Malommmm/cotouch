@@ -846,3 +846,487 @@ export const PublicItem = BaseItem.omit({ secret: true }).extend({ title: z.stri
         "editing Drizzle must not overwrite SQL DDL Exact table:invoices"
     );
 }
+
+#[test]
+fn test_fix_r1_type_exports_non_actions_and_multi_star_barrel_ns_imports() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+
+    write_file(
+        repo,
+        "app/actions/order.ts",
+        r#"'use server';
+type LocalNote = { text: string };
+export { LocalNote };
+export const ACTIONS_VERSION = 'v1';
+export function syncLabel(x: string) { return x.trim(); }
+export async function submitOrder(id: string) { return { ok: true, id }; }
+"#,
+    );
+    write_file(
+        repo,
+        "app/actions/pay.ts",
+        r#"'use server';
+export interface PayInput { id: string; }
+export async function payOrder(input: PayInput) { return { ok: true, id: input.id }; }
+"#,
+    );
+    write_file(
+        repo,
+        "app/actions/index.ts",
+        "export * from './order';\nexport * from './pay';\n",
+    );
+    write_file(
+        repo,
+        "app/actions/helpers.ts",
+        "export function helperLabel(s: string) { return s; }\n",
+    );
+    write_file(
+        repo,
+        "app/actions/mixed_barrel.ts",
+        "export * from './order';\nexport * from './helpers';\n",
+    );
+    write_file(
+        repo,
+        "app/Consumer.tsx",
+        r#"'use client';
+import { PayInput } from './actions/pay';
+import { ACTIONS_VERSION, syncLabel } from './actions/order';
+import * as actions from './actions';
+import * as mixed from './actions/mixed_barrel';
+
+export function Consumer({ p }: { p: PayInput }) {
+  const v = `${ACTIONS_VERSION}:${syncLabel(p.id)}`;
+  async function run() {
+    await actions.payOrder(p);
+    await actions.submitOrder(v);
+    await mixed.submitOrder(v);
+  }
+  return <button onClick={run}>{v}</button>;
+}
+"#,
+    );
+
+    init_git_repo(repo);
+    let store = index_workspace(repo, &[]).expect("index");
+
+    // Finding 1: non-action exports and local types must NOT emit ServerAction nodes.
+    assert!(node_exists(
+        &store,
+        "server_action:app/actions/order.ts:submitOrder",
+        NodeKind::ServerAction
+    ));
+    assert!(!node_exists(
+        &store,
+        "server_action:app/actions/order.ts:LocalNote",
+        NodeKind::ServerAction
+    ));
+    assert!(!node_exists(
+        &store,
+        "server_action:app/actions/order.ts:ACTIONS_VERSION",
+        NodeKind::ServerAction
+    ));
+    assert!(!node_exists(
+        &store,
+        "server_action:app/actions/order.ts:syncLabel",
+        NodeKind::ServerAction
+    ));
+
+    // Finding 2: namespace import through multi-`export *` barrel resolves concrete targets.
+    assert!(has_edge(
+        &store,
+        "server_action:app/actions/pay.ts:payOrder",
+        EdgeRelation::CallsServerAction,
+        "app/Consumer.tsx"
+    ));
+    assert!(has_edge(
+        &store,
+        "server_action:app/actions/order.ts:submitOrder",
+        EdgeRelation::CallsServerAction,
+        "app/Consumer.tsx"
+    ));
+
+    // Finding 1: renaming/removing PayInput (value-syntax type import) must NOT false-block.
+    write_file(
+        repo,
+        "app/actions/pay.ts",
+        r#"'use server';
+export interface PayInputV2 { id: string; }
+export async function payOrder(input: PayInputV2) { return { ok: true, id: input.id }; }
+"#,
+    );
+    write_file(
+        repo,
+        "app/Consumer.tsx",
+        r#"'use client';
+import { PayInput } from './actions/pay';
+import * as actions from './actions';
+
+export function Consumer({ p }: { p: PayInput }) {
+  return <button onClick={() => actions.payOrder(p)}>Pay</button>;
+}
+"#,
+    );
+    let st_type = index_workspace(repo, &[]).expect("reindex type rename");
+    let chk_type = run_check(repo, &st_type, &CheckOptions::default()).expect("check type rename");
+    assert!(
+        !chk_type
+            .findings
+            .iter()
+            .any(|f| f.code == "SERVER_ACTION_BROKEN"),
+        "renamed value-syntax type import must NOT trigger SERVER_ACTION_BROKEN: {:?}",
+        chk_type.findings
+    );
+
+    // Finding 2: multi-`export *` barrel cold index detects renamed action across `'use server'` modules.
+    let ws2 = tempfile::tempdir().expect("tempdir2");
+    let repo2 = ws2.path();
+    write_file(
+        repo2,
+        "app/actions/order.ts",
+        "'use server';\nexport async function submitOrderV2(id: string) { return id; }\n",
+    );
+    write_file(
+        repo2,
+        "app/actions/pay.ts",
+        "'use server';\nexport async function payOrder(id: string) { return id; }\n",
+    );
+    write_file(
+        repo2,
+        "app/actions/index.ts",
+        "export * from './order';\nexport * from './pay';\n",
+    );
+    write_file(
+        repo2,
+        "app/Client.tsx",
+        "'use client';\nimport * as actions from './actions';\nexport const go = () => actions.submitOrder('1');\n",
+    );
+    let st_cold = index_workspace(repo2, &[]).expect("cold index");
+    let chk_cold = run_check(
+        repo2,
+        &st_cold,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("cold check");
+    assert!(
+        chk_cold
+            .findings
+            .iter()
+            .any(|f| { f.severity == ChecklistSeverity::High && f.code == "SERVER_ACTION_BROKEN" }),
+        "cold index through multi-star `'use server'` barrel must catch broken action: {:?}",
+        chk_cold.findings
+    );
+
+    // Mixed barrel: renaming plain helper in non-'use server' file must NOT false-block.
+    let ws3 = tempfile::tempdir().expect("tempdir3");
+    let repo3 = ws3.path();
+    write_file(
+        repo3,
+        "app/actions/order.ts",
+        "'use server';\nexport async function submitOrder(id: string) { return id; }\n",
+    );
+    write_file(
+        repo3,
+        "app/actions/helpers.ts",
+        "export function helperLabelV2(s: string) { return s; }\n",
+    );
+    write_file(
+        repo3,
+        "app/actions/mixed.ts",
+        "export * from './order';\nexport * from './helpers';\n",
+    );
+    write_file(
+        repo3,
+        "app/Client.tsx",
+        "'use client';\nimport * as actions from './actions/mixed';\nexport const lbl = () => actions.helperLabel('a');\n",
+    );
+    let st_mix = index_workspace(repo3, &[]).expect("mixed index");
+    let chk_mix = run_check(
+        repo3,
+        &st_mix,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("mixed check");
+    assert!(
+        !chk_mix
+            .findings
+            .iter()
+            .any(|f| f.code == "SERVER_ACTION_BROKEN"),
+        "renamed plain helper in mixed barrel must NOT false-block: {:?}",
+        chk_mix.findings
+    );
+}
+
+#[test]
+fn test_fix_r1_inline_coedit_cold_form_prisma_app_paths_ast_and_zod_flags() {
+    // Findings 3, 4, 5, 6, 7.
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+
+    // Finding 3: co-edited inline 'use server' rename + cold JSX form action={...}
+    write_file(
+        repo,
+        "src/app/actions/mixed.ts",
+        r#"export function plainHelper(x: string) { return x; }
+export async function approveOrder(id: string) {
+  'use server';
+  return { ok: true, id };
+}
+"#,
+    );
+    write_file(
+        repo,
+        "src/app/AdminPanel.tsx",
+        r#"'use client';
+import { approveOrder, plainHelper } from './actions/mixed';
+export function AdminPanel() {
+  return <button onClick={() => approveOrder(plainHelper('1'))}>Go</button>;
+}
+"#,
+    );
+    // Finding 4: Prisma line-comment with odd quote + single-line model before next model
+    write_file(
+        repo,
+        "prisma/schema.prisma",
+        r#"// user's "primary key note
+model User { id Int @id }
+model TradeOrder {
+  id BigInt @id
+  amountCents Int @map("amount_cents")
+  @@map("trade_order")
+}
+"#,
+    );
+    // Finding 5: subpaths containing `app`
+    write_file(
+        repo,
+        "src/app/v1/app/health/route.ts",
+        "export async function GET() { return new Response('ok'); }\n",
+    );
+    write_file(
+        repo,
+        "apps/web/src/app/v1/app/ping/route.ts",
+        "export async function GET() { return new Response('pong'); }\n",
+    );
+    write_file(
+        repo,
+        "app/v1/app/ready/route.ts",
+        "export async function GET() { return new Response('ready'); }\n",
+    );
+    // Finding 6: ActionRefWalker & OrmQueryWalker AST edge kinds
+    write_file(
+        repo,
+        "app/actions/extra.ts",
+        r#"'use server';
+export async function assignAct() { return 1; }
+export async function newAct() { return 2; }
+export async function spreadAct() { return 3; }
+export async function jsxSpreadAct() { return 4; }
+export async function chainAct() { return 5; }
+"#,
+    );
+    write_file(
+        repo,
+        "app/ExtraRefs.tsx",
+        r#"'use client';
+import { assignAct, newAct, spreadAct, jsxSpreadAct } from './actions/extra';
+import * as extraNs from './actions/extra';
+
+class Runner { constructor(..._args: unknown[]) {} }
+export function ExtraRefs() {
+  let holder: unknown;
+  holder = assignAct;
+  const r = new Runner(newAct);
+  const run = (...xs: unknown[]) => xs.length;
+  run(...[spreadAct], holder, r);
+  extraNs?.chainAct();
+  return <form {...{ action: jsxSpreadAct }} />;
+}
+"#,
+    );
+    write_file(
+        repo,
+        "hooks/ExtraCache.tsx",
+        r#"import { QueryClient } from '@tanstack/react-query';
+export class CacheBox {
+  init = (qc: QueryClient) => {
+    let f: unknown;
+    f = qc.invalidateQueries({ queryKey: ['assign_k'] });
+    return new Object(...[qc.invalidateQueries({ queryKey: ['spread_k'] })], f);
+  };
+  static {
+    new QueryClient().invalidateQueries({ queryKey: ['static_k'] });
+  }
+}
+export function CacheView({ qc }: { qc: QueryClient }) {
+  return <div {...{ ref: () => qc.invalidateQueries({ queryKey: ['jsx_k'] }) }} />;
+}
+"#,
+    );
+    // Finding 7: Zod omit/pick boolean values
+    write_file(
+        repo,
+        "db/zod_flags.ts",
+        r#"import { z } from 'zod';
+export const Base = z.object({ id: z.string(), secret: z.string(), internal: z.boolean() });
+export const Omitted = Base.omit({ secret: false, internal: true });
+export const Picked = Base.pick({ id: true, secret: false });
+"#,
+    );
+
+    init_git_repo(repo);
+    let store = index_workspace(repo, &[]).expect("index");
+
+    // Finding 4 assertions
+    assert!(node_exists(&store, "type:User", NodeKind::TypeContract));
+    assert_eq!(
+        node_meta(&store, "type:User")["db_columns"],
+        serde_json::json!(["id"])
+    );
+    assert!(node_exists(
+        &store,
+        "type:TradeOrder",
+        NodeKind::TypeContract
+    ));
+    assert_eq!(
+        node_meta(&store, "type:TradeOrder")["db_columns"],
+        serde_json::json!(["id", "amount_cents"])
+    );
+    assert_eq!(
+        node_meta(&store, "type:TradeOrder")["table_name"],
+        serde_json::json!("trade_order")
+    );
+
+    // Finding 5 assertions
+    assert!(node_exists(
+        &store,
+        "api:GET:/v1/app/health",
+        NodeKind::Endpoint
+    ));
+    assert!(node_exists(
+        &store,
+        "api:GET:/v1/app/ping",
+        NodeKind::Endpoint
+    ));
+    assert!(node_exists(
+        &store,
+        "api:GET:/v1/app/ready",
+        NodeKind::Endpoint
+    ));
+    assert!(!node_exists(&store, "api:GET:/health", NodeKind::Endpoint));
+
+    // Finding 6 assertions
+    for act in [
+        "assignAct",
+        "newAct",
+        "spreadAct",
+        "jsxSpreadAct",
+        "chainAct",
+    ] {
+        assert!(
+            has_edge(
+                &store,
+                &format!("server_action:app/actions/extra.ts:{act}"),
+                EdgeRelation::CallsServerAction,
+                "app/ExtraRefs.tsx"
+            ),
+            "expected CallsServerAction for {act}"
+        );
+    }
+    for ck in ["assign_k", "spread_k", "static_k", "jsx_k"] {
+        assert!(
+            has_edge(
+                &store,
+                &format!("cache:{ck}"),
+                EdgeRelation::EvictsCache,
+                "hooks/ExtraCache.tsx"
+            ),
+            "expected EvictsCache for cache:{ck}"
+        );
+    }
+
+    // Finding 7 assertions
+    assert_eq!(
+        node_meta(&store, "type:fe:Omitted")["fields"],
+        serde_json::json!(["id", "secret"])
+    );
+    assert_eq!(
+        node_meta(&store, "type:fe:Picked")["fields"],
+        serde_json::json!(["id"])
+    );
+
+    // Finding 3a: co-edit inline action rename + client edit still flags HIGH SERVER_ACTION_BROKEN
+    write_file(
+        repo,
+        "src/app/actions/mixed.ts",
+        r#"export function plainHelper(x: string) { return x; }
+export async function approveOrderV2(id: string) {
+  'use server';
+  return { ok: true, id };
+}
+"#,
+    );
+    write_file(
+        repo,
+        "src/app/AdminPanel.tsx",
+        r#"'use client';
+import { approveOrder, plainHelper } from './actions/mixed';
+export function AdminPanel() {
+  // co-edited UI label without fixing approveOrder
+  return <button onClick={() => approveOrder(plainHelper('1'))}>Submit</button>;
+}
+"#,
+    );
+    let st_coedit = index_workspace(repo, &[]).expect("coedit reindex");
+    let chk_coedit = run_check(repo, &st_coedit, &CheckOptions::default()).expect("coedit check");
+    assert!(
+        chk_coedit
+            .findings
+            .iter()
+            .any(|f| { f.severity == ChecklistSeverity::High && f.code == "SERVER_ACTION_BROKEN" }),
+        "co-edited inline action rename must flag HIGH SERVER_ACTION_BROKEN: {:?}",
+        chk_coedit.findings
+    );
+
+    // Finding 3b: cold index with JSX `<form action={missingInline}>` in mixed module
+    let ws2 = tempfile::tempdir().expect("tempdir2");
+    let repo2 = ws2.path();
+    write_file(
+        repo2,
+        "src/app/actions/mixed.ts",
+        r#"export async function currentInline() { 'use server'; return 1; }
+"#,
+    );
+    write_file(
+        repo2,
+        "src/app/Form.tsx",
+        r#"'use client';
+import { missingInline } from './actions/mixed';
+export function Form() { return <form action={missingInline}><button>Go</button></form>; }
+"#,
+    );
+    let st_form = index_workspace(repo2, &[]).expect("cold form index");
+    let chk_form = run_check(
+        repo2,
+        &st_form,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("cold form check");
+    assert!(
+        chk_form
+            .findings
+            .iter()
+            .any(|f| { f.severity == ChecklistSeverity::High && f.code == "SERVER_ACTION_BROKEN" }),
+        "cold JSX form action={{missingInline}} must flag HIGH SERVER_ACTION_BROKEN: {:?}",
+        chk_form.findings
+    );
+}

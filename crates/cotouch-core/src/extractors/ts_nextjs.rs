@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
 
@@ -19,23 +19,32 @@ use crate::schema::{
 use crate::Result;
 
 mod actions;
+mod ref_walker;
 
-use actions::{
-    analyze_action_module, collect_server_action_defs, ActionModuleInfo, ActionRefWalker,
-};
+use actions::{analyze_action_module, collect_server_action_defs, ActionModuleInfo};
+use ref_walker::{ActionRefWalker, NamedActionTarget};
 
 const ROUTE_METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 
 pub struct NextJsExtractor {
     resolver: Arc<TsModuleResolver>,
     action_cache: Mutex<HashMap<String, ActionModuleInfo>>,
+    known_actions: HashSet<String>,
 }
 
 impl NextJsExtractor {
     pub fn new(resolver: Arc<TsModuleResolver>) -> Self {
+        Self::with_known_actions(resolver, HashSet::new())
+    }
+
+    pub fn with_known_actions(
+        resolver: Arc<TsModuleResolver>,
+        known_actions: HashSet<String>,
+    ) -> Self {
         Self {
             resolver,
             action_cache: Mutex::new(HashMap::new()),
+            known_actions,
         }
     }
 
@@ -143,9 +152,12 @@ impl LanguageExtractor for NextJsExtractor {
             cache.insert(norm_rel.clone(), mod_info);
         }
 
-        let (named_imports, ns_imports) = collect_value_imports(&ret.program, &lines);
-        let mut target_bindings: HashMap<String, (String, String, bool, usize)> = HashMap::new();
-        for (local, (spec, imported, imp_line)) in &named_imports {
+        let (named_imports, ns_imports) = collect_value_imports(&ret.program);
+        let inspect = |p: &str| self.inspect_target_module(ctx.repo_root, p);
+        let qualify = |p: &str| ctx.qualify_file(p);
+        let mut target_bindings: HashMap<String, NamedActionTarget> = HashMap::new();
+
+        for (local, (spec, imported)) in &named_imports {
             let Some((trel, orig_sym)) = self
                 .resolver
                 .resolve_import_symbol(rel_path, spec, imported)
@@ -155,11 +167,42 @@ impl LanguageExtractor for NextJsExtractor {
             if trel == norm_rel {
                 continue;
             }
-            let info = self.inspect_target_module(ctx.repo_root, &trel);
-            if (info.file_level && !info.type_exports.contains(&orig_sym))
-                || info.inline_actions.contains(&orig_sym)
-            {
-                target_bindings.insert(local.clone(), (trel, orig_sym, info.file_level, *imp_line));
+            if let Some((rt, rs, fl)) = resolve_action_target(
+                &self.resolver,
+                &inspect,
+                &qualify,
+                &self.known_actions,
+                &trel,
+                &orig_sym,
+                false,
+            ) {
+                target_bindings.insert(
+                    local.clone(),
+                    NamedActionTarget {
+                        target_rel: rt,
+                        orig_sym: rs,
+                        file_level: fl,
+                        has_inline_actions: false,
+                        is_missing_in_mixed: false,
+                    },
+                );
+            } else {
+                let info = inspect(&trel);
+                if !info.inline_actions.is_empty()
+                    && !info.all_value_exports.contains(&orig_sym)
+                    && !info.type_exports.contains(&orig_sym)
+                {
+                    target_bindings.insert(
+                        local.clone(),
+                        NamedActionTarget {
+                            target_rel: trel,
+                            orig_sym,
+                            file_level: false,
+                            has_inline_actions: true,
+                            is_missing_in_mixed: true,
+                        },
+                    );
+                }
             }
         }
 
@@ -170,8 +213,11 @@ impl LanguageExtractor for NextJsExtractor {
                 .resolve_import(rel_path, spec)
                 .filter(|t| *t != norm_rel)
             {
-                let info = self.inspect_target_module(ctx.repo_root, &trel);
-                if info.file_level || !info.inline_actions.is_empty() {
+                let info = inspect(&trel);
+                if info.file_level
+                    || !info.inline_actions.is_empty()
+                    || self.resolver.has_reexports(&trel)
+                {
                     ns_targets.insert(ns.clone(), (trel, info));
                 }
             }
@@ -181,20 +227,16 @@ impl LanguageExtractor for NextJsExtractor {
             let mut ref_lines: BTreeMap<(String, String, bool), usize> = BTreeMap::new();
             let mut walker = ActionRefWalker {
                 resolver: &self.resolver,
-                inspect: |p| self.inspect_target_module(ctx.repo_root, p),
+                inspect,
+                repo_alias_qualify: &qualify,
+                known_actions: &self.known_actions,
                 lines: &lines,
                 named: &target_bindings,
                 ns: &ns_targets,
                 hits: &mut ref_lines,
+                in_form_action: false,
             };
             walker.walk_stmts(&ret.program.body);
-            for (trel, orig_sym, file_level, imp_line) in target_bindings.values() {
-                if *file_level {
-                    ref_lines
-                        .entry((trel.clone(), orig_sym.clone(), true))
-                        .or_insert(*imp_line);
-                }
-            }
             emit_action_refs(ctx, &qfile, file_role, ref_lines, &mut nodes, &mut edges);
         }
 
@@ -206,10 +248,58 @@ impl LanguageExtractor for NextJsExtractor {
     }
 }
 
-type NamedImports = HashMap<String, (String, String, usize)>;
+#[allow(clippy::too_many_arguments)]
+fn resolve_action_target(
+    resolver: &TsModuleResolver,
+    inspect: &dyn Fn(&str) -> ActionModuleInfo,
+    qualify: &dyn Fn(&str) -> String,
+    known_actions: &HashSet<String>,
+    trel: &str,
+    sym: &str,
+    form_action_hint: bool,
+) -> Option<(String, String, bool)> {
+    let (rt, rs) = resolver.unwind_export(trel, sym);
+    let info = inspect(&rt);
+    let sa_id = format!("server_action:{}:{rs}", qualify(&rt));
+    if info.file_level {
+        if info.file_actions.contains(&rs)
+            || (!info.type_exports.contains(&rs) && !info.non_action_exports.contains(&rs))
+        {
+            return Some((rt, rs, true));
+        }
+        return None;
+    }
+    if info.inline_actions.contains(&rs) {
+        return Some((rt, rs, false));
+    }
+    if !info.all_value_exports.contains(&rs) && !info.type_exports.contains(&rs) {
+        if known_actions.contains(&sa_id) || (form_action_hint && !info.inline_actions.is_empty()) {
+            return Some((rt, rs, false));
+        }
+        // Multi-source `export *` barrel: flag only when all reachable star targets are
+        // file-level `'use server'` modules (or one matches a prior known ServerAction).
+        let star_targets = resolver.star_reexport_targets_recursive(&rt);
+        if !star_targets.is_empty() {
+            if let Some(hit) = star_targets.iter().find(|st| {
+                let st_info = inspect(st);
+                !st_info.all_value_exports.contains(&rs)
+                    && !st_info.type_exports.contains(&rs)
+                    && known_actions.contains(&format!("server_action:{}:{rs}", qualify(st)))
+            }) {
+                return Some((hit.clone(), rs, false));
+            }
+            if star_targets.iter().all(|st| inspect(st).file_level) {
+                return Some((rt, rs, true));
+            }
+        }
+    }
+    None
+}
+
+type NamedImports = HashMap<String, (String, String)>;
 type NsImports = HashMap<String, String>;
 
-fn collect_value_imports(program: &Program<'_>, lines: &LineIndex) -> (NamedImports, NsImports) {
+fn collect_value_imports(program: &Program<'_>) -> (NamedImports, NsImports) {
     let (mut named, mut ns) = (HashMap::new(), HashMap::new());
     for stmt in &program.body {
         let Statement::ImportDeclaration(imp) = stmt else {
@@ -221,19 +311,18 @@ fn collect_value_imports(program: &Program<'_>, lines: &LineIndex) -> (NamedImpo
         let Some(spec) = imp.source.value.as_str() else {
             continue;
         };
-        let imp_line = lines.span_lines(imp.span).0;
         for sp in imp.specifiers.iter().flatten() {
             match sp {
                 ImportDeclarationSpecifier::ImportSpecifier(s) if !s.import_kind.is_type() => {
                     named.insert(
                         s.local.name.to_string(),
-                        (spec.to_string(), s.imported.name().to_string(), imp_line),
+                        (spec.to_string(), s.imported.name().to_string()),
                     );
                 }
                 ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
                     named.insert(
                         s.local.name.to_string(),
-                        (spec.to_string(), "default".into(), imp_line),
+                        (spec.to_string(), "default".into()),
                     );
                 }
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
@@ -305,9 +394,17 @@ pub fn nextjs_app_route_path(rel_path: &str) -> Option<(String, bool, bool)> {
     if stem != "route" || !matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mts" | "mjs") {
         return None;
     }
-    let app_idx = segs[..segs.len() - 1].iter().rposition(|s| *s == "app")?;
+    let dirs = &segs[..segs.len() - 1];
+    let app_idx = if dirs.first() == Some(&"app") {
+        0
+    } else {
+        dirs.windows(2)
+            .position(|w| w[0] == "src" && w[1] == "app")
+            .map(|i| i + 1)
+            .or_else(|| dirs.iter().position(|s| *s == "app"))?
+    };
     let (mut kept, mut catch_all, mut opt_ca) = (Vec::new(), false, false);
-    for &seg in &segs[app_idx + 1..segs.len() - 1] {
+    for &seg in &dirs[app_idx + 1..] {
         if seg.starts_with('(') && seg.ends_with(')') && seg.len() >= 2 {
             continue;
         }

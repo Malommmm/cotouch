@@ -352,6 +352,7 @@ fn scan_single_repo(
         .ok();
     let force_ts = prev_cfg_fp.as_deref() != Some(cur_cfg_fp.as_str());
 
+    let known_actions = load_known_server_actions(store);
     let mut ts_pipe: Option<(
         VueTsxRegionExtractor,
         Arc<TsContractsExtractor>,
@@ -458,7 +459,7 @@ fn scan_single_repo(
         let src = String::from_utf8_lossy(&raw_bytes);
         let (tier, unit) = match route {
             FileRoute::VueTsx => {
-                let pipe = ensure_ts_pipeline(repo_dir, &mut ts_pipe)?;
+                let pipe = ensure_ts_pipeline(repo_dir, &mut ts_pipe, &known_actions)?;
                 let mut u = pipe.0.extract(&ctx, &rel, &src)?;
                 if !rel.to_ascii_lowercase().ends_with(".vue") {
                     merge_unit_into(&mut u, pipe.2.extract(&ctx, &rel, &src)?);
@@ -467,7 +468,7 @@ fn scan_single_repo(
                 (0u8, u)
             }
             FileRoute::TsJs => {
-                let pipe = ensure_ts_pipeline(repo_dir, &mut ts_pipe)?;
+                let pipe = ensure_ts_pipeline(repo_dir, &mut ts_pipe, &known_actions)?;
                 let mut u = pipe.1.extract(&ctx, &rel, &src)?;
                 merge_unit_into(&mut u, pipe.2.extract(&ctx, &rel, &src)?);
                 merge_unit_into(&mut u, orm_ext.extract(&ctx, &rel, &src)?);
@@ -535,6 +536,17 @@ fn is_migration_sql(rel: &str) -> bool {
     l.ends_with(".sql") && !l.ends_with(".down.sql") && l.split('/').any(|s| s == "migrations")
 }
 
+fn load_known_server_actions(store: &Store) -> HashSet<String> {
+    store
+        .conn()
+        .prepare("SELECT node_id FROM nodes WHERE kind = 'server_action' AND file != ''")
+        .and_then(|mut s| {
+            let rows = s.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<HashSet<_>, _>>()
+        })
+        .unwrap_or_default()
+}
+
 fn ensure_ts_pipeline<'a>(
     repo_dir: &Path,
     slot: &'a mut Option<(
@@ -542,6 +554,7 @@ fn ensure_ts_pipeline<'a>(
         Arc<TsContractsExtractor>,
         NextJsExtractor,
     )>,
+    known_actions: &HashSet<String>,
 ) -> Result<&'a (
     VueTsxRegionExtractor,
     Arc<TsContractsExtractor>,
@@ -550,7 +563,7 @@ fn ensure_ts_pipeline<'a>(
     if slot.is_none() {
         let resolver = Arc::new(TsModuleResolver::discover(repo_dir)?);
         let ts_ext = Arc::new(TsContractsExtractor::new(Arc::clone(&resolver)));
-        let next_ext = NextJsExtractor::new(resolver);
+        let next_ext = NextJsExtractor::with_known_actions(resolver, known_actions.clone());
         *slot = Some((
             VueTsxRegionExtractor::new(Arc::clone(&ts_ext)),
             ts_ext,
