@@ -4,7 +4,10 @@ use serde_json::json;
 
 use super::annot::{is_aspect_ann, is_test_ann};
 use super::{make_edge, make_node, ParsedType, TypeIndex, UnitCollector};
-use crate::extractors::jvm_model::{ann_body, annotation_simple_name, simple_type_name};
+use crate::extractors::jvm_model::{
+    ann_body, annotation_simple_name, is_entity_annotation, is_ignored_supertype, is_mapper_type,
+    is_pure_spring_bean_parts, simple_type_name,
+};
 use crate::schema::{EdgeRelation, NodeKind, NodeRole};
 
 pub(super) fn emit_aop_overrides_and_tests(idx: &TypeIndex<'_>, collector: &mut UnitCollector) {
@@ -94,7 +97,7 @@ fn resolve_pointcut_targets(idx: &TypeIndex<'_>, expr: &str) -> Vec<String> {
                             if t.ann_names.contains(&ann)
                                 || t.methods.iter().any(|m| m.ann_names.contains(&ann))
                             {
-                                out.insert(format!("type:{}", t.simple_name));
+                                out.insert(pointcut_target_node_id(idx, t));
                             }
                         }
                     }
@@ -122,9 +125,31 @@ fn match_pointcut_type(idx: &TypeIndex<'_>, body: &str, out: &mut BTreeSet<Strin
                 || cleaned.ends_with(&format!(".{}", t.simple_name))
                 || cleaned == t.simple_name);
         if fqcn_match {
-            let prefix = if t.is_interface { "iface" } else { "type" };
-            out.insert(format!("{prefix}:{}", t.simple_name));
+            out.insert(pointcut_target_node_id(idx, t));
         }
+    }
+}
+
+fn pointcut_target_node_id(idx: &TypeIndex<'_>, t: &ParsedType) -> String {
+    if t.is_interface {
+        return format!("iface:{}", t.simple_name);
+    }
+    let is_entity = t.ann_names.iter().any(|a| is_entity_annotation(a))
+        || idx.entity_tables.contains_key(&t.fqcn);
+    let is_mapper = is_mapper_type(false, &t.simple_name, &t.ann_names, &t.supertypes);
+    let has_non_ignored_supers = t.supertypes.iter().any(|sup| !is_ignored_supertype(sup));
+    if is_pure_spring_bean_parts(
+        false,
+        t.is_enum,
+        is_mapper,
+        is_entity,
+        &t.simple_name,
+        &t.ann_names,
+    ) && !has_non_ignored_supers
+    {
+        format!("file:{}", t.qfile)
+    } else {
+        format!("type:{}", t.simple_name)
     }
 }
 

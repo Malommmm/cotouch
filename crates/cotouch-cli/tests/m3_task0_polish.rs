@@ -153,7 +153,7 @@ fn test_check_base_range_target_stem_cotouch_ack_and_clean_spring_service_nodes(
     write_file(
         &repo,
         "src/main/java/acme/aop/OrderAuditAspect.java",
-        "package acme.aop;\nimport org.aspectj.lang.annotation.Aspect;\nimport org.springframework.stereotype.Component;\n@Aspect\n@Component\npublic class OrderAuditAspect {\n  private boolean active;\n}\n",
+        "package acme.aop;\nimport org.aspectj.lang.annotation.Around;\nimport org.aspectj.lang.annotation.Aspect;\nimport org.springframework.stereotype.Component;\n@Aspect\n@Component\npublic class OrderAuditAspect {\n  private boolean active;\n  @Around(\"execution(* acme.trade.OrderService.*(..))\")\n  public Object audit() { return null; }\n}\n",
     );
     write_file(
         &repo,
@@ -172,46 +172,78 @@ fn test_check_base_range_target_stem_cotouch_ack_and_clean_spring_service_nodes(
     );
     run_git(&repo, &["add", "-A"]);
     run_git(&repo, &["commit", "-qm", "commit 1: baseline"]);
+    let root_sha = run_git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
 
-    // Verify shallow/root commit safety on single-commit repo (must NOT crash)
-    let root_base = run_cotouch(
-        &repo,
-        &[
-            "--root",
-            repo.to_str().unwrap(),
-            "check",
-            "--base",
-            "HEAD~1",
-            "--json",
-        ],
-    );
-    assert!(
-        root_base.status.success(),
-        "root commit --base HEAD~1 must not crash: stderr={}",
-        String::from_utf8_lossy(&root_base.stderr)
-    );
-    let bogus_base = run_cotouch(
-        &repo,
-        &[
-            "--root",
-            repo.to_str().unwrap(),
-            "check",
-            "--base",
-            "deadbeef~1..deadbeef",
-            "--json",
-        ],
-    );
-    assert!(
-        bogus_base.status.success(),
-        "unresolvable shallow --base must exit 0 gracefully: stderr={}",
-        String::from_utf8_lossy(&bogus_base.stderr)
-    );
+    // Verify real root commit safety on single-commit repo (must NOT crash and must inspect root commit)
+    for base in [
+        "HEAD~1".to_string(),
+        format!("{root_sha}~1"),
+        format!("{root_sha}~1..{root_sha}"),
+    ] {
+        let root_base = run_cotouch(
+            &repo,
+            &[
+                "--root",
+                repo.to_str().unwrap(),
+                "check",
+                "--base",
+                &base,
+                "--json",
+            ],
+        );
+        assert!(
+            root_base.status.success(),
+            "root commit --base {base} must not crash: stderr={}",
+            String::from_utf8_lossy(&root_base.stderr)
+        );
+        let root_json: Value = serde_json::from_slice(&root_base.stdout).expect("parse root json");
+        assert!(
+            root_json["touched_files"].as_array().is_some_and(|arr| {
+                arr.iter()
+                    .any(|f| f.as_str().is_some_and(|s| s.ends_with("OrderService.java")))
+            }),
+            "root commit --base {base} must inspect root commit diff: {root_json}"
+        );
+    }
 
-    // 3. Verify clean Spring bean nodes (no spurious NodeRole::Dto type:* nodes)
+    // Typo / nonexistent refs MUST fail loudly (never silent false-green exit 0)
+    for bad_ref in ["mainn", "deadbeef~1..deadbeef"] {
+        let bad_out = run_cotouch(
+            &repo,
+            &[
+                "--root",
+                repo.to_str().unwrap(),
+                "check",
+                "--base",
+                bad_ref,
+                "--strict",
+                "--json",
+            ],
+        );
+        assert!(
+            !bad_out.status.success(),
+            "nonexistent --base '{bad_ref}' must exit non-zero, got stdout={}",
+            String::from_utf8_lossy(&bad_out.stdout)
+        );
+    }
+
+    // 3. Verify clean Spring bean nodes (no spurious NodeRole::Dto type:* or unresolved AOP stub nodes)
     let store = index_workspace(&repo, &[]).expect("index repo");
     assert_eq!(
         query_node(&store, "type:TradeOrderDO"),
         Some((NodeKind::TypeContract, NodeRole::Entity))
+    );
+    let aop_dst: String = store
+        .conn()
+        .query_row(
+            "SELECT dst_id FROM edges WHERE src_id = 'aspect:src/main/java/acme/aop/OrderAuditAspect.java::OrderAuditAspect' AND relation = 'ADVISES_AOP'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("ADVISES_AOP edge must exist");
+    assert_eq!(
+        aop_dst, "file:src/main/java/acme/trade/OrderService.java",
+        "AOP edge targeting pure @Service bean must target file:* rather than creating unresolved type:* Dto placeholder"
     );
     assert!(
         query_node(&store, "file:src/main/java/acme/trade/OrderService.java").is_some(),
@@ -363,6 +395,35 @@ fn test_check_base_range_target_stem_cotouch_ack_and_clean_spring_service_nodes(
             "ItemMapper.xml"
         ),
         "target-stem/rule cotouch-ack must NEVER suppress HIGH: {json_h2}"
+    );
+
+    // Real root commit replay `<root_sha>~1` across multi-commit repo succeeds cleanly via show+diff
+    let root_replay = run_cotouch(
+        &repo,
+        &[
+            "--root",
+            repo.to_str().unwrap(),
+            "check",
+            "--base",
+            &format!("{root_sha}~1"),
+            "--json",
+        ],
+    );
+    assert!(
+        root_replay.status.success(),
+        "multi-commit root replay --base {root_sha}~1 must succeed: stderr={}",
+        String::from_utf8_lossy(&root_replay.stderr)
+    );
+    let root_replay_json: Value =
+        serde_json::from_slice(&root_replay.stdout).expect("parse root_replay");
+    assert!(
+        has_finding(
+            &root_replay_json,
+            "HIGH",
+            "UNBOUND_MAPPER_XML_METHOD",
+            "ItemMapper.xml"
+        ),
+        "root replay must include commit 2 HIGH break: {root_replay_json}"
     );
 
     // Flag injection rejected

@@ -13,11 +13,11 @@ mod kotlin;
 mod meta;
 
 pub(crate) use annot::{ann_body, split_top_level_args};
-pub(crate) use emit::{build_type_meta, emit_unit, resolve_type_role};
+pub(crate) use emit::{build_type_meta, emit_unit, is_pure_spring_bean_parts, resolve_type_role};
 pub(crate) use meta::{
-    annotation_simple_name, build_field_meta, is_entity_annotation, is_inline_sql_annotation,
-    is_lombok_accessor_annotation, is_mapper_type, is_screaming_snake, parse_super_with_generics,
-    parse_type_annotations, simple_type_name, FieldMetaInput,
+    annotation_simple_name, build_field_meta, is_entity_annotation, is_ignored_supertype,
+    is_inline_sql_annotation, is_lombok_accessor_annotation, is_mapper_type, is_screaming_snake,
+    parse_super_with_generics, parse_type_annotations, simple_type_name, FieldMetaInput,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

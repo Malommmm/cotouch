@@ -1189,15 +1189,11 @@ fn collect_repo_diff(
     let diff_text = match git_range {
         Some(r) if r.contains("..") => match run_diff("diff", &[r]) {
             Ok(txt) => txt,
-            Err(_) => {
-                if matches!(r, "HEAD~1..HEAD" | "HEAD^..HEAD") {
-                    run_diff("show", &["--format=", "HEAD"]).unwrap_or_default()
-                } else {
-                    String::new()
-                }
+            Err(orig_err) => {
+                resolve_root_or_shallow_diff(&norm_root, r, &run_diff).ok_or(orig_err)??
             }
         },
-        Some(r) => run_diff("show", &["--format=", r]).unwrap_or_default(),
+        Some(r) => run_diff("show", &["--format=", r])?,
         None if run_git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD"]).is_ok() => {
             run_diff("diff", &["HEAD"])?
         }
@@ -1252,6 +1248,61 @@ fn collect_repo_diff(
         }
     }
     Ok(())
+}
+
+fn resolve_root_or_shallow_diff(
+    norm_root: &Path,
+    range: &str,
+    run_diff: &impl Fn(&str, &[&str]) -> Result<String>,
+) -> Option<Result<String>> {
+    let (lhs, rhs) = range.split_once("...").or_else(|| range.split_once(".."))?;
+    let stem = lhs
+        .strip_suffix("~1")
+        .or_else(|| lhs.strip_suffix("^1"))
+        .or_else(|| lhs.strip_suffix('^'))?;
+    if !is_safe_git_ref(stem) || !is_safe_git_ref(rhs) {
+        return None;
+    }
+    let stem_sha = run_git_isolated(
+        norm_root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{stem}^{{commit}}"),
+        ],
+    )
+    .ok()?
+    .trim()
+    .to_string();
+    let rhs_sha = run_git_isolated(
+        norm_root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rhs}^{{commit}}"),
+        ],
+    )
+    .ok()?
+    .trim()
+    .to_string();
+    let parents =
+        run_git_isolated(norm_root, &["rev-list", "--parents", "-n", "1", &stem_sha]).ok()?;
+    if parents.split_whitespace().count() != 1 {
+        return None;
+    }
+    let first = match run_diff("show", &["--format=", &stem_sha]) {
+        Ok(s) => s,
+        Err(e) => return Some(Err(e)),
+    };
+    if stem_sha == rhs_sha {
+        return Some(Ok(first));
+    }
+    match run_diff("diff", &[&format!("{stem_sha}..{rhs_sha}")]) {
+        Ok(rest) => Some(Ok(format!("{first}\n{rest}"))),
+        Err(e) => Some(Err(e)),
+    }
 }
 
 pub(crate) fn is_unresolved(n: &NodeRow) -> bool {

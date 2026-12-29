@@ -809,7 +809,7 @@ class KtOrderController(private val redisTemplate: StringRedisTemplate) {
         &edges,
         &aspect_id,
         EdgeRelation::AdvisesAop,
-        "type:OrderChannelService",
+        &format!("file:{svc_q}"),
     );
     assert!(parse_meta(&aop_edge.meta_json)["pointcut"]
         .as_str()

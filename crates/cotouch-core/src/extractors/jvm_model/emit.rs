@@ -295,18 +295,20 @@ fn emit_type_node(
     }
 }
 
-fn is_pure_spring_bean(t: &JvmTypeSummary) -> bool {
-    if t.is_interface
-        || t.is_enum
-        || t.is_mapper
-        || t.role == NodeRole::Entity
-        || t.table_name.is_some()
-    {
+pub(crate) fn is_pure_spring_bean_parts(
+    is_interface: bool,
+    is_enum: bool,
+    is_mapper: bool,
+    is_entity: bool,
+    simple_name: &str,
+    ann_names: &[String],
+) -> bool {
+    if is_interface || is_enum || is_mapper || is_entity {
         return false;
     }
-    let has_bean_ann = t.annotations.iter().any(|raw| {
+    let has_bean_ann = ann_names.iter().any(|a| {
         matches!(
-            annotation_simple_name(raw).as_str(),
+            a.as_str(),
             "Service" | "Component" | "RestController" | "Controller" | "Aspect" | "Configuration"
         )
     });
@@ -315,8 +317,24 @@ fn is_pure_spring_bean(t: &JvmTypeSummary) -> bool {
         "Cmd",
     ]
     .iter()
-    .any(|s| t.simple_name.ends_with(s));
+    .any(|s| simple_name.ends_with(s));
     has_bean_ann && !is_dto_like_name
+}
+
+fn is_pure_spring_bean(t: &JvmTypeSummary) -> bool {
+    let ann_names: Vec<String> = t
+        .annotations
+        .iter()
+        .map(|raw| annotation_simple_name(raw))
+        .collect();
+    is_pure_spring_bean_parts(
+        t.is_interface,
+        t.is_enum,
+        t.is_mapper,
+        t.role == NodeRole::Entity || t.table_name.is_some(),
+        &t.simple_name,
+        &ann_names,
+    )
 }
 
 fn is_likely_iface_name(name: &str) -> bool {
