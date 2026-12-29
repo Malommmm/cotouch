@@ -467,7 +467,15 @@ pub(crate) fn parse_semantic_diff(
             entry.is_new_file |= is_new;
             entry.removed_text.push_str(r);
             entry.added_text.push_str(a);
-            if semantic_code_fp(f, r) != semantic_code_fp(f, a) {
+            let rf = semantic_code_fp(f, r);
+            let af = semantic_code_fp(f, a);
+            let is_else_log_only = (rf.is_empty()
+                && matches!(af.as_str(), "}else{" | "else{")
+                && contains_log_call(a))
+                || (af.is_empty()
+                    && matches!(rf.as_str(), "}else{" | "else{")
+                    && contains_log_call(r));
+            if rf != af && !is_else_log_only {
                 out.insert(qf);
                 entry.semantic_hunks.push(span);
                 if !is_annotation_only_change(f, r, a) {
@@ -562,6 +570,20 @@ fn parse_hunk_new_span(header: &str) -> (usize, usize) {
     } else {
         (start, start + count - 1)
     }
+}
+
+fn contains_log_call(src: &str) -> bool {
+    [
+        "log.",
+        "logger.",
+        "console.",
+        "println!",
+        "eprintln!",
+        "log::",
+        "tracing::",
+    ]
+    .iter()
+    .any(|p| src.contains(p))
 }
 
 fn is_annotation_only_change(file: &str, rem: &str, add: &str) -> bool {

@@ -1,26 +1,64 @@
 {
-  "auditSchemaVersion": 1,
-  "cotouchVersion": "3.1.0",
-  "frozenEngineSha256": "ac8a399b34d55a184b39afe2f437d2ecd3c99b92af22b2df3611d326ba02fb80",
-  "elapsedSec": 101.11,
+  "auditSchemaVersion": 2,
+  "engine": "native-rust",
+  "cotouchVersion": "5.0.0",
+  "binarySha256": "6920506e3b0052c2b12b805e0d8c7e7bb70fc6cf379cb7e85ad87d9f7b1f3d90",
+  "binarySource": "target/release/cotouch.exe",
+  "elapsedSec": 222.07,
   "historicalReplaySummary": {
     "totalCommitsEvaluated": 80,
     "strictBlockedCommits": 0,
     "strictFalseBlockRate": 0.0,
-    "commitsWithMediumReminders": 2,
-    "mediumReminderCommitRate": 0.025,
+    "commitsWithMediumReminders": 3,
+    "mediumReminderCommitRate": 0.0375,
     "repositories": [
       {
         "repository": "macrozheng/mall",
         "commitsEvaluated": 40,
         "strictBlockedCommits": 0,
         "strictFalseBlockRate": 0.0,
-        "commitsWithMediumReminders": 0,
-        "mediumReminderCommitRate": 0.0,
+        "commitsWithMediumReminders": 1,
+        "mediumReminderCommitRate": 0.025,
         "totalHighFindings": 0,
-        "totalMediumFindings": 0,
-        "ruleBreakdown": {},
-        "commitsWithAnyFinding": []
+        "totalMediumFindings": 3,
+        "avgCheckCliMs": 2162.81,
+        "p95CheckCliMs": 2375.66,
+        "ruleBreakdown": {
+          "MEDIUM:BYPASS_WRITER_UNTOUCHED": 3
+        },
+        "commitsWithAnyFinding": [
+          {
+            "commit": "dcaa93b3",
+            "subject": "支付订单金额改为从数据库订单表中获取",
+            "changedFileCount": 4,
+            "strictExitCode": 0,
+            "highCount": 0,
+            "mediumCount": 3,
+            "codes": [
+              "MEDIUM:BYPASS_WRITER_UNTOUCHED"
+            ],
+            "findings": [
+              {
+                "severity": "MEDIUM",
+                "code": "BYPASS_WRITER_UNTOUCHED",
+                "targetFile": "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+                "message": "Write method on table 'oms_order' changed while untouched cross-module writer 'OmsOrderServiceImpl.close' exists in mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "BYPASS_WRITER_UNTOUCHED",
+                "targetFile": "mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+                "message": "Write method on table 'oms_order' changed while untouched deferred/job writer 'CancelOrderReceiver.handle' exists in mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "BYPASS_WRITER_UNTOUCHED",
+                "targetFile": "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+                "message": "Write method on table 'oms_order' changed while untouched deferred/job writer 'OrderTimeOutCancelTask.cancelTimeOutOrder' exists in mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+              }
+            ]
+          }
+        ]
       },
       {
         "repository": "dromara/RuoYi-Vue-Plus",
@@ -30,10 +68,12 @@
         "commitsWithMediumReminders": 2,
         "mediumReminderCommitRate": 0.05,
         "totalHighFindings": 0,
-        "totalMediumFindings": 3,
+        "totalMediumFindings": 6,
+        "avgCheckCliMs": 2310.95,
+        "p95CheckCliMs": 3037.78,
         "ruleBreakdown": {
-          "MEDIUM:CACHE_CHANNEL_UNTOUCHED": 2,
-          "MEDIUM:EVENT_CONSUMER_UNTOUCHED": 1
+          "MEDIUM:CACHE_CHANNEL_UNTOUCHED": 4,
+          "MEDIUM:EVENT_CONSUMER_UNTOUCHED": 2
         },
         "commitsWithAnyFinding": [
           {
@@ -42,9 +82,35 @@
             "changedFileCount": 1,
             "strictExitCode": 0,
             "highCount": 0,
-            "mediumCount": 2,
+            "mediumCount": 4,
             "codes": [
               "MEDIUM:CACHE_CHANNEL_UNTOUCHED"
+            ],
+            "findings": [
+              {
+                "severity": "MEDIUM",
+                "code": "CACHE_CHANNEL_UNTOUCHED",
+                "targetFile": "ruoyi-common/ruoyi-common-oss/src/main/java/org/dromara/common/oss/factory/OssFactory.java",
+                "message": "Cache writer/evictor 'SysOssConfigServiceImpl.init' on key 'CacheNames.SYS_OSS_CONFIG' changed while peer 'OssFactory.instance' in ruoyi-common/ruoyi-common-oss/src/main/java/org/dromara/common/oss/factory/OssFactory.java was untouched"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "CACHE_CHANNEL_UNTOUCHED",
+                "targetFile": "ruoyi-modules/ruoyi-system/src/main/java/org/dromara/system/listener/OssConfigChangeListener.java",
+                "message": "Cache writer/evictor 'SysOssConfigServiceImpl.init' on key 'CacheNames.SYS_OSS_CONFIG' changed while peer 'OssConfigChangeListener.refreshOssConfig' in ruoyi-modules/ruoyi-system/src/main/java/org/dromara/system/listener/OssConfigChangeListener.java was untouched"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "CACHE_CHANNEL_UNTOUCHED",
+                "targetFile": "ruoyi-common/ruoyi-common-oss/src/main/java/org/dromara/common/oss/factory/OssFactory.java",
+                "message": "Cache writer/evictor 'SysOssConfigServiceImpl.init' on key 'OssConstant.DEFAULT_CONFIG_KEY' changed while peer 'OssFactory.instance' in ruoyi-common/ruoyi-common-oss/src/main/java/org/dromara/common/oss/factory/OssFactory.java was untouched"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "CACHE_CHANNEL_UNTOUCHED",
+                "targetFile": "ruoyi-modules/ruoyi-system/src/main/java/org/dromara/system/listener/OssConfigChangeListener.java",
+                "message": "Cache writer/evictor 'SysOssConfigServiceImpl.init' on key 'OssConstant.DEFAULT_CONFIG_KEY' changed while peer 'OssConfigChangeListener.refreshOssConfig' in ruoyi-modules/ruoyi-system/src/main/java/org/dromara/system/listener/OssConfigChangeListener.java was untouched"
+              }
             ]
           },
           {
@@ -53,9 +119,23 @@
             "changedFileCount": 13,
             "strictExitCode": 0,
             "highCount": 0,
-            "mediumCount": 1,
+            "mediumCount": 2,
             "codes": [
               "MEDIUM:EVENT_CONSUMER_UNTOUCHED"
+            ],
+            "findings": [
+              {
+                "severity": "MEDIUM",
+                "code": "EVENT_CONSUMER_UNTOUCHED",
+                "targetFile": "ruoyi-modules/ruoyi-workflow/src/main/java/org/dromara/workflow/listener/WorkflowSideEffectListener.java",
+                "message": "Publisher 'WorkflowGlobalListener.finish' of event/topic 'WorkflowCopyEvent' changed while consumer 'WorkflowSideEffectListener.handleCopy' in ruoyi-modules/ruoyi-workflow/src/main/java/org/dromara/workflow/listener/WorkflowSideEffectListener.java was untouched"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "EVENT_CONSUMER_UNTOUCHED",
+                "targetFile": "ruoyi-modules/ruoyi-workflow/src/main/java/org/dromara/workflow/listener/WorkflowSideEffectListener.java",
+                "message": "Publisher 'WorkflowGlobalListener.finish' of event/topic 'WorkflowTaskMessageEvent' changed while consumer 'WorkflowSideEffectListener.handleTaskMessage' in ruoyi-modules/ruoyi-workflow/src/main/java/org/dromara/workflow/listener/WorkflowSideEffectListener.java was untouched"
+              }
             ]
           }
         ]
@@ -77,6 +157,7 @@
         "strictExitCode": 1,
         "highCount": 1,
         "mediumCount": 0,
+        "latencyMs": 1694.74,
         "codes": [
           "UNBOUND_MAPPER_XML_METHOD"
         ],
@@ -93,6 +174,7 @@
         "strictExitCode": 1,
         "highCount": 1,
         "mediumCount": 0,
+        "latencyMs": 2026.24,
         "codes": [
           "ENTITY_FIELD_UNSYNCED"
         ],
@@ -108,13 +190,13 @@
         "strictGateMatchedExpected": true,
         "strictExitCode": 1,
         "highCount": 1,
-        "mediumCount": 1,
+        "mediumCount": 0,
+        "latencyMs": 2202.99,
         "codes": [
           "DDL_COLUMN_UNSYNCED"
         ],
         "flaggedTargets": [
-          "OmsOrder.java",
-          "OmsOrderMapper.xml"
+          "OmsOrder.java"
         ]
       },
       {
@@ -126,6 +208,7 @@
         "strictExitCode": 0,
         "highCount": 0,
         "mediumCount": 3,
+        "latencyMs": 2160.53,
         "codes": [
           "BYPASS_WRITER_UNTOUCHED"
         ],
@@ -144,6 +227,7 @@
         "strictExitCode": 0,
         "highCount": 0,
         "mediumCount": 1,
+        "latencyMs": 2233.75,
         "codes": [
           "EVENT_CONSUMER_UNTOUCHED"
         ],
@@ -159,7 +243,8 @@
         "strictGateMatchedExpected": true,
         "strictExitCode": 0,
         "highCount": 0,
-        "mediumCount": 2,
+        "mediumCount": 4,
+        "latencyMs": 1705.88,
         "codes": [
           "CACHE_CHANNEL_UNTOUCHED"
         ],
@@ -177,6 +262,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
+        "latencyMs": 2293.37,
         "findings": []
       },
       {
@@ -188,6 +274,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
+        "latencyMs": 2069.36,
         "findings": []
       },
       {
@@ -199,6 +286,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
+        "latencyMs": 2111.61,
         "findings": []
       },
       {
@@ -210,6 +298,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
+        "latencyMs": 2084.5,
         "findings": []
       },
       {
@@ -221,6 +310,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 3,
+        "latencyMs": 2065.33,
         "findings": []
       },
       {
@@ -232,6 +322,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
+        "latencyMs": 2076.65,
         "findings": []
       },
       {
@@ -243,6 +334,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
+        "latencyMs": 2350.77,
         "findings": []
       }
     ]

@@ -172,6 +172,7 @@ fn record_call(node: Node<'_>, src: &str, consts: &HashMap<String, String>, m: &
         method,
         arg_count: args.len(),
         first_str_arg,
+        first_arg_raw: args.first().map(|a| node_text(*a, src).trim().to_string()),
         first_arg_type,
         line,
     });

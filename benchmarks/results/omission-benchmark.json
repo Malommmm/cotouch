@@ -1,21 +1,14 @@
 {
-  "benchmarkSchemaVersion": 1,
-  "cotouchVersion": "3.1.0",
-  "elapsedSec": 12.868,
+  "benchmarkSchemaVersion": 2,
+  "engine": "native-rust",
+  "cotouchVersion": "5.0.0",
+  "binarySha256": "6920506e3b0052c2b12b805e0d8c7e7bb70fc6cf379cb7e85ad87d9f7b1f3d90",
+  "binarySource": "target/release/cotouch.exe",
+  "elapsedSec": 6.082,
+  "avgCheckCliMs": 236.12,
+  "maxCheckCliMs": 281.77,
   "totalFaultScenarios": 10,
   "totalCleanNegativeControls": 6,
-  "codebaseMemoryMcp": {
-    "version": "codebase-memory-mcp 0.12.1",
-    "indexMode": "full",
-    "monitoredCrossFileStructuralEdges": 46,
-    "structuralEdgeBreakdown": {
-      "USAGE": 23,
-      "CALLS": 13,
-      "IMPORTS": 8,
-      "WRITES": 2
-    },
-    "codeToDatabaseTableEdges": 0
-  },
   "summary": {
     "compiler_and_syntax_gate": {
       "faultsCaught": 0,
@@ -28,34 +21,14 @@
       "f1": 0.0
     },
     "direct_call_graph_1hop": {
-      "faultsCaught": 0,
-      "faultsTotal": 10,
-      "detectionRate": 0.0,
-      "falseAlarms": 5,
-      "cleanEditsTotal": 6,
-      "falseAlarmRate": 0.8333,
-      "precision": 0.0,
-      "f1": 0.0
-    },
-    "codebase_memory_mcp_calls_1hop": {
       "faultsCaught": 1,
       "faultsTotal": 10,
       "detectionRate": 0.1,
-      "falseAlarms": 6,
+      "falseAlarms": 5,
       "cleanEditsTotal": 6,
-      "falseAlarmRate": 1.0,
-      "precision": 0.1429,
-      "f1": 0.1176
-    },
-    "codebase_memory_mcp_full_graph_1hop": {
-      "faultsCaught": 3,
-      "faultsTotal": 10,
-      "detectionRate": 0.3,
-      "falseAlarms": 6,
-      "cleanEditsTotal": 6,
-      "falseAlarmRate": 1.0,
-      "precision": 0.3333,
-      "f1": 0.3158
+      "falseAlarmRate": 0.8333,
+      "precision": 0.1667,
+      "f1": 0.125
     },
     "naive_import_1hop_guard": {
       "faultsCaught": 2,
@@ -67,7 +40,7 @@
       "precision": 0.25,
       "f1": 0.2222
     },
-    "cotouch_check_diff": {
+    "cotouch_check": {
       "faultsCaught": 10,
       "faultsTotal": 10,
       "detectionRate": 1.0,
@@ -114,7 +87,7 @@
           ],
           "matchedExpectedMissingFile": false
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
           "highCount": 1,
           "mediumCount": 0,
@@ -124,27 +97,9 @@
           "flaggedFiles": [
             "src/main/resources/mapper/OrderMapper.xml"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/trade/TradeOrderService.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": false
+          "latencyMs": 214.6,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -174,28 +129,19 @@
           "flaggedFiles": [],
           "matchedExpectedMissingFile": false
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
           "highCount": 1,
-          "mediumCount": 1,
+          "mediumCount": 0,
           "codes": [
             "DDL_COLUMN_UNSYNCED"
           ],
           "flaggedFiles": [
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/resources/mapper/OrderMapper.xml"
+            "src/main/java/acme/trade/TradeOrderDO.java"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": false,
-          "flaggedFiles": [],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": false,
-          "flaggedFiles": [],
-          "matchedExpectedMissingFile": false
+          "latencyMs": 215.08,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -223,11 +169,15 @@
         "naive_import_1hop_guard": {
           "alerted": true,
           "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java"
+            "src/main/java/acme/job/OrderExpireJob.java",
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/OrderQueryService.java",
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "src/main/java/acme/web/OrderController.java"
           ],
           "matchedExpectedMissingFile": false
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
           "highCount": 1,
           "mediumCount": 0,
@@ -237,26 +187,9 @@
           "flaggedFiles": [
             "src/main/resources/mapper/OrderMapper.xml"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/TradeOrderService.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": false
+          "latencyMs": 215.8,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -289,7 +222,7 @@
           ],
           "matchedExpectedMissingFile": true
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
           "highCount": 0,
           "mediumCount": 2,
@@ -300,20 +233,9 @@
             "src/main/java/acme/job/OrderExpireJob.java",
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": false,
-          "flaggedFiles": [],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": true
+          "latencyMs": 249.89,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -346,11 +268,12 @@
           "flaggedFiles": [
             "src/main/java/acme/trade/OrderMapper.java",
             "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/web/OrderController.java"
           ],
           "matchedExpectedMissingFile": false
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
           "highCount": 0,
           "mediumCount": 1,
@@ -360,27 +283,9 @@
           "flaggedFiles": [
             "src/main/java/acme/job/OrderExpireJob.java"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/OrderStatusEnum.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": false
+          "latencyMs": 215.31,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -401,9 +306,12 @@
           "matchedExpectedMissingFile": false
         },
         "direct_call_graph_1hop": {
-          "alerted": false,
-          "flaggedFiles": [],
-          "matchedExpectedMissingFile": false
+          "alerted": true,
+          "flaggedFiles": [
+            "web/src/router/permissionGuard.ts",
+            "web/src/views/OrderRefund.vue"
+          ],
+          "matchedExpectedMissingFile": true
         },
         "naive_import_1hop_guard": {
           "alerted": true,
@@ -413,33 +321,21 @@
           ],
           "matchedExpectedMissingFile": true
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
-          "highCount": 0,
+          "highCount": 2,
           "mediumCount": 1,
           "codes": [
-            "STORE_BYPASS_MUTATOR_UNTOUCHED"
+            "STORE_BYPASS_MUTATOR_UNTOUCHED",
+            "STORE_MEMBER_MISSING"
           ],
-          "flaggedFiles": [
-            "web/src/router/permissionGuard.ts"
-          ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
           "flaggedFiles": [
             "web/src/router/permissionGuard.ts",
             "web/src/views/OrderRefund.vue"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "web/src/router/permissionGuard.ts",
-            "web/src/views/OrderRefund.vue"
-          ],
-          "matchedExpectedMissingFile": true
+          "latencyMs": 224.54,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -451,7 +347,7 @@
       "editedFiles": [
         "src/main/java/acme/web/OrderController.java"
       ],
-      "expectedCode": "FRONTEND_API_CONTRACT_UNSYNCED",
+      "expectedCode": "FE_ORPHAN_API",
       "expectedMissingFile": "web/src/api/orderApi.ts",
       "results": {
         "compiler_and_syntax_gate": {
@@ -469,37 +365,25 @@
         "naive_import_1hop_guard": {
           "alerted": true,
           "flaggedFiles": [
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": false
-        },
-        "cotouch_check_diff": {
-          "alerted": true,
-          "highCount": 1,
-          "mediumCount": 0,
-          "codes": [
-            "FRONTEND_API_CONTRACT_UNSYNCED"
-          ],
-          "flaggedFiles": [
-            "web/src/api/orderApi.ts"
-          ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
             "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
           "matchedExpectedMissingFile": false
+        },
+        "cotouch_check": {
+          "alerted": true,
+          "highCount": 2,
+          "mediumCount": 0,
+          "codes": [
+            "FE_ORPHAN_API"
+          ],
+          "flaggedFiles": [
+            "web/src/api/orderApi.ts",
+            "web/src/views/OrderRefund.vue"
+          ],
+          "latencyMs": 231.39,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -529,7 +413,7 @@
           "flaggedFiles": [],
           "matchedExpectedMissingFile": false
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
           "highCount": 0,
           "mediumCount": 1,
@@ -539,17 +423,9 @@
           "flaggedFiles": [
             "src/main/java/acme/mq/PointsGrantConsumer.java"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": false,
-          "flaggedFiles": [],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": false,
-          "flaggedFiles": [],
-          "matchedExpectedMissingFile": false
+          "latencyMs": 247.32,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -579,11 +455,12 @@
         "naive_import_1hop_guard": {
           "alerted": true,
           "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java"
+            "src/main/java/acme/trade/OrderMapper.java",
+            "src/main/java/acme/trade/TradeOrderDO.java"
           ],
           "matchedExpectedMissingFile": false
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
           "highCount": 0,
           "mediumCount": 1,
@@ -593,23 +470,9 @@
           "flaggedFiles": [
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java"
-          ],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": true
+          "latencyMs": 240.11,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -639,11 +502,12 @@
         "naive_import_1hop_guard": {
           "alerted": true,
           "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
           "matchedExpectedMissingFile": false
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": true,
           "highCount": 1,
           "mediumCount": 0,
@@ -653,23 +517,9 @@
           "flaggedFiles": [
             "web/src/views/OrderRefund.vue"
           ],
-          "matchedExpectedMissingFile": true
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": false
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": false
+          "latencyMs": 234.36,
+          "matchedExpectedMissingFile": true,
+          "matchedExpectedCode": true
         }
       }
     },
@@ -702,37 +552,20 @@
           "flaggedFiles": [
             "src/main/java/acme/trade/OrderMapper.java",
             "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/web/OrderController.java"
           ],
           "matchedExpectedMissingFile": null
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": false,
           "highCount": 0,
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/OrderStatusEnum.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": null
+          "latencyMs": 250.48,
+          "matchedExpectedMissingFile": null,
+          "matchedExpectedCode": null
         }
       }
     },
@@ -765,37 +598,20 @@
           "flaggedFiles": [
             "src/main/java/acme/trade/OrderMapper.java",
             "src/main/java/acme/trade/OrderStatusEnum.java",
+            "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/web/OrderController.java"
           ],
           "matchedExpectedMissingFile": null
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": false,
           "highCount": 0,
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/OrderStatusEnum.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": null
+          "latencyMs": 241.45,
+          "matchedExpectedMissingFile": null,
+          "matchedExpectedCode": null
         }
       }
     },
@@ -834,33 +650,15 @@
           ],
           "matchedExpectedMissingFile": null
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": false,
           "highCount": 0,
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/trade/TradeOrderService.java",
-            "src/main/java/acme/web/OrderController.java"
-          ],
-          "matchedExpectedMissingFile": null
+          "latencyMs": 232.65,
+          "matchedExpectedMissingFile": null,
+          "matchedExpectedCode": null
         }
       }
     },
@@ -888,29 +686,6 @@
         "naive_import_1hop_guard": {
           "alerted": true,
           "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java"
-          ],
-          "matchedExpectedMissingFile": null
-        },
-        "cotouch_check_diff": {
-          "alerted": false,
-          "highCount": 0,
-          "mediumCount": 0,
-          "codes": [],
-          "flaggedFiles": [],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
             "src/main/java/acme/job/OrderExpireJob.java",
             "src/main/java/acme/trade/OrderMapper.java",
             "src/main/java/acme/trade/OrderQueryService.java",
@@ -918,6 +693,16 @@
             "src/main/java/acme/web/OrderController.java"
           ],
           "matchedExpectedMissingFile": null
+        },
+        "cotouch_check": {
+          "alerted": false,
+          "highCount": 0,
+          "mediumCount": 0,
+          "codes": [],
+          "flaggedFiles": [],
+          "latencyMs": 236.6,
+          "matchedExpectedMissingFile": null,
+          "matchedExpectedCode": null
         }
       }
     },
@@ -947,33 +732,20 @@
         "naive_import_1hop_guard": {
           "alerted": true,
           "flaggedFiles": [
+            "src/main/java/acme/trade/TradeOrderDO.java",
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
           "matchedExpectedMissingFile": null
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": false,
           "highCount": 0,
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/trade/OrderMapper.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
-          ],
-          "matchedExpectedMissingFile": null
+          "latencyMs": 246.65,
+          "matchedExpectedMissingFile": null,
+          "matchedExpectedCode": null
         }
       }
     },
@@ -1001,7 +773,9 @@
           "flaggedFiles": [
             "src/main/java/acme/job/OrderExpireJob.java",
             "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/TradeOrderService.java"
+            "src/main/java/acme/trade/TradeOrderService.java",
+            "web/src/api/orderApi.ts",
+            "web/src/store/useAuthStore.ts"
           ],
           "matchedExpectedMissingFile": null
         },
@@ -1017,36 +791,15 @@
           ],
           "matchedExpectedMissingFile": null
         },
-        "cotouch_check_diff": {
+        "cotouch_check": {
           "alerted": false,
           "highCount": 0,
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_calls_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/TradeOrderService.java",
-            "web/src/api/orderApi.ts",
-            "web/src/store/useAuthStore.ts"
-          ],
-          "matchedExpectedMissingFile": null
-        },
-        "codebase_memory_mcp_full_graph_1hop": {
-          "alerted": true,
-          "flaggedFiles": [
-            "src/main/java/acme/job/OrderExpireJob.java",
-            "src/main/java/acme/trade/OrderQueryService.java",
-            "src/main/java/acme/trade/TradeOrderDO.java",
-            "src/main/java/acme/trade/TradeOrderService.java",
-            "web/src/api/orderApi.ts",
-            "web/src/store/useAuthStore.ts"
-          ],
-          "matchedExpectedMissingFile": null
+          "latencyMs": 281.77,
+          "matchedExpectedMissingFile": null,
+          "matchedExpectedCode": null
         }
       }
     }

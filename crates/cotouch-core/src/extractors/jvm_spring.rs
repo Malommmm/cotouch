@@ -55,6 +55,7 @@ pub(super) struct CallSite {
     pub method: String,
     pub arg_count: usize,
     pub first_str_arg: Option<String>,
+    pub first_arg_raw: Option<String>,
     pub first_arg_type: Option<String>,
     pub line: usize,
 }
@@ -116,6 +117,8 @@ pub(super) struct ParsedType {
     pub ctor_params: Vec<FieldInfo>,
     pub methods: Vec<ParsedMethod>,
     pub imports: Vec<String>,
+    pub str_consts: HashMap<String, String>,
+    pub enum_arg_strs: HashMap<String, Vec<String>>,
 }
 
 pub(super) struct TypeIndex<'a> {

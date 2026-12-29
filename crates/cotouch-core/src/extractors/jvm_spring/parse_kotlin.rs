@@ -215,6 +215,8 @@ fn visit_type(
         ctor_params,
         methods,
         imports: imports.to_vec(),
+        str_consts: HashMap::new(),
+        enum_arg_strs: HashMap::new(),
     });
     let mut next_enc = enclosing.to_vec();
     next_enc.push(simple_name);

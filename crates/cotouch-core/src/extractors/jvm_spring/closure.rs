@@ -15,8 +15,9 @@ use crate::schema::{EdgeRelation, NodeKind, NodeRole};
 #[path = "closure_ops.rs"]
 mod ops;
 use ops::{
-    class_level_event_hits, classify_jpa_table_op, classify_mp_table_op, collect_enum_refs,
-    collect_event_listener_channels, emit_channels, record_channel_call, resolve_var_type,
+    build_channel_symbols, class_level_event_hits, classify_jpa_table_op, classify_mp_table_op,
+    collect_enum_refs, collect_event_listener_channels, emit_channels, record_channel_call,
+    resolve_var_type, ChannelSymbols,
 };
 
 #[derive(Default)]
@@ -37,6 +38,7 @@ pub(super) fn emit_method_closures(
     ep_map: &HashMap<(usize, usize), Vec<(String, String)>>,
     collector: &mut UnitCollector,
 ) {
+    let ch_sym = build_channel_symbols(idx);
     let mut direct: HashMap<(usize, usize), MethodDirect> = HashMap::new();
     for (ti, t) in idx.types.iter().enumerate() {
         let class_events = class_level_event_hits(t);
@@ -63,6 +65,7 @@ pub(super) fn emit_method_closures(
             for call in &m.calls {
                 process_call(
                     idx,
+                    &ch_sym,
                     ti,
                     t,
                     m,
@@ -255,6 +258,7 @@ fn compute_table_closure(
 #[allow(clippy::too_many_arguments)]
 fn process_call(
     idx: &TypeIndex<'_>,
+    ch_sym: &ChannelSymbols,
     ti: usize,
     t: &ParsedType,
     m: &ParsedMethod,
@@ -268,7 +272,7 @@ fn process_call(
         .as_deref()
         .or(call.receiver.as_deref())
         .and_then(|r| resolve_var_type(t, m, r));
-    record_channel_call(call, recv_type.as_deref(), &mut d.channels);
+    record_channel_call(ch_sym, call, recv_type.as_deref(), &mut d.channels);
 
     if matches!(
         call.receiver.as_deref(),

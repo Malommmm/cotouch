@@ -128,10 +128,10 @@ fn record_call(node: Node<'_>, src: &str, consts: &HashMap<String, String>, m: &
             args.push(a);
         }
     }
-    let first_str_arg = args.first().and_then(|a| {
-        let raw = node_text(*a, src).trim();
-        unquote_jvm_literal(raw).or_else(|| resolve_str_expr(raw, consts))
-    });
+    let first_arg_raw = args.first().map(|a| node_text(*a, src).trim().to_string());
+    let first_str_arg = first_arg_raw
+        .as_deref()
+        .and_then(|raw| unquote_jvm_literal(raw).or_else(|| resolve_str_expr(raw, consts)));
     let first_arg_type = args
         .first()
         .and_then(|a| infer_expr_type(*a, src, &m.local_vars));
@@ -150,6 +150,7 @@ fn record_call(node: Node<'_>, src: &str, consts: &HashMap<String, String>, m: &
         method,
         arg_count: args.len(),
         first_str_arg,
+        first_arg_raw,
         first_arg_type,
         line,
     });

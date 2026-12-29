@@ -134,24 +134,32 @@ pub(in crate::extractors::jvm_spring) fn sanitize_sql(raw: &str) -> String {
 }
 
 pub(in crate::extractors::jvm_spring) fn split_top_level_plus(expr: &str) -> Vec<String> {
-    let (mut out, mut cur, mut in_q, mut prev) = (Vec::new(), String::new(), None::<char>, '\0');
+    let (mut out, mut cur, mut in_q, mut escaped, mut paren_depth) =
+        (Vec::new(), String::new(), None::<char>, false, 0usize);
     for c in expr.chars() {
         match in_q {
-            Some(q) if c == q && prev != '\\' => in_q = None,
-            Some(_) => {}
+            Some(q) => {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    in_q = None;
+                }
+            }
             None if c == '"' || c == '\'' => in_q = Some(c),
-            None if c == '+' => {
+            None if c == '(' => paren_depth += 1,
+            None if c == ')' => paren_depth = paren_depth.saturating_sub(1),
+            None if c == '+' && paren_depth == 0 => {
                 if !cur.trim().is_empty() {
                     out.push(cur.trim().to_string());
                 }
                 cur.clear();
-                prev = c;
                 continue;
             }
             None => {}
         }
         cur.push(c);
-        prev = c;
     }
     if !cur.trim().is_empty() {
         out.push(cur.trim().to_string());
@@ -162,6 +170,8 @@ pub(in crate::extractors::jvm_spring) fn split_top_level_plus(expr: &str) -> Vec
 #[cfg(test)]
 mod tests {
     use super::sanitize_sql;
+    use crate::extractors::jvm_spring::annot::resolve_str_expr;
+    use std::collections::HashMap;
 
     #[test]
     fn test_sanitize_sql_preserves_utf8_and_pg_casts() {
@@ -176,5 +186,19 @@ mod tests {
         assert!(!got.contains("id:?"), "PG cast turned into param: {got}");
         assert!(got.contains("uid = ?"), "named param not sanitized: {got}");
         assert!(got.contains("= ?"), "MyBatis param not sanitized: {got}");
+    }
+
+    #[test]
+    fn test_resolve_str_expr_no_stack_overflow_on_quoted_plus() {
+        let consts = HashMap::new();
+        assert_eq!(
+            resolve_str_expr(r#"normalizeName(tableName.split("\\s+", 2)[0])"#, &consts),
+            None
+        );
+        assert_eq!(resolve_str_expr(r#"foo("\\") + "bar""#, &consts), None);
+        assert_eq!(
+            resolve_str_expr(r#""/api/" + "orders""#, &consts),
+            Some("/api/orders".to_string())
+        );
     }
 }

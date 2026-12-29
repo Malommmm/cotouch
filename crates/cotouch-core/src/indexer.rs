@@ -840,7 +840,7 @@ fn compute_rose_pairs(log_out: &str) -> Vec<RosePair> {
         (Vec::<BTreeSet<String>>::new(), BTreeSet::new(), false);
     for line in log_out.lines().map(str::trim) {
         if line.starts_with("COMMIT:") {
-            if active && (2..=30).contains(&cur.len()) {
+            if active && (2..=10).contains(&cur.len()) {
                 commits.push(std::mem::take(&mut cur));
             } else {
                 cur.clear();
@@ -850,7 +850,7 @@ fn compute_rose_pairs(log_out: &str) -> Vec<RosePair> {
             cur.insert(line.replace('\\', "/"));
         }
     }
-    if active && (2..=30).contains(&cur.len()) {
+    if active && (2..=10).contains(&cur.len()) {
         commits.push(cur);
     }
 
@@ -874,11 +874,11 @@ fn compute_rose_pairs(log_out: &str) -> Vec<RosePair> {
     p_cnt
         .into_iter()
         .filter_map(|((src, dst), sup)| {
-            if sup < 2 {
+            if sup < 3 {
                 return None;
             }
             let conf = (sup as f64) / (*f_cnt.get(&src)? as f64);
-            (conf >= 0.6).then_some(RosePair {
+            (conf >= 0.80).then_some(RosePair {
                 src,
                 dst,
                 support: sup,

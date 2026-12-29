@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Reproducible Cross-Layer Omission & False-Alarm Benchmark (`Benchmark Schema v1`).
+"""Reproducible Cross-Layer Omission & False-Alarm Benchmark (`Benchmark Schema v2`, native Rust CLI).
 
-Evaluates post-edit cross-layer omission detection across:
+Evaluates post-edit cross-layer omission detection using the compiled native Rust `cotouch`
+binary (`COTOUCH_BIN` -> `target/release/cotouch(.exe)` -> `cotouch` on `PATH`) with zero
+Python `engine/` imports across:
   - 10 real production cross-layer omission faults (F01..F10) spanning SQL DDL, JPA/MyBatis-Plus Entity,
     MyBatis XML `<resultMap>` & bound statements, Enum -> `@Scheduled` job, Table write -> `@Scheduled`
     bypass writer, Pinia Store -> Router guard mutator, Backend HTTP route -> Frontend Axios caller,
@@ -13,15 +15,15 @@ Evaluates post-edit cross-layer omission detection across:
 
 Compares 4 methods on the exact same Git diffs:
   1. `compiler_and_syntax_gate`: Language syntax & static intra-layer contract check (SQL/Java/XML/TS/Vue).
-  2. `direct_call_graph_1hop` (and optional real `codebase-memory-mcp 0.12.1` `trace_path(mode="calls")`):
-     Alerts if a modified function's direct 1-hop call-graph neighbor file was untouched.
+  2. `direct_call_graph_1hop`: Alerts if a modified file's direct 1-hop method-call neighbor file was untouched.
   3. `naive_import_1hop_guard`: Alerts if any 1-hop static `import` neighbor of an edited file was untouched.
-  4. `cotouch_check_diff`: `cotouch check-diff` (Zero-Doc Mode, 0 hand-written markdown docs).
+  4. `cotouch_check`: Native Rust `cotouch check --json` (Zero-Doc Mode, 0 hand-written markdown docs).
 """
 from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,19 +31,12 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from typing import Any
 import xml.etree.ElementTree as ET
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT / "engine"))
-
-from cotouch import __version__  # noqa: E402
-from cotouch.check_diff import run_check_diff  # noqa: E402
-from cotouch.profile import load_profile  # noqa: E402
-from cotouch.scan import build_code_graph_payload, scan  # noqa: E402
 
 
 BASELINE_FILES: dict[str, str] = {
@@ -397,7 +392,8 @@ SCENARIOS: list[dict[str, Any]] = [
         "kind": "fault",
         "title": "Backend Controller renames HTTP route path while frontend Axios caller is untouched",
         "titleZh": "后端 Controller 修改接口路由路径，前端 Axios 调用方未同步（线上 404）",
-        "expectedCode": "FRONTEND_API_CONTRACT_UNSYNCED",
+        "expectedCode": "FE_ORPHAN_API",
+        "legacyExpectedCode": "FRONTEND_API_CONTRACT_UNSYNCED",
         "expectedMissingFile": "web/src/api/orderApi.ts",
         "edits": {
             "src/main/java/acme/web/OrderController.java": BASELINE_FILES[
@@ -569,6 +565,45 @@ SCENARIOS: list[dict[str, Any]] = [
 ]
 
 
+def _resolve_cotouch_bin() -> tuple[str, str]:
+    env_bin = os.environ.get("COTOUCH_BIN", "").strip()
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file():
+            return str(p.resolve()), "COTOUCH_BIN"
+        raise FileNotFoundError(f"COTOUCH_BIN does not exist: {env_bin}")
+    exe_name = "cotouch.exe" if os.name == "nt" else "cotouch"
+    rel = REPO_ROOT / "target" / "release" / exe_name
+    if rel.is_file():
+        return str(rel.resolve()), f"target/release/{exe_name}"
+    found = shutil.which("cotouch")
+    if found:
+        return found, "PATH:cotouch"
+    raise FileNotFoundError(f"Native cotouch binary not found; build {rel} or set COTOUCH_BIN.")
+
+
+def _binary_info(bin_path: str, source_label: str) -> dict[str, str]:
+    h = hashlib.sha256()
+    with open(bin_path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    ver_res = subprocess.run(
+        [bin_path, "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    ver_line = ver_res.stdout.strip()
+    m = re.search(r"(\d+\.\d+\.\d+)", ver_line)
+    return {
+        "source": source_label,
+        "version": m.group(1) if m else ver_line,
+        "sha256": h.hexdigest(),
+    }
+
+
 def _rmtree(path: Path) -> None:
     if path.exists():
         shutil.rmtree(
@@ -579,11 +614,12 @@ def _rmtree(path: Path) -> None:
 
 def _git(repo: Path, *args: str) -> str:
     res = subprocess.run(
-        ["git", "-C", str(repo), *args],
+        ["git", "-c", "core.quotepath=false", "-C", str(repo), *args],
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
     )
     return res.stdout
 
@@ -614,73 +650,107 @@ def _check_compiler_and_syntax(repo: Path, edited_files: list[str]) -> list[str]
 
 
 def _build_static_import_and_call_neighbors(
-    cg: dict[str, Any],
+    files: dict[str, str],
 ) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """Build standard 1-hop file-level `import` neighbors and `direct function/method call` neighbors."""
-    nodes = cg.get("nodes") or {}
-    edges = cg.get("edges") or []
+    """Derive 1-hop static language `import` neighbors and direct method-call neighbors without engine imports."""
     import_adj: dict[str, set[str]] = collections.defaultdict(set)
     call_adj: dict[str, set[str]] = collections.defaultdict(set)
 
-    # Map Java FQN / TS relative imports strictly via static language imports
-    for e in edges:
-        sf = (nodes.get(e["source"]) or {}).get("file", "")
-        tf = (nodes.get(e["target"]) or {}).get("file", "")
-        if not sf or not tf or sf == tf:
+    java_fqn_to_file: dict[str, str] = {}
+    java_pkg_by_file: dict[str, str] = {}
+    java_simple_by_pkg: dict[tuple[str, str], str] = {}
+    for rel, src in files.items():
+        if not rel.endswith(".java"):
             continue
-        rel = e["relation"]
-        if rel in ("DEPENDS_ON", "IMPLEMENTS", "EXTENDS", "USES_ENUM", "CALLS_REPO", "CALLS_REPO_WRITE", "MANAGES_ENTITY"):
-            # XML files have no Java/TS language `import` statement
-            if not sf.endswith(".xml") and not tf.endswith(".xml") and not sf.endswith(".sql") and not tf.endswith(".sql"):
-                import_adj[sf].add(tf)
-                import_adj[tf].add(sf)
-        if rel in ("CALLS_REPO", "CALLS_REPO_WRITE") or (
-            rel == "DEPENDS_ON" and not sf.endswith(".xml") and not tf.endswith(".xml")
-            and any(sf.endswith(ext) and tf.endswith(ext) for ext in (".java", ".ts", ".vue"))
-            and "Service" in sf + tf
-        ):
-            call_adj[sf].add(tf)
-            call_adj[tf].add(sf)
+        pkg_m = re.search(r"^\s*package\s+([\w.]+)\s*;", src, re.M)
+        pkg = pkg_m.group(1) if pkg_m else ""
+        cls = Path(rel).stem
+        java_pkg_by_file[rel] = pkg
+        fqn = f"{pkg}.{cls}" if pkg else cls
+        java_fqn_to_file[fqn] = rel
+        java_simple_by_pkg[(pkg, cls)] = rel
+
+    for rel, src in files.items():
+        if rel.endswith(".java"):
+            pkg = java_pkg_by_file[rel]
+            imported_files: dict[str, str] = {}
+            for imp in re.findall(r"^\s*import\s+([\w.]+)\s*;", src, re.M):
+                tgt = java_fqn_to_file.get(imp)
+                if tgt and tgt != rel:
+                    import_adj[rel].add(tgt)
+                    import_adj[tgt].add(rel)
+                    imported_files[Path(tgt).stem] = tgt
+            # Same-package type references count as static dependencies in Java
+            for (spkg, scls), tgt in java_simple_by_pkg.items():
+                if spkg == pkg and tgt != rel and re.search(rf"\b{re.escape(scls)}\b", src):
+                    import_adj[rel].add(tgt)
+                    import_adj[tgt].add(rel)
+                    imported_files[scls] = tgt
+            # Direct method calls on injected/field collaborator instances
+            for field_type, field_name in re.findall(
+                r"\bprivate\s+final\s+(\w+)\s+(\w+)\s*;", src
+            ):
+                tgt = imported_files.get(field_type)
+                if tgt and tgt != rel and re.search(rf"\b{re.escape(field_name)}\.\w+\s*\(", src):
+                    call_adj[rel].add(tgt)
+                    call_adj[tgt].add(rel)
+        elif rel.endswith((".ts", ".vue")):
+            base_dir = Path(rel).parent
+            for spec in re.findall(r"import\s+(?:[^'\"]+)\s+from\s+['\"](\.[^'\"]+)['\"]", src):
+                cand_base = Path(os.path.normpath(str(base_dir / spec)))
+                resolved = None
+                for ext in ("", ".ts", ".tsx", ".vue", ".js"):
+                    p = (cand_base.as_posix() + ext).lstrip("./")
+                    if p in files:
+                        resolved = p
+                        break
+                if resolved and resolved != rel:
+                    import_adj[rel].add(resolved)
+                    import_adj[resolved].add(rel)
+            # Direct imported function calls (`fn(...)`)
+            for names_raw, spec in re.findall(
+                r"import\s+\{([^}]+)\}\s+from\s+['\"](\.[^'\"]+)['\"]", src
+            ):
+                cand_base = Path(os.path.normpath(str(base_dir / spec)))
+                resolved = None
+                for ext in ("", ".ts", ".tsx", ".vue", ".js"):
+                    p = (cand_base.as_posix() + ext).lstrip("./")
+                    if p in files:
+                        resolved = p
+                        break
+                if not resolved or resolved == rel:
+                    continue
+                for nm in names_raw.split(","):
+                    sym = nm.strip().split(" as ")[-1].strip()
+                    if sym and re.search(rf"\b{re.escape(sym)}\s*\(", src):
+                        call_adj[rel].add(resolved)
+                        call_adj[resolved].add(rel)
     return import_adj, call_adj
 
 
-def _extract_cbm_neighbors(
-    repo: Path,
-    all_files: set[str],
-) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, Any]]:
-    """Query real `codebase-memory-mcp` (`mode='full'`) for both its native `CALLS` graph and full structural graph."""
-    from run_oss_benchmark import extract_codebase_memory_graph
-    cbm = extract_codebase_memory_graph(repo, all_files, cbm_mode="full")
-    call_adj: dict[str, set[str]] = collections.defaultdict(set)
-    full_adj: dict[str, set[str]] = collections.defaultdict(set)
-    for src, nbrs in (cbm.get("callAdj") or {}).items():
-        for dst in nbrs:
-            if src != dst:
-                call_adj[src].add(dst)
-                call_adj[dst].add(src)
-    for src, nbrs in (cbm.get("fileAdj") or {}).items():
-        for dst in nbrs:
-            if src != dst:
-                full_adj[src].add(dst)
-                full_adj[dst].add(src)
-    meta = {
-        "version": cbm.get("version"),
-        "indexMode": cbm.get("indexMode"),
-        "monitoredCrossFileStructuralEdges": cbm.get("monitoredCrossFileStructuralEdges"),
-        "structuralEdgeBreakdown": cbm.get("structuralEdgeBreakdown"),
-        "codeToDatabaseTableEdges": cbm.get("codeToDatabaseTableEdges"),
-    }
-    return call_adj, full_adj, meta
+def _run_native_check(bin_path: str, repo: Path) -> tuple[int, dict[str, Any], float]:
+    t0 = time.perf_counter()
+    res = subprocess.run(
+        [bin_path, "--root", str(repo), "check", "--json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    if res.returncode not in (0, 1):
+        raise RuntimeError(f"cotouch check failed ({res.returncode}): {res.stderr.strip()}")
+    return res.returncode, json.loads(res.stdout), elapsed_ms
 
 
-def run_omission_suite(with_cbm: bool = False) -> dict[str, Any]:
+def run_omission_suite(bin_path: str, bin_meta: dict[str, str]) -> dict[str, Any]:
     t0 = time.perf_counter()
     tmp_root = Path(tempfile.mkdtemp(prefix="cotouch_omission_bench_"))
     try:
         for rel, content in BASELINE_FILES.items():
             fp = tmp_root / rel
             fp.parent.mkdir(parents=True, exist_ok=True)
-            fp.write_text(content, encoding="utf-8")
+            fp.write_text(content, encoding="utf-8", newline="\n")
 
         _git(tmp_root, "init", "-q")
         _git(tmp_root, "config", "user.email", "bench@example.com")
@@ -688,40 +758,24 @@ def run_omission_suite(with_cbm: bool = False) -> dict[str, Any]:
         _git(tmp_root, "add", "-A")
         _git(tmp_root, "commit", "-qm", "baseline")
 
-        prof = load_profile(tmp_root, tmp_root / "docs/cotouch", required=False)
-        base_inv = scan(tmp_root, prof, {}, use_cache=True)
-        base_cg = build_code_graph_payload(base_inv)
-        import_adj, static_call_adj = _build_static_import_and_call_neighbors(base_cg)
-        cbm_call_adj: dict[str, set[str]] | None = None
-        cbm_full_adj: dict[str, set[str]] | None = None
-        cbm_meta: dict[str, Any] | None = None
-        if with_cbm:
-            cbm_call_adj, cbm_full_adj, cbm_meta = _extract_cbm_neighbors(tmp_root, set(BASELINE_FILES))
+        # Warm the SQLite index on baseline once before timing per-scenario diff checks
+        _run_native_check(bin_path, tmp_root)
 
+        import_adj, static_call_adj = _build_static_import_and_call_neighbors(BASELINE_FILES)
         methods = [
             "compiler_and_syntax_gate",
             "direct_call_graph_1hop",
             "naive_import_1hop_guard",
-            "cotouch_check_diff",
+            "cotouch_check",
         ]
-        if cbm_call_adj is not None:
-            methods = [
-                "compiler_and_syntax_gate",
-                "direct_call_graph_1hop",
-                "codebase_memory_mcp_calls_1hop",
-                "codebase_memory_mcp_full_graph_1hop",
-                "naive_import_1hop_guard",
-                "cotouch_check_diff",
-            ]
-
         per_case: list[dict[str, Any]] = []
         stats: dict[str, dict[str, int]] = {
-            m: {"tp": 0, "fn": 0, "fp": 0, "tn": 0, "exactTargetHits": 0}
+            m: {"tp": 0, "fn": 0, "fp": 0, "tn": 0, "exactTargetHits": 0, "exactCodeHits": 0}
             for m in methods
         }
+        check_latencies_ms: list[float] = []
 
         for sc in SCENARIOS:
-            # Reset working tree cleanly to baseline commit
             _git(tmp_root, "reset", "--hard", "-q", "HEAD")
             _git(tmp_root, "clean", "-fdq")
 
@@ -729,38 +783,21 @@ def run_omission_suite(with_cbm: bool = False) -> dict[str, Any]:
             for rel, new_content in sc["edits"].items():
                 fp = tmp_root / rel
                 fp.parent.mkdir(parents=True, exist_ok=True)
-                fp.write_text(new_content, encoding="utf-8")
+                fp.write_text(new_content, encoding="utf-8", newline="\n")
 
-            # 1. Compiler & syntax check
             comp_errs = _check_compiler_and_syntax(tmp_root, sorted(edited_set))
-
-            # 2. Direct 1-hop call-graph untouched-neighbor guard
             call_flagged = sorted({
                 nbr for f in edited_set for nbr in static_call_adj.get(f, ()) if nbr not in edited_set
             })
-
-            # 2b. Optional real codebase-memory-mcp 1-hop call-trace & full structural graph untouched-neighbor guards
-            cbm_flagged: list[str] = []
-            cbm_full_flagged: list[str] = []
-            if cbm_call_adj is not None and cbm_full_adj is not None:
-                cbm_flagged = sorted({
-                    nbr for f in edited_set for nbr in cbm_call_adj.get(f, ()) if nbr not in edited_set
-                })
-                cbm_full_flagged = sorted({
-                    nbr for f in edited_set for nbr in cbm_full_adj.get(f, ()) if nbr not in edited_set
-                })
-
-            # 3. Naive 1-hop static import untouched-neighbor guard
             imp_flagged = sorted({
                 nbr for f in edited_set for nbr in import_adj.get(f, ()) if nbr not in edited_set
             })
 
-            # 4. `cotouch check-diff` (incremental Zero-Doc scan + diff check)
-            inv_now = scan(tmp_root, prof, {}, use_cache=True)
-            cg_now = build_code_graph_payload(inv_now)
-            cd_res = run_check_diff(tmp_root, prof, tmp_root / "docs/cotouch", cg_now)
-            cotouch_flagged = sorted({f["missingFile"] for f in cd_res["findings"]})
-            cotouch_codes = sorted({f["code"] for f in cd_res["findings"]})
+            _rc, cd_res, chk_ms = _run_native_check(bin_path, tmp_root)
+            check_latencies_ms.append(chk_ms)
+            findings = cd_res.get("findings") or []
+            cotouch_flagged = sorted({f["target_file"] for f in findings})
+            cotouch_codes = sorted({f["code"] for f in findings})
 
             method_outputs: dict[str, dict[str, Any]] = {
                 "compiler_and_syntax_gate": {
@@ -775,33 +812,31 @@ def run_omission_suite(with_cbm: bool = False) -> dict[str, Any]:
                     "alerted": bool(imp_flagged),
                     "flaggedFiles": imp_flagged,
                 },
-                "cotouch_check_diff": {
-                    "alerted": not cd_res["clean"],
-                    "highCount": cd_res["highCount"],
-                    "mediumCount": cd_res["mediumCount"],
+                "cotouch_check": {
+                    "alerted": bool(findings),
+                    "highCount": int(cd_res.get("high_count", 0)),
+                    "mediumCount": int(cd_res.get("medium_count", 0)),
                     "codes": cotouch_codes,
                     "flaggedFiles": cotouch_flagged,
+                    "latencyMs": round(chk_ms, 2),
                 },
             }
-            if cbm_call_adj is not None:
-                method_outputs["codebase_memory_mcp_calls_1hop"] = {
-                    "alerted": bool(cbm_flagged),
-                    "flaggedFiles": cbm_flagged,
-                }
-                method_outputs["codebase_memory_mcp_full_graph_1hop"] = {
-                    "alerted": bool(cbm_full_flagged),
-                    "flaggedFiles": cbm_full_flagged,
-                }
 
             is_fault = sc["kind"] == "fault"
             exp_missing = sc.get("expectedMissingFile", "")
+            exp_code = sc.get("expectedCode", "")
             for m, out in method_outputs.items():
                 exact_hit = bool(exp_missing and exp_missing in out["flaggedFiles"])
+                code_hit = bool(m == "cotouch_check" and exp_code and exp_code in out.get("codes", []))
                 out["matchedExpectedMissingFile"] = exact_hit if is_fault else None
+                if m == "cotouch_check":
+                    out["matchedExpectedCode"] = code_hit if is_fault else None
                 if is_fault:
-                    if exact_hit:
+                    if exact_hit and (m != "cotouch_check" or code_hit):
                         stats[m]["tp"] += 1
                         stats[m]["exactTargetHits"] += 1
+                        if code_hit:
+                            stats[m]["exactCodeHits"] += 1
                     else:
                         stats[m]["fn"] += 1
                 else:
@@ -816,7 +851,7 @@ def run_omission_suite(with_cbm: bool = False) -> dict[str, Any]:
                 "title": sc["title"],
                 "titleZh": sc["titleZh"],
                 "editedFiles": sorted(edited_set),
-                "expectedCode": sc.get("expectedCode"),
+                "expectedCode": exp_code or None,
                 "expectedMissingFile": exp_missing or None,
                 "results": method_outputs,
             })
@@ -841,45 +876,57 @@ def run_omission_suite(with_cbm: bool = False) -> dict[str, Any]:
                 "f1": round(f1, 4),
             }
 
-        out_report: dict[str, Any] = {
-            "benchmarkSchemaVersion": 1,
-            "cotouchVersion": __version__,
+        avg_ms = sum(check_latencies_ms) / len(check_latencies_ms) if check_latencies_ms else 0.0
+        return {
+            "benchmarkSchemaVersion": 2,
+            "engine": "native-rust",
+            "cotouchVersion": bin_meta["version"],
+            "binarySha256": bin_meta["sha256"],
+            "binarySource": bin_meta["source"],
             "elapsedSec": round(time.perf_counter() - t0, 3),
+            "avgCheckCliMs": round(avg_ms, 2),
+            "maxCheckCliMs": round(max(check_latencies_ms, default=0.0), 2),
             "totalFaultScenarios": total_faults,
             "totalCleanNegativeControls": total_clean,
+            "summary": summary,
+            "scenarios": per_case,
         }
-        if cbm_meta is not None:
-            out_report["codebaseMemoryMcp"] = cbm_meta
-        out_report["summary"] = summary
-        out_report["scenarios"] = per_case
-        return out_report
     finally:
         _rmtree(tmp_root)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Run reproducible cross-layer omission & false-alarm benchmark.")
-    ap.add_argument("--with-codebase-memory", action="store_true", help="Also run codebase-memory-mcp 0.12.1 over MCP stdio")
+    ap = argparse.ArgumentParser(description="Run reproducible native-Rust cross-layer omission & false-alarm benchmark.")
     ap.add_argument("--out", default="", help="Optional JSON output path")
     args = ap.parse_args()
 
-    report = run_omission_suite(with_cbm=args.with_codebase_memory)
+    bin_path, source_label = _resolve_cotouch_bin()
+    bin_meta = _binary_info(bin_path, source_label)
+    report = run_omission_suite(bin_path, bin_meta)
     if args.out:
         out_p = Path(args.out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        out_p.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
     print(
-        f"Cross-Layer Omission Benchmark (v{report['cotouchVersion']}, {report['elapsedSec']}s) — "
+        f"Cross-Layer Omission Benchmark (v{report['cotouchVersion']} native-rust, {report['elapsedSec']}s, "
+        f"avg check {report['avgCheckCliMs']}ms) — "
         f"{report['totalFaultScenarios']} faults + {report['totalCleanNegativeControls']} clean controls:"
     )
     for m, s in report["summary"].items():
         print(
-            f"  {m:36s} | Caught: {s['faultsCaught']:2d}/{s['faultsTotal']} ({s['detectionRate']*100:5.1f}%) "
+            f"  {m:28s} | Caught: {s['faultsCaught']:2d}/{s['faultsTotal']} ({s['detectionRate']*100:5.1f}%) "
             f"| False Alarms: {s['falseAlarms']}/{s['cleanEditsTotal']} ({s['falseAlarmRate']*100:5.1f}%) "
             f"| F1: {s['f1']:.4f}"
         )
-    return 0
+
+    ct = report["summary"]["cotouch_check"]
+    passed = (
+        ct["faultsCaught"] == ct["faultsTotal"]
+        and ct["falseAlarms"] == 0
+        and ct["f1"] == 1.0
+    )
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

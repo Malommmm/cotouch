@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_json::json;
 
@@ -8,6 +8,97 @@ use crate::extractors::jvm_spring::{
     UnitCollector,
 };
 use crate::schema::{EdgeRelation, NodeKind, NodeRole};
+
+pub(super) struct ChannelSymbols {
+    qual_consts: HashMap<String, String>,
+    enum_mq_keys: HashMap<String, Vec<String>>,
+}
+
+pub(super) fn build_channel_symbols(idx: &TypeIndex<'_>) -> ChannelSymbols {
+    let (mut qual_consts, mut enum_mq_keys) = (HashMap::new(), HashMap::new());
+    for t in idx.types {
+        for (k, v) in &t.str_consts {
+            qual_consts.insert(format!("{}.{k}", t.simple_name), v.clone());
+        }
+        for (ec, vals) in &t.enum_arg_strs {
+            let mut qs = BTreeSet::new();
+            for v in vals {
+                let norm = strip_mq_delay_affix(v);
+                if norm.contains('.') || norm.contains('-') || norm.contains('_') {
+                    qs.insert(norm);
+                }
+            }
+            if !qs.is_empty() {
+                enum_mq_keys.insert(format!("{}.{ec}", t.simple_name), qs.into_iter().collect());
+            }
+        }
+    }
+    ChannelSymbols {
+        qual_consts,
+        enum_mq_keys,
+    }
+}
+
+fn strip_mq_delay_affix(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let low = s.to_ascii_lowercase();
+        let matched = [
+            ".ttl", ".delay", ".delayed", ".dlq", ".dlx", ".dead", ".retry", "_ttl", "_delay",
+            "_delayed", "_dlq", "_dlx", "_dead", "_retry", "-ttl", "-delay", "-delayed", "-dlq",
+            "-dlx", "-dead", "-retry",
+        ]
+        .iter()
+        .find(|suf| low.ends_with(*suf) && s.len() > suf.len());
+        match matched {
+            Some(suf) => s = &s[..s.len() - suf.len()],
+            None => return s.to_string(),
+        }
+    }
+}
+
+fn is_qual_const(expr: &str) -> bool {
+    let Some((cls, cst)) = expr.split_once('.') else {
+        return false;
+    };
+    !cst.contains('.')
+        && cls.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && cls.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && cst.len() >= 2
+        && cst
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn resolve_cache_key(ch_sym: &ChannelSymbols, call: &CallSite) -> Option<String> {
+    if let Some(s) = &call.first_str_arg {
+        return Some(s.clone());
+    }
+    let raw = call.first_arg_raw.as_deref()?.trim();
+    if let Some(v) = ch_sym.qual_consts.get(raw) {
+        return Some(v.clone());
+    }
+    is_qual_const(raw).then(|| raw.to_string())
+}
+
+fn resolve_mq_keys(ch_sym: &ChannelSymbols, call: &CallSite) -> Vec<String> {
+    if let Some(s) = &call.first_str_arg {
+        return vec![s.clone()];
+    }
+    let Some(raw) = call.first_arg_raw.as_deref().map(str::trim) else {
+        return Vec::new();
+    };
+    if let Some(v) = ch_sym.qual_consts.get(raw) {
+        return vec![v.clone()];
+    }
+    let mut parts = raw.split('.');
+    if let (Some(cls), Some(cst)) = (parts.next(), parts.next()) {
+        if let Some(qs) = ch_sym.enum_mq_keys.get(&format!("{cls}.{cst}")) {
+            return qs.clone();
+        }
+    }
+    Vec::new()
+}
 
 pub(super) fn resolve_var_type(t: &ParsedType, m: &ParsedMethod, var: &str) -> Option<String> {
     m.local_vars
@@ -108,24 +199,41 @@ pub(super) fn classify_jpa_table_op(
 }
 
 pub(super) fn record_channel_call(
+    ch_sym: &ChannelSymbols,
     call: &CallSite,
     recv_type: Option<&str>,
     out: &mut Vec<ChannelHit>,
 ) {
-    let r_low = call
+    let r_raw = call
         .chain_root
         .as_deref()
         .or(call.receiver.as_deref())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .unwrap_or("");
+    let r_low = r_raw.to_ascii_lowercase();
     let t_low = recv_type.unwrap_or("").to_ascii_lowercase();
+    if r_raw == "CacheUtils" {
+        let hit = match call.method.as_str() {
+            "get" => Some((ChannelKind::CacheRead, "get")),
+            "put" | "evict" | "clear" => Some((ChannelKind::CacheEvict, "evict")),
+            _ => None,
+        };
+        if let (Some((kind, op)), Some(k)) = (hit, resolve_cache_key(ch_sym, call)) {
+            out.push(ChannelHit {
+                kind,
+                key: k,
+                op,
+                line: call.line,
+            });
+        }
+        return;
+    }
     let is_redis = r_low.contains("redis") || t_low.contains("redis");
     if let Some(parent) = call.chain_parent.as_deref() {
         if matches!(
             parent,
             "opsForValue" | "opsForHash" | "opsForSet" | "opsForList" | "opsForZSet"
         ) {
-            if let Some(k) = &call.first_str_arg {
+            if let Some(k) = resolve_cache_key(ch_sym, call) {
                 let hit = match call.method.as_str() {
                     "get" | "multiGet" | "members" | "range" | "entries" => {
                         Some((ChannelKind::CacheRead, "get"))
@@ -138,7 +246,7 @@ pub(super) fn record_channel_call(
                 if let Some((kind, op)) = hit {
                     out.push(ChannelHit {
                         kind,
-                        key: k.clone(),
+                        key: k,
                         op,
                         line: call.line,
                     });
@@ -148,18 +256,52 @@ pub(super) fn record_channel_call(
         }
     }
     if is_redis {
-        if let Some(k) = &call.first_str_arg {
-            if matches!(call.method.as_str(), "delete" | "unlink") {
+        if let Some(k) = resolve_cache_key(ch_sym, call) {
+            if matches!(
+                call.method.as_str(),
+                "set"
+                    | "setEx"
+                    | "setIfAbsent"
+                    | "setCacheObject"
+                    | "setCacheList"
+                    | "setCacheMap"
+                    | "setCacheSet"
+                    | "del"
+                    | "delete"
+                    | "deleteObject"
+                    | "deleteKeys"
+                    | "unlink"
+                    | "hSet"
+                    | "hDel"
+            ) {
+                let op = if matches!(
+                    call.method.as_str(),
+                    "del" | "delete" | "deleteObject" | "deleteKeys" | "unlink" | "hDel"
+                ) {
+                    "delete"
+                } else {
+                    "set"
+                };
                 out.push(ChannelHit {
                     kind: ChannelKind::CacheEvict,
-                    key: k.clone(),
-                    op: "delete",
+                    key: k,
+                    op,
                     line: call.line,
                 });
-            } else if matches!(call.method.as_str(), "get" | "hasKey") {
+            } else if matches!(
+                call.method.as_str(),
+                "get"
+                    | "hasKey"
+                    | "getCacheObject"
+                    | "getCacheList"
+                    | "getCacheMap"
+                    | "getCacheSet"
+                    | "hGet"
+                    | "multiGet"
+            ) {
                 out.push(ChannelHit {
                     kind: ChannelKind::CacheRead,
-                    key: k.clone(),
+                    key: k,
                     op: "get",
                     line: call.line,
                 });
@@ -179,7 +321,10 @@ pub(super) fn record_channel_call(
             });
         }
     }
-    let is_mq = (r_low.contains("rabbit") || t_low.contains("rabbit") || t_low.contains("amqp"))
+    let is_mq = (r_low.contains("rabbit")
+        || t_low.contains("rabbit")
+        || r_low.contains("amqp")
+        || t_low.contains("amqp"))
         && matches!(
             call.method.as_str(),
             "convertAndSend" | "convertSendAndReceive" | "send"
@@ -191,10 +336,10 @@ pub(super) fn record_channel_call(
                 "convertAndSend" | "syncSend" | "asyncSend" | "sendOneWay" | "send"
             );
     if is_mq {
-        if let Some(k) = &call.first_str_arg {
+        for k in resolve_mq_keys(ch_sym, call) {
             out.push(ChannelHit {
                 kind: ChannelKind::PublishEvent,
-                key: k.clone(),
+                key: k,
                 op: "publish",
                 line: call.line,
             });

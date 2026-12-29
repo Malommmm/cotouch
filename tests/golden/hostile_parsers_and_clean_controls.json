@@ -248,6 +248,123 @@
       "command": "bare_readonly",
       "assert_zero_pollution": true,
       "assert_stdout_contains": ["cotouch check --all", "cotouch setup"]
+    },
+    {
+      "id": "HP_19_maven_placeholder_yaml_no_hang",
+      "category": "hostile_parser",
+      "files": {
+        "src/main/resources/application.yml": "server:\n  port: 9999\nspring:\n  cloud:\n    nacos:\n      config:\n        server-addr: @config.server-addr@\n        group: @config.group@\n",
+        "src/main/java/acme/HealthController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\npublic class HealthController {\n  @GetMapping(\"/api/health\")\n  public String health() { return \"ok\"; }\n}\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_20_java_quoted_plus_no_stack_overflow",
+      "category": "hostile_parser",
+      "files": {
+        "src/main/java/acme/SensitiveCheckUtil.java": "package acme;\npublic final class SensitiveCheckUtil {\n  private static final String TIP = \"blocked:\";\n  public static String parse(String table) {\n    return normalize(table.split(\"\\\\s+\", 2)[0]);\n  }\n  private static String normalize(String s) {\n    return s.trim().replace(\"\\\"\", \"\");\n  }\n}\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_21_pure_backend_dto_and_test_no_js_precision_spam",
+      "category": "noise_cancellation",
+      "files": {
+        "src/main/java/acme/Existing.java": "package acme;\npublic class Existing {}\n",
+        "src/test/java/acme/MybatisPlusH2IntegrationTest.java": "package acme;\npublic class MybatisPlusH2IntegrationTest {\n  static class AuditRecord {\n    private Long id;\n    private Long ownerId;\n  }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/EventDTO.java": "package acme;\npublic class EventDTO {\n  private Long definitionId;\n  private Long instanceId;\n}\n"
+      },
+      "command": "check",
+      "assert_absent_codes": ["JS_PRECISION_LOSS_RISK"],
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_22_bypass_writer_excludes_controller_caller",
+      "category": "noise_cancellation",
+      "files": {
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { int updateStatus(String status); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status}</update>\n</mapper>\n",
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public void payOrder(String id) {\n    orderMapper.updateStatus(\"PAID\");\n  }\n}\n",
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport acme.trade.TradeOrderService;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  private final TradeOrderService tradeOrderService;\n  public OrderController(TradeOrderService s) { this.tradeOrderService = s; }\n  @PostMapping(\"/pay\")\n  public void pay(String id) { tradeOrderService.payOrder(id); }\n}\n",
+        "src/main/java/acme/job/OrderExpireJob.java": "package acme.job;\nimport acme.trade.OrderMapper;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n@Component\npublic class OrderExpireJob {\n  private final OrderMapper orderMapper;\n  public OrderExpireJob(OrderMapper m) { this.orderMapper = m; }\n  @Scheduled(cron = \"0 */5 * * * ?\")\n  public void closeExpired() { orderMapper.updateStatus(\"EXPIRED\"); }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public void payOrder(String id) {\n    orderMapper.updateStatus(\"PAID_VERIFIED\");\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["BYPASS_WRITER_UNTOUCHED"],
+      "assert_target_files": ["src/main/java/acme/job/OrderExpireJob.java"],
+      "assert_stdout_absent": ["OrderController.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_23_dao_interface_fqcn_xml_unbound_method",
+      "category": "mybatis_dao_parity",
+      "files": {
+        "src/main/java/acme/dao/PortalOrderDao.java": "package acme.dao;\npublic interface PortalOrderDao {\n  int updateOrderStatus(Long id);\n}\n",
+        "src/main/resources/dao/PortalOrderDao.xml": "<mapper namespace=\"acme.dao.PortalOrderDao\">\n  <update id=\"updateOrderStatus\">UPDATE oms_order SET status = 1 WHERE id = #{id}</update>\n</mapper>\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/dao/PortalOrderDao.java": "package acme.dao;\npublic interface PortalOrderDao {\n  int updateOrderStatus(Long id);\n  int markPaidBatch(Long id);\n}\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["UNBOUND_MAPPER_XML_METHOD"],
+      "assert_target_files": ["src/main/resources/dao/PortalOrderDao.xml"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "HP_24_rabbitmq_enum_ttl_dlx_channel",
+      "category": "channel_parity",
+      "files": {
+        "src/main/java/acme/mq/QueueEnum.java": "package acme.mq;\npublic enum QueueEnum {\n  QUEUE_TTL_ORDER_CANCEL(\"mall.order.direct.ttl\", \"mall.order.cancel.ttl\", \"mall.order.cancel.ttl\");\n  private final String exchange;\n  private final String name;\n  private final String routeKey;\n  QueueEnum(String e, String n, String r) { this.exchange = e; this.name = n; this.routeKey = r; }\n  public String getExchange() { return exchange; }\n  public String getRouteKey() { return routeKey; }\n}\n",
+        "src/main/java/acme/mq/CancelOrderSender.java": "package acme.mq;\nimport org.springframework.amqp.core.AmqpTemplate;\nimport org.springframework.stereotype.Component;\n@Component\npublic class CancelOrderSender {\n  private AmqpTemplate amqpTemplate;\n  public void send(Long id) {\n    amqpTemplate.convertAndSend(QueueEnum.QUEUE_TTL_ORDER_CANCEL.getExchange(), QueueEnum.QUEUE_TTL_ORDER_CANCEL.getRouteKey(), id);\n  }\n}\n",
+        "src/main/java/acme/mq/CancelOrderReceiver.java": "package acme.mq;\nimport org.springframework.amqp.rabbit.annotation.RabbitHandler;\nimport org.springframework.amqp.rabbit.annotation.RabbitListener;\nimport org.springframework.stereotype.Component;\n@Component\n@RabbitListener(queues = \"mall.order.cancel\")\npublic class CancelOrderReceiver {\n  @RabbitHandler\n  public void handle(Long id) {}\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/mq/CancelOrderSender.java": "package acme.mq;\nimport org.springframework.amqp.core.AmqpTemplate;\nimport org.springframework.stereotype.Component;\n@Component\npublic class CancelOrderSender {\n  private AmqpTemplate amqpTemplate;\n  public void send(Long id) {\n    Long delay = id * 2L;\n    amqpTemplate.convertAndSend(QueueEnum.QUEUE_TTL_ORDER_CANCEL.getExchange(), QueueEnum.QUEUE_TTL_ORDER_CANCEL.getRouteKey(), delay);\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["EVENT_CONSUMER_UNTOUCHED"],
+      "assert_target_files": ["src/main/java/acme/mq/CancelOrderReceiver.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_25_cacheutils_redisutils_interface_const_channel",
+      "category": "channel_parity",
+      "files": {
+        "src/main/java/acme/CacheNames.java": "package acme;\npublic interface CacheNames {\n  String SYS_OSS_CONFIG = \"sys_oss_config\";\n}\n",
+        "src/main/java/acme/OssConfigService.java": "package acme;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OssConfigService {\n  public void init(String k, String v) {\n    CacheUtils.put(CacheNames.SYS_OSS_CONFIG, k, v);\n  }\n}\n",
+        "src/main/java/acme/OssFactory.java": "package acme;\npublic class OssFactory {\n  public String get(String k) {\n    return CacheUtils.get(CacheNames.SYS_OSS_CONFIG, k);\n  }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/OssConfigService.java": "package acme;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OssConfigService {\n  public void init(String k, String v) {\n    if (k != null) { CacheUtils.put(CacheNames.SYS_OSS_CONFIG, k, v); }\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["CACHE_CHANNEL_UNTOUCHED"],
+      "assert_target_files": ["src/main/java/acme/OssFactory.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "HP_26_else_log_info_diff_cancellation",
+      "category": "noise_cancellation",
+      "files": {
+        "src/main/java/acme/CacheNames.java": "package acme;\npublic interface CacheNames {\n  String SYS_OSS_CONFIG = \"sys_oss_config\";\n}\n",
+        "src/main/java/acme/OssConfigService.java": "package acme;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OssConfigService {\n  public void init(String k, String v, boolean ok) {\n    CacheUtils.put(CacheNames.SYS_OSS_CONFIG, k, v);\n    if (!ok) {\n      log.warn(\"missing\");\n    }\n  }\n}\n",
+        "src/main/java/acme/OssFactory.java": "package acme;\npublic class OssFactory {\n  public String get(String k) {\n    return CacheUtils.get(CacheNames.SYS_OSS_CONFIG, k);\n  }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/OssConfigService.java": "package acme;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OssConfigService {\n  public void init(String k, String v, boolean ok) {\n    CacheUtils.put(CacheNames.SYS_OSS_CONFIG, k, v);\n    if (!ok) {\n      log.warn(\"missing\");\n    } else {\n      log.info(\"ok\");\n    }\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
     }
   ]
 }

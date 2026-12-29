@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -6,7 +6,8 @@ use crate::brief_check::{
     is_unresolved, json_str_set, mk_finding, non_empty_files, parse_json, CheckFinding,
     CheckOptions, GraphSnap,
 };
-use crate::schema::{ChecklistSeverity, NodeKind, NodeRow};
+use crate::ledger::FileDiffHunks;
+use crate::schema::{ChecklistSeverity, NodeKind, NodeRole, NodeRow};
 
 pub(super) fn evaluate_m2_static_advisories(
     g: &GraphSnap,
@@ -216,4 +217,70 @@ fn rule_jackson_format_conflict(
             ));
         }
     }
+}
+
+pub(super) fn compute_allowed_bypass_tables<'a>(
+    writers_by_table: &HashMap<&'a str, Vec<&'a NodeRow>>,
+    diffs: &HashMap<String, FileDiffHunks>,
+) -> HashSet<(&'a str, &'a str, &'a str)> {
+    let mut method_tables: HashMap<(&'a str, &'a str), BTreeSet<&'a str>> = HashMap::new();
+    for (tid, writers) in writers_by_table {
+        let tbl = tid.strip_prefix("table:").unwrap_or(tid);
+        for w in writers {
+            if super::advisory::node_overlaps_body_hunk(diffs.get(w.file.as_str()), w) {
+                method_tables
+                    .entry((w.file.as_str(), w.name.as_str()))
+                    .or_default()
+                    .insert(tbl);
+            }
+        }
+    }
+    let mut allowed = HashSet::new();
+    for ((wf, wn), tbls) in &method_tables {
+        let hunk = diffs
+            .get(*wf)
+            .map(|d| format!("{}\n{}", d.added_text, d.removed_text))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let matched: Vec<&&str> = tbls
+            .iter()
+            .filter(|t| hunk_mentions_table(&hunk, t))
+            .collect();
+        let pick: Vec<&&str> = if !matched.is_empty() {
+            matched
+        } else {
+            tbls.iter().collect()
+        };
+        for t in pick {
+            allowed.insert((*wf, *wn, *t));
+        }
+    }
+    allowed
+}
+
+pub(super) fn is_deferred_node(p: &NodeRow) -> bool {
+    p.role == NodeRole::JobConsumer
+        || p.meta_json.contains("\"deferred\":true")
+        || p.meta_json.contains("\"async\":true")
+}
+
+pub(super) fn is_cross_module(a: &str, b: &str) -> bool {
+    match (a.split_once("/src/"), b.split_once("/src/")) {
+        (Some((ma, _)), Some((mb, _))) => ma != mb && !ma.is_empty() && !mb.is_empty(),
+        (None, None) => {
+            let da = a.rsplit_once('/').map_or("", |(d, _)| d);
+            let db = b.rsplit_once('/').map_or("", |(d, _)| d);
+            !da.is_empty() && !db.is_empty() && da != db
+        }
+        _ => true,
+    }
+}
+
+fn hunk_mentions_table(low_hunk: &str, tbl: &str) -> bool {
+    let low_t = tbl.to_ascii_lowercase();
+    if low_hunk.contains(&low_t) {
+        return true;
+    }
+    let parts: Vec<&str> = low_t.split('_').skip(1).filter(|s| s.len() >= 4).collect();
+    parts.iter().any(|tok| low_hunk.contains(tok))
 }

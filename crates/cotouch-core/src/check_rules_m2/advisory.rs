@@ -47,9 +47,11 @@ fn rule_bypass_writer_untouched(
         };
         if matches!(
             w.kind,
-            NodeKind::MapperXml | NodeKind::MacroCall | NodeKind::TestCase
-        ) || matches!(w.role, NodeRole::MapperXml | NodeRole::TestSuite)
-        {
+            NodeKind::MapperXml | NodeKind::MacroCall | NodeKind::TestCase | NodeKind::Endpoint
+        ) || matches!(
+            w.role,
+            NodeRole::MapperXml | NodeRole::TestSuite | NodeRole::Controller
+        ) {
             continue;
         }
         writers_by_table
@@ -57,35 +59,50 @@ fn rule_bypass_writer_untouched(
             .or_default()
             .push(w);
     }
+    let allowed_tables =
+        super::advisory_static::compute_allowed_bypass_tables(&writers_by_table, diffs);
     for (tid, writers) in writers_by_table {
+        let tbl_name = tid.strip_prefix("table:").unwrap_or(tid);
         let touched_writers: Vec<&NodeRow> = writers
             .iter()
             .copied()
-            .filter(|w| node_overlaps_body_hunk(diffs.get(w.file.as_str()), w))
+            .filter(|w| allowed_tables.contains(&(w.file.as_str(), w.name.as_str(), tbl_name)))
             .collect();
         if touched_writers.is_empty() {
             continue;
         }
-        let tbl_name = tid.strip_prefix("table:").unwrap_or(tid);
         let src_files: Vec<String> = touched_writers
             .iter()
             .map(|w| w.file.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        for peer in writers {
-            if touched_set.contains(peer.file.as_str())
-                || src_files.iter().any(|sf| sf == &peer.file)
-            {
+        let mut cands: Vec<(bool, &NodeRow)> = writers
+            .into_iter()
+            .filter(|p| {
+                !touched_set.contains(p.file.as_str()) && !src_files.iter().any(|sf| sf == &p.file)
+            })
+            .filter_map(|p| {
+                let def = super::advisory_static::is_deferred_node(p);
+                let cross = src_files
+                    .iter()
+                    .any(|sf| super::advisory_static::is_cross_module(sf, &p.file));
+                (def || cross).then_some((def, p))
+            })
+            .collect();
+        cands.sort_by_key(|(def, p)| (!*def, &p.file));
+        let mut seen_f = HashSet::new();
+        for (is_deferred, peer) in cands {
+            if !seen_f.insert(peer.file.as_str()) {
                 continue;
             }
-            let is_deferred = peer.role == NodeRole::JobConsumer
-                || peer.meta_json.contains("\"deferred\":true")
-                || peer.meta_json.contains("\"async\":true");
-            let label = if is_deferred {
+            if seen_f.len() > 3 {
+                break;
+            }
+            let lbl = if is_deferred {
                 "deferred/job writer"
             } else {
-                "sibling writer"
+                "cross-module writer"
             };
             findings.push(mk_finding(
                 ChecklistSeverity::Medium,
@@ -93,7 +110,7 @@ fn rule_bypass_writer_untouched(
                 (&peer.file, peer.start_line, peer.end_line),
                 format!("remind:BYPASS_WRITER_UNTOUCHED:{tbl_name}:{}", peer.file),
                 format!(
-                    "Write method on table '{tbl_name}' changed while untouched {label} '{}' exists in {}",
+                    "Write method on table '{tbl_name}' changed while untouched {lbl} '{}' exists in {}",
                     peer.name, peer.file
                 ),
                 src_files.clone(),
@@ -365,7 +382,7 @@ fn rule_sibling_override_asymmetry(
     }
 }
 
-fn node_overlaps_body_hunk(diff: Option<&FileDiffHunks>, n: &NodeRow) -> bool {
+pub(super) fn node_overlaps_body_hunk(diff: Option<&FileDiffHunks>, n: &NodeRow) -> bool {
     let Some(d) = diff else { return false };
     if n.start_line == 0 {
         return false;

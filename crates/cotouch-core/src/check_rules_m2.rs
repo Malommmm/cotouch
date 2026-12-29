@@ -85,18 +85,20 @@ fn rule_unbound_mapper_xml(
         let Some(mv) = parse_json(&mapper.meta_json) else {
             continue;
         };
-        if !mv
-            .get("is_mapper")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            continue;
-        }
         let Some(xv) = parse_json(&xml.meta_json) else {
             continue;
         };
         let mapper_fqcn = mv.get("fqcn").and_then(Value::as_str).unwrap_or("");
         let xml_ns = xv.get("namespace").and_then(Value::as_str).unwrap_or("");
+        let is_mapper = mv
+            .get("is_mapper")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let exact_fqcn_bind =
+            !mapper_fqcn.is_empty() && mapper_fqcn.contains('.') && mapper_fqcn == xml_ns;
+        if !is_mapper && !exact_fqcn_bind {
+            continue;
+        }
         if !mapper_fqcn.is_empty()
             && !xml_ns.is_empty()
             && mapper_fqcn.contains('.')

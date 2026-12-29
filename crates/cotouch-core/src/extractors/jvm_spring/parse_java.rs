@@ -149,9 +149,10 @@ fn visit_type(
         &mut generic_super_args,
     );
 
-    let (mut fields, mut ctor_params, mut str_consts, mut methods, mut nested) = (
+    let (mut fields, mut ctor_params, mut str_consts, mut enum_arg_strs, mut methods, mut nested) = (
         Vec::new(),
         Vec::new(),
+        HashMap::new(),
         HashMap::new(),
         Vec::new(),
         Vec::new(),
@@ -160,7 +161,10 @@ fn visit_type(
         let mut bc = body_node.walk();
         for member in body_node.named_children(&mut bc) {
             match member.kind() {
-                "field_declaration" => collect_field(member, src, &mut fields, &mut str_consts),
+                "field_declaration" => {
+                    collect_field(member, src, is_interface, &mut fields, &mut str_consts)
+                }
+                "enum_constant" => collect_enum_constant(member, src, &mut enum_arg_strs),
                 "constructor_declaration" => {
                     if let Some(ps) = member.child_by_field_name("parameters") {
                         for p in extract_params(ps, src) {
@@ -202,6 +206,8 @@ fn visit_type(
         ctor_params,
         methods,
         imports: imports.to_vec(),
+        str_consts,
+        enum_arg_strs,
     });
     let mut next_enc = enclosing.to_vec();
     next_enc.push(simple_name);
@@ -295,9 +301,30 @@ fn collect_supertypes(
     }
 }
 
+fn collect_enum_constant(node: Node<'_>, src: &str, out: &mut HashMap<String, Vec<String>>) {
+    let Some(nm) = node.child_by_field_name("name") else {
+        return;
+    };
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let (mut vals, mut ac) = (Vec::new(), args.walk());
+    for a in args.named_children(&mut ac) {
+        if let Some(s) =
+            crate::extractors::jvm_spring::annot::unquote_jvm_literal(node_text(a, src))
+        {
+            vals.push(s);
+        }
+    }
+    if !vals.is_empty() {
+        out.insert(node_text(nm, src).trim().to_string(), vals);
+    }
+}
+
 fn collect_field(
     node: Node<'_>,
     src: &str,
+    is_interface: bool,
     fields: &mut Vec<FieldInfo>,
     str_consts: &mut HashMap<String, String>,
 ) {
@@ -307,7 +334,7 @@ fn collect_field(
     };
     let field_type = node_text(ty_node, src).trim().to_string();
     let simple_type = base_simple_type(&field_type);
-    let is_final = f_mods.contains("final");
+    let is_final = is_interface || f_mods.contains("final");
     let mut dc = node.walk();
     for decl in node.named_children(&mut dc) {
         if decl.kind() != "variable_declarator" {

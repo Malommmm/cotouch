@@ -77,15 +77,34 @@ pub(super) fn extract_inline_sql_ann(raw: &str) -> Option<String> {
 pub(super) fn unquote_jvm_literal(val: &str) -> Option<String> {
     let s = val.trim();
     if s.len() >= 6 && s.starts_with("\"\"\"") && s.ends_with("\"\"\"") {
-        return Some(s[3..s.len() - 3].to_string());
+        let inner = &s[3..s.len() - 3];
+        if !inner.contains("\"\"\"") {
+            return Some(inner.to_string());
+        }
     }
-    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') && is_single_quoted_literal(s, '"') {
         return Some(s[1..s.len() - 1].replace("\\\"", "\""));
     }
-    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') && is_single_quoted_literal(s, '\'')
+    {
         return Some(s[1..s.len() - 1].replace("\\'", "'"));
     }
     None
+}
+
+fn is_single_quoted_literal(s: &str, quote: char) -> bool {
+    let mut escaped = false;
+    let mut iter = s.char_indices().skip(1);
+    while let Some((idx, ch)) = iter.next() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            return idx + ch.len_utf8() == s.len();
+        }
+    }
+    false
 }
 
 pub(super) fn resolve_str_expr(expr: &str, consts: &HashMap<String, String>) -> Option<String> {
@@ -102,9 +121,16 @@ pub(super) fn resolve_str_expr(expr: &str, consts: &HashMap<String, String>) -> 
         }
     }
     if t.contains('+') {
+        let parts = split_top_level_plus(t);
+        if parts.len() <= 1 {
+            return None;
+        }
         let mut out = String::new();
         let mut any = false;
-        for part in split_top_level_plus(t) {
+        for part in parts {
+            if part == t {
+                return None;
+            }
             if let Some(v) = resolve_str_expr(&part, consts) {
                 out.push_str(&v);
                 any = true;

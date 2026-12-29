@@ -295,6 +295,16 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
         .nodes
         .values()
         .any(|n| !is_unresolved(n) && n.kind == NodeKind::TauriCmd);
+    let has_js_frontend = has_tauri_cmd
+        || store
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM file_digests WHERE lower(file) LIKE '%.vue' OR lower(file) LIKE '%.svelte' OR lower(file) LIKE '%.ts' OR lower(file) LIKE '%.tsx' OR lower(file) LIKE '%.jsx' OR lower(file) LIKE '%.js')",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            > 0;
     let has_rust_be = has_tauri_cmd
         || g.nodes
             .values()
@@ -512,7 +522,7 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                     ),
                 }
             }
-            EdgeRelation::CochangesWith if !opts.all => {
+            EdgeRelation::CochangesWith if !opts.all && opts.git_range.is_none() => {
                 if let (Some(src), Some(dst)) = (
                     e.src_id.strip_prefix("file:"),
                     e.dst_id.strip_prefix("file:"),
@@ -582,8 +592,27 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                 }
             }
         }
-        if matches!(n.kind, NodeKind::TauriCmd | NodeKind::TypeContract) && !is_unresolved(n) {
-            let risks = json_str_set(&n.meta_json, "js_precision_risks");
+        if matches!(n.kind, NodeKind::TauriCmd | NodeKind::TypeContract)
+            && !is_unresolved(n)
+            && !is_any_lang_test_file(&n.file)
+        {
+            let crosses_js = opts.all
+                || n.kind == NodeKind::TauriCmd
+                || (has_js_frontend
+                    && g.edges.iter().any(|e| {
+                        e.dst_id == n.node_id
+                            && matches!(
+                                e.relation,
+                                EdgeRelation::AcceptsType
+                                    | EdgeRelation::ReturnsType
+                                    | EdgeRelation::EmbedsStruct
+                            )
+                    }));
+            let risks = if crosses_js {
+                json_str_set(&n.meta_json, "js_precision_risks")
+            } else {
+                BTreeSet::new()
+            };
             if !risks.is_empty() {
                 let mut rfiles = non_empty_files(&[&n.file]);
                 for e in g.edges.iter().filter(|e| e.dst_id == n.node_id) {
@@ -1317,6 +1346,22 @@ fn resolve_root_or_shallow_diff(
 
 pub(crate) fn is_unresolved(n: &NodeRow) -> bool {
     n.file.is_empty() || n.meta_json.contains("\"unresolved\":true")
+}
+fn is_any_lang_test_file(qfile: &str) -> bool {
+    let l = format!(
+        "/{}",
+        strip_alias(qfile).replace('\\', "/").to_ascii_lowercase()
+    );
+    crate::extractors::is_test_file(&l)
+        || ["/src/test/", "/tests/", "/test/"]
+            .iter()
+            .any(|p| l.contains(p))
+        || l.ends_with("test.java")
+        || l.ends_with("tests.java")
+        || l.ends_with("test.kt")
+        || l.ends_with("_test.go")
+        || l.ends_with("_test.rs")
+        || l.rsplit('/').next().is_some_and(|f| f.starts_with("test_"))
 }
 pub(crate) fn parse_json(s: &str) -> Option<Value> {
     serde_json::from_str(s).ok()

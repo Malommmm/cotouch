@@ -8,7 +8,7 @@ pub(super) fn parse_spring_yaml(src: &str) -> (Option<String>, Vec<(usize, Rewri
     let (mut ctx_path, mut rules) = (None, Vec::new());
     for doc in serde_yaml::Deserializer::from_str(src) {
         let Ok(val) = YamlValue::deserialize(doc) else {
-            continue;
+            break;
         };
         if ctx_path.is_none() {
             ctx_path = val
@@ -189,4 +189,16 @@ pub(super) fn parse_props_context_path(src: &str) -> Option<String> {
             let (k, v) = l.split_once('=')?;
             (k.trim() == "server.servlet.context-path").then(|| v.trim().to_string())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_spring_yaml;
+
+    #[test]
+    fn test_invalid_maven_placeholder_yaml_terminates() {
+        let src = "server:\n  port: 9999\nspring:\n  cloud:\n    nacos:\n      config:\n        server-addr: @config.server-addr@\n";
+        let (_ctx, rules) = parse_spring_yaml(src);
+        assert!(rules.is_empty());
+    }
 }
