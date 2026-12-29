@@ -220,9 +220,11 @@ fn test_m2_omission_benchmark_10_faults_and_6_clean_controls() {
     let f10 = baseline_content("src/main/java/acme/web/OrderController.java")
         .replace("trade:order:refund", "trade:order:chargeback");
 
-    let faults: Vec<(&str, &str, Vec<(&str, String)>)> = vec![
+    let faults: Vec<(&str, &str, ChecklistSeverity, &str, Vec<(&str, String)>)> = vec![
         (
             "F01_UNBOUND_MAPPER_XML",
+            "UNBOUND_MAPPER_XML_METHOD",
+            ChecklistSeverity::High,
             "src/main/resources/mapper/OrderMapper.xml",
             vec![(
                 "src/main/java/acme/trade/OrderMapper.java",
@@ -231,6 +233,8 @@ fn test_m2_omission_benchmark_10_faults_and_6_clean_controls() {
         ),
         (
             "F02_DDL_COLUMN_UNSYNCED",
+            "DDL_COLUMN_UNSYNCED",
+            ChecklistSeverity::High,
             "src/main/java/acme/trade/TradeOrderDO.java",
             vec![(
                 "db/migration/V2__add_risk_flag.sql",
@@ -239,6 +243,8 @@ fn test_m2_omission_benchmark_10_faults_and_6_clean_controls() {
         ),
         (
             "F03_ENTITY_RESULTMAP_UNSYNCED",
+            "ENTITY_FIELD_UNSYNCED",
+            ChecklistSeverity::High,
             "src/main/resources/mapper/OrderMapper.xml",
             vec![(
                 "src/main/java/acme/trade/TradeOrderDO.java",
@@ -247,6 +253,8 @@ fn test_m2_omission_benchmark_10_faults_and_6_clean_controls() {
         ),
         (
             "F04_ENUM_CRON_UNTOUCHED",
+            "ENUM_CONSUMER_UNTOUCHED",
+            ChecklistSeverity::Medium,
             "src/main/java/acme/job/OrderExpireJob.java",
             vec![(
                 "src/main/java/acme/trade/OrderStatusEnum.java",
@@ -255,11 +263,15 @@ fn test_m2_omission_benchmark_10_faults_and_6_clean_controls() {
         ),
         (
             "F05_TABLE_BYPASS_CRON_UNTOUCHED",
+            "BYPASS_WRITER_UNTOUCHED",
+            ChecklistSeverity::Medium,
             "src/main/java/acme/job/OrderExpireJob.java",
             vec![("src/main/java/acme/trade/TradeOrderService.java", f05)],
         ),
         (
             "F06_PINIA_STORE_GUARD_BYPASS",
+            "STORE_MEMBER_MISSING",
+            ChecklistSeverity::High,
             "web/src/router/permissionGuard.ts",
             vec![(
                 "web/src/store/useAuthStore.ts",
@@ -268,21 +280,29 @@ fn test_m2_omission_benchmark_10_faults_and_6_clean_controls() {
         ),
         (
             "F07_BE_ROUTE_FE_CALLER_DRIFT",
+            "FE_ORPHAN_API",
+            ChecklistSeverity::High,
             "web/src/api/orderApi.ts",
             vec![("src/main/java/acme/web/OrderController.java", f07)],
         ),
         (
             "F08_MQ_PUBLISHER_CONSUMER_DRIFT",
+            "EVENT_CONSUMER_UNTOUCHED",
+            ChecklistSeverity::Medium,
             "src/main/java/acme/mq/PointsGrantConsumer.java",
             vec![("src/main/java/acme/mq/NotifyDispatchService.java", f08)],
         ),
         (
             "F09_REDIS_CACHE_EVICT_DRIFT",
+            "CACHE_CHANNEL_UNTOUCHED",
+            ChecklistSeverity::Medium,
             "src/main/java/acme/trade/TradeOrderService.java",
             vec![("src/main/java/acme/trade/OrderQueryService.java", f09)],
         ),
         (
             "F10_RBAC_PERMISSION_DRIFT",
+            "PERMISSION_CODE_UNSYNCED",
+            ChecklistSeverity::High,
             "web/src/views/OrderRefund.vue",
             vec![("src/main/java/acme/web/OrderController.java", f10)],
         ),
@@ -342,7 +362,7 @@ fn test_m2_omission_benchmark_10_faults_and_6_clean_controls() {
     ];
 
     let mut tp = 0usize;
-    for (id, expected_file, edits) in &faults {
+    for (id, expected_code, expected_sev, expected_file, edits) in &faults {
         git(repo, &["reset", "--hard", "-q", "HEAD"]);
         git(repo, &["clean", "-fdq"]);
         for (rel, body) in edits {
@@ -350,10 +370,14 @@ fn test_m2_omission_benchmark_10_faults_and_6_clean_controls() {
         }
         let store = index_workspace(repo, &[]).expect("index fault");
         let rep = run_check(repo, &store, &CheckOptions::default()).expect("check fault");
-        let matched = rep.findings.iter().any(|f| f.target_file == *expected_file);
+        let matched = rep.findings.iter().any(|f| {
+            f.code == *expected_code
+                && f.severity == *expected_sev
+                && f.target_file == *expected_file
+        });
         assert!(
             matched,
-            "FAULT {id} missed expectedMissingFile={expected_file}; findings={:?}",
+            "FAULT {id} missed ({expected_sev:?} {expected_code} @ {expected_file}); findings={:?}",
             rep.findings
         );
         tp += 1;
@@ -827,5 +851,218 @@ def c(body: PayBody):
         }),
         "expected FastAPI MEDIUM COHORT_AUTH_ASYMMETRY: {:?}",
         py_rep.findings
+    );
+}
+
+#[test]
+fn test_fix_r1_cross_pkg_resultmap_fqcn_mismatch_has_zero_false_blocks() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+    write_file(
+        repo,
+        "src/main/java/acme/trade/OrderDO.java",
+        "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_order\")\npublic class OrderDO {\n  private Long id;\n  private String status;\n  private Integer amountCents;\n  private Integer extraField;\n}\n",
+    );
+    write_file(
+        repo,
+        "src/main/resources/mapper/OtherOrderMapper.xml",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mapper namespace=\"com.other.OrderMapper\">\n  <resultMap id=\"BaseResultMap\" type=\"com.other.OrderDO\">\n    <id column=\"id\" property=\"id\"/>\n    <result column=\"status\" property=\"status\"/>\n    <result column=\"amount_cents\" property=\"amountCents\"/>\n  </resultMap>\n</mapper>\n",
+    );
+    init_git_repo(repo);
+    let store = index_workspace(repo, &[]).expect("index");
+    let rep = run_check(
+        repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("check");
+    assert!(
+        rep.findings
+            .iter()
+            .all(|f| f.code != "ENTITY_FIELD_UNSYNCED"),
+        "com.other.OrderDO must NOT match acme.trade.OrderDO: {:?}",
+        rep.findings
+    );
+}
+
+#[test]
+fn test_fix_r1_perm_delimiter_match_and_last_guard_deletion() {
+    // (a) Removing `order:write:all` while FE keeps `order:write` -> 0 findings.
+    let ws_a = tempfile::tempdir().expect("tempdir a");
+    let repo_a = ws_a.path();
+    let ctrl_a = |perm: &str| {
+        format!(
+            "package acme.web;\nimport org.springframework.security.access.prepost.PreAuthorize;\nimport org.springframework.web.bind.annotation.PostMapping;\nimport org.springframework.web.bind.annotation.RestController;\n@RestController\npublic class OrderController {{\n  @PostMapping(\"/write\")\n  @PreAuthorize(\"hasAuthority('{perm}')\")\n  public void write() {{}}\n}}\n"
+        )
+    };
+    write_file(
+        repo_a,
+        "src/main/java/acme/web/OrderController.java",
+        &ctrl_a("order:write:all"),
+    );
+    write_file(
+        repo_a,
+        "web/src/views/Order.vue",
+        "<template><button v-hasPermi=\"['order:write']\">W</button></template>\n<script setup lang=\"ts\"></script>\n",
+    );
+    init_git_repo(repo_a);
+    let _ = index_workspace(repo_a, &[]).expect("baseline a");
+    write_file(
+        repo_a,
+        "src/main/java/acme/web/OrderController.java",
+        &ctrl_a("order:admin"),
+    );
+    let st_a = index_workspace(repo_a, &[]).expect("reindex a");
+    let rep_a = run_check(repo_a, &st_a, &CheckOptions::default()).expect("check a");
+    assert!(
+        rep_a
+            .findings
+            .iter()
+            .all(|f| f.code != "PERMISSION_CODE_UNSYNCED"),
+        "removing order:write:all must NOT match order:write: {:?}",
+        rep_a.findings
+    );
+
+    // (b) Deleting the ONLY @PreAuthorize on OrderController.java while Vue keeps v-hasPermi.
+    let ws_b = tempfile::tempdir().expect("tempdir b");
+    let repo_b = ws_b.path();
+    write_file(
+        repo_b,
+        "src/main/java/acme/web/OrderController.java",
+        "package acme.web;\nimport org.springframework.security.access.prepost.PreAuthorize;\nimport org.springframework.web.bind.annotation.PostMapping;\nimport org.springframework.web.bind.annotation.RestController;\n@RestController\npublic class OrderController {\n  @PostMapping(\"/refund\")\n  @PreAuthorize(\"@ss.hasPermi('trade:order:refund')\")\n  public void refund() {}\n}\n",
+    );
+    write_file(
+        repo_b,
+        "web/src/views/OrderRefund.vue",
+        "<template><button v-hasPermi=\"['trade:order:refund']\">R</button></template>\n<script setup lang=\"ts\"></script>\n",
+    );
+    init_git_repo(repo_b);
+    let _ = index_workspace(repo_b, &[]).expect("baseline b");
+    write_file(
+        repo_b,
+        "src/main/java/acme/web/OrderController.java",
+        "package acme.web;\nimport org.springframework.web.bind.annotation.PostMapping;\nimport org.springframework.web.bind.annotation.RestController;\n@RestController\npublic class OrderController {\n  @PostMapping(\"/refund\")\n  public void refund() {}\n}\n",
+    );
+    let st_b = index_workspace(repo_b, &[]).expect("reindex b");
+    let rep_b = run_check(repo_b, &st_b, &CheckOptions::default()).expect("check b");
+    assert!(
+        rep_b.findings.iter().any(|f| {
+            f.severity == ChecklistSeverity::High
+                && f.code == "PERMISSION_CODE_UNSYNCED"
+                && f.target_file == "web/src/views/OrderRefund.vue"
+                && f.related_files
+                    .iter()
+                    .any(|r| r == "src/main/java/acme/web/OrderController.java")
+        }),
+        "deleting the ONLY @PreAuthorize must flag orphaned Vue permission: {:?}",
+        rep_b.findings
+    );
+}
+
+#[test]
+fn test_fix_r1_sqlx_incremental_preserves_table_meta_and_migration_delete_updates_drift() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+    write_file(
+        repo,
+        "migrations/001_init.sql",
+        "CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL);\n",
+    );
+    write_file(
+        repo,
+        "migrations/002_add_note.sql",
+        "ALTER TABLE orders ADD COLUMN note TEXT;\n",
+    );
+    write_file(
+        repo,
+        "sql/003_extra_col.sql",
+        "ALTER TABLE orders ADD COLUMN channel TEXT;\n",
+    );
+    write_file(
+        repo,
+        ".sqlx/query-001.json",
+        "{\"db_name\":\"PostgreSQL\",\"query\":\"SELECT id, status, note FROM orders\"}\n",
+    );
+    init_git_repo(repo);
+
+    // 1. Baseline index: table:orders has source_files spanning all 3 SQL files & includes `channel`.
+    let st1 = index_workspace(repo, &[]).expect("baseline index");
+    let meta1: String = st1
+        .conn()
+        .query_row(
+            "SELECT meta_json FROM nodes WHERE node_id = 'table:orders'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("table:orders meta");
+    assert!(
+        meta1.contains("source_files")
+            && meta1.contains("channel")
+            && meta1.contains("sql/003_extra_col.sql"),
+        "meta1={meta1}"
+    );
+
+    // 2. Edit ONLY .sqlx/query-001.json (m2_dirty == false): must preserve source_files & `channel`.
+    write_file(
+        repo,
+        ".sqlx/query-001.json",
+        "{\"db_name\":\"PostgreSQL\",\"query\":\"SELECT id, note FROM orders\"}\n",
+    );
+    let st2 = index_workspace(repo, &[]).expect("reindex after sqlx edit");
+    let meta2: String = st2
+        .conn()
+        .query_row(
+            "SELECT meta_json FROM nodes WHERE node_id = 'table:orders'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("table:orders meta after sqlx edit");
+    assert!(
+        meta2.contains("source_files")
+            && meta2.contains("channel")
+            && meta2.contains("sql/003_extra_col.sql"),
+        "editing .sqlx must NOT overwrite table:orders metadata: {meta2}"
+    );
+    let drift2: String = st2
+        .conn()
+        .query_row(
+            "SELECT meta_json FROM nodes WHERE node_id = 'sqlx_query:.sqlx/query-001.json'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("sqlx meta2");
+    assert!(
+        drift2.contains("\"sqlx_schema_drift\":[]"),
+        "unexpected drift before delete: {drift2}"
+    );
+
+    // 3. Delete migrations/002_add_note.sql -> must recompute .sqlx drift for `orders.note`.
+    fs::remove_file(repo.join("migrations/002_add_note.sql")).expect("remove migration");
+    let st3 = index_workspace(repo, &[]).expect("reindex after migration delete");
+    let drift3: String = st3
+        .conn()
+        .query_row(
+            "SELECT meta_json FROM nodes WHERE node_id = 'sqlx_query:.sqlx/query-001.json'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("sqlx meta3");
+    assert!(
+        drift3.contains("note"),
+        "deleting migrations/002_add_note.sql must recompute sqlx_schema_drift: {drift3}"
+    );
+    let rep3 =
+        run_check(repo, &st3, &CheckOptions::default()).expect("check after migration delete");
+    assert!(
+        rep3.findings
+            .iter()
+            .any(|f| f.severity == ChecklistSeverity::High
+                && f.code == "SQLX_SCHEMA_DRIFT"
+                && f.message.contains("orders.note")),
+        "expected HIGH SQLX_SCHEMA_DRIFT for orders.note: {:?}",
+        rep3.findings
     );
 }

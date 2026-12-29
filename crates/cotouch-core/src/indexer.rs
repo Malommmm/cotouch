@@ -369,19 +369,14 @@ fn scan_single_repo(
             .unwrap_or(0);
         let size_bytes = meta.len();
         let needs_ts = force_ts && matches!(route, FileRoute::VueTsx | FileRoute::TsJs);
-        let is_mig_sql = route == FileRoute::Sql
-            && rel
-                .replace('\\', "/")
-                .to_ascii_lowercase()
-                .split('/')
-                .any(|s| s == "migrations");
+        let is_mig_sql = is_migration_sql(&rel);
 
         if !needs_ts {
             if let Some(prev) = existing
                 .get(&qfile)
                 .filter(|p| p.mtime_ns == mtime_ns && p.size_bytes == size_bytes)
             {
-                if route == FileRoute::Passive || is_mig_sql {
+                if route == FileRoute::Passive {
                     passive_files.push((qfile.clone(), prev.clone()));
                 }
                 match route {
@@ -408,7 +403,7 @@ fn scan_single_repo(
                 .is_some_and(|p| p.content_sha256 == digest.content_sha256)
         {
             mtime_updates.push((qfile.clone(), mtime_ns, size_bytes));
-            if route == FileRoute::Passive || is_mig_sql {
+            if route == FileRoute::Passive {
                 passive_files.push((qfile.clone(), digest.clone()));
             }
             match route {
@@ -429,7 +424,6 @@ fn scan_single_repo(
         }
         if is_mig_sql {
             passive_changed = true;
-            passive_files.push((qfile.clone(), digest.clone()));
         }
         match route {
             FileRoute::Jvm => {
@@ -479,13 +473,12 @@ fn scan_single_repo(
     if !passive_changed {
         let pref = (!alias.is_empty()).then(|| format!("{alias}:"));
         passive_changed = existing.keys().any(|qf| {
+            let clean = strip_alias(qf);
             pref.as_deref()
                 .map_or_else(|| !qf.contains(':'), |p| qf.starts_with(p))
                 && !seen_qfiles.contains(qf)
-                && matches!(
-                    classify_file_route(strip_alias(qf)),
-                    Some(FileRoute::Passive)
-                )
+                && (matches!(classify_file_route(clean), Some(FileRoute::Passive))
+                    || is_migration_sql(clean))
         });
     }
     if passive_changed && !passive_files.is_empty() {
@@ -495,6 +488,10 @@ fn scan_single_repo(
             .map(|(qf, dg)| (qf, (dg, ExtractedUnit::default())))
             .collect();
         for node in passive_all.nodes {
+            // Single authoritative owner: sql_ddl.rs (via indexer_m2) owns all `table:*` nodes.
+            if node.kind == crate::schema::NodeKind::Table {
+                continue;
+            }
             if let Some((_, u)) = by_file.get_mut(&node.file) {
                 u.nodes.push(node);
             }
@@ -519,6 +516,11 @@ fn scan_single_repo(
         )?;
     }
     Ok(m2)
+}
+
+fn is_migration_sql(rel: &str) -> bool {
+    let l = rel.replace('\\', "/").to_ascii_lowercase();
+    l.ends_with(".sql") && !l.ends_with(".down.sql") && l.split('/').any(|s| s == "migrations")
 }
 
 fn ensure_ts_pipeline<'a>(

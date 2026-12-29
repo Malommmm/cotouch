@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::brief_check::{mk_finding, non_empty_files, CheckFinding, CheckOptions, GraphSnap};
+use crate::indexer::strip_alias;
 use crate::indexer_m2::split_qfile_alias;
 use crate::ledger::FileDiffHunks;
 use crate::schema::{ChecklistSeverity, EdgeRelation, NodeKind, NodeRole, Provenance};
@@ -42,31 +43,60 @@ pub(super) fn rule_permission_code_unsynced(
             fe_perms.entry(code).or_default().insert(src.file.clone());
         }
     }
-    if be_perms.is_empty() || fe_perms.is_empty() {
+    if opts.all && (be_perms.is_empty() || fe_perms.is_empty()) {
         return;
     }
-    let side_removed_mentions = |side_files: &HashSet<String>, code: &str| {
-        side_files.iter().any(|f| {
-            touched_set.contains(f.as_str())
-                && diffs
-                    .get(f.as_str())
-                    .is_some_and(|d| d.removed_text.contains(code))
-        })
+    if be_perms.is_empty() && fe_perms.is_empty() {
+        return;
+    }
+    if !opts.all {
+        for &tf in touched_set {
+            if is_backend_file(g, tf) {
+                be_files.insert(tf.to_string());
+            } else if is_frontend_file(g, tf) {
+                fe_files.insert(tf.to_string());
+            }
+        }
+    }
+    let side_removed_files = |side_files: &HashSet<String>, code: &str| -> Vec<String> {
+        let mut out: Vec<String> = side_files
+            .iter()
+            .filter(|f| {
+                touched_set.contains(f.as_str())
+                    && diffs
+                        .get(f.as_str())
+                        .is_some_and(|d| text_has_perm_code(&d.removed_text, code))
+            })
+            .cloned()
+            .collect();
+        out.sort();
+        out
     };
 
     for (code, files) in &fe_perms {
         if be_perms.contains_key(code) {
             continue;
         }
-        if opts.all || side_removed_mentions(&be_files, code) {
+        let removers = if opts.all {
+            Vec::new()
+        } else {
+            side_removed_files(&be_files, code)
+        };
+        if opts.all || !removers.is_empty() {
             for f in files {
+                let mut rel = non_empty_files(&[f]);
+                for rf in &removers {
+                    if !rel.contains(rf) {
+                        rel.push(rf.clone());
+                    }
+                }
                 findings.push(mk_finding(
                     ChecklistSeverity::High,
                     "PERMISSION_CODE_UNSYNCED",
                     (f, 1, 1),
                     format!("break:PERMISSION_CODE_UNSYNCED:fe:{code}:{f}"),
                     format!("Frontend permission code '{code}' has no matching backend guard"),
-                    non_empty_files(&[f]),
+                    rel,
                 ));
             }
         }
@@ -75,19 +105,100 @@ pub(super) fn rule_permission_code_unsynced(
         if fe_perms.contains_key(code) {
             continue;
         }
-        if opts.all || side_removed_mentions(&fe_files, code) {
+        let removers = if opts.all {
+            Vec::new()
+        } else {
+            side_removed_files(&fe_files, code)
+        };
+        if opts.all || !removers.is_empty() {
             for f in files {
+                let mut rel = non_empty_files(&[f]);
+                for rf in &removers {
+                    if !rel.contains(rf) {
+                        rel.push(rf.clone());
+                    }
+                }
                 findings.push(mk_finding(
                     ChecklistSeverity::High,
                     "PERMISSION_CODE_UNSYNCED",
                     (f, 1, 1),
                     format!("break:PERMISSION_CODE_UNSYNCED:be:{code}:{f}"),
                     format!("Backend permission code '{code}' has no matching frontend guard"),
-                    non_empty_files(&[f]),
+                    rel,
                 ));
             }
         }
     }
+}
+
+fn is_backend_file(g: &GraphSnap, qfile: &str) -> bool {
+    if let Some(nids) = g.file_nodes.get(qfile) {
+        let (mut saw_be, mut saw_fe) = (false, false);
+        for id in nids {
+            if let Some(n) = g.nodes.get(id) {
+                let be = matches!(
+                    n.provenance,
+                    Provenance::Treesitter
+                        | Provenance::Syn
+                        | Provenance::Openapi
+                        | Provenance::Proto
+                ) || (n.provenance == Provenance::Oxc
+                    && n.kind == NodeKind::Endpoint
+                    && n.role == NodeRole::Controller);
+                if be {
+                    saw_be = true;
+                } else if matches!(n.provenance, Provenance::SfcSlicer | Provenance::Oxc) {
+                    saw_fe = true;
+                }
+            }
+        }
+        if saw_be {
+            return true;
+        }
+        if saw_fe {
+            return false;
+        }
+    }
+    let l = strip_alias(qfile).to_ascii_lowercase();
+    [".java", ".kt", ".kts", ".go", ".py", ".rs"]
+        .iter()
+        .any(|e| l.ends_with(e))
+}
+
+fn is_frontend_file(g: &GraphSnap, qfile: &str) -> bool {
+    if is_backend_file(g, qfile) {
+        return false;
+    }
+    let l = strip_alias(qfile).to_ascii_lowercase();
+    [
+        ".vue", ".tsx", ".jsx", ".ts", ".js", ".mts", ".mjs", ".cts", ".cjs",
+    ]
+    .iter()
+    .any(|e| l.ends_with(e))
+}
+
+fn is_perm_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'-')
+}
+
+fn text_has_perm_code(haystack: &str, code: &str) -> bool {
+    if code.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let step = code.chars().next().map_or(1, char::len_utf8);
+    let mut from = 0usize;
+    while let Some(pos) = haystack[from..].find(code) {
+        let abs = from + pos;
+        let end = abs + code.len();
+        let left_ok = abs == 0 || !is_perm_char(bytes[abs - 1]);
+        let right_ok = end == bytes.len() || !is_perm_char(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        from = abs + step;
+    }
+    false
 }
 
 pub(super) fn apply_cotouch_ack_filter(

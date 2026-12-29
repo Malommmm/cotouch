@@ -274,7 +274,9 @@ fn rule_entity_field_unsynced(
                     .and_then(|v| v.get("fqcn")?.as_str().map(String::from))
                     .unwrap_or_default();
                 let matches = (!rm_type.is_empty() && rm_type == ent_fqcn)
-                    || (!rm_simple.is_empty() && rm_simple == ent.name);
+                    || ((!rm_type.contains('.') || ent_fqcn.is_empty())
+                        && !rm_simple.is_empty()
+                        && rm_simple == ent.name);
                 if !matches
                     || (!opts.all
                         && !touched_set.contains(ent.file.as_str())
