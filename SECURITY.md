@@ -2,17 +2,21 @@
 
 ## Execution, Read & Write Boundaries
 
-`cotouch` operates deterministically on local source repositories with **zero network access**, **zero third-party runtime dependencies**, and **strict `root-only` default scope**:
+`cotouch` v5 is a **100% offline native Rust single-binary engine** built with local AST parsers (`tree-sitter`, `oxc`, `syn`, `sqlparser`, `quick-xml`) and bundled SQLite (`rusqlite`). It enforces zero outbound network access, zero LLM API calls, and a strict `root-only` default scope:
 
-1. **No Network / No Telemetry**: The engine uses only the Python 3.10+ standard library and invokes only the local `git` binary via `subprocess.run` (never `shell=True`). It makes zero HTTP, DNS, or socket connections.
-2. **Strict `Root-Only` Default Read Scope**: Bare-repository CLI and MCP calls read **only** inside the requested `--root` directory and never auto-discover or traverse `root.parent` (`../*`). Separated sibling repositories are analyzed **only** when explicitly authorized via `--peer <path>` / `--repo <alias>=<path>` / `COTOUCH_PEERS`, `--mesh-registry <path>`, `--discover-peers`, or an explicit `siblingRepos` entry in `project-profile.json`.
-3. **Read-Only Peer Guarantee**: Explicitly configured peer/sibling repositories are **strictly read-only**. No command in `cotouch` writes, creates, or deletes files inside peer repositories.
-4. **Explicit Write Scope**:
-   - Read-only / Level-0 commands (`locate`, `search`, `brief`, `check-diff`, `shape-check`, `route-map`, `api-impact`, `trace`, `query`, `mcp`): write only the untracked local SQLite cache (`.git/cotouch.sqlite` inside `--root` or OS temp dir) and optional explicit `--out` targets.
-   - `setup`: writes local IDE hooks/rules/MCP/skills inside `--root` (and `.git/hooks/`) when invoked; `setup --uninstall` removes only `cotouch`-managed entries.
-   - `init` / `draft` / `fix-anchors --apply` / `sync --advance-watermark`: write only inside `<graphDir>/` (and `.gitignore` on `init`; use `--dry-run` to preview).
-   - `vendor --dest <dir>`: writes only inside `<dir>`.
-5. **Anti-Tampering Gate**: In Level-1/2 mode, vendored engine and native gate files are pinned by `gateFingerprint` inside `graph-state.json`. Modifying gate or engine files blocks watermark advancement until explicitly re-pinned with a human-approved `--repin-gate` audit entry.
+1. **No Network / No Telemetry / No LLM Calls**: The binary makes zero HTTP, DNS, or socket connections and transmits zero source code or telemetry. It invokes only the local `git` executable (never through a shell) for diff, history, and repository-root inspection.
+2. **Strict `root-only` Default Read Scope**: Bare CLI and MCP calls read **only** inside `--root` and never traverse or auto-discover `root.parent` (`../*`). Sibling repositories are read **only** when explicitly passed via `--peer <path>` (or `--peer <alias>=<path>`) or `--mesh-registry <path>` on `cotouch check`.
+3. **Read-Only Peer Guarantee**: Explicitly authorized `--peer` repositories are strictly read-only. No `cotouch` command creates, modifies, or deletes files inside peer repositories.
+4. **MCP Startup-Workspace Confinement (`cotouch mcp`)**:
+   - Any tool `root` argument containing `..` or resolving outside the server's startup workspace root is rejected.
+   - Any tool `peers` argument must match a subset of the server's pre-authorized startup `--peer` flags.
+   - `cotouch_timeline` `export_path` arguments containing `..`, resolving outside the workspace root, resolving to the root directory itself, or targeting `.git` are rejected.
+5. **Explicit Write Boundaries**:
+   - **Local index cache (`.git/cotouch.sqlite`)**: Indexing, query, and verification commands (`slice`, `brief`, `status`, `check`, `check-diff`, `shape-check`, `mcp`, `hook`) update only `.git/cotouch.sqlite` inside `--root` and never edit tracked source files.
+   - **External requirement ledger (`~/.cotouch/ledgers/<repo_id>/timeline.jsonl`)**: Requirement timelines (`cotouch timeline add` / `bind` and MCP `cotouch_timeline`) append ADR events outside the repository (overridable via `COTOUCH_LEDGER_DIR`), keeping `0` requirement files in the business working tree.
+   - **Integration setup (`cotouch setup`)**: Writes `.mcp.json`, IDE-specific MCP/rule files when those directories exist (or default `.cursor/rules` and `.claude/settings.local.json`), and the Git `pre-commit` hook inside `--root`. `cotouch setup --uninstall` removes only `cotouch`-managed entries and `.git/cotouch.sqlite`.
+   - **Explicit output targets**: `cotouch export --out <path>` and `cotouch timeline --export <path>` write only to the specified target path (confined inside the workspace root when invoked through MCP `export_path`).
+   - **Sandbox demo (`cotouch demo`)**: Operates inside an isolated temporary directory and deletes it upon exit.
 
 ## Reporting a Vulnerability
 

@@ -22,13 +22,30 @@ esac
 
 CAST_FILE="${TMPDIR:-/tmp}/cotouch-demo-${LANG_MODE}.cast"
 
-for cmd in asciinema agg python3; do
+for cmd in asciinema agg; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "Missing required tool: $cmd" >&2
     echo 'Install asciinema (pip install --user asciinema) and agg (https://github.com/asciinema/agg/releases).' >&2
     exit 1
   fi
 done
+
+if [[ -n "${COTOUCH_BIN:-}" ]]; then
+  DEMO_BIN="$COTOUCH_BIN"
+elif [[ -x "$REPO_ROOT/target/release/cotouch" ]]; then
+  DEMO_BIN="$REPO_ROOT/target/release/cotouch"
+elif command -v cotouch >/dev/null 2>&1; then
+  DEMO_BIN="$(command -v cotouch)"
+else
+  echo "Missing native cotouch binary. Build with 'cargo build --release -p cotouch-cli', install cotouch, or set COTOUCH_BIN." >&2
+  exit 1
+fi
+
+if [[ ! -x "$DEMO_BIN" ]]; then
+  echo "cotouch binary is not executable: $DEMO_BIN" >&2
+  exit 1
+fi
+DEMO_BIN_Q="$(printf '%q' "$DEMO_BIN")"
 
 mkdir -p "$(dirname "$OUT_GIF")"
 
@@ -48,7 +65,7 @@ for ((i=0; i<\${#cmd}; i++)); do
 done
 sleep 0.35
 printf '\n'
-env -u LC_ALL -u LC_MESSAGES -u LANGUAGE LANG="$DEMO_LANG" PYTHONPATH="$REPO_ROOT/engine" python3 -m cotouch demo
+env -u LC_ALL -u LC_MESSAGES -u LANGUAGE LANG="$DEMO_LANG" $DEMO_BIN_Q demo
 sleep 0.3
 EOF
 chmod +x "$RUNNER"

@@ -84,7 +84,7 @@ cotouch setup                              # 自动接入 MCP、4 行常驻规�
 | 层级 | 开箱即用的本地确定性穿透能力 |
 | --- | --- |
 | **后端与数据层** | **Rust**（Axum + SQLx + Postgres 迁移 + OpenAPI + Tauri `#[tauri::command]` + `.proto`） · **Java / Kotlin**（Spring MVC & AOP、MyBatis / MyBatis-Plus `.xml` & `<include>`、JPA、SQL DDL） · **Python**（FastAPI、SQLAlchemy、Flask、Django） · **Go**（Gin/Echo/Fiber/Chi、GORM、gRPC `.proto`） · **TypeScript ORM**（Prisma、Drizzle、Zod、缓存键） |
-| **前端与网关** | **Vue 2/3 SFC**（超大页面切片、Composition 与 Options API） · **Svelte 4/5 Runes** · **React / TSX & Next.js**（App/Pages Router & Server Actions） · **uni-app**（`pages.json`、`#ifdef`、`uni.request`） · **Pinia / Zustand** Store · **Nginx / Spring Cloud Gateway / Vite 代理**重写 |
+| **前端与网关** | **Vue 2/3 SFC**（超大页面切片、Composition 与 Options API） · **Svelte 4/5 Runes** · **React / TSX & Next.js**（App Router & Server Actions） · **uni-app**（`pages.json`、`#ifdef`、`uni.request`） · **Pinia / Zustand** Store · **Nginx / Spring Cloud Gateway / Vite 代理**重写 |
 
 ---
 

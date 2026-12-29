@@ -84,7 +84,7 @@ cotouch setup                              # configures MCP, 4-line always_on ru
 | Layer | Local Deterministic Coverage |
 | --- | --- |
 | **Backend & Data** | **Rust** (Axum + SQLx + Postgres migrations + OpenAPI + Tauri `#[tauri::command]` + `.proto`) &middot; **Java / Kotlin** (Spring MVC & AOP, MyBatis / MyBatis-Plus `.xml` & `<include>`, JPA, SQL DDL) &middot; **Python** (FastAPI, SQLAlchemy, Flask, Django) &middot; **Go** (Gin/Echo/Fiber/Chi, GORM, gRPC `.proto`) &middot; **TypeScript ORM** (Prisma, Drizzle, Zod, cache keys) |
-| **Frontend & Gateway** | **Vue 2/3 SFC** (giant-page slicer, Composition & Options API) &middot; **Svelte 4/5 Runes** &middot; **React / TSX & Next.js** (App/Pages Router & Server Actions) &middot; **uni-app** (`pages.json`, `#ifdef`, `uni.request`) &middot; **Pinia / Zustand** stores &middot; **Nginx / Spring Cloud Gateway / Vite proxy** rewrites |
+| **Frontend & Gateway** | **Vue 2/3 SFC** (giant-page slicer, Composition & Options API) &middot; **Svelte 4/5 Runes** &middot; **React / TSX & Next.js** (App Router & Server Actions) &middot; **uni-app** (`pages.json`, `#ifdef`, `uni.request`) &middot; **Pinia / Zustand** stores &middot; **Nginx / Spring Cloud Gateway / Vite proxy** rewrites |
 
 ---
 

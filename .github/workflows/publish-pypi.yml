@@ -148,7 +148,7 @@ jobs:
           twine check dist/*.tar.gz
           python -c "import tarfile; from pathlib import Path; sdists = list(Path('dist').glob('*.tar.gz')); assert len(sdists) == 1, f'Expected 1 sdist, got {sdists}'; names = tarfile.open(sdists[0]).getnames(); required = ('Cargo.toml', 'Cargo.lock', 'crates/cotouch-core/Cargo.toml', 'crates/cotouch-cli/Cargo.toml'); missing = [r for r in required if not any(n.endswith('/' + r) or n == r for n in names)]; assert not missing, f'sdist missing required workspace files: {missing}'; print('sdist archive OK:', sdists[0].name)"
           python -m venv .venv-sdist
-          .venv-sdist/bin/pip install --no-binary :all: dist/*.tar.gz
+          .venv-sdist/bin/pip install --no-binary cotouch dist/*.tar.gz
           SDIST_OUT="$(.venv-sdist/bin/cotouch --version)"
           echo "sdist CLI: $SDIST_OUT"
           test "$SDIST_OUT" = "cotouch 5.0.0"

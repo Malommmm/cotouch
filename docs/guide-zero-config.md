@@ -2,7 +2,7 @@
 
 > 首次体验 `cotouch`？先执行 `cotouch demo`（在临时沙盒中演示超大 Vue 页面切片与 Tauri 跨层契约检查，结束自动清理，不碰你的任何文件）。
 
-`cotouch` v5 为 **100% 离线原生 Rust 单二进制引擎**，零云端请求、零大模型 Token、默认严格 `root-only` 边界。所有图谱与需求时间线均保存在单文件 `.git/cotouch.sqlite` 中。
+`cotouch` v5 为 **100% 离线原生 Rust 单二进制引擎**，零云端请求、零大模型 Token、默认严格 `root-only` 边界。本地代码图谱缓存保存在 `.git/cotouch.sqlite` 中，人工确认的需求演化时间线默认保存在仓库外的 `~/.cotouch/ledgers/<repo_id>/timeline.jsonl`（可通过 `COTOUCH_LEDGER_DIR` 覆写），保持业务工作区零污染。
 
 ---
 

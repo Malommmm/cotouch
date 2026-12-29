@@ -1422,3 +1422,133 @@ fn test_fix_r2_nested_multi_star_barrel_all_use_server_vs_mixed_intermediate() {
         chk2.findings
     );
 }
+
+#[test]
+fn test_final_fix_destructured_and_export_all_as_in_use_server() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+
+    write_file(
+        repo,
+        "app/actions/sub.ts",
+        "export async function run(id: string) { return { id }; }\nexport type SubCfg = { id: string };\n",
+    );
+    write_file(
+        repo,
+        "app/actions/order.ts",
+        r#"'use server';
+const fallback = () => 'fb';
+const buildActions = () => ({
+  createOrder: (id: string) => id,
+  nested: { deleteOrder: (id: string) => id },
+  extra: 1,
+});
+const list = [(id: string) => id, 'unused', (id: string) => id, 'tail'];
+
+export const { createOrder, nested: { deleteOrder: del = fallback }, ...restActions } = buildActions();
+export const [firstAction, , thirdAction = fallback, ...moreActions] = list;
+export * as sub from './sub';
+export type * as subTypes from './sub';
+
+export async function realAction(id: string) {
+  return { ok: true, id };
+}
+"#,
+    );
+    write_file(
+        repo,
+        "app/Consumer.tsx",
+        r#"'use client';
+import {
+  createOrder,
+  del,
+  restActions,
+  firstAction,
+  thirdAction,
+  moreActions,
+  sub,
+  subTypes,
+  realAction,
+} from './actions/order';
+import * as actions from './actions/order';
+
+export function Consumer({ cfg }: { cfg: subTypes.SubCfg }) {
+  async function handle() {
+    createOrder(cfg.id);
+    del(cfg.id);
+    firstAction(cfg.id);
+    thirdAction(cfg.id);
+    await sub.run(cfg.id);
+    await actions.createOrder(cfg.id);
+    await actions.sub.run(cfg.id);
+    await realAction(cfg.id);
+    return [restActions, moreActions];
+  }
+  return <button onClick={handle}>Go</button>;
+}
+"#,
+    );
+
+    init_git_repo(repo);
+    let store = index_workspace(repo, &[]).expect("index");
+    assert!(node_exists(
+        &store,
+        "server_action:app/actions/order.ts:realAction",
+        NodeKind::ServerAction
+    ));
+    let chk_all = run_check(
+        repo,
+        &store,
+        &CheckOptions {
+            all: true,
+            git_range: None,
+        },
+    )
+    .expect("check --all");
+    assert_eq!(
+        chk_all.high_count, 0,
+        "destructured and export * as exports in file-level 'use server' must produce 0 HIGH findings, got {:?}",
+        chk_all.findings
+    );
+
+    // Ensure a real missing Server Action in the same module still triggers HIGH.
+    write_file(
+        repo,
+        "app/actions/order.ts",
+        r#"'use server';
+const fallback = () => 'fb';
+const buildActions = () => ({
+  createOrder: (id: string) => id,
+  nested: { deleteOrder: (id: string) => id },
+  extra: 1,
+});
+const list = [(id: string) => id, 'unused', (id: string) => id, 'tail'];
+
+export const { createOrder, nested: { deleteOrder: del = fallback }, ...restActions } = buildActions();
+export const [firstAction, , thirdAction = fallback, ...moreActions] = list;
+export * as sub from './sub';
+export type * as subTypes from './sub';
+
+export async function realActionV2(id: string) {
+  return { ok: true, id };
+}
+"#,
+    );
+    let st2 = index_workspace(repo, &[]).expect("reindex");
+    let chk2 = run_check(repo, &st2, &CheckOptions::default()).expect("check mutated");
+    assert!(
+        chk2.findings
+            .iter()
+            .any(|f| { f.severity == ChecklistSeverity::High && f.code == "SERVER_ACTION_BROKEN" }),
+        "renaming realAction must still flag HIGH SERVER_ACTION_BROKEN: {:?}",
+        chk2.findings
+    );
+    assert!(
+        chk2.findings
+            .iter()
+            .filter(|f| f.code == "SERVER_ACTION_BROKEN")
+            .all(|f| f.message.contains("realAction")),
+        "only realAction should be flagged as broken, got {:?}",
+        chk2.findings
+    );
+}

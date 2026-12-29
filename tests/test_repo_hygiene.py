@@ -28,6 +28,8 @@ LEGACY_NEEDLES = (
     "-".join(("cotouch", "curate")),
     "-".join(("cotouch", "audit")),
     "/".join(("docs", "governance-vault.md")),
+    " ".join(("-m", "cotouch")),
+    "/".join(("", "engine")),
 )
 
 

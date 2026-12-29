@@ -47,6 +47,31 @@ fn is_async_fn_expr(expr: &Expression<'_>) -> bool {
     }
 }
 
+fn collect_bound_idents(pat: &BindingPattern<'_>, out: &mut Vec<String>) {
+    match pat {
+        BindingPattern::BindingIdentifier(id) => out.push(id.name.to_string()),
+        BindingPattern::AssignmentPattern(ap) => collect_bound_idents(&ap.left, out),
+        BindingPattern::ObjectPattern(op) => {
+            for p in &op.properties {
+                collect_bound_idents(&p.value, out);
+            }
+            if let Some(rest) = &op.rest {
+                collect_bound_idents(&rest.argument, out);
+            }
+        }
+        BindingPattern::ArrayPattern(ap) => {
+            for el in &ap.elements {
+                if let Some(bp) = el.as_binding_pattern() {
+                    collect_bound_idents(bp, out);
+                }
+            }
+            if let Some(rest) = &ap.rest {
+                collect_bound_idents(&rest.argument, out);
+            }
+        }
+    }
+}
+
 pub(super) fn analyze_action_module(rel_path: &str, src: &str) -> ActionModuleInfo {
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, src, source_type_for_path(rel_path)).parse();
@@ -102,6 +127,16 @@ pub(super) fn collect_server_action_defs(
                 Declaration::VariableDeclaration(vd) => {
                     for d in &vd.declarations {
                         let Some(id) = d.id.get_identifier_name() else {
+                            if is_exp {
+                                let mut bound = Vec::new();
+                                collect_bound_idents(&d.id, &mut bound);
+                                for name in bound {
+                                    info.all_value_exports.insert(name.clone());
+                                    if file_level {
+                                        info.non_action_exports.insert(name);
+                                    }
+                                }
+                            }
                             continue;
                         };
                         let name = id.to_string();
@@ -225,6 +260,19 @@ pub(super) fn collect_server_action_defs(
                         }
                     } else if file_level {
                         info.non_action_exports.insert(exp);
+                    }
+                }
+            }
+            Statement::ExportAllDeclaration(ea) => {
+                if let Some(exported) = &ea.exported {
+                    let name = exported.name().to_string();
+                    if ea.export_kind.is_type() {
+                        info.type_exports.insert(name);
+                    } else {
+                        info.all_value_exports.insert(name.clone());
+                        if file_level {
+                            info.non_action_exports.insert(name);
+                        }
                     }
                 }
             }
