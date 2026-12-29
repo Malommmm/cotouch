@@ -1,0 +1,338 @@
+{
+  "suite": "jvm_spring_mybatis",
+  "cases": [
+    {
+      "id": "JVM_01_interface_inheritance_2pass_route",
+      "category": "spring_routing",
+      "files": {
+        "src/main/java/acme/OrderApi.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RequestMapping(\"/api/v1/orders\")\npublic interface OrderApi {\n  @GetMapping(\"/{id}\")\n  String detail(@PathVariable Long id);\n}\n",
+        "src/main/java/acme/OrderController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\npublic class OrderController implements OrderApi {\n  @Override\n  public String detail(Long id) { return \"ok\"; }\n}\n",
+        "web/src/api/order.ts": "import axios from 'axios';\nexport const getOrder = (id: string) => axios.get(`/api/v1/orders/${id}`);\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_02_unoverridden_abstract_base_endpoint",
+      "category": "spring_routing",
+      "files": {
+        "src/main/java/acme/BaseCrudController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\npublic abstract class BaseCrudController {\n  @GetMapping(\"/ping\")\n  public String ping() { return \"pong\"; }\n}\n",
+        "src/main/java/acme/OrderController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController extends BaseCrudController {}\n",
+        "web/src/api/order.ts": "import axios from 'axios';\nexport const pingOrders = () => axios.get('/api/orders/ping');\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_03_array_request_mapping_and_fe_match",
+      "category": "spring_routing",
+      "files": {
+        "src/main/java/acme/InvoiceController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping({\"/api/invoices\", \"/api/bills\"})\npublic class InvoiceController {\n  @PostMapping({\"/issue\", \"/create\"})\n  public String issue() { return \"ok\"; }\n}\n",
+        "web/src/api/invoice.ts": "import axios from 'axios';\nexport const createBill = () => axios.post('/api/bills/create');\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_04_custom_meta_controller_annotation",
+      "category": "spring_routing",
+      "files": {
+        "src/main/java/acme/AcmeApiController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\nimport java.lang.annotation.*;\n@Target(ElementType.TYPE)\n@Retention(RetentionPolicy.RUNTIME)\n@RestController\n@RequestMapping(\"/api/acme\")\npublic @interface AcmeApiController {}\n",
+        "src/main/java/acme/CatalogController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@AcmeApiController\npublic class CatalogController {\n  @GetMapping(\"/items\")\n  public String items() { return \"[]\"; }\n}\n",
+        "web/src/api/catalog.ts": "import axios from 'axios';\nexport const listItems = () => axios.get('/api/acme/items');\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_05_4level_inherited_dto_req_clean",
+      "category": "dto_folding",
+      "files": {
+        "src/main/java/acme/Base0.java": "package acme;\npublic class Base0 { private String traceId; }\n",
+        "src/main/java/acme/Base1.java": "package acme;\npublic class Base1 extends Base0 { private String tenantId; }\n",
+        "src/main/java/acme/Base2.java": "package acme;\npublic class Base2 extends Base1 { private String operator; }\n",
+        "src/main/java/acme/OrderReq.java": "package acme;\npublic class OrderReq extends Base2 { private String orderNo; }\n",
+        "src/main/java/acme/OrderController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/create\")\n  public String create(@RequestBody OrderReq req) { return \"ok\"; }\n}\n",
+        "web/src/api/order.ts": "import axios from 'axios';\nexport const createOrder = () => axios.post('/api/orders/create', { traceId: '1', tenantId: 't1', operator: 'u1', orderNo: 'O1' });\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_06_4level_inherited_dto_missing_field_high",
+      "category": "dto_folding",
+      "files": {
+        "src/main/java/acme/Base0.java": "package acme;\npublic class Base0 { private String traceId; }\n",
+        "src/main/java/acme/Base1.java": "package acme;\npublic class Base1 extends Base0 { private String tenantId; }\n",
+        "src/main/java/acme/Base2.java": "package acme;\npublic class Base2 extends Base1 { private String operator; }\n",
+        "src/main/java/acme/OrderReq.java": "package acme;\npublic class OrderReq extends Base2 { private String orderNo; }\n",
+        "src/main/java/acme/OrderController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/create\")\n  public String create(@RequestBody OrderReq req) { return \"ok\"; }\n}\n",
+        "web/src/api/order.ts": "import axios from 'axios';\nexport const createOrder = () => axios.post('/api/orders/create', { traceId: '1', nonexistentField: 'x' });\n"
+      },
+      "command": "check_all",
+      "assert_high_codes": ["DTO_FIELD_MISSING"],
+      "assert_target_files": ["web/src/api/order.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "JVM_07_result_generic_local_var_folding_mismatch",
+      "category": "dto_folding",
+      "files": {
+        "src/main/java/acme/Result.java": "package acme;\npublic class Result<T> { private int code; private T data; public static <T> Result<T> ok(T data) { return new Result<>(); } }\n",
+        "src/main/java/acme/OrderVO.java": "package acme;\npublic class OrderVO { private String orderNo; private Integer totalCents; }\n",
+        "src/main/java/acme/OrderController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @GetMapping(\"/vo\")\n  public Result<?> getVo() { OrderVO vo = new OrderVO(); return Result.ok(vo); }\n}\n",
+        "web/src/api/order.ts": "import axios from 'axios';\nexport interface OrderResp { orderNo: string; missingTotal: number }\nexport const fetchVo = () => axios.get<OrderResp>('/api/orders/vo');\n"
+      },
+      "command": "check_all",
+      "assert_high_codes": ["DTO_FIELD_MISSING"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "JVM_08_result_generic_local_var_folding_clean",
+      "category": "dto_folding",
+      "files": {
+        "src/main/java/acme/Result.java": "package acme;\npublic class Result<T> { private int code; private T data; public static <T> Result<T> ok(T data) { return new Result<>(); } }\n",
+        "src/main/java/acme/OrderVO.java": "package acme;\npublic class OrderVO { private String orderNo; private Integer totalCents; }\n",
+        "src/main/java/acme/OrderController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @GetMapping(\"/vo\")\n  public Result<OrderVO> getVo() { return Result.ok(new OrderVO()); }\n}\n",
+        "web/src/api/order.ts": "import axios from 'axios';\nexport interface OrderResp { orderNo: string; totalCents: number }\nexport const fetchVo = () => axios.get<OrderResp>('/api/orders/vo');\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_09_lombok_package_private_data_boolean_is_drift",
+      "category": "lombok_jackson",
+      "files": {
+        "src/main/java/acme/CartItemDTO.java": "package acme;\nimport lombok.Data;\n@Data\npublic class CartItemDTO {\n  boolean isSelected;\n  String skuCode;\n}\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["LOMBOK_BOOLEAN_IS_WIRE_DRIFT"],
+      "assert_target_files": ["src/main/java/acme/CartItemDTO.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_10_lombok_long_precision_loss_risk",
+      "category": "lombok_jackson",
+      "files": {
+        "src/main/java/acme/PayoutDTO.java": "package acme;\nimport lombok.Data;\n@Data\npublic class PayoutDTO {\n  Long payoutId;\n  String remark;\n}\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["JS_PRECISION_LOSS_RISK"],
+      "assert_target_files": ["src/main/java/acme/PayoutDTO.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_11_lombok_long_tostring_serializer_exempt",
+      "category": "lombok_jackson",
+      "files": {
+        "src/main/java/acme/PayoutSafeDTO.java": "package acme;\nimport com.fasterxml.jackson.databind.annotation.JsonSerialize;\nimport com.fasterxml.jackson.databind.ser.std.ToStringSerializer;\nimport lombok.Data;\n@Data\npublic class PayoutSafeDTO {\n  @JsonSerialize(using = ToStringSerializer.class)\n  private Long payoutId;\n  private String remark;\n}\n"
+      },
+      "command": "check_all",
+      "assert_absent_codes": ["JS_PRECISION_LOSS_RISK"],
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_12_jackson_format_conflict_non_contextual",
+      "category": "lombok_jackson",
+      "files": {
+        "src/main/java/acme/PlainDateDeser.java": "package acme;\nimport com.fasterxml.jackson.databind.JsonDeserializer;\npublic class PlainDateDeser extends JsonDeserializer<String> {}\n",
+        "src/main/java/acme/BillFilterDTO.java": "package acme;\nimport com.fasterxml.jackson.annotation.JsonFormat;\nimport com.fasterxml.jackson.databind.annotation.JsonDeserialize;\npublic class BillFilterDTO {\n  @JsonFormat(pattern = \"yyyy-MM-dd\")\n  @JsonDeserialize(using = PlainDateDeser.class)\n  private String billDate;\n}\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["JACKSON_FORMAT_CONFLICT"],
+      "assert_target_files": ["src/main/java/acme/BillFilterDTO.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_13_jackson_format_contextual_deserializer_exempt",
+      "category": "lombok_jackson",
+      "files": {
+        "src/main/java/acme/AwareDateDeser.java": "package acme;\nimport com.fasterxml.jackson.databind.JsonDeserializer;\nimport com.fasterxml.jackson.databind.deser.ContextualDeserializer;\npublic class AwareDateDeser extends JsonDeserializer<String> implements ContextualDeserializer {}\n",
+        "src/main/java/acme/BillFilterDTO.java": "package acme;\nimport com.fasterxml.jackson.annotation.JsonFormat;\nimport com.fasterxml.jackson.databind.annotation.JsonDeserialize;\npublic class BillFilterDTO {\n  @JsonFormat(pattern = \"yyyy-MM-dd\")\n  @JsonDeserialize(using = AwareDateDeser.class)\n  private String billDate;\n}\n"
+      },
+      "command": "check_all",
+      "assert_absent_codes": ["JACKSON_FORMAT_CONFLICT"],
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_14_mp_service_impl_xmlless_write_and_base_mapper_custom",
+      "category": "mybatis_plus",
+      "files": {
+        "src/main/java/acme/TradeItemDO.java": "package acme;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_item\")\npublic class TradeItemDO { private String id; private String status; }\n",
+        "src/main/java/acme/TradeItemMapper.java": "package acme;\nimport com.baomidou.mybatisplus.core.mapper.BaseMapper;\npublic interface TradeItemMapper extends BaseMapper<TradeItemDO> {\n  int markSoldOut(String id);\n}\n",
+        "src/main/resources/mapper/TradeItemMapper.xml": "<mapper namespace=\"acme.TradeItemMapper\">\n  <update id=\"markSoldOut\">UPDATE trade_item SET status='OUT' WHERE id=#{id}</update>\n</mapper>\n",
+        "src/main/java/acme/TradeItemService.java": "package acme;\nimport com.baomidou.mybatisplus.extension.service.IService;\npublic interface TradeItemService extends IService<TradeItemDO> {}\n",
+        "src/main/java/acme/TradeItemServiceImpl.java": "package acme;\nimport com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeItemServiceImpl extends ServiceImpl<TradeItemMapper, TradeItemDO> implements TradeItemService {\n  public void finish(String id) {\n    this.save(new TradeItemDO());\n    baseMapper.markSoldOut(id);\n  }\n}\n"
+      },
+      "command": "brief",
+      "query": "trade_item",
+      "assert_table_writers": ["TradeItemServiceImpl.java"],
+      "assert_brief_hits": ["trade_item", "TradeItemMapper.xml"]
+    },
+    {
+      "id": "JVM_15_mbg_base_result_map_unannotated_pojo",
+      "category": "mybatis_xml",
+      "files": {
+        "db/V1__init.sql": "CREATE TABLE shop_coupon (id VARCHAR(32) PRIMARY KEY, title VARCHAR(64));\n",
+        "src/main/java/acme/ShopCoupon.java": "package acme;\npublic class ShopCoupon { private String id; private String title; }\n",
+        "src/main/java/acme/ShopCouponMapper.java": "package acme;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface ShopCouponMapper { ShopCoupon selectByPrimaryKey(String id); }\n",
+        "src/main/resources/mapper/ShopCouponMapper.xml": "<mapper namespace=\"acme.ShopCouponMapper\">\n  <resultMap id=\"BaseResultMap\" type=\"acme.ShopCoupon\">\n    <id column=\"id\" property=\"id\"/>\n    <result column=\"title\" property=\"title\"/>\n    <result column=\"discount_rate\" property=\"discountRate\"/>\n  </resultMap>\n  <select id=\"selectByPrimaryKey\" resultMap=\"BaseResultMap\">SELECT id, title, discount_rate FROM shop_coupon WHERE id=#{id}</select>\n</mapper>\n"
+      },
+      "git_edits": {
+        "db/V2__alter.sql": "ALTER TABLE shop_coupon ADD COLUMN expire_at VARCHAR(32);\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["DDL_COLUMN_UNSYNCED"],
+      "assert_target_files": ["src/main/java/acme/ShopCoupon.java"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "JVM_16_cross_xml_sql_include_backtick_db_table",
+      "category": "mybatis_xml",
+      "files": {
+        "src/main/resources/mapper/CommonCols.xml": "<mapper namespace=\"acme.CommonCols\">\n  <sql id=\"BaseCols\">id, status</sql>\n</mapper>\n",
+        "src/main/resources/mapper/LedgerMapper.xml": "<mapper namespace=\"acme.LedgerMapper\">\n  <select id=\"findAll\">SELECT <include refid=\"acme.CommonCols.BaseCols\"/> FROM `mall_db`.`account_ledger`</select>\n  <update id=\"touchAll\">UPDATE `mall_db`.`account_ledger` SET status = 'SYNCED'</update>\n</mapper>\n",
+        "src/main/java/acme/LedgerMapper.java": "package acme;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface LedgerMapper { void findAll(); void touchAll(); }\n"
+      },
+      "command": "brief",
+      "query": "account_ledger",
+      "assert_brief_hits": ["account_ledger", "LedgerMapper.xml"]
+    },
+    {
+      "id": "JVM_17_dynamic_xml_where_if_set_foreach",
+      "category": "mybatis_xml",
+      "files": {
+        "src/main/java/acme/BatchMapper.java": "package acme;\nimport org.apache.ibatis.annotations.Mapper;\nimport java.util.List;\n@Mapper\npublic interface BatchMapper { int bulkUpdate(List<String> ids, String status); }\n",
+        "src/main/resources/mapper/BatchMapper.xml": "<mapper namespace=\"acme.BatchMapper\">\n  <update id=\"bulkUpdate\">\n    UPDATE batch_task\n    <set>\n      <if test=\"status != null\">status = #{status},</if>\n    </set>\n    <where>\n      id IN\n      <foreach collection=\"ids\" item=\"id\" open=\"(\" separator=\",\" close=\")\">#{id}</foreach>\n    </where>\n  </update>\n</mapper>\n"
+      },
+      "command": "brief",
+      "query": "batch_task",
+      "assert_brief_hits": ["batch_task", "BatchMapper.xml"],
+      "assert_table_writers": ["BatchMapper"]
+    },
+    {
+      "id": "JVM_18_4hop_private_helper_write_closure",
+      "category": "write_closure",
+      "files": {
+        "src/main/java/acme/StockMapper.java": "package acme;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface StockMapper { int deduct(String sku); }\n",
+        "src/main/resources/mapper/StockMapper.xml": "<mapper namespace=\"acme.StockMapper\">\n  <update id=\"deduct\">UPDATE warehouse_stock SET qty = qty - 1 WHERE sku = #{sku}</update>\n</mapper>\n",
+        "src/main/java/acme/StockService.java": "package acme;\nimport org.springframework.stereotype.Service;\n@Service\npublic class StockService {\n  private final StockMapper stockMapper;\n  public StockService(StockMapper m) { this.stockMapper = m; }\n  public void reserve(String sku) { step1(sku); }\n  private void step1(String sku) { step2(sku); }\n  private void step2(String sku) { step3(sku); }\n  private void step3(String sku) { stockMapper.deduct(sku); }\n}\n"
+      },
+      "command": "brief",
+      "query": "warehouse_stock",
+      "assert_table_writers": ["StockService.java"]
+    },
+    {
+      "id": "JVM_19_async_aftercommit_scheduled_deferred_writers",
+      "category": "deferred_writers",
+      "files": {
+        "src/main/java/acme/MailMapper.java": "package acme;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface MailMapper { int markSent(String id); }\n",
+        "src/main/resources/mapper/MailMapper.xml": "<mapper namespace=\"acme.MailMapper\">\n  <update id=\"markSent\">UPDATE mail_outbox SET state = 'SENT' WHERE id = #{id}</update>\n</mapper>\n",
+        "src/main/java/acme/AsyncMailer.java": "package acme;\nimport org.springframework.scheduling.annotation.Async;\nimport org.springframework.stereotype.Component;\n@Component\npublic class AsyncMailer {\n  private final MailMapper mailMapper;\n  public AsyncMailer(MailMapper m) { this.mailMapper = m; }\n  @Async\n  public void sendLater(String id) { mailMapper.markSent(id); }\n}\n",
+        "src/main/java/acme/TxSyncMailer.java": "package acme;\nimport org.springframework.stereotype.Service;\nimport org.springframework.transaction.support.TransactionSynchronization;\nimport org.springframework.transaction.support.TransactionSynchronizationManager;\n@Service\npublic class TxSyncMailer {\n  private final MailMapper mailMapper;\n  public TxSyncMailer(MailMapper m) { this.mailMapper = m; }\n  public void sendAfterTx(String id) {\n    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {\n      @Override public void afterCommit() { mailMapper.markSent(id); }\n    });\n  }\n}\n",
+        "src/main/java/acme/RetryMailJob.java": "package acme;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n@Component\npublic class RetryMailJob {\n  private final MailMapper mailMapper;\n  public RetryMailJob(MailMapper m) { this.mailMapper = m; }\n  @Scheduled(fixedDelay = 60000)\n  public void retry() { mailMapper.markSent(\"1\"); }\n}\n"
+      },
+      "command": "brief",
+      "query": "mail_outbox",
+      "assert_table_writers": [
+        "deferred:AsyncMailer.java",
+        "deferred:TxSyncMailer.java",
+        "deferred:RetryMailJob.java"
+      ]
+    },
+    {
+      "id": "JVM_20_spring_aop_proxy_self_invocation",
+      "category": "spring_aop",
+      "files": {
+        "src/main/java/acme/PayService.java": "package acme;\nimport org.springframework.stereotype.Service;\nimport org.springframework.transaction.annotation.Transactional;\n@Service\npublic class PayService {\n  public void entry(String id) { this.commitTx(id); }\n  @Transactional\n  public void commitTx(String id) { System.out.println(id); }\n}\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["SPRING_PROXY_SELF_INVOCATION"],
+      "assert_target_files": ["src/main/java/acme/PayService.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_21_sibling_override_asymmetry",
+      "category": "oop_asymmetry",
+      "files": {
+        "src/main/java/acme/PayChannel.java": "package acme;\npublic interface PayChannel { void refund(String id); }\n",
+        "src/main/java/acme/CardPayChannel.java": "package acme;\npublic class CardPayChannel implements PayChannel {\n  @Override\n  public void refund(String id) {\n    int step = 1;\n  }\n}\n",
+        "src/main/java/acme/WalletPayChannel.java": "package acme;\npublic class WalletPayChannel implements PayChannel {\n  @Override\n  public void refund(String id) {\n    int step = 1;\n  }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/CardPayChannel.java": "package acme;\npublic class CardPayChannel implements PayChannel {\n  @Override\n  public void refund(String id) {\n    int step = 2;\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["SIBLING_OVERRIDE_ASYMMETRY"],
+      "assert_target_files": ["src/main/java/acme/WalletPayChannel.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_22_kotlin_spring_controller_and_fe_match",
+      "category": "kotlin_spring",
+      "files": {
+        "src/main/kotlin/acme/MemberController.kt": "package acme\nimport org.springframework.web.bind.annotation.*\n@RestController\n@RequestMapping(\"/api/members\")\nclass MemberController {\n  @GetMapping(\"/profile\")\n  fun profile(): String = \"ok\"\n}\n",
+        "web/src/api/member.ts": "import axios from 'axios'\nexport const fetchProfile = () => axios.get('/api/members/profile')\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_23_kotlin_boolean_vs_nullable_boolean_is_drift",
+      "category": "kotlin_spring",
+      "files": {
+        "src/main/kotlin/acme/FlagDTO.kt": "package acme\ndata class FlagDTO(val isActive: Boolean, val isVerified: Boolean?)\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["LOMBOK_BOOLEAN_IS_WIRE_DRIFT"],
+      "assert_target_files": ["src/main/kotlin/acme/FlagDTO.kt"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "JVM_24_junit_affected_tests_in_brief",
+      "category": "affected_tests",
+      "files": {
+        "src/main/java/acme/RefundService.java": "package acme;\nimport org.springframework.stereotype.Service;\n@Service\npublic class RefundService {\n  public String issueRefund(String orderId) { return orderId; }\n}\n",
+        "src/test/java/acme/RefundServiceTest.java": "package acme;\nimport org.junit.jupiter.api.Test;\npublic class RefundServiceTest {\n  private RefundService refundService;\n  @Test\n  public void testIssueRefund() { refundService.issueRefund(\"O1\"); }\n}\n"
+      },
+      "command": "brief",
+      "query": "RefundService",
+      "assert_affected_tests": ["RefundServiceTest.java"]
+    },
+    {
+      "id": "JVM_25_mybatis_xml_unbound_method_high",
+      "category": "mybatis_xml",
+      "files": {
+        "src/main/java/acme/TicketMapper.java": "package acme;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface TicketMapper {\n  String findById(String id);\n}\n",
+        "src/main/resources/mapper/TicketMapper.xml": "<mapper namespace=\"acme.TicketMapper\">\n  <select id=\"findById\">SELECT id FROM support_ticket WHERE id = #{id}</select>\n</mapper>\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/TicketMapper.java": "package acme;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface TicketMapper {\n  String findById(String id);\n  int closeTicket(String id);\n}\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["UNBOUND_MAPPER_XML_METHOD"],
+      "assert_target_files": ["src/main/resources/mapper/TicketMapper.xml"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "JVM_26_aspect_around_advises_service",
+      "category": "spring_aop",
+      "files": {
+        "src/main/java/acme/AuditAspect.java": "package acme;\nimport org.aspectj.lang.annotation.Aspect;\nimport org.aspectj.lang.annotation.Around;\nimport org.springframework.stereotype.Component;\n@Aspect\n@Component\npublic class AuditAspect {\n  @Around(\"execution(* acme.OrderAuditService.*(..))\")\n  public Object wrap() { return null; }\n}\n",
+        "src/main/java/acme/OrderAuditService.java": "package acme;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OrderAuditService {\n  public void record(String id) {}\n}\n"
+      },
+      "command": "brief",
+      "query": "OrderAuditService",
+      "assert_brief_hits": ["AuditAspect.java"]
+    }
+  ]
+}

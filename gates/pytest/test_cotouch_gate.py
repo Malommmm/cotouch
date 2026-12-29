@@ -87,10 +87,14 @@ class CotouchNativeGateTest(unittest.TestCase):
     def test_golden_vectors_if_present(self) -> None:
         here = Path(__file__).resolve()
         for parent in [here.parent] + list(here.parents):
-            cand = parent / "engine/cotouch/fingerprint_vectors.json"
-            if cand.is_file():
-                self.assertGreaterEqual(verify_vectors_file(cand), 2)
-                return
+            for rel in ("gates/fingerprint_vectors.json", "fingerprint_vectors.json"):
+                cand = parent / rel
+                if cand.is_file():
+                    self.assertGreaterEqual(verify_vectors_file(cand), 3)
+                    return
+        if len(here.parents) > 1 and here.parents[1].name == "gates":
+            self.fail(f"gates/fingerprint_vectors.json not found from {here}")
+        self.skipTest("fingerprint_vectors.json not bundled")
 
     def test_live_workspace_watermarks_if_configured(self) -> None:
         graph_rel = (os.environ.get("COTOUCH_DIR") or "docs/cotouch").strip("/")

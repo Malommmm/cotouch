@@ -1,11 +1,56 @@
-# Public Multi-Stack Benchmark Suite (`Benchmark Schema v3`)
+# Public Multi-Stack Benchmark Suite (`v5.0.0` Native Rust Gate & Legacy `Schema v3` Baseline)
 
-Every metric in this directory is generated on public open-source repositories in **100% Zero-Doc Mode** (`0` hand-written `docs/cotouch/*.md` files, `0` third-party Python dependencies for `cotouch`).
+Every metric below is generated on public open-source repositories in **100% Zero-Doc Mode** (`0` hand-written `docs/cotouch/*.md` files, `0` external LLM API calls, `100%` offline execution).
+
+## `v5.0.0` Native Rust Real-Repo Benchmark Gate (`target/release/cotouch`, SHA-256 `513c0b3e25c4...`)
+
+All three v5 benchmark runners invoke the compiled native Rust `cotouch` binary (`COTOUCH_BIN` → `target/release/cotouch(.exe)` → `cotouch` on `PATH`) with **zero** Python `engine/` imports:
+
+```bash
+cargo build --release -p cotouch-cli
+python benchmarks/run_omission_benchmark.py --out benchmarks/results/omission-benchmark.json
+python benchmarks/run_real_repo_audit.py --out benchmarks/results/real-repo-audit.json
+python benchmarks/run_v5_real_repo_gate.py --out benchmarks/results/v5-multistack-gate.json
+```
+
+Committed v5 raw JSON artifacts: [`results/v5-multistack-gate.json`](results/v5-multistack-gate.json) · [`results/real-repo-audit.json`](results/real-repo-audit.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)
+
+### A. Multi-Stack Cold / Warm Native CLI Latency & Graph Scale (7 Established OSS Repos + 1 Rust Axum/SQLx Repo)
+
+| Repository (`Pinned Commit`) | Ecosystem | Indexed Files | Nodes / Edges | Extracted (`EP / Table / Store / XML / Type / Regions`) | Channels (`Event / Cache / Lock / Perm`) | Cold CLI → Warm CLI Median | `check --all` (`H / M`) |
+| --- | --- | ---: | :---: | :---: | :---: | :---: | :---: |
+| [`elunez/eladmin`](https://github.com/elunez/eladmin) (`6d7cddc64178`) | Spring Boot + JPA + Redis + RBAC | 503 | `1,314 / 1,226` | `144 / 37 / 0 / 0 / 224 / 1,031` | `0 / 0 / 0 / 8` | `1,306.9 ms` → **`302.4 ms`** | `3 / 67` |
+| [`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot) (`909c80430912`) | Java + Vue 3 Monorepo | 2,869 | `6,797 / 5,897` | `1,017 / 175 / 12 / 64 / 959 / 6,054` | `1 / 13 / 0 / 277` | `49,557.8 ms` → **`1,064.7 ms`** | `14 / 307` |
+| [`Netflix/dispatch`](https://github.com/Netflix/dispatch) (`dd2837e82a0b`) | Python FastAPI + SQLAlchemy + Vue | 1,307 | `2,794 / 1,597` | `336 / 17 / 0 / 0 / 322 / 2,596` | `0 / 0 / 0 / 0` | `5,226.2 ms` → **`416.1 ms`** | `111 / 2` |
+| [`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin) (`02d4399d7c0f`) | Pure Vue 3 + Pinia + TS | 483 | `711 / 49` | `3 / 0 / 6 / 0 / 90 / 1,661` | `0 / 0 / 0 / 3` | `1,186.9 ms` → **`293.8 ms`** | `0 / 0` |
+| [`macrozheng/mall`](https://github.com/macrozheng/mall) (`dcaa93b31503`) | Java Spring + MyBatis XML | 642 | `1,797 / 1,714` | `239 / 76 / 0 / 104 / 293 / 0` | `2 / 0 / 0 / 0` | `1,512.3 ms` → **`324.3 ms`** | `15 / 102` |
+| [`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro) (`8a508568ae57`) | Java Spring + MyBatis-Plus (7k+ files) | 8,653 | `46,508 / 212,678` | `3,565 / 618 / 0 / 29 / 6,123 / 33` | `8 / 3 / 2 / 1,477` | `35,380.1 ms` → **`2,653.8 ms`** | `339 / 4,506` |
+| [`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus) (`835246ebeb7b`) | Java + `BaseMapperPlus<T,V>` | 827 | `2,693 / 2,173` | `296 / 91 / 0 / 32 / 665 / 0` | `12 / 19 / 0 / 145` | `1,699.1 ms` → **`520.8 ms`** | `7 / 133` |
+| [`launchbadge/realworld-axum-sqlx`](https://github.com/launchbadge/realworld-axum-sqlx) (`f1b256547732`) | Rust Axum + SQLx + Postgres Migrations | 16 | `53 / 48` | `10 / 5 / 0 / 0 / 21 / 0` | `0 / 0 / 0 / 0` | `291.7 ms` → **`181.7 ms`** | `0 / 6` |
+
+### B. `v5.0.0` Accuracy, False-Block & Giant-Page `slice` Gates
+
+| Gate | Result | Threshold | Status |
+| --- | :---: | :---: | :---: |
+| **Omission Benchmark (`run_omission_benchmark.py`)** | `10/10` (`100.0%`) caught, `0/6` (`0.0%`) false alarms, **`F1 = 1.0000`** *(total `6.171 s` on Windows, avg CLI `227.88 ms`; F07 reports native code `FE_ORPHAN_API`)* | `10/10`, `0/6`, `F1 = 1.0` | PASS |
+| **80-Commit Real-Repo Audit (`run_real_repo_audit.py`)** | `mall` (`40`) + `RuoYi-Vue-Plus` (`40`): **`0/80` (`0.0%`)** `--strict` `HIGH` false blocks; **`3/80` (`3.8%`)** `MEDIUM` reminders (`dcaa93b3`, `ae882b8e`, `56b73f04`) | `0.0%` `HIGH`, `< 5.0%` `MEDIUM` | PASS |
+| **13-Case Real-Repo Adversarial Suite** | **`6/6`** faults caught with exact strict exit codes (`MALL_F1..F3` exit 1; `MALL_F4..F5`, `RVP_F6` exit 0); **`0/7`** false alarms (`MALL_N5` suppressed `3` via inline `cotouch-ack`; `91a71f5c` & `42b5dd19` clean) | `6/6` caught, `0/7` false alarms | PASS |
+| **93-Commit Multi-Stack Gate (`run_v5_real_repo_gate.py`)** | `mall` (`40`, `0H/1M`) + `RuoYi-Vue-Plus` (`40`, `0H/2M`) + `realworld-axum-sqlx` (`13`, `0H/0M`): **`0/93` (`0.0%`)** `HIGH`, **`3/93` (`3.2%`)** `MEDIUM` | `>= 80` commits, `0.0%` `HIGH`, `< 5.0%` `MEDIUM` | PASS |
+| **Giant-Page `cotouch slice` (3,200-line Vue SFC fixture)** | **`15 / 3,200`** lines (**`99.53%`** compressed), warm CLI **`56.09 ms`** median (`67.93 ms` p95); Rust library hot `slice_region` (`slicer_test`, 3,216-line CRLF Chinese Vue): **`2.401 ms`** (`41 / 3,216` lines, `98.7%` compressed) | `>= 85%` compression, `< 30 ms` lib, `< 70 ms` warm CLI | PASS |
+
+- **Omission baseline comparison (`v5.0.0`, `Schema v2`)**: `compiler_and_syntax_gate` `0/10` (`F1 0.0000`), `direct_call_graph_1hop` `1/10` & `5/6` false alarms (`F1 0.1250`), `naive_import_1hop_guard` `2/10` & `6/6` false alarms (`F1 0.2222`), **`cotouch check` `10/10` & `0/6` false alarms (`F1 1.0000`)**.
+- **Real-OSS giant-SFC observation (honest gap & post-gate fix)**: None of the 3 cloned frontend OSS repos contained a single SFC `>= 3,000` lines; the largest was `jeecgboot-vue3/src/views/super/airag/aiapp/components/AiAppSettingModal.vue` (`2,106` lines, warm CLI `791.22 ms` including full 2,869-file index check), which exposed a `defineComponent({ setup() })` + Vben `<BasicModal>` extraction gap during the frozen gate run — fixed immediately afterward in `sfc_vue` (`options_style.rs`, `script_builder.rs`, `helpers.rs`) and covered by `test_vue3_define_component_setup_and_vben_basic_modal_giant_sfc_slice`.
+
+---
+
+## Historical `v2.9` / `v3.0` Python Engine Baseline (`Schema v3` Reference)
+
+The sections below retain the prior Python-engine `Recall@k`, `codebase-memory-mcp 0.12.1`, and `GitNexus 1.6.12` comparison artifacts for historical reference (`eladmin.json`, `jeecg-boot.json`, `netflix-dispatch.json`, `vue-pure-admin.json`, `mall.json`, `ruoyi-vue-pro.json`, `ruoyi-vue-plus.json`, `dual-repo-benchmark.json`, `token-savings-benchmark.json`).
 
 ## Methodological & Anti-Overfitting Guarantees (`Schema v3`)
 
 1. **Transparent Freeze & Split Provenance (`v2.8` vs `v2.9`)**:
-   - **Fresh Post-Freeze `v2.9.0` Blind Holdout**: Before cloning or evaluating **[`elunez/eladmin`](https://github.com/elunez/eladmin)** (`6d7cddc64178`, 21k+★ Spring Boot + JPA `@Entity` + `@Query` + Redis + `@PreAuthorize` RBAC), all 23 `engine/cotouch/*.py` files were frozen at `v2.9.0` (**`SHA-256: 7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47`**, verified via `benchmarks/run_real_repo_audit.py`) and never modified afterward.
+   - **Fresh Post-Freeze `v2.9.0` Blind Holdout**: Before cloning or evaluating **[`elunez/eladmin`](https://github.com/elunez/eladmin)** (`6d7cddc64178`, 21k+★ Spring Boot + JPA `@Entity` + `@Query` + Redis + `@PreAuthorize` RBAC), all 23 legacy Python engine files (retired in `v5.0.0`) were frozen at `v2.9.0` (**`SHA-256: 7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47`**) and never modified afterward.
    - **Prior `v2.8` Holdouts (Re-evaluated at `v2.9`)**: **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**, **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)**, and **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)** were originally selected as blind holdouts at `v2.8.0` and re-evaluated after `v2.9.0`'s channel and incremental-cache upgrades; we label them `blind-at-v28-reevaluated-v29` rather than claiming untouched `v2.9` blindness.
    - **Development Benchmarks**: **[`macrozheng/mall`](https://github.com/macrozheng/mall)**, **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**, and **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**.
 2. **Symmetric Top-`k` Truncation (`k = 10, 20, 38, 71`)**: Every ranked method produces an ordered candidate list `ordered` and is strictly truncated to `ordered[:k]` (`maxPredictedFiles <= k` on both sides).
@@ -22,33 +67,17 @@ Every metric in this directory is generated on public open-source repositories i
 ## Reproduce Any Repository in One Command
 
 ```bash
-# Post-freeze v2.9.0 untouched blind holdout (Spring Boot + JPA + Redis + @PreAuthorize RBAC)
-python benchmarks/run_oss_benchmark.py --preset eladmin          --with-codebase-memory --out benchmarks/results/eladmin.json
-
-# Prior v2.8 multi-stack holdouts re-evaluated at v2.9 (Java+Vue3, Python FastAPI, Pure Vue3+Pinia)
-python benchmarks/run_oss_benchmark.py --preset jeecg-boot       --with-codebase-memory --out benchmarks/results/jeecg-boot.json
-python benchmarks/run_oss_benchmark.py --preset netflix-dispatch --with-codebase-memory --out benchmarks/results/netflix-dispatch.json
-python benchmarks/run_oss_benchmark.py --preset vue-pure-admin   --with-codebase-memory --out benchmarks/results/vue-pure-admin.json
-
-# Development & prior Java benchmarks
-python benchmarks/run_oss_benchmark.py --preset mall             --with-codebase-memory --out benchmarks/results/mall.json
-python benchmarks/run_oss_benchmark.py --preset ruoyi-vue-pro    --with-codebase-memory --out benchmarks/results/ruoyi-vue-pro.json
-python benchmarks/run_oss_benchmark.py --preset ruoyi-vue-plus   --with-codebase-memory --out benchmarks/results/ruoyi-vue-plus.json
-
 # Real-repository 80-commit historical false-block replay + 13 adversarial fault/benign injections (mall + RuoYi-Vue-Plus)
 python benchmarks/run_real_repo_audit.py --out benchmarks/results/real-repo-audit.json
 
-# Controlled 10-fault + 6-clean-control cross-layer omission benchmark (with codebase-memory-mcp)
-python benchmarks/run_omission_benchmark.py --with-codebase-memory --out benchmarks/results/omission-benchmark.json
+# Controlled 10-fault + 6-clean-control cross-layer omission benchmark (native Rust CLI, offline)
+python benchmarks/run_omission_benchmark.py --out benchmarks/results/omission-benchmark.json
 
-# Separated Dual-Repo (Frontend Git Repo + Backend Git Repo) full-stack benchmark (mall + mall-admin-web & ruoyi-vue-pro + yudao-ui-admin-vue3)
-python benchmarks/run_dual_repo_benchmark.py --workspace <dir-with-repo-pairs> --out benchmarks/results/dual-repo-benchmark.json
-
-# Pre-edit exploration token & turn savings benchmark (steelmanned grep+read vs cotouch brief/query/api-impact across eladmin + mall dual-repo)
-python benchmarks/run_token_savings_benchmark.py --workspace /tmp/cotouch-bench-repos --out benchmarks/results/token-savings-benchmark.json
+# Multi-stack v5 real-repo gate across mall, RuoYi-Vue-Plus, and realworld-axum-sqlx (native Rust CLI, offline)
+python benchmarks/run_v5_real_repo_gate.py --out benchmarks/results/v5-multistack-gate.json
 ```
 
-*(Omit `--with-codebase-memory` to run 100% offline with zero external binary download.)*
+*(Historical `v2.9`/`v3.0` Python-engine runners — `run_oss_benchmark.py`, `run_dual_repo_benchmark.py`, and `run_token_savings_benchmark.py` — were retired in `v5.0.0` alongside the legacy Python engine; their frozen raw JSON outputs remain under `benchmarks/results/` for reference.)*
 
 Committed raw JSON artifacts:
 - [`results/token-savings-benchmark.json`](results/token-savings-benchmark.json) · [`results/dual-repo-benchmark.json`](results/dual-repo-benchmark.json) · [`results/eladmin.json`](results/eladmin.json) · [`results/real-repo-audit.json`](results/real-repo-audit.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)

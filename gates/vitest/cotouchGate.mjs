@@ -96,9 +96,20 @@ export function fingerprint(rootDir, rels) {
 
 test("Fingerprint Spec v1 matches shared golden vectors (Python <-> Java <-> Node parity)", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const cand = path.resolve(here, "../../engine/cotouch/fingerprint_vectors.json");
-  if (!fs.existsSync(cand)) return;
+  const candidates = [
+    path.resolve(here, "../fingerprint_vectors.json"),
+    path.resolve(here, "../../gates/fingerprint_vectors.json"),
+    path.resolve(here, "fingerprint_vectors.json"),
+  ];
+  const cand = candidates.find((p) => fs.existsSync(p));
+  if (!cand) {
+    if (path.basename(path.dirname(here)) === "gates") {
+      assert.fail(`gates/fingerprint_vectors.json not found from ${here}`);
+    }
+    return;
+  }
   const doc = JSON.parse(fs.readFileSync(cand, "utf8"));
+  let count = 0;
   for (const c of doc.cases) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ct-vec-"));
     try {
@@ -111,10 +122,12 @@ test("Fingerprint Spec v1 matches shared golden vectors (Python <-> Java <-> Nod
       const rels = fpWalk(tmp, c.walkBase).filter((r) => exts.has(extOf(r)));
       assert.deepEqual(rels, c.expectedRels, c.name);
       assert.equal(fingerprint(tmp, rels), c.expectedFingerprint, c.name);
+      count += 1;
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
+  assert.ok(count >= 3, `Expected >= 3 golden vectors, got ${count}`);
 });
 
 test("Live workspace three-watermark verification (when COTOUCH_ROOT is set)", () => {

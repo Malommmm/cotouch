@@ -1,0 +1,580 @@
+{
+  "gateSchemaVersion": 1,
+  "engine": "native-rust",
+  "cotouchVersion": "5.0.0",
+  "binarySha256": "513c0b3e25c462ec4c2b3f3f06830c96cb66c6fef102a77a872afeafcb5207f8",
+  "binarySource": "target/release/cotouch.exe",
+  "elapsedSec": 314.29,
+  "repositories": [
+    {
+      "id": "eladmin",
+      "repo": "elunez/eladmin",
+      "commit": "6d7cddc64178",
+      "ecosystem": "Spring Boot + JPA + Redis + RBAC",
+      "coldCliMs": 1306.94,
+      "warmCliMedianMs": 302.41,
+      "checkAllCliMs": 176.63,
+      "checkAllHighCount": 3,
+      "checkAllMediumCount": 67,
+      "graph": {
+        "indexedFiles": 503,
+        "totalNodes": 1314,
+        "totalEdges": 1226,
+        "pageRegions": 1031,
+        "endpoints": 144,
+        "tables": 37,
+        "stores": 0,
+        "mapperXmls": 0,
+        "typeContracts": 224,
+        "macroCalls": 0,
+        "nodeKinds": {
+          "component": 227,
+          "endpoint": 144,
+          "enum_type": 11,
+          "file": 521,
+          "gateway_config": 1,
+          "interface_trait": 67,
+          "perm_code": 8,
+          "table": 37,
+          "test_case": 74,
+          "type_contract": 224
+        },
+        "edgeRelations": {
+          "ACCEPTS_TYPE": 43,
+          "ADVISES_AOP": 23,
+          "DISPATCHES_ENUM": 29,
+          "EMBEDS_STRUCT": 38,
+          "GUARDS_AUTH": 18,
+          "IMPLEMENTS": 63,
+          "READS_TABLE": 425,
+          "RETURNS_TYPE": 38,
+          "REWRITES_ROUTE": 2,
+          "RE_EXPORTS": 5,
+          "TESTS_TARGET": 411,
+          "WRITES_TABLE": 131
+        }
+      }
+    },
+    {
+      "id": "jeecg-boot",
+      "repo": "jeecgboot/JeecgBoot",
+      "commit": "909c80430912",
+      "ecosystem": "Java + Vue 3 Monorepo",
+      "coldCliMs": 49557.79,
+      "warmCliMedianMs": 1064.68,
+      "checkAllCliMs": 848.35,
+      "checkAllHighCount": 14,
+      "checkAllMediumCount": 307,
+      "graph": {
+        "indexedFiles": 2869,
+        "totalNodes": 6797,
+        "totalEdges": 5897,
+        "pageRegions": 6054,
+        "endpoints": 1017,
+        "tables": 175,
+        "stores": 12,
+        "mapperXmls": 64,
+        "typeContracts": 959,
+        "macroCalls": 0,
+        "nodeKinds": {
+          "cache_key": 13,
+          "component": 988,
+          "endpoint": 1017,
+          "enum_type": 93,
+          "event_topic": 1,
+          "file": 2892,
+          "interface_trait": 171,
+          "mapper_xml": 64,
+          "perm_code": 277,
+          "store": 12,
+          "table": 175,
+          "test_case": 135,
+          "type_contract": 959
+        },
+        "edgeRelations": {
+          "ACCEPTS_TYPE": 210,
+          "ADVISES_AOP": 32,
+          "BINDS_XML": 64,
+          "DISPATCHES_ENUM": 120,
+          "EMBEDS_STRUCT": 91,
+          "EVICTS_CACHE": 14,
+          "GUARDS_AUTH": 352,
+          "IMPLEMENTS": 195,
+          "PUBLISHES_EVENT": 4,
+          "READS_CACHE": 18,
+          "READS_STORE": 94,
+          "READS_TABLE": 2560,
+          "RETURNS_TYPE": 469,
+          "RE_EXPORTS": 109,
+          "TESTS_TARGET": 406,
+          "WRITES_STORE": 82,
+          "WRITES_TABLE": 1077
+        }
+      }
+    },
+    {
+      "id": "netflix-dispatch",
+      "repo": "Netflix/dispatch",
+      "commit": "dd2837e82a0b",
+      "ecosystem": "Python FastAPI + SQLAlchemy + Vue",
+      "coldCliMs": 5226.21,
+      "warmCliMedianMs": 416.15,
+      "checkAllCliMs": 365.19,
+      "checkAllHighCount": 111,
+      "checkAllMediumCount": 2,
+      "graph": {
+        "indexedFiles": 1307,
+        "totalNodes": 2794,
+        "totalEdges": 1597,
+        "pageRegions": 2596,
+        "endpoints": 336,
+        "tables": 17,
+        "stores": 0,
+        "mapperXmls": 0,
+        "typeContracts": 322,
+        "macroCalls": 0,
+        "nodeKinds": {
+          "component": 97,
+          "endpoint": 336,
+          "enum_type": 23,
+          "fe_call": 283,
+          "file": 1306,
+          "table": 17,
+          "test_case": 410,
+          "type_contract": 322
+        },
+        "edgeRelations": {
+          "ACCEPTS_TYPE": 377,
+          "CALLS_HTTP": 283,
+          "DISPATCHES_ENUM": 9,
+          "EMBEDS_STRUCT": 14,
+          "READS_TABLE": 38,
+          "RETURNS_TYPE": 788,
+          "TESTS_TARGET": 85,
+          "WRITES_TABLE": 3
+        }
+      }
+    },
+    {
+      "id": "vue-pure-admin",
+      "repo": "pure-admin/vue-pure-admin",
+      "commit": "02d4399d7c0f",
+      "ecosystem": "Pure Vue 3 + Pinia + TS",
+      "coldCliMs": 1186.91,
+      "warmCliMedianMs": 293.79,
+      "checkAllCliMs": 193.1,
+      "checkAllHighCount": 0,
+      "checkAllMediumCount": 0,
+      "graph": {
+        "indexedFiles": 483,
+        "totalNodes": 711,
+        "totalEdges": 49,
+        "pageRegions": 1661,
+        "endpoints": 3,
+        "tables": 0,
+        "stores": 6,
+        "mapperXmls": 0,
+        "typeContracts": 90,
+        "macroCalls": 0,
+        "nodeKinds": {
+          "component": 122,
+          "endpoint": 3,
+          "fe_call": 4,
+          "file": 483,
+          "perm_code": 3,
+          "store": 6,
+          "type_contract": 90
+        },
+        "edgeRelations": {
+          "CALLS_HTTP": 4,
+          "COCHANGES_WITH": 2,
+          "GUARDS_AUTH": 3,
+          "RE_EXPORTS": 40
+        }
+      }
+    },
+    {
+      "id": "mall",
+      "repo": "macrozheng/mall",
+      "commit": "dcaa93b31503",
+      "ecosystem": "Java Spring + MyBatis XML",
+      "coldCliMs": 1512.26,
+      "warmCliMedianMs": 324.3,
+      "checkAllCliMs": 230.89,
+      "checkAllHighCount": 15,
+      "checkAllMediumCount": 102,
+      "graph": {
+        "indexedFiles": 642,
+        "totalNodes": 1797,
+        "totalEdges": 1714,
+        "pageRegions": 0,
+        "endpoints": 239,
+        "tables": 76,
+        "stores": 0,
+        "mapperXmls": 104,
+        "typeContracts": 293,
+        "macroCalls": 0,
+        "nodeKinds": {
+          "component": 275,
+          "endpoint": 239,
+          "enum_type": 2,
+          "event_topic": 2,
+          "file": 638,
+          "interface_trait": 159,
+          "mapper_xml": 104,
+          "table": 76,
+          "test_case": 9,
+          "type_contract": 293
+        },
+        "edgeRelations": {
+          "ACCEPTS_TYPE": 55,
+          "ADVISES_AOP": 31,
+          "BINDS_XML": 104,
+          "CONSUMES_EVENT": 1,
+          "DISPATCHES_ENUM": 15,
+          "EMBEDS_STRUCT": 20,
+          "IMPLEMENTS": 59,
+          "PUBLISHES_EVENT": 2,
+          "READS_TABLE": 757,
+          "RETURNS_TYPE": 227,
+          "TESTS_TARGET": 18,
+          "WRITES_TABLE": 425
+        }
+      }
+    },
+    {
+      "id": "ruoyi-vue-pro",
+      "repo": "YunaiV/ruoyi-vue-pro",
+      "commit": "8a508568ae57",
+      "ecosystem": "Java Spring + MyBatis-Plus (7k+ files)",
+      "coldCliMs": 35380.13,
+      "warmCliMedianMs": 2653.82,
+      "checkAllCliMs": 4433.33,
+      "checkAllHighCount": 339,
+      "checkAllMediumCount": 4506,
+      "graph": {
+        "indexedFiles": 8653,
+        "totalNodes": 46508,
+        "totalEdges": 212678,
+        "pageRegions": 33,
+        "endpoints": 3565,
+        "tables": 618,
+        "stores": 0,
+        "mapperXmls": 29,
+        "typeContracts": 6123,
+        "macroCalls": 0,
+        "nodeKinds": {
+          "cache_key": 3,
+          "component": 14084,
+          "endpoint": 3565,
+          "enum_type": 514,
+          "event_topic": 8,
+          "fe_call": 1,
+          "file": 8688,
+          "interface_trait": 1444,
+          "lock_key": 2,
+          "mapper_xml": 29,
+          "perm_code": 1477,
+          "table": 618,
+          "test_case": 9952,
+          "type_contract": 6123
+        },
+        "edgeRelations": {
+          "ACCEPTS_TYPE": 1106,
+          "ADVISES_AOP": 8,
+          "BINDS_XML": 29,
+          "CALLS_HTTP": 1,
+          "CONSUMES_EVENT": 7,
+          "DISPATCHES_ENUM": 8956,
+          "EMBEDS_STRUCT": 2030,
+          "EVICTS_CACHE": 2,
+          "GUARDS_AUTH": 2894,
+          "IMPLEMENTS": 1043,
+          "LOCKS_KEY": 2,
+          "PUBLISHES_EVENT": 4,
+          "READS_CACHE": 2,
+          "READS_TABLE": 18930,
+          "RETURNS_TYPE": 1603,
+          "TESTS_TARGET": 161759,
+          "WRITES_TABLE": 14302
+        }
+      }
+    },
+    {
+      "id": "ruoyi-vue-plus",
+      "repo": "dromara/RuoYi-Vue-Plus",
+      "commit": "835246ebeb7b",
+      "ecosystem": "Java + BaseMapperPlus<T,V>",
+      "coldCliMs": 1699.06,
+      "warmCliMedianMs": 520.77,
+      "checkAllCliMs": 387.62,
+      "checkAllHighCount": 7,
+      "checkAllMediumCount": 133,
+      "graph": {
+        "indexedFiles": 827,
+        "totalNodes": 2693,
+        "totalEdges": 2173,
+        "pageRegions": 0,
+        "endpoints": 296,
+        "tables": 91,
+        "stores": 0,
+        "mapperXmls": 32,
+        "typeContracts": 665,
+        "macroCalls": 0,
+        "nodeKinds": {
+          "cache_key": 19,
+          "component": 162,
+          "endpoint": 296,
+          "enum_type": 29,
+          "event_topic": 12,
+          "file": 870,
+          "gateway_config": 1,
+          "interface_trait": 113,
+          "mapper_xml": 32,
+          "perm_code": 145,
+          "table": 91,
+          "test_case": 258,
+          "type_contract": 665
+        },
+        "edgeRelations": {
+          "ACCEPTS_TYPE": 61,
+          "ADVISES_AOP": 3,
+          "BINDS_XML": 32,
+          "CONSUMES_EVENT": 12,
+          "DISPATCHES_ENUM": 116,
+          "EMBEDS_STRUCT": 135,
+          "EVICTS_CACHE": 25,
+          "GUARDS_AUTH": 208,
+          "IMPLEMENTS": 181,
+          "PUBLISHES_EVENT": 10,
+          "READS_CACHE": 10,
+          "READS_TABLE": 62,
+          "RETURNS_TYPE": 103,
+          "REWRITES_ROUTE": 4,
+          "TESTS_TARGET": 1165,
+          "WRITES_TABLE": 46
+        }
+      }
+    },
+    {
+      "id": "realworld-axum-sqlx",
+      "repo": "launchbadge/realworld-axum-sqlx",
+      "commit": "f1b256547732",
+      "ecosystem": "Rust Axum + SQLx + Postgres Migrations",
+      "coldCliMs": 291.68,
+      "warmCliMedianMs": 181.74,
+      "checkAllCliMs": 63.83,
+      "checkAllHighCount": 0,
+      "checkAllMediumCount": 6,
+      "graph": {
+        "indexedFiles": 16,
+        "totalNodes": 53,
+        "totalEdges": 48,
+        "pageRegions": 0,
+        "endpoints": 10,
+        "tables": 5,
+        "stores": 0,
+        "mapperXmls": 0,
+        "typeContracts": 21,
+        "macroCalls": 0,
+        "nodeKinds": {
+          "endpoint": 10,
+          "file": 16,
+          "table": 5,
+          "test_case": 1,
+          "type_contract": 21
+        },
+        "edgeRelations": {
+          "ACCEPTS_TYPE": 4,
+          "COCHANGES_WITH": 5,
+          "READS_TABLE": 22,
+          "RETURNS_TYPE": 9,
+          "WRITES_TABLE": 8
+        }
+      }
+    }
+  ],
+  "historicalReplaySummary": {
+    "totalCommitsEvaluated": 93,
+    "strictBlockedCommits": 0,
+    "strictFalseBlockRate": 0.0,
+    "commitsWithMediumReminders": 3,
+    "mediumReminderCommitRate": 0.0323,
+    "repositories": [
+      {
+        "repository": "macrozheng/mall",
+        "commitsEvaluated": 40,
+        "strictBlockedCommits": 0,
+        "strictFalseBlockRate": 0.0,
+        "commitsWithMediumReminders": 1,
+        "mediumReminderCommitRate": 0.025,
+        "totalHighFindings": 0,
+        "totalMediumFindings": 3,
+        "avgCheckCliMs": 1848.65,
+        "p95CheckCliMs": 1972.82,
+        "ruleBreakdown": {
+          "MEDIUM:BYPASS_WRITER_UNTOUCHED": 3
+        },
+        "commitsWithAnyFinding": [
+          {
+            "commit": "dcaa93b3",
+            "subject": "支付订单金额改为从数据库订单表中获取",
+            "changedFileCount": 4,
+            "strictExitCode": 0,
+            "highCount": 0,
+            "mediumCount": 3,
+            "codes": [
+              "MEDIUM:BYPASS_WRITER_UNTOUCHED"
+            ],
+            "findings": [
+              {
+                "severity": "MEDIUM",
+                "code": "BYPASS_WRITER_UNTOUCHED",
+                "targetFile": "mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java",
+                "message": "Write method on table 'oms_order' changed while untouched cross-module writer 'OmsOrderServiceImpl.close' exists in mall-admin/src/main/java/com/macro/mall/service/impl/OmsOrderServiceImpl.java"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "BYPASS_WRITER_UNTOUCHED",
+                "targetFile": "mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java",
+                "message": "Write method on table 'oms_order' changed while untouched deferred/job writer 'CancelOrderReceiver.handle' exists in mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "BYPASS_WRITER_UNTOUCHED",
+                "targetFile": "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java",
+                "message": "Write method on table 'oms_order' changed while untouched deferred/job writer 'OrderTimeOutCancelTask.cancelTimeOutOrder' exists in mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "repository": "dromara/RuoYi-Vue-Plus",
+        "commitsEvaluated": 40,
+        "strictBlockedCommits": 0,
+        "strictFalseBlockRate": 0.0,
+        "commitsWithMediumReminders": 2,
+        "mediumReminderCommitRate": 0.05,
+        "totalHighFindings": 0,
+        "totalMediumFindings": 6,
+        "avgCheckCliMs": 2103.39,
+        "p95CheckCliMs": 2406.57,
+        "ruleBreakdown": {
+          "MEDIUM:CACHE_CHANNEL_UNTOUCHED": 4,
+          "MEDIUM:EVENT_CONSUMER_UNTOUCHED": 2
+        },
+        "commitsWithAnyFinding": [
+          {
+            "commit": "ae882b8e",
+            "subject": "update 优化 oss初始化日志",
+            "changedFileCount": 1,
+            "strictExitCode": 0,
+            "highCount": 0,
+            "mediumCount": 4,
+            "codes": [
+              "MEDIUM:CACHE_CHANNEL_UNTOUCHED"
+            ],
+            "findings": [
+              {
+                "severity": "MEDIUM",
+                "code": "CACHE_CHANNEL_UNTOUCHED",
+                "targetFile": "ruoyi-common/ruoyi-common-oss/src/main/java/org/dromara/common/oss/factory/OssFactory.java",
+                "message": "Cache writer/evictor 'SysOssConfigServiceImpl.init' on key 'CacheNames.SYS_OSS_CONFIG' changed while peer 'OssFactory.instance' in ruoyi-common/ruoyi-common-oss/src/main/java/org/dromara/common/oss/factory/OssFactory.java was untouched"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "CACHE_CHANNEL_UNTOUCHED",
+                "targetFile": "ruoyi-modules/ruoyi-system/src/main/java/org/dromara/system/listener/OssConfigChangeListener.java",
+                "message": "Cache writer/evictor 'SysOssConfigServiceImpl.init' on key 'CacheNames.SYS_OSS_CONFIG' changed while peer 'OssConfigChangeListener.refreshOssConfig' in ruoyi-modules/ruoyi-system/src/main/java/org/dromara/system/listener/OssConfigChangeListener.java was untouched"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "CACHE_CHANNEL_UNTOUCHED",
+                "targetFile": "ruoyi-common/ruoyi-common-oss/src/main/java/org/dromara/common/oss/factory/OssFactory.java",
+                "message": "Cache writer/evictor 'SysOssConfigServiceImpl.init' on key 'OssConstant.DEFAULT_CONFIG_KEY' changed while peer 'OssFactory.instance' in ruoyi-common/ruoyi-common-oss/src/main/java/org/dromara/common/oss/factory/OssFactory.java was untouched"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "CACHE_CHANNEL_UNTOUCHED",
+                "targetFile": "ruoyi-modules/ruoyi-system/src/main/java/org/dromara/system/listener/OssConfigChangeListener.java",
+                "message": "Cache writer/evictor 'SysOssConfigServiceImpl.init' on key 'OssConstant.DEFAULT_CONFIG_KEY' changed while peer 'OssConfigChangeListener.refreshOssConfig' in ruoyi-modules/ruoyi-system/src/main/java/org/dromara/system/listener/OssConfigChangeListener.java was untouched"
+              }
+            ]
+          },
+          {
+            "commit": "56b73f04",
+            "subject": "update 更新warm-flow2.0",
+            "changedFileCount": 13,
+            "strictExitCode": 0,
+            "highCount": 0,
+            "mediumCount": 2,
+            "codes": [
+              "MEDIUM:EVENT_CONSUMER_UNTOUCHED"
+            ],
+            "findings": [
+              {
+                "severity": "MEDIUM",
+                "code": "EVENT_CONSUMER_UNTOUCHED",
+                "targetFile": "ruoyi-modules/ruoyi-workflow/src/main/java/org/dromara/workflow/listener/WorkflowSideEffectListener.java",
+                "message": "Publisher 'WorkflowGlobalListener.finish' of event/topic 'WorkflowCopyEvent' changed while consumer 'WorkflowSideEffectListener.handleCopy' in ruoyi-modules/ruoyi-workflow/src/main/java/org/dromara/workflow/listener/WorkflowSideEffectListener.java was untouched"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "EVENT_CONSUMER_UNTOUCHED",
+                "targetFile": "ruoyi-modules/ruoyi-workflow/src/main/java/org/dromara/workflow/listener/WorkflowSideEffectListener.java",
+                "message": "Publisher 'WorkflowGlobalListener.finish' of event/topic 'WorkflowTaskMessageEvent' changed while consumer 'WorkflowSideEffectListener.handleTaskMessage' in ruoyi-modules/ruoyi-workflow/src/main/java/org/dromara/workflow/listener/WorkflowSideEffectListener.java was untouched"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "repository": "launchbadge/realworld-axum-sqlx",
+        "commitsEvaluated": 13,
+        "strictBlockedCommits": 0,
+        "strictFalseBlockRate": 0.0,
+        "commitsWithMediumReminders": 0,
+        "mediumReminderCommitRate": 0.0,
+        "totalHighFindings": 0,
+        "totalMediumFindings": 0,
+        "avgCheckCliMs": 177.06,
+        "p95CheckCliMs": 195.86,
+        "ruleBreakdown": {},
+        "commitsWithAnyFinding": []
+      }
+    ]
+  },
+  "giantPageSliceBenchmarks": [
+    {
+      "label": "deterministic-3200-line-vue-sfc",
+      "kind": "synthetic-fixture",
+      "target": "src/views/OrderWorkspace.vue:submitCoupon",
+      "totalFileLines": 3200,
+      "slicedLines": 15,
+      "compressionPct": 99.53,
+      "regionCount": 4,
+      "warmCliMedianMs": 56.09,
+      "warmCliP95Ms": 67.93
+    },
+    {
+      "label": "real-oss-largest-sfc (jeecg-boot)",
+      "kind": "real-oss",
+      "target": "jeecgboot-vue3/src/views/super/airag/aiapp/components/AiAppSettingModal.vue",
+      "totalFileLines": 2106,
+      "slicedLines": 0,
+      "compressionPct": 100.0,
+      "regionCount": 0,
+      "warmCliMedianMs": 791.22,
+      "warmCliP95Ms": 931.29,
+      "repoId": "jeecg-boot",
+      "file": "jeecgboot-vue3/src/views/super/airag/aiapp/components/AiAppSettingModal.vue"
+    }
+  ],
+  "gateVerdicts": {
+    "commitsAtLeast80": true,
+    "strictHighZeroFalseBlock": true,
+    "mediumBelow5Pct": true,
+    "giantPageSlicePass": true
+  }
+}

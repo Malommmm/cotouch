@@ -1,0 +1,246 @@
+{
+  "suite": "go_python_polyglot",
+  "cases": [
+    {
+      "id": "GO_01_embedded_basemodel_order_no_and_inherited_dto",
+      "category": "go_structs",
+      "files": {
+        "models/order.go": "package models\ntype BaseModel struct {\n\tID string `json:\"id\" gorm:\"column:id\"`\n\tCreatedBy string `json:\"createdBy\" gorm:\"column:created_by\"`\n}\ntype Order struct {\n\tBaseModel\n\tOrderNo string `json:\"orderNo\" gorm:\"column:order_no\"`\n}\nfunc (Order) TableName() string { return \"shop_orders\" }\n",
+        "handlers/order.go": "package handlers\nimport (\n\t\"net/http\"\n\t\"acme/models\"\n\t\"github.com/gin-gonic/gin\"\n)\nfunc Register(r *gin.Engine) {\n\tr.POST(\"/api/go/orders\", func(c *gin.Context) {\n\t\tvar req models.Order\n\t\t_ = c.ShouldBindJSON(&req)\n\t\tc.JSON(http.StatusOK, req)\n\t})\n}\n",
+        "web/src/api/goOrder.ts": "import axios from 'axios';\nexport const createOrder = () => axios.post('/api/go/orders', { id: '1', createdBy: 'u1', orderNo: 'ON-9' });\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GO_02_embedded_basemodel_missing_field_high",
+      "category": "go_structs",
+      "files": {
+        "models/order.go": "package models\ntype BaseModel struct {\n\tID string `json:\"id\" gorm:\"column:id\"`\n}\ntype Order struct {\n\tBaseModel\n\tOrderNo string `json:\"orderNo\" gorm:\"column:order_no\"`\n}\n",
+        "handlers/order.go": "package handlers\nimport (\n\t\"net/http\"\n\t\"acme/models\"\n\t\"github.com/gin-gonic/gin\"\n)\nfunc Register(r *gin.Engine) {\n\tr.POST(\"/api/go/orders\", func(c *gin.Context) {\n\t\tvar req models.Order\n\t\t_ = c.ShouldBindJSON(&req)\n\t\tc.JSON(http.StatusOK, req)\n\t})\n}\n",
+        "web/src/api/goOrder.ts": "import axios from 'axios';\nexport const createOrder = () => axios.post('/api/go/orders', { id: '1', wrongOrderKey: 'ON-9' });\n"
+      },
+      "command": "check_all",
+      "assert_high_codes": ["DTO_FIELD_MISSING"],
+      "assert_target_files": ["web/src/api/goOrder.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GO_03_tablename_and_gorm_write_read_isolation",
+      "category": "go_gorm",
+      "files": {
+        "repo/wallet.go": "package repo\nimport \"gorm.io/gorm\"\ntype Wallet struct { ID string }\nfunc (Wallet) TableName() string { return \"pay_wallets\" }\nfunc Balance(db *gorm.DB) { var w []Wallet; db.Table(\"pay_wallets\").Find(&w) }\nfunc Credit(db *gorm.DB) { db.Table(\"pay_wallets\").Updates(map[string]any{\"state\": \"OK\"}) }\n"
+      },
+      "command": "brief",
+      "query": "pay_wallets",
+      "assert_table_writers": ["Credit"],
+      "assert_brief_hits": ["pay_wallets", "repo/wallet.go"]
+    },
+    {
+      "id": "GO_04_int64_js_precision_risk",
+      "category": "go_precision",
+      "files": {
+        "dto/bill.go": "package dto\ntype BillDTO struct {\n\tBillID int64 `json:\"billId\"`\n}\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["JS_PRECISION_LOSS_RISK"],
+      "assert_target_files": ["dto/bill.go"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GO_05_int64_string_tag_exempt",
+      "category": "go_precision",
+      "files": {
+        "dto/bill.go": "package dto\ntype BillDTO struct {\n\tBillID int64 `json:\"billId,string\"`\n}\n"
+      },
+      "command": "check_all",
+      "assert_absent_codes": ["JS_PRECISION_LOSS_RISK"],
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GO_06_gin_nested_group_and_fe_match",
+      "category": "go_routing",
+      "files": {
+        "server/routes.go": "package server\nimport \"github.com/gin-gonic/gin\"\nfunc Setup(r *gin.Engine) {\n\tapi := r.Group(\"/api\")\n\tv1 := api.Group(\"/v1\")\n\tv1.GET(\"/health\", func(c *gin.Context) {})\n}\n",
+        "web/src/api/health.ts": "import axios from 'axios';\nexport const checkHealth = () => axios.get('/api/v1/health');\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GO_07_echo_fiber_chi_nested_groups",
+      "category": "go_routing",
+      "files": {
+        "server/echo_app.go": "package server\nimport \"github.com/labstack/echo/v4\"\nfunc SetupEcho(e *echo.Echo) {\n\tg := e.Group(\"/api/echo\")\n\tg.GET(\"/ping\", func(c echo.Context) error { return nil })\n}\n",
+        "server/fiber_app.go": "package server\nimport \"github.com/gofiber/fiber/v2\"\nfunc SetupFiber(app *fiber.App) {\n\tg := app.Group(\"/api/fiber\")\n\tg.GET(\"/ping\", func(c *fiber.Ctx) error { return nil })\n}\n",
+        "server/chi_app.go": "package server\nimport \"github.com/go-chi/chi/v5\"\nfunc SetupChi(r chi.Router) {\n\tr.Route(\"/api/chi\", func(sub chi.Router) {\n\t\tsub.Get(\"/ping\", nil)\n\t})\n}\n",
+        "web/src/api/poly.ts": "import axios from 'axios';\nexport const p1 = () => axios.get('/api/echo/ping');\nexport const p2 = () => axios.get('/api/fiber/ping');\nexport const p3 = () => axios.get('/api/chi/ping');\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GO_08_go_cohort_auth_asymmetry_and_jwt",
+      "category": "go_auth",
+      "files": {
+        "server/admin.go": "package server\nimport \"github.com/gin-gonic/gin\"\nfunc RegisterAdmin(r *gin.Engine) {\n\tg := r.Group(\"/api/admin\")\n\tg.POST(\"/a\", JWTAuth(), func(c *gin.Context) {})\n\tg.POST(\"/b\", JWTAuth(), func(c *gin.Context) {})\n\tg.POST(\"/c\", func(c *gin.Context) {})\n}\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["COHORT_AUTH_ASYMMETRY"],
+      "assert_target_files": ["server/admin.go"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GO_09_go_allowany_and_publication_middleware_not_public",
+      "category": "go_auth",
+      "files": {
+        "server/pub.go": "package server\nimport \"github.com/gin-gonic/gin\"\nfunc RegisterPub(r *gin.Engine) {\n\tg := r.Group(\"/api/pub\")\n\tg.POST(\"/a\", JWTAuth(), func(c *gin.Context) {})\n\tg.POST(\"/b\", JWTAuth(), func(c *gin.Context) {})\n\tg.POST(\"/c\", AllowAny(), func(c *gin.Context) {})\n\tg.POST(\"/d\", publicationMiddleware(), func(c *gin.Context) {})\n}\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["COHORT_AUTH_ASYMMETRY"],
+      "assert_target_files": ["server/pub.go"],
+      "assert_stdout_contains": ["/api/pub/d"],
+      "assert_stdout_absent": ["/api/pub/c"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GO_10_go_grpc_proto_implementation",
+      "category": "go_grpc",
+      "files": {
+        "proto/billing.proto": "syntax = \"proto3\";\nservice BillingService {\n  rpc Charge(ChargeReq) returns (ChargeResp);\n}\nmessage ChargeReq { string id = 1; }\nmessage ChargeResp { bool ok = 1; }\n",
+        "grpc/billing_srv.go": "package grpc\nimport \"context\"\ntype BillingServer struct {\n\tUnimplementedBillingServiceServer\n}\nfunc (s *BillingServer) Charge(ctx context.Context, req *ChargeReq) (*ChargeResp, error) {\n\treturn &ChargeResp{Ok: true}, nil\n}\nfunc Register(s *Server) {\n\tRegisterBillingServiceServer(s, &BillingServer{})\n}\n"
+      },
+      "command": "brief",
+      "query": "BillingService",
+      "assert_brief_hits": ["billing_srv.go"]
+    },
+    {
+      "id": "GO_11_go_affected_tests",
+      "category": "affected_tests",
+      "files": {
+        "calc/discount.go": "package calc\nfunc ApplyDiscount(cents int) int { return cents - 10 }\n",
+        "calc/discount_test.go": "package calc\nimport \"testing\"\nfunc TestApplyDiscount(t *testing.T) { _ = ApplyDiscount(100) }\n"
+      },
+      "command": "brief",
+      "query": "discount.go",
+      "assert_affected_tests": ["TestApplyDiscount"]
+    },
+    {
+      "id": "PY_01_fastapi_multilevel_include_router_clean",
+      "category": "python_routing",
+      "files": {
+        "app/main.py": "from fastapi import APIRouter, FastAPI\nitems_router = APIRouter(prefix=\"/items\")\n@items_router.get(\"/list\")\ndef list_items():\n    return []\napi_router = APIRouter(prefix=\"/v1\")\napi_router.include_router(items_router)\napp = FastAPI()\napp.include_router(api_router, prefix=\"/api\")\n",
+        "web/src/api/items.ts": "import axios from 'axios';\nexport const getItems = () => axios.get('/api/v1/items/list');\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "PY_02_flask_blueprint_route_clean",
+      "category": "python_routing",
+      "files": {
+        "app/users.py": "from flask import Blueprint\nbp = Blueprint(\"users\", __name__, url_prefix=\"/api/users\")\n@bp.route(\"/info\", methods=[\"GET\"])\ndef info():\n    return {\"ok\": True}\n",
+        "web/src/api/users.ts": "import axios from 'axios';\nexport const getUserInfo = () => axios.get('/api/users/info');\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "PY_03_pydantic_dto_field_missing_high",
+      "category": "python_dto",
+      "files": {
+        "app/schemas.py": "from pydantic import BaseModel\nclass OrderCreate(BaseModel):\n    sku: str\n    qty: int\n",
+        "app/main.py": "from fastapi import FastAPI\nfrom app.schemas import OrderCreate\napp = FastAPI()\n@app.post(\"/api/py/orders\")\ndef create(body: OrderCreate):\n    return body\n",
+        "web/src/api/pyOrder.ts": "import axios from 'axios';\nexport const createPyOrder = () => axios.post('/api/py/orders', { sku: 'A1', badQty: 2 });\n"
+      },
+      "command": "check_all",
+      "assert_high_codes": ["DTO_FIELD_MISSING"],
+      "assert_target_files": ["web/src/api/pyOrder.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "PY_04_sqlalchemy_tablename_and_ddl_unsynced_high",
+      "category": "python_orm",
+      "files": {
+        "db/V1__init.sql": "CREATE TABLE py_invoice (id VARCHAR(32) PRIMARY KEY, total INT);\n",
+        "app/models.py": "from sqlalchemy import Column, Integer, String\nfrom sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column\nclass Base(DeclarativeBase): pass\nclass Invoice(Base):\n    __tablename__ = \"py_invoice\"\n    id: Mapped[str] = mapped_column(String, primary_key=True)\n    total = Column(Integer)\n"
+      },
+      "git_edits": {
+        "db/V2__tax.sql": "ALTER TABLE py_invoice ADD COLUMN tax_code VARCHAR(16);\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["DDL_COLUMN_UNSYNCED"],
+      "assert_target_files": ["app/models.py"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "PY_05_python_enum_consumer_untouched",
+      "category": "python_enum",
+      "files": {
+        "app/enums.py": "from enum import Enum\nclass PayState(Enum):\n    PENDING = \"pending\"\n    DONE = \"done\"\n",
+        "app/worker.py": "from app.enums import PayState\ndef handle(s):\n    if s == PayState.PENDING:\n        return 1\n    return 0\n"
+      },
+      "git_edits": {
+        "app/enums.py": "from enum import Enum\nclass PayState(Enum):\n    PENDING = \"pending\"\n    REVIEW = \"review\"\n    DONE = \"done\"\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["ENUM_CONSUMER_UNTOUCHED"],
+      "assert_target_files": ["app/worker.py"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "PY_06_fastapi_depends_auth_cohort_asymmetry",
+      "category": "python_auth",
+      "files": {
+        "app/admin.py": "from fastapi import APIRouter, Depends\nrouter = APIRouter(prefix=\"/api/py-admin\")\ndef require_admin(): pass\n@router.post(\"/a\", dependencies=[Depends(require_admin)])\ndef a(): return 1\n@router.post(\"/b\", dependencies=[Depends(require_admin)])\ndef b(): return 2\n@router.post(\"/c\")\ndef c(): return 3\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["COHORT_AUTH_ASYMMETRY"],
+      "assert_target_files": ["app/admin.py"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "PY_07_fastapi_oauth2_and_allowany_exemption",
+      "category": "python_auth",
+      "files": {
+        "app/public_api.py": "from fastapi import APIRouter, Depends\nfrom fastapi.security import OAuth2PasswordBearer\noauth2_scheme = OAuth2PasswordBearer(tokenUrl=\"token\")\nrouter = APIRouter(prefix=\"/api/py-pub\")\n@router.post(\"/a\")\ndef a(token: str = Depends(oauth2_scheme)): return 1\n@router.post(\"/b\")\ndef b(token: str = Depends(oauth2_scheme)): return 2\n@router.post(\"/c\", permission_classes=[AllowAny])\ndef c(): return 3\n"
+      },
+      "command": "check_all",
+      "assert_absent_codes": ["COHORT_AUTH_ASYMMETRY"],
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "PY_08_pytest_affected_tests_in_brief",
+      "category": "affected_tests",
+      "files": {
+        "app/billing.py": "def compute_tax(amount: int) -> int:\n    return amount // 10\n",
+        "tests/test_billing.py": "from app.billing import compute_tax\ndef test_compute_tax():\n    assert compute_tax(100) == 10\n"
+      },
+      "command": "brief",
+      "query": "compute_tax",
+      "assert_affected_tests": ["test_compute_tax"]
+    },
+    {
+      "id": "GO_12_go_ddl_column_unsynced_high",
+      "category": "go_gorm",
+      "files": {
+        "db/V1__init.sql": "CREATE TABLE go_ledger (id VARCHAR(32) PRIMARY KEY, amount INT);\n",
+        "models/ledger.go": "package models\ntype Ledger struct {\n\tID string `gorm:\"column:id\"`\n\tAmount int `gorm:\"column:amount\"`\n}\nfunc (Ledger) TableName() string { return \"go_ledger\" }\n"
+      },
+      "git_edits": {
+        "db/V2__currency.sql": "ALTER TABLE go_ledger ADD COLUMN currency_code VARCHAR(8);\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["DDL_COLUMN_UNSYNCED"],
+      "assert_target_files": ["models/ledger.go"],
+      "assert_strict_exit_code": 1
+    }
+  ]
+}

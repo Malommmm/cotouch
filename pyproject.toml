@@ -1,50 +1,19 @@
 [build-system]
-requires = ["setuptools>=64"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
 
 [project]
 name = "cotouch"
-version = "4.0.0"
-description = "Zero-token Code Knowledge Graph, Full-Stack Blast Radius & Cross-Repo Contract Guard (Spring/MyBatis/AOP, FastAPI, Vue/React/Pinia) for AI coding agents."
+version = "5.0.0"
+description = "Native cross-layer contract verifier, giant-page slicer, and compaction-immune MCP server"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.10"
-dependencies = []
-keywords = ["code-knowledge-graph", "blast-radius", "impact-analysis", "multi-repo", "contract-testing", "mybatis", "spring-boot", "vue", "pinia", "fastapi", "ai-coding-agent", "mcp"]
-classifiers = [
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
-    "Topic :: Software Development :: Quality Assurance",
-]
-
-[project.optional-dependencies]
-ast = [
-    "tree-sitter>=0.23.0",
-    "tree-sitter-java>=0.23.0",
-    "tree-sitter-typescript>=0.23.0",
-    "tree-sitter-go>=0.23.0",
-]
+requires-python = ">=3.9"
 
 [project.urls]
-Homepage = "https://github.com/Malommmm/cotouch"
 Repository = "https://github.com/Malommmm/cotouch"
-Documentation = "https://github.com/Malommmm/cotouch#readme"
-Changelog = "https://github.com/Malommmm/cotouch/blob/main/CHANGELOG.md"
-Issues = "https://github.com/Malommmm/cotouch/issues"
 
-[project.scripts]
-cotouch = "cotouch.cli:main"
-
-[tool.setuptools]
-package-dir = {"" = "engine"}
-packages = ["cotouch"]
-
-[tool.setuptools.package-data]
-cotouch = ["*.html", "*.json", "bundled_skills/*/*.md"]
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/cotouch-cli/Cargo.toml"
+strip = true

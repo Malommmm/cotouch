@@ -1,4 +1,4 @@
-name: Publish to PyPI
+name: Publish Release Distributions
 
 on:
   release:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Actually publish to PyPI (leave false for build + smoke dry-run only)"
+        description: "Actually publish Python distributions to PyPI (leave false for build + stage dry-run)"
         required: false
         default: false
         type: boolean
@@ -15,53 +15,190 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Test, build & smoke-verify sdist and wheel
+  verify:
+    name: Verify manifest parity & repo hygiene
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Configure git identity for test fixtures
-        run: |
-          git config --global user.email "ci@example.com"
-          git config --global user.name "CI"
-      - name: Verify release tag matches package version
+      - name: Run repository hygiene guardrails
+        run: python tests/test_repo_hygiene.py -v
+      - name: Verify release tag matches workspace version
         if: github.event_name == 'release'
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
         run: |
-          python -c "import sys; sys.path.insert(0, 'engine'); from cotouch import __version__; tag = '${{ github.event.release.tag_name }}'.lstrip('v'); assert tag == __version__, f'Tag {tag} != __version__ {__version__}'"
-      - name: Run full engine unit test suite
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          tag = os.environ["TAG_NAME"].lstrip("v")
+          cargo = re.search(r'^version\s*=\s*"([^"]+)"', Path("Cargo.toml").read_text(encoding="utf-8"), re.M).group(1)
+          py = re.search(r'^version\s*=\s*"([^"]+)"', Path("pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
+          npm = json.loads(Path("npm/cotouch/package.json").read_text(encoding="utf-8"))["version"]
+          assert tag == cargo == py == npm, f"Version mismatch: tag={tag} cargo={cargo} py={py} npm={npm}"
+          print("Release tag matches all package manifests:", tag)
+          PY
+
+  build-wheels:
+    name: Build maturin wheel & binary (${{ matrix.npm_target }})
+    needs: [verify]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            npm_target: linux-x64
+            bin_name: cotouch
+            manylinux: "2_28"
+            docker_opts: "-e CARGO_TARGET_DIR=/tmp/target-manylinux"
+            expected_wheel_tag: manylinux
+          - os: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            npm_target: linux-arm64
+            bin_name: cotouch
+            manylinux: "2_28"
+            docker_opts: "-e CARGO_TARGET_DIR=/tmp/target-manylinux"
+            expected_wheel_tag: manylinux
+          - os: macos-15-intel
+            rust_target: aarch64-apple-darwin
+            npm_target: darwin-arm64
+            bin_name: cotouch
+            manylinux: ""
+            docker_opts: ""
+            expected_wheel_tag: macosx
+          - os: macos-15-intel
+            rust_target: x86_64-apple-darwin
+            npm_target: darwin-x64
+            bin_name: cotouch
+            manylinux: ""
+            docker_opts: ""
+            expected_wheel_tag: macosx
+          - os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            npm_target: win32-x64
+            bin_name: cotouch.exe
+            manylinux: ""
+            docker_opts: ""
+            expected_wheel_tag: win_amd64
+          - os: windows-latest
+            rust_target: aarch64-pc-windows-msvc
+            npm_target: win32-arm64
+            bin_name: cotouch.exe
+            manylinux: ""
+            docker_opts: ""
+            expected_wheel_tag: win_arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.rust_target }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build maturin binary wheel (manylinux_2_28 container on Linux)
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: ${{ matrix.rust_target }}
+          args: --release --locked --out dist
+          manylinux: ${{ matrix.manylinux }}
+          docker-options: ${{ matrix.docker_opts }}
+      - name: Install twine
+        shell: bash
+        run: python -m pip install --upgrade pip twine
+      - name: Verify wheel tag, run twine check & extract exact binary for npm platform package
+        shell: bash
+        env:
+          EXPECTED_TAG: ${{ matrix.expected_wheel_tag }}
+          NPM_TARGET: ${{ matrix.npm_target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
-          python tests/test_engine.py
-          python -m unittest tests/test_p1_p4_upgrades.py tests/test_adaptive.py tests/test_evolve.py tests/test_grammar_fuzz.py
-          python benchmarks/run_omission_benchmark.py
-      - name: Install build & twine
-        run: python -m pip install --upgrade pip build twine
-      - name: Build distribution packages
-        run: python -m build
-      - name: Validate package metadata, wheel & sdist smoke tests
-        run: |
-          twine check dist/*
-          python -m venv .venv-wheel
-          .venv-wheel/bin/pip install dist/*.whl
-          .venv-wheel/bin/cotouch --version
-          .venv-wheel/bin/python -c "import json, subprocess; out = subprocess.check_output(['.venv-wheel/bin/cotouch', 'brief', '--root', 'examples/demo-shop', 'OrderService', '--format', 'json'], text=True); d = json.loads(out); assert d['ok'] is True and d['decision']['verdict'] in ('ALLOW','WARN','HOLD')"
-          .venv-wheel/bin/cotouch export --root examples/demo-shop --out /tmp/wheel-graph.html
-          test -s /tmp/wheel-graph.html
-          .venv-wheel/bin/python -c "from pathlib import Path; import cotouch; d = Path(cotouch.__file__).parent / 'bundled_skills'; assert all((d / s / 'SKILL.md').is_file() for s in ('cotouch', 'cotouch-audit', 'cotouch-curate'))"
-          python -m venv .venv-sdist
-          .venv-sdist/bin/pip install dist/*.tar.gz
-          .venv-sdist/bin/cotouch --version
+          python -c "import os, stat, subprocess, sys, zipfile; from pathlib import Path; whls = sorted(Path('dist').glob('*.whl')); assert len(whls) == 1, f'Expected 1 wheel, got {whls}'; subprocess.run([sys.executable, '-m', 'twine', 'check', str(whls[0])], check=True); tag = os.environ['EXPECTED_TAG']; assert tag in whls[0].name, f'Wheel {whls[0].name} missing required tag {tag}'; bin_name = os.environ['BIN_NAME']; out = Path('binaries') / os.environ['NPM_TARGET'] / bin_name; out.parent.mkdir(parents=True, exist_ok=True); zf = zipfile.ZipFile(whls[0]); matches = [n for n in zf.namelist() if n.endswith('.data/scripts/' + bin_name)]; assert len(matches) == 1, f'Expected 1 bin entry for {bin_name}, got {matches}'; out.write_bytes(zf.read(matches[0])); (not bin_name.endswith('.exe')) and out.chmod(out.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH); zf.close(); print('Verified', whls[0].name, '-> extracted', out)"
       - uses: actions/upload-artifact@v7
         with:
-          name: python-package-distributions
-          path: dist/
+          name: wheel-${{ matrix.npm_target }}
+          path: dist/*.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.npm_target }}
+          path: binaries/${{ matrix.npm_target }}/${{ matrix.bin_name }}
+
+  build-sdist:
+    name: Build & smoke-install Python source distribution
+    needs: [verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build, inspect & smoke-install sdist in clean venv
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip "maturin>=1.7,<2.0" twine
+          maturin sdist --out dist
+          twine check dist/*.tar.gz
+          python -c "import tarfile; from pathlib import Path; sdists = list(Path('dist').glob('*.tar.gz')); assert len(sdists) == 1, f'Expected 1 sdist, got {sdists}'; names = tarfile.open(sdists[0]).getnames(); required = ('Cargo.toml', 'Cargo.lock', 'crates/cotouch-core/Cargo.toml', 'crates/cotouch-cli/Cargo.toml'); missing = [r for r in required if not any(n.endswith('/' + r) or n == r for n in names)]; assert not missing, f'sdist missing required workspace files: {missing}'; print('sdist archive OK:', sdists[0].name)"
+          python -m venv .venv-sdist
+          .venv-sdist/bin/pip install --no-binary cotouch dist/*.tar.gz
+          SDIST_OUT="$(.venv-sdist/bin/cotouch --version)"
+          echo "sdist CLI: $SDIST_OUT"
+          test "$SDIST_OUT" = "cotouch 5.0.0"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-sdist
+          path: dist/*.tar.gz
+
+  stage-npm:
+    name: Stage @cotouch/cli-* npm platform packages
+    needs: [build-wheels]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          path: binaries
+          merge-multiple: false
+      - name: Normalize downloaded binary paths & stage npm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p staging-in
+          for dir in binaries/binary-*; do
+            target="${dir#binaries/binary-}"
+            mkdir -p "staging-in/$target"
+            cp "$dir"/* "staging-in/$target/"
+          done
+          node npm/scripts/stage-platform-packages.mjs --input-dir staging-in --out npm/dist --all
+          chmod +x npm/dist/cli-linux-x64/bin/cotouch
+          mkdir -p /tmp/npm-smoke/node_modules/@cotouch
+          cp -r npm/dist/cli-linux-x64 /tmp/npm-smoke/node_modules/@cotouch/
+          OUT="$(NODE_PATH=/tmp/npm-smoke/node_modules node npm/cotouch/bin/cotouch.js --version)"
+          echo "Staged linux-x64 npm launcher: $OUT"
+          test "$OUT" = "cotouch 5.0.0"
+          rm -rf /tmp/npm-smoke
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-platform-packages
+          path: npm/dist/
 
   pypi-publish:
-    name: Publish distribution to PyPI (OIDC Trusted Publisher)
-    needs: [build]
-    if: github.event_name == 'release' || inputs.publish == true
+    name: Publish wheels & sdist to PyPI (OIDC Trusted Publisher)
+    needs: [build-wheels, build-sdist]
+    if: github.event_name == 'release' || github.event.inputs.publish == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -71,6 +208,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: python-package-distributions
-          path: dist/
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-sdist
+          path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,0 +1,37 @@
+[workspace]
+members = ["crates/cotouch-core", "crates/cotouch-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "5.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Malommmm/cotouch"
+
+[workspace.dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+ignore = "0.4.35"
+oxc_allocator = "0.165.0"
+oxc_ast = "0.165.0"
+oxc_parser = "0.165.0"
+oxc_resolver = "11.25.1"
+oxc_span = "0.165.0"
+proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
+quick-xml = "0.37"
+rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde_yaml = "0.9.34"
+sha2 = "0.10.9"
+sqlparser = "0.64.0"
+syn = { version = "2.0.119", features = ["full", "visit"] }
+tempfile = "3.27.0"
+tree-sitter = "0.25"
+tree-sitter-go = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-python = "0.23"
+
+[profile.release]
+strip = true
+lto = "thin"

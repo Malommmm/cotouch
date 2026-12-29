@@ -1,0 +1,19 @@
+[package]
+name = "cotouch-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "cotouch"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+cotouch-core = { path = "../cotouch-core" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+tempfile.workspace = true

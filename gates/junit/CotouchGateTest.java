@@ -27,6 +27,7 @@ import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Portable zero-process JUnit 5 watermark gate for cotouch (Fingerprint Spec v1).
@@ -51,6 +52,9 @@ class CotouchGateTest {
     void fingerprintSpecV1MatchesSharedGoldenVectors(@TempDir Path tempRoot) throws Exception {
         Path vectorsFile = resolveVectorsFile();
         if (vectorsFile == null || !Files.isRegularFile(vectorsFile)) {
+            if (isInsideCotouchGatesTree()) {
+                fail("Missing gates/fingerprint_vectors.json");
+            }
             return;
         }
         JsonNode doc = readJson(vectorsFile);
@@ -77,6 +81,7 @@ class CotouchGateTest {
             assertEquals(expectedRels, actualRels, c.get("name").asText());
             assertEquals(c.get("expectedFingerprint").asText(), fingerprint(caseDir, actualRels), c.get("name").asText());
         }
+        assertTrue(idx >= 3, "Expected >= 3 frozen fingerprint vectors");
     }
 
     @Test
@@ -160,25 +165,44 @@ class CotouchGateTest {
         return null;
     }
 
+    private static boolean isInsideCotouchGatesTree() {
+        Path cur = Path.of("").toAbsolutePath().normalize();
+        while (cur != null) {
+            if (Files.isRegularFile(cur.resolve("gates/junit/CotouchGateTest.java"))) {
+                return true;
+            }
+            cur = cur.getParent();
+        }
+        return false;
+    }
+
     private static Path resolveVectorsFile() throws IOException {
         Path repoRoot = resolveRepoRootOrNull();
         if (repoRoot != null) {
+            Path v = repoRoot.resolve("gates/fingerprint_vectors.json");
+            if (Files.isRegularFile(v)) {
+                return v;
+            }
             Path profPath = repoRoot.resolve(graphDirRel()).resolve("_meta/project-profile.json");
             if (Files.isRegularFile(profPath)) {
                 String engineDir = textOrNull(readJson(profPath).get("engineDir"));
                 if (engineDir != null && !engineDir.isBlank()) {
-                    Path v = repoRoot.resolve(trimSlashes(engineDir)).resolve("cotouch/fingerprint_vectors.json");
-                    if (Files.isRegularFile(v)) {
-                        return v;
+                    Path legacy = repoRoot.resolve(trimSlashes(engineDir)).resolve("cotouch/fingerprint_vectors.json");
+                    if (Files.isRegularFile(legacy)) {
+                        return legacy;
                     }
                 }
             }
         }
         Path cur = Path.of("").toAbsolutePath().normalize();
         while (cur != null) {
-            Path cand = cur.resolve("engine/cotouch/fingerprint_vectors.json");
+            Path cand = cur.resolve("gates/fingerprint_vectors.json");
             if (Files.isRegularFile(cand)) {
                 return cand;
+            }
+            Path sibling = cur.resolve("fingerprint_vectors.json");
+            if (Files.isRegularFile(sibling)) {
+                return sibling;
             }
             cur = cur.getParent();
         }

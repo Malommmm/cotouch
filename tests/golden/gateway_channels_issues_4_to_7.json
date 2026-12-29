@@ -1,0 +1,333 @@
+{
+  "suite": "gateway_channels_issues_4_to_7",
+  "cases": [
+    {
+      "id": "GW_F01_unbound_mapper_xml_method",
+      "category": "omission_fault",
+      "files": {
+        "src/main/java/acme/trade/TradeOrderDO.java": "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_order\")\npublic class TradeOrderDO { private Long id; private String status; }\n",
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { TradeOrderDO selectById(Long id); int updateStatus(TradeOrderDO row); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <select id=\"selectById\">SELECT id, status FROM trade_order WHERE id = #{id}</select>\n  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status} WHERE id = #{id}</update>\n</mapper>\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { TradeOrderDO selectById(Long id); int updateStatus(TradeOrderDO row); int lockPendingOrder(Long id); }\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["UNBOUND_MAPPER_XML_METHOD"],
+      "assert_target_files": ["src/main/resources/mapper/OrderMapper.xml"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_F02_ddl_column_unsynced",
+      "category": "omission_fault",
+      "files": {
+        "db/migration/V1__init.sql": "CREATE TABLE trade_order (id BIGINT PRIMARY KEY, status VARCHAR(32) NOT NULL, amount_cents INT NOT NULL);\n",
+        "src/main/java/acme/trade/TradeOrderDO.java": "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_order\")\npublic class TradeOrderDO { private Long id; private String status; private Integer amountCents; }\n"
+      },
+      "git_edits": {
+        "db/migration/V2__add_risk_flag.sql": "ALTER TABLE trade_order ADD COLUMN risk_flag VARCHAR(16);\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["DDL_COLUMN_UNSYNCED"],
+      "assert_target_files": ["src/main/java/acme/trade/TradeOrderDO.java"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_F03_entity_resultmap_unsynced",
+      "category": "omission_fault",
+      "files": {
+        "src/main/java/acme/trade/TradeOrderDO.java": "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_order\")\npublic class TradeOrderDO { private Long id; private String status; private Integer amountCents; }\n",
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { TradeOrderDO selectById(Long id); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <resultMap id=\"BaseResultMap\" type=\"acme.trade.TradeOrderDO\">\n    <id column=\"id\" property=\"id\"/>\n    <result column=\"status\" property=\"status\"/>\n    <result column=\"amount_cents\" property=\"amountCents\"/>\n  </resultMap>\n  <select id=\"selectById\" resultMap=\"BaseResultMap\">SELECT id, status, amount_cents FROM trade_order WHERE id = #{id}</select>\n</mapper>\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/TradeOrderDO.java": "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_order\")\npublic class TradeOrderDO { private Long id; private String status; private Integer amountCents; private Integer couponCents; }\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["ENTITY_FIELD_UNSYNCED"],
+      "assert_target_files": ["src/main/resources/mapper/OrderMapper.xml"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_F04_enum_cron_untouched",
+      "category": "omission_fault",
+      "files": {
+        "src/main/java/acme/trade/OrderStatusEnum.java": "package acme.trade;\npublic enum OrderStatusEnum { CREATED, PAID, CANCELLED; }\n",
+        "src/main/java/acme/job/OrderExpireJob.java": "package acme.job;\nimport acme.trade.OrderStatusEnum;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n@Component\npublic class OrderExpireJob {\n  @Scheduled(cron = \"0 */5 * * * ?\")\n  public void closeExpiredOrders() {\n    OrderStatusEnum expiredFrom = OrderStatusEnum.CREATED;\n  }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/OrderStatusEnum.java": "package acme.trade;\npublic enum OrderStatusEnum { CREATED, WAIT_RISK_AUDIT, PAID, CANCELLED; }\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["ENUM_CONSUMER_UNTOUCHED"],
+      "assert_target_files": ["src/main/java/acme/job/OrderExpireJob.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_F05_table_bypass_cron_untouched",
+      "category": "omission_fault",
+      "files": {
+        "src/main/java/acme/trade/TradeOrderDO.java": "package acme.trade;\nimport com.baomidou.mybatisplus.annotation.TableName;\n@TableName(\"trade_order\")\npublic class TradeOrderDO { private Long id; private String status; public void setStatus(String s) { this.status = s; } }\n",
+        "src/main/java/acme/trade/OrderMapper.java": "package acme.trade;\nimport org.apache.ibatis.annotations.Mapper;\n@Mapper\npublic interface OrderMapper { int updateStatus(TradeOrderDO row); }\n",
+        "src/main/resources/mapper/OrderMapper.xml": "<mapper namespace=\"acme.trade.OrderMapper\">\n  <update id=\"updateStatus\">UPDATE trade_order SET status = #{status} WHERE id = #{id}</update>\n</mapper>\n",
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public void payOrder(Long id) {\n    TradeOrderDO row = new TradeOrderDO();\n    orderMapper.updateStatus(row);\n  }\n}\n",
+        "src/main/java/acme/job/OrderExpireJob.java": "package acme.job;\nimport acme.trade.OrderMapper;\nimport acme.trade.TradeOrderDO;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n@Component\npublic class OrderExpireJob {\n  private final OrderMapper orderMapper;\n  public OrderExpireJob(OrderMapper m) { this.orderMapper = m; }\n  @Scheduled(cron = \"0 */5 * * * ?\")\n  public void closeExpiredOrders() { orderMapper.updateStatus(new TradeOrderDO()); }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final OrderMapper orderMapper;\n  public TradeOrderService(OrderMapper m) { this.orderMapper = m; }\n  public void payOrder(Long id) {\n    TradeOrderDO row = new TradeOrderDO();\n    row.setStatus(\"PAID_VERIFIED\");\n    orderMapper.updateStatus(row);\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["BYPASS_WRITER_UNTOUCHED"],
+      "assert_target_files": ["src/main/java/acme/job/OrderExpireJob.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_F06_pinia_store_guard_bypass",
+      "category": "omission_fault",
+      "files": {
+        "web/src/store/useAuthStore.ts": "import { defineStore } from 'pinia'\nexport const useAuthStore = defineStore('auth-session', {\n  state: () => ({ token: '', roles: [] as string[] }),\n  actions: { setToken(next: string) { this.token = next } },\n})\n",
+        "web/src/router/permissionGuard.ts": "import { useAuthStore } from '../store/useAuthStore'\nexport function installPermissionGuard(router: any) {\n  router.beforeEach((to: any, _from: any, next: any) => {\n    const authStore = useAuthStore()\n    if (to.query.token) { authStore.$patch({ token: String(to.query.token) }) }\n    next()\n  })\n}\n"
+      },
+      "git_edits": {
+        "web/src/store/useAuthStore.ts": "import { defineStore } from 'pinia'\nexport const useAuthStore = defineStore('auth-session', {\n  state: () => ({ accessToken: '', roles: [] as string[] }),\n  actions: { setToken(next: string) { this.accessToken = next } },\n})\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["STORE_MEMBER_MISSING"],
+      "assert_medium_codes": ["STORE_BYPASS_MUTATOR_UNTOUCHED"],
+      "assert_target_files": ["web/src/router/permissionGuard.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_F07_be_route_fe_caller_drift",
+      "category": "omission_fault",
+      "files": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/refund\")\n  public void refund(Long id) {}\n}\n",
+        "web/src/api/orderApi.ts": "import axios from 'axios'\nexport function requestOrderRefund(id: number) { return axios.post('/api/orders/refund', { id }) }\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/v2/refund\")\n  public void refund(Long id) {}\n}\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["FE_ORPHAN_API"],
+      "assert_target_files": ["web/src/api/orderApi.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_F08_mq_publisher_consumer_drift",
+      "category": "omission_fault",
+      "files": {
+        "src/main/java/acme/mq/NotifyDispatchService.java": "package acme.mq;\nimport org.springframework.amqp.rabbit.core.RabbitTemplate;\nimport org.springframework.stereotype.Service;\n@Service\npublic class NotifyDispatchService {\n  private final RabbitTemplate rabbitTemplate;\n  public NotifyDispatchService(RabbitTemplate r) { this.rabbitTemplate = r; }\n  public void publishOrderPaid(Long orderId) {\n    rabbitTemplate.convertAndSend(\"order.paid.queue\", String.valueOf(orderId));\n  }\n}\n",
+        "src/main/java/acme/mq/PointsGrantConsumer.java": "package acme.mq;\nimport org.springframework.amqp.rabbit.annotation.RabbitListener;\nimport org.springframework.stereotype.Component;\n@Component\npublic class PointsGrantConsumer {\n  @RabbitListener(queues = \"order.paid.queue\")\n  public void onOrderPaid(String payload) { Long.valueOf(payload); }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/mq/NotifyDispatchService.java": "package acme.mq;\nimport org.springframework.amqp.rabbit.core.RabbitTemplate;\nimport org.springframework.stereotype.Service;\n@Service\npublic class NotifyDispatchService {\n  private final RabbitTemplate rabbitTemplate;\n  public NotifyDispatchService(RabbitTemplate r) { this.rabbitTemplate = r; }\n  public void publishOrderPaid(Long orderId) {\n    rabbitTemplate.convertAndSend(\"order.paid.queue\", \"{\\\"orderId\\\":\" + orderId + \"}\");\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["EVENT_CONSUMER_UNTOUCHED"],
+      "assert_target_files": ["src/main/java/acme/mq/PointsGrantConsumer.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_F09_redis_cache_evict_drift",
+      "category": "omission_fault",
+      "files": {
+        "src/main/java/acme/trade/OrderQueryService.java": "package acme.trade;\nimport org.springframework.data.redis.core.StringRedisTemplate;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OrderQueryService {\n  private final StringRedisTemplate redisTemplate;\n  public OrderQueryService(StringRedisTemplate r) { this.redisTemplate = r; }\n  public void cacheDetail(Long id) {\n    redisTemplate.opsForValue().set(\"trade:order:detail\", String.valueOf(id));\n  }\n}\n",
+        "src/main/java/acme/trade/TradeOrderService.java": "package acme.trade;\nimport org.springframework.data.redis.core.StringRedisTemplate;\nimport org.springframework.stereotype.Service;\n@Service\npublic class TradeOrderService {\n  private final StringRedisTemplate redisTemplate;\n  public TradeOrderService(StringRedisTemplate r) { this.redisTemplate = r; }\n  public void cancelOrder(Long id) { redisTemplate.delete(\"trade:order:detail\"); }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/trade/OrderQueryService.java": "package acme.trade;\nimport org.springframework.data.redis.core.StringRedisTemplate;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OrderQueryService {\n  private final StringRedisTemplate redisTemplate;\n  public OrderQueryService(StringRedisTemplate r) { this.redisTemplate = r; }\n  public void cacheDetail(Long id) {\n    redisTemplate.opsForValue().set(\"trade:order:detail\", \"v2:\" + String.valueOf(id));\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["CACHE_CHANNEL_UNTOUCHED"],
+      "assert_target_files": ["src/main/java/acme/trade/TradeOrderService.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_F10_rbac_permission_drift_and_last_guard",
+      "category": "omission_fault",
+      "files": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.security.access.prepost.PreAuthorize;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/refund\")\n  @PreAuthorize(\"@ss.hasPermi('trade:order:refund')\")\n  public void refund(Long id) {}\n}\n",
+        "web/src/views/OrderRefund.vue": "<template><button v-hasPermi=\"['trade:order:refund']\">Refund</button></template>\n<script setup lang=\"ts\"></script>\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/web/OrderController.java": "package acme.web;\nimport org.springframework.security.access.prepost.PreAuthorize;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/refund\")\n  @PreAuthorize(\"@ss.hasPermi('trade:order:chargeback')\")\n  public void refund(Long id) {}\n}\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["PERMISSION_CODE_UNSYNCED"],
+      "assert_target_files": ["web/src/views/OrderRefund.vue"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_11_3hop_vite_nginx_scg_context_path_clean",
+      "category": "gateway_rewrite",
+      "files": {
+        "web/vite.config.ts": "export default {\n  server: {\n    proxy: {\n      '/dev-api': { target: 'http://localhost:80', rewrite: (p: string) => p.replace(/^\\/dev-api/, '/edge') }\n    }\n  }\n}\n",
+        "deploy/nginx.conf": "server {\n  location /edge/ {\n    location ~ ^/edge/gw/(.*)$ {\n      proxy_pass http://gw/$1;\n    }\n  }\n}\n",
+        "gateway/application.yml": "spring:\n  cloud:\n    gateway:\n      routes:\n        - id: shop\n          uri: lb://shop\n          predicates:\n            - Path=/v1/**\n          filters:\n            - RewritePath=/v1/(?<segment>.*), /ctx/${segment}\n",
+        "svc/src/main/resources/application.properties": "server.servlet.context-path=/ctx\n",
+        "svc/src/main/java/acme/ShopController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/orders\")\npublic class ShopController {\n  @GetMapping(\"/list\")\n  public String list() { return \"[]\"; }\n}\n",
+        "web/src/api/shop.ts": "import axios from 'axios'\nexport const listOrders = () => axios.get('/dev-api/gw/v1/orders/list')\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_12_vue_config_js_proxy_and_scg_stripprefix_break",
+      "category": "gateway_rewrite",
+      "files": {
+        "web/vue.config.js": "module.exports = {\n  devServer: {\n    proxy: {\n      '/prod-api': {\n        target: 'http://gw:8080',\n        pathRewrite: { '^/prod-api': '' }\n      }\n    }\n  }\n}\n",
+        "gateway/application.yml": "spring:\n  cloud:\n    gateway:\n      routes:\n        - id: mall\n          uri: lb://mall\n          predicates:\n            - Path=/mall/**\n          filters:\n            - StripPrefix=1\n",
+        "svc/src/main/java/acme/MallController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/sku\")\npublic class MallController {\n  @GetMapping(\"/detail\")\n  public String detail() { return \"{}\"; }\n}\n",
+        "web/src/api/mall.ts": "import axios from 'axios'\nexport const getSku = () => axios.get('/prod-api/mall/sku/detail')\n"
+      },
+      "git_edits": {
+        "svc/src/main/java/acme/MallController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/sku\")\npublic class MallController {\n  @GetMapping(\"/v2/detail\")\n  public String detail() { return \"{}\"; }\n}\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["FE_ORPHAN_API"],
+      "assert_target_files": ["web/src/api/mall.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_13_nginx_quantifier_rewrite_clean",
+      "category": "gateway_rewrite",
+      "files": {
+        "deploy/nginx.conf": "server {\n  location /api/ {\n    rewrite ^/api/v[0-9]{1,2}/(.*)$ /$1 break;\n    proxy_pass http://backend;\n  }\n}\n",
+        "svc/src/main/java/acme/PingController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\npublic class PingController {\n  @GetMapping(\"/ping\")\n  public String ping() { return \"ok\"; }\n}\n",
+        "web/src/api/ping.ts": "import axios from 'axios'\nexport const ping = () => axios.get('/api/v12/ping')\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_14_2hop_cross_file_ts_http_wrapper",
+      "category": "ts_wrappers",
+      "files": {
+        "web/src/utils/request.ts": "import axios from 'axios'\nexport const request = axios.create({ baseURL: '/api' })\n",
+        "web/src/utils/http.ts": "import { request } from './request'\nexport function postRequestForm(url: string, data?: any) {\n  return request({ url, method: 'post', data })\n}\n",
+        "web/src/api/cart.ts": "import { postRequestForm } from '../utils/http'\nexport const checkout = () => postRequestForm('/cart/checkout', { sku: 'S1' })\n",
+        "svc/src/main/java/acme/CartController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/cart\")\npublic class CartController {\n  @PostMapping(\"/checkout\")\n  public String checkout() { return \"ok\"; }\n}\n"
+      },
+      "git_edits": {
+        "svc/src/main/java/acme/CartController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/cart\")\npublic class CartController {\n  @PostMapping(\"/submit\")\n  public String checkout() { return \"ok\"; }\n}\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["FE_ORPHAN_API"],
+      "assert_target_files": ["web/src/api/cart.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_15_el_form_item_vs_table_column_prop_separation",
+      "category": "vue_slicer",
+      "files": {
+        "web/src/views/OrderPage.vue": "<template>\n  <div>\n    <el-form :model=\"form\">\n      <el-form-item label=\"Amount\" prop=\"orderAmount\">\n        <el-input v-model=\"form.orderAmount\" />\n      </el-form-item>\n    </el-form>\n    <el-table :data=\"rows\">\n      <el-table-column label=\"Remark\" prop=\"tableRemark\" />\n    </el-table>\n  </div>\n</template>\n<script setup lang=\"ts\">\nimport { ref } from 'vue'\nconst form = ref({ orderAmount: 0 })\nconst rows = ref([])\n</script>\n"
+      },
+      "command": "slice",
+      "target": "web/src/views/OrderPage.vue:orderAmount",
+      "assert_stdout_contains": ["orderAmount"],
+      "assert_stdout_absent": ["tableRemark"]
+    },
+    {
+      "id": "GW_16_pure_node_server_router_isolation",
+      "category": "node_server",
+      "files": {
+        "package.json": "{\"name\":\"acme-node-api\",\"dependencies\":{\"express\":\"^4.19.0\"}}\n",
+        "src/router/orders.ts": "import express from 'express'\nconst app = express()\nconst routeMeta = { path: '/api/node/ping', component: 'Orders' }\napp.get('/api/node/ping', (_req, res) => res.send('pong'))\nexport { app, routeMeta }\n"
+      },
+      "command": "brief",
+      "query": "/api/node/ping",
+      "assert_brief_hits": ["api:GET:/api/node/ping"],
+      "assert_stdout_contains": ["\"kind\": \"endpoint\"", "\"role\": \"controller\""],
+      "assert_stdout_absent": ["fe_page", "FE_PAGE"]
+    },
+    {
+      "id": "GW_17_prune_always_unpackage_and_uni_modules",
+      "category": "pruning",
+      "files": {
+        "unpackage/dist/bad.ts": "import axios from 'axios'\nexport const junk1 = () => axios.get('/api/ghost/unpackage')\n",
+        "uni_modules/vendor/bad.ts": "import axios from 'axios'\nexport const junk2 = () => axios.get('/api/ghost/unimod')\n",
+        "src/main/java/acme/OkController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\npublic class OkController {\n  @GetMapping(\"/api/ok\")\n  public String ok() { return \"ok\"; }\n}\n",
+        "web/src/api/ok.ts": "import axios from 'axios'\nexport const ok = () => axios.get('/api/ok')\n"
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_18_root_only_sibling_isolation",
+      "category": "scope_isolation",
+      "files": {
+        "src/main/java/acme/MainController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\npublic class MainController {\n  @GetMapping(\"/api/main/ping\")\n  public String ping() { return \"ok\"; }\n}\n",
+        "web/src/api/main.ts": "import axios from 'axios'\nexport const ping = () => axios.get('/api/main/ping')\n"
+      },
+      "sibling_unregistered": {
+        "unregistered-sib": {
+          "web/src/api/leak.ts": "import axios from 'axios'\nexport const secret = () => axios.get('/api/sib/orphan_never_seen')\n"
+        }
+      },
+      "command": "check_all",
+      "assert_zero_findings": true,
+      "assert_stdout_absent": ["orphan_never_seen"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_19_multi_peer_namespace_isolation",
+      "category": "scope_isolation",
+      "files": {
+        "src/main/java/acme/OrderController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/cancel\")\n  public String cancel() { return \"ok\"; }\n}\n"
+      },
+      "peers": {
+        "web-peer": {
+          "src/api/order.ts": "import axios from 'axios'\nexport const cancelOrder = () => axios.post('/api/orders/cancel')\n"
+        }
+      },
+      "git_edits": {
+        "src/main/java/acme/OrderController.java": "package acme;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/orders\")\npublic class OrderController {\n  @PostMapping(\"/void\")\n  public String cancel() { return \"ok\"; }\n}\n"
+      },
+      "command": "check",
+      "assert_high_codes": ["FE_ORPHAN_API"],
+      "assert_target_files": ["web-peer:src/api/order.ts"],
+      "assert_strict_exit_code": 1
+    },
+    {
+      "id": "GW_20_kafka_rocketmq_redisson_channels",
+      "category": "async_channels",
+      "files": {
+        "src/main/java/acme/OrderEventPub.java": "package acme;\nimport org.springframework.kafka.core.KafkaTemplate;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OrderEventPub {\n  private final KafkaTemplate<String, String> kafkaTemplate;\n  public OrderEventPub(KafkaTemplate<String, String> k) { this.kafkaTemplate = k; }\n  public void emit(String id) {\n    kafkaTemplate.send(\"orders.created\", id);\n  }\n}\n",
+        "src/main/java/acme/OrderEventSub.java": "package acme;\nimport org.springframework.kafka.annotation.KafkaListener;\nimport org.springframework.stereotype.Component;\n@Component\npublic class OrderEventSub {\n  @KafkaListener(topics = \"orders.created\")\n  public void onCreated(String msg) {}\n}\n",
+        "src/main/java/acme/RocketSub.java": "package acme;\nimport org.apache.rocketmq.spring.annotation.RocketMQMessageListener;\nimport org.springframework.stereotype.Component;\n@Component\n@RocketMQMessageListener(topic = \"orders.paid\", consumerGroup = \"g1\")\npublic class RocketSub { public void onMessage(String msg) {} }\n",
+        "src/main/java/acme/LockSvc.java": "package acme;\nimport org.redisson.api.RedissonClient;\nimport org.springframework.stereotype.Service;\n@Service\npublic class LockSvc {\n  private final RedissonClient redissonClient;\n  public LockSvc(RedissonClient r) { this.redissonClient = r; }\n  public void lock(String id) { redissonClient.getLock(\"lock:order\").lock(); }\n}\n"
+      },
+      "git_edits": {
+        "src/main/java/acme/OrderEventPub.java": "package acme;\nimport org.springframework.kafka.core.KafkaTemplate;\nimport org.springframework.stereotype.Service;\n@Service\npublic class OrderEventPub {\n  private final KafkaTemplate<String, String> kafkaTemplate;\n  public OrderEventPub(KafkaTemplate<String, String> k) { this.kafkaTemplate = k; }\n  public void emit(String id) {\n    kafkaTemplate.send(\"orders.created\", \"v2:\" + id);\n  }\n}\n"
+      },
+      "command": "check",
+      "assert_medium_codes": ["EVENT_CONSUMER_UNTOUCHED"],
+      "assert_target_files": ["src/main/java/acme/OrderEventSub.java"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_21_spring_cohort_auth_asymmetry_with_permitall_saignore",
+      "category": "cohort_auth",
+      "files": {
+        "src/main/java/acme/OrderAdminController.java": "package acme;\nimport javax.annotation.security.PermitAll;\nimport cn.dev33.satoken.annotation.SaIgnore;\nimport org.springframework.security.access.prepost.PreAuthorize;\nimport org.springframework.web.bind.annotation.*;\n@RestController\n@RequestMapping(\"/api/admin/orders\")\npublic class OrderAdminController {\n  @PostMapping(\"/approve\")\n  @PreAuthorize(\"hasAuthority('order:approve')\")\n  public void approve() {}\n  @PostMapping(\"/reject\")\n  @PreAuthorize(\"hasAuthority('order:reject')\")\n  public void reject() {}\n  @PostMapping(\"/webhook\")\n  @PermitAll\n  public void webhook() {}\n  @PostMapping(\"/callback\")\n  @SaIgnore\n  public void callback() {}\n  @PostMapping(\"/force-close\")\n  public void forceClose() {}\n}\n"
+      },
+      "command": "check_all",
+      "assert_medium_codes": ["COHORT_AUTH_ASYMMETRY"],
+      "assert_target_files": ["src/main/java/acme/OrderAdminController.java"],
+      "assert_stdout_contains": ["/force-close"],
+      "assert_stdout_absent": ["/webhook", "/callback"],
+      "assert_strict_exit_code": 0
+    },
+    {
+      "id": "GW_22_examples_demo_shop_end_to_end_audit",
+      "category": "real_fixture",
+      "existing_repo_rel": "examples/demo-shop",
+      "command": "check_all",
+      "assert_absent_codes": ["FE_ORPHAN_API", "UNBOUND_MAPPER_XML_METHOD", "ENTITY_FIELD_UNSYNCED", "DDL_COLUMN_UNSYNCED"],
+      "assert_strict_exit_code": 0
+    }
+  ]
+}
