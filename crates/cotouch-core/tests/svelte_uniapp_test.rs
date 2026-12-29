@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use cotouch_core::extractors::{
+    uniapp::{parse_platform_map, resolve_platform_for_span},
     LanguageExtractor, RepoContext, SvelteRegionExtractor, TsContractsExtractor, TsModuleResolver,
     VueTsxRegionExtractor,
 };
@@ -623,4 +624,167 @@ const open = ref(false);
     ))));
     assert!(vue_ext.supports("src/a.vue"));
     assert!(!vue_ext.supports("src/a.svelte"));
+}
+
+#[test]
+fn test_uniapp_ifdef_lexer_ignores_strings_multiline_comments_templates_and_handles_apostrophes() {
+    let js_src = [
+        r#"const fakeHtml = "<!-- #ifdef MP-WEIXIN -->";"#, // line 1
+        r#"const afterFakeHtml = 1;"#,                      // line 2
+        r#"const fakeSq = '// #ifdef H5';"#,                // line 3
+        r#"const afterFakeSq = 2;"#,                        // line 4
+        r#"'a"b'; // #ifdef H5"#,                           // line 5
+        r#"const insideRealH5 = 3;"#,                       // line 6
+        r#"// #endif"#,                                     // line 7
+        r#"/*"#,                                            // line 8
+        r#"// #ifdef H5"#,                                  // line 9
+        r#"*/"#,                                            // line 10
+        r#"const afterBlockComment = 4;"#,                  // line 11
+        r#"const tpl = `hello ${`inner`}"#,                 // line 12
+        r#"// #ifdef H5"#,                                  // line 13
+        r#"end`;"#,                                         // line 14
+        r#"const afterTpl = 5;"#,                           // line 15
+        r#"<!--"#,                                          // line 16
+        r#"// #ifdef H5"#,                                  // line 17
+        r#"-->"#,                                           // line 18
+        r#"const afterHtmlComment = 6;"#,                   // line 19
+        r#"const esc = "a'b"; // #ifdef APP-PLUS"#,         // line 20
+        r#"const inApp = 7;"#,                              // line 21
+        r#"// #endif"#,                                     // line 22
+    ]
+    .join("\n");
+    let map = parse_platform_map(&js_src);
+    assert_eq!(resolve_platform_for_span(&map, 2, 2), "*");
+    assert_eq!(resolve_platform_for_span(&map, 4, 4), "*");
+    assert_eq!(resolve_platform_for_span(&map, 6, 6), "H5");
+    assert_eq!(resolve_platform_for_span(&map, 11, 11), "*");
+    assert_eq!(resolve_platform_for_span(&map, 15, 15), "*");
+    assert_eq!(resolve_platform_for_span(&map, 19, 19), "*");
+    assert_eq!(resolve_platform_for_span(&map, 21, 21), "APP-PLUS");
+
+    let markup_src = [
+        r#"<text>don't</text>"#,                                           // line 1
+        r#"<!-- #ifdef MP-WEIXIN -->"#,                                    // line 2
+        r#"<view>wx1</view>"#,                                             // line 3
+        r#"<!-- #endif -->"#,                                              // line 4
+        r#"<text>don't</text><!-- #ifdef MP-WEIXIN --><text>it's</text>"#, // line 5
+        r#"<view>wx2</view>"#,                                             // line 6
+        r#"<!-- #endif -->"#,                                              // line 7
+        r#"<text>foo 'bar</text><!-- #ifdef MP-WEIXIN -->"#,               // line 8
+        r#"<view>wx3</view>"#,                                             // line 9
+        r#"<!-- #endif -->"#,                                              // line 10
+        r#"<view>shared</view>"#,                                          // line 11
+    ]
+    .join("\n");
+    let mmap = parse_platform_map(&markup_src);
+    assert_eq!(resolve_platform_for_span(&mmap, 3, 3), "MP-WEIXIN");
+    assert_eq!(resolve_platform_for_span(&mmap, 6, 6), "MP-WEIXIN");
+    assert_eq!(resolve_platform_for_span(&mmap, 9, 9), "MP-WEIXIN");
+    assert_eq!(resolve_platform_for_span(&mmap, 11, 11), "*");
+}
+
+#[test]
+fn test_svelte_unclosed_utf8_brace_and_nested_if_else_usage_collection() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let root = ws.path();
+    let resolver = Arc::new(TsModuleResolver::discover(root).expect("discover"));
+    let svelte_ext = SvelteRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+
+    // 1. Unclosed '{' ending in multi-byte UTF-8 must never panic.
+    for (name, src) in [
+        ("attr.svelte", "<div {中"),
+        ("attr_val.svelte", "<div foo={中"),
+        ("if_expr.svelte", "{#if 中"),
+        ("mustache.svelte", "{中"),
+    ] {
+        let unit = svelte_ext
+            .extract(&RepoContext::new("", root), name, src)
+            .unwrap_or_else(|e| panic!("unexpected error on {name}: {e}"));
+        assert!(
+            unit.regions
+                .iter()
+                .any(|r| r.region_kind == RegionKind::PageSkeleton),
+            "expected PageSkeleton for {name}"
+        );
+    }
+
+    // 2. Depth-3 {#if} and {:else} inside non-atomic <section> must collect all usage.
+    let nested_src = r#"<script lang="ts">
+  let showPrimary = $state(true);
+  let showDeep = $state(false);
+  let primaryVal = $state('');
+  let elseVal = $state('');
+  let elseText = $state('');
+  let deepVal = $state('');
+  let deepText = $state('');
+  function primaryFn() {}
+  function elseFn() {}
+  function deepFn() {}
+</script>
+<section id="outer">
+  {#if showPrimary}
+    <button class="primary-cls" onclick={primaryFn}>{primaryVal}</button>
+  {:else}
+    <input name="elseField" bind:value={elseVal} class="else-cls" />
+    <button onclick={elseFn}>{elseText}</button>
+  {/if}
+  <div class="wrap">
+    <div class="inner">
+      {#if showDeep}
+        <input name="deepField" bind:value={deepVal} class="deep-cls" />
+        <button onclick={deepFn}>{deepText}</button>
+      {/if}
+    </div>
+  </div>
+</section>
+"#;
+    let unit = svelte_ext
+        .extract(&RepoContext::new("", root), "src/Nested.svelte", nested_src)
+        .expect("extract Nested.svelte");
+    let outer = unit
+        .regions
+        .iter()
+        .find(|r| r.region_kind == RegionKind::UiSection && r.label.contains("outer"))
+        .expect("outer UiSection");
+    let primary = unit
+        .regions
+        .iter()
+        .find(|r| r.region_kind == RegionKind::UiSection && r.label == "section#primary")
+        .expect("depth-1 #if UiSection");
+    assert!(primary.reads_vars_json.contains("primaryVal"));
+    assert!(primary.meta_json.contains(".primary-cls"));
+    assert!(
+        !outer.reads_vars_json.contains("primaryVal"),
+        "depth-1 #if branch should stay on its own UiSection, got outer reads: {}",
+        outer.reads_vars_json
+    );
+    for var in ["elseVal", "elseText", "showDeep", "deepVal", "deepText"] {
+        assert!(
+            outer.reads_vars_json.contains(var),
+            "outer section missing read '{var}': {}",
+            outer.reads_vars_json
+        );
+    }
+    for var in ["elseVal", "deepVal"] {
+        assert!(
+            outer.writes_vars_json.contains(var),
+            "outer section missing write '{var}': {}",
+            outer.writes_vars_json
+        );
+    }
+    for ev in ["elseFn", "deepFn"] {
+        assert!(
+            outer.calls_nodes_json.contains(ev) || outer.meta_json.contains(ev),
+            "outer section missing event '{ev}': calls={} meta={}",
+            outer.calls_nodes_json,
+            outer.meta_json
+        );
+    }
+    for marker in ["elseField", "deepField", ".else-cls", ".deep-cls"] {
+        assert!(
+            outer.meta_json.contains(marker),
+            "outer section missing meta '{marker}': {}",
+            outer.meta_json
+        );
+    }
 }

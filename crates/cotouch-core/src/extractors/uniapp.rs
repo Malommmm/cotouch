@@ -15,6 +15,26 @@ enum Directive {
     Pop,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Normal,
+    BlockComment,
+    HtmlComment,
+    Template,
+}
+
+#[derive(Default)]
+struct ScanState {
+    mode: ScanMode,
+    tpl_depths: Vec<usize>,
+}
+
+impl Default for ScanMode {
+    fn default() -> Self {
+        Self::Normal
+    }
+}
+
 pub fn parse_platform_map(src: &str) -> PlatformMap {
     let has_if = src.as_bytes().windows(3).any(|w| {
         w[0] == b'#' && w[1].eq_ignore_ascii_case(&b'i') && w[2].eq_ignore_ascii_case(&b'f')
@@ -23,9 +43,10 @@ pub fn parse_platform_map(src: &str) -> PlatformMap {
         return PlatformMap::default();
     }
     let (mut stack, mut lines, mut has_any) = (Vec::<String>::new(), Vec::new(), false);
+    let mut state = ScanState::default();
     for line in src.lines() {
         let mut pending_pops = 0usize;
-        for d in extract_line_directives(line) {
+        for d in extract_line_directives(line, &mut state) {
             match d {
                 Directive::Push(tag) => {
                     has_any = true;
@@ -89,10 +110,57 @@ pub fn apply_platform_tags(src: &str, unit: &mut ExtractedUnit) {
     }
 }
 
-fn extract_line_directives(line: &str) -> Vec<Directive> {
-    let (b, mut i, mut in_dq, mut out) = (line.as_bytes(), 0usize, false, Vec::new());
+fn extract_line_directives(line: &str, state: &mut ScanState) -> Vec<Directive> {
+    let (b, mut i, mut quote, mut out) = (line.as_bytes(), 0usize, None::<u8>, Vec::new());
     while i < b.len() {
-        if b[i..].starts_with(b"<!--") {
+        match state.mode {
+            ScanMode::BlockComment => {
+                if let Some(rel_end) = find_bytes(&b[i..], b"*/") {
+                    i += rel_end + 2;
+                    state.mode = ScanMode::Normal;
+                    continue;
+                }
+                break;
+            }
+            ScanMode::HtmlComment => {
+                if let Some(rel_end) = find_bytes(&b[i..], b"-->") {
+                    i += rel_end + 3;
+                    state.mode = ScanMode::Normal;
+                    continue;
+                }
+                break;
+            }
+            ScanMode::Template => {
+                if b[i] == b'\\' {
+                    i = (i + 2).min(b.len());
+                    continue;
+                }
+                if b[i..].starts_with(b"${") {
+                    state.tpl_depths.push(0);
+                    state.mode = ScanMode::Normal;
+                    i += 2;
+                    continue;
+                }
+                if b[i] == b'`' {
+                    state.mode = ScanMode::Normal;
+                }
+                i += 1;
+                continue;
+            }
+            ScanMode::Normal => {}
+        }
+        if let Some(q) = quote {
+            if b[i] == b'\\' {
+                i = (i + 2).min(b.len());
+                continue;
+            }
+            if b[i] == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if state.tpl_depths.is_empty() && b[i..].starts_with(b"<!--") {
             let start = i + 4;
             if let Some(rel_end) = find_bytes(&b[start..], b"-->") {
                 if let Some(d) = parse_directive_body(&line[start..start + rel_end]) {
@@ -101,18 +169,46 @@ fn extract_line_directives(line: &str) -> Vec<Directive> {
                 i = start + rel_end + 3;
                 continue;
             }
+            state.mode = ScanMode::HtmlComment;
             break;
         }
-        if b[i] == b'\\' && in_dq {
-            i = (i + 2).min(b.len());
-            continue;
-        }
         if b[i] == b'"' {
-            in_dq = !in_dq;
+            quote = Some(b'"');
             i += 1;
             continue;
         }
-        if !in_dq && b[i..].starts_with(b"/*") {
+        if b[i] == b'\'' {
+            if !is_contraction_apostrophe(b, i)
+                && (has_closing_quote(b, i) || b.last() == Some(&b'\\'))
+            {
+                quote = Some(b'\'');
+            }
+            i += 1;
+            continue;
+        }
+        if b[i] == b'`' {
+            state.mode = ScanMode::Template;
+            i += 1;
+            continue;
+        }
+        if let Some(depth) = state.tpl_depths.last_mut() {
+            if b[i] == b'{' {
+                *depth += 1;
+                i += 1;
+                continue;
+            }
+            if b[i] == b'}' {
+                if *depth == 0 {
+                    state.tpl_depths.pop();
+                    state.mode = ScanMode::Template;
+                } else {
+                    *depth -= 1;
+                }
+                i += 1;
+                continue;
+            }
+        }
+        if b[i..].starts_with(b"/*") {
             let start = i + 2;
             if let Some(rel_end) = find_bytes(&b[start..], b"*/") {
                 if let Some(d) = parse_directive_body(&line[start..start + rel_end]) {
@@ -121,9 +217,10 @@ fn extract_line_directives(line: &str) -> Vec<Directive> {
                 i = start + rel_end + 2;
                 continue;
             }
+            state.mode = ScanMode::BlockComment;
             break;
         }
-        if !in_dq && b[i..].starts_with(b"//") && (i == 0 || b[i - 1] != b':') {
+        if b[i..].starts_with(b"//") && (i == 0 || b[i - 1] != b':') {
             if let Some(d) = parse_directive_body(&line[i + 2..]) {
                 out.push(d);
             }
@@ -132,6 +229,47 @@ fn extract_line_directives(line: &str) -> Vec<Directive> {
         i += 1;
     }
     out
+}
+
+fn has_closing_quote(b: &[u8], open: usize) -> bool {
+    let (q, mut i) = (b[open], open + 1);
+    while i < b.len() {
+        if b[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b[i] == q {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_contraction_apostrophe(b: &[u8], idx: usize) -> bool {
+    if idx == 0 || !b[idx - 1].is_ascii_alphanumeric() {
+        return false;
+    }
+    let mut s = idx;
+    while s > 0 && (b[s - 1].is_ascii_alphanumeric() || b[s - 1] == b'_') {
+        s -= 1;
+    }
+    !matches!(
+        &b[s..idx],
+        b"return"
+            | b"case"
+            | b"typeof"
+            | b"in"
+            | b"of"
+            | b"yield"
+            | b"await"
+            | b"delete"
+            | b"void"
+            | b"throw"
+            | b"new"
+            | b"else"
+            | b"do"
+    )
 }
 
 fn parse_directive_body(raw: &str) -> Option<Directive> {

@@ -26,6 +26,14 @@ fn extend_each_locals(el: &TplEl, base: &HashSet<String>) -> HashSet<String> {
     out
 }
 
+fn classify_svelte_el(el: &TplEl, depth: usize) -> Option<RegionKind> {
+    if el.tag == "#if" {
+        (depth <= 2 && find_attr(&el.attrs, &["#if"]).is_some()).then_some(RegionKind::UiSection)
+    } else {
+        classify_ui_tag(&el.tag, &el.attrs, depth)
+    }
+}
+
 pub(super) fn visit_svelte_el(
     bld: &mut PageBuilder,
     el: &TplEl,
@@ -34,12 +42,7 @@ pub(super) fn visit_svelte_el(
 ) {
     let sp = el.lines;
     let cl = extend_each_locals(el, locals);
-    let kind = if el.tag == "#if" && depth <= 2 {
-        find_attr(&el.attrs, &["#if"]).map(|_| RegionKind::UiSection)
-    } else {
-        classify_ui_tag(&el.tag, &el.attrs, depth)
-    };
-    let Some(kind) = kind else {
+    let Some(kind) = classify_svelte_el(el, depth) else {
         for ch in &el.children {
             visit_svelte_el(bld, ch, depth + 1, &cl);
         }
@@ -78,7 +81,7 @@ pub(super) fn visit_svelte_el(
         kind,
         RegionKind::UiModal | RegionKind::UiForm | RegionKind::UiTable
     );
-    collect_svelte_usage(bld, el, locals, atomic, &mut d);
+    collect_svelte_usage(bld, el, depth, locals, atomic, &mut d);
     bld.drafts.push(d);
     if !atomic {
         for ch in &el.children {
@@ -90,6 +93,7 @@ pub(super) fn visit_svelte_el(
 fn collect_svelte_usage(
     bld: &PageBuilder,
     el: &TplEl,
+    depth: usize,
     locals: &HashSet<String>,
     atomic: bool,
     d: &mut RegionDraft,
@@ -129,8 +133,8 @@ fn collect_svelte_usage(
         bld.parse_js_snippet(m, false, false, &cl, d);
     }
     for ch in &el.children {
-        if atomic || (ch.tag != "#if" && classify_ui_tag(&ch.tag, &ch.attrs, 2).is_none()) {
-            collect_svelte_usage(bld, ch, &cl, atomic, d);
+        if atomic || classify_svelte_el(ch, depth + 1).is_none() {
+            collect_svelte_usage(bld, ch, depth + 1, &cl, atomic, d);
         }
     }
 }

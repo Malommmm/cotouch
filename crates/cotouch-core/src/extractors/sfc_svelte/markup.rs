@@ -65,6 +65,16 @@ fn scan_brace_end(b: &[u8], open: usize) -> usize {
     i
 }
 
+fn slice_brace_inner(src: &str, open: usize, end: usize) -> &str {
+    let b = src.as_bytes();
+    let close = if end > open + 1 && b.get(end - 1) == Some(&b'}') {
+        end - 1
+    } else {
+        end
+    };
+    src[open + 1..close.max(open + 1)].trim()
+}
+
 pub(super) fn scan_svelte_blocks(src: &str) -> (Vec<SfcBlock>, Vec<(usize, usize)>) {
     let (b, mut i, mut blocks, mut markup, mut m_start) =
         (src.as_bytes(), 0usize, Vec::new(), Vec::new(), 0usize);
@@ -153,7 +163,7 @@ fn parse_svelte_open_tag(src: &str, start: usize) -> Option<(String, Vec<TplAttr
         }
         if b[i] == b'{' {
             let end = scan_brace_end(b, i);
-            let inner = src[i + 1..end.saturating_sub(1).max(i + 1)].trim();
+            let inner = slice_brace_inner(src, i, end);
             if !inner.is_empty() && !inner.starts_with("...") {
                 attrs.push(TplAttr {
                     k: inner.to_string(),
@@ -184,9 +194,7 @@ fn parse_svelte_open_tag(src: &str, start: usize) -> Option<(String, Vec<TplAttr
             }
             if i < b.len() && b[i] == b'{' {
                 let end = scan_brace_end(b, i);
-                let val = src[i + 1..end.saturating_sub(1).max(i + 1)]
-                    .trim()
-                    .to_string();
+                let val = slice_brace_inner(src, i, end).to_string();
                 i = end;
                 (Some(val), true)
             } else if i < b.len() && matches!(b[i], b'"' | b'\'') {
@@ -254,7 +262,7 @@ pub(super) fn parse_svelte_markup(
         }
         if b[i] == b'{' {
             let end = scan_brace_end(&b[..to], i).min(to);
-            let inner = src[i + 1..end.saturating_sub(1).max(i + 1)].trim();
+            let inner = slice_brace_inner(src, i, end);
             if let Some(rest) = inner.strip_prefix("#if ") {
                 stack.push((
                     i,
