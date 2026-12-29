@@ -77,6 +77,8 @@ pub struct CheckReport {
     pub findings: Vec<CheckFinding>,
     pub high_count: usize,
     pub medium_count: usize,
+    #[serde(default)]
+    pub suppressed_count: usize,
 }
 pub(crate) struct GraphSnap {
     pub(crate) nodes: BTreeMap<String, NodeRow>,
@@ -276,6 +278,7 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
             findings: Vec::new(),
             high_count: 0,
             medium_count: 0,
+            suppressed_count: 0,
         });
     }
     let touched_set: HashSet<&str> = touched_files.iter().map(String::as_str).collect();
@@ -596,7 +599,7 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
         }
     }
 
-    crate::check_rules_m2::evaluate_m2_rules(
+    let suppressed_count = crate::check_rules_m2::evaluate_m2_rules(
         root,
         store,
         &g,
@@ -621,6 +624,7 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
         findings,
         high_count,
         medium_count,
+        suppressed_count,
     })
 }
 
@@ -1086,13 +1090,50 @@ pub(crate) fn query_requirements_for_files(
         .collect())
 }
 
+pub fn is_safe_git_ref(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && !s.contains("..")
+        && !s.contains("//")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '~' | '^' | '_' | '-' | '/'))
+}
+
+pub fn is_safe_git_range(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with('-') {
+        return false;
+    }
+    if let Some((lhs, rhs)) = s.split_once("...") {
+        return is_safe_git_ref(lhs) && is_safe_git_ref(rhs);
+    }
+    if let Some((lhs, rhs)) = s.split_once("..") {
+        return is_safe_git_ref(lhs) && is_safe_git_ref(rhs);
+    }
+    is_safe_git_ref(s)
+}
+
+pub fn normalize_git_range(raw: &str) -> Result<String> {
+    let s = raw.trim();
+    if !is_safe_git_range(s) {
+        return Err(format!("invalid git range '{raw}'").into());
+    }
+    if s.contains("..") {
+        Ok(s.to_string())
+    } else {
+        Ok(format!("{s}..HEAD"))
+    }
+}
+
 fn collect_semantic_touched_files(
     root: &Path,
     store: &Store,
     git_range: Option<&str>,
 ) -> Result<(Vec<String>, HashMap<String, FileDiffHunks>)> {
-    if git_range.is_some_and(|r| r.trim().starts_with('-')) {
-        return Err("invalid git_range starting with '-'".into());
+    if git_range.is_some_and(|r| !is_safe_git_range(r)) {
+        return Err("invalid git_range (unsafe characters or leading '-')".into());
     }
     let (mut touched, mut diff_map) = (BTreeSet::new(), HashMap::new());
     collect_repo_diff("", root, git_range, &mut touched, &mut diff_map)?;
@@ -1146,14 +1187,17 @@ fn collect_repo_diff(
         run_git_isolated(&norm_root, &args)
     };
     let diff_text = match git_range {
-        Some(r) if r.contains("..") => run_diff("diff", &[r]).or_else(|e| {
-            if matches!(r, "HEAD~1..HEAD" | "HEAD^..HEAD") {
-                run_diff("show", &["--format=", "HEAD"])
-            } else {
-                Err(e)
+        Some(r) if r.contains("..") => match run_diff("diff", &[r]) {
+            Ok(txt) => txt,
+            Err(_) => {
+                if matches!(r, "HEAD~1..HEAD" | "HEAD^..HEAD") {
+                    run_diff("show", &["--format=", "HEAD"]).unwrap_or_default()
+                } else {
+                    String::new()
+                }
             }
-        })?,
-        Some(r) => run_diff("show", &["--format=", r])?,
+        },
+        Some(r) => run_diff("show", &["--format=", r]).unwrap_or_default(),
         None if run_git_isolated(&norm_root, &["rev-parse", "--verify", "HEAD"]).is_ok() => {
             run_diff("diff", &["HEAD"])?
         }

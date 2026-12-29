@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Value};
 
-use super::meta::{extract_mp_entity, is_ignored_supertype, strip_lombok_is};
+use super::meta::{
+    annotation_simple_name, extract_mp_entity, is_ignored_supertype, strip_lombok_is,
+};
 use super::{JvmTypeSummary, ParsedFileResult};
 use crate::extractors::is_test_file;
 use crate::schema::{
@@ -224,6 +226,15 @@ fn emit_type_node(
     edges: &mut Vec<EdgeRow>,
     seen: &mut HashSet<(String, String, EdgeRelation)>,
 ) {
+    let has_non_ignored_supers = inner
+        .class_supers
+        .iter()
+        .chain(inner.iface_supers.iter())
+        .chain(inner.kotlin_unknown_supers.iter())
+        .any(|sup| !is_ignored_supertype(sup));
+    if is_pure_spring_bean(t) && !has_non_ignored_supers {
+        return;
+    }
     let nid = format!("type:{}", t.simple_name);
     let meta = build_type_meta(t);
     if let Some(tbl) = &t.table_name {
@@ -282,6 +293,30 @@ fn emit_type_node(
         };
         push_edge(edges, seen, &nid, &dst, rel, qfile, t.start_line);
     }
+}
+
+fn is_pure_spring_bean(t: &JvmTypeSummary) -> bool {
+    if t.is_interface
+        || t.is_enum
+        || t.is_mapper
+        || t.role == NodeRole::Entity
+        || t.table_name.is_some()
+    {
+        return false;
+    }
+    let has_bean_ann = t.annotations.iter().any(|raw| {
+        matches!(
+            annotation_simple_name(raw).as_str(),
+            "Service" | "Component" | "RestController" | "Controller" | "Aspect" | "Configuration"
+        )
+    });
+    let is_dto_like_name = [
+        "DTO", "Dto", "VO", "Vo", "DO", "Entity", "Req", "Resp", "Request", "Response", "Query",
+        "Cmd",
+    ]
+    .iter()
+    .any(|s| t.simple_name.ends_with(s));
+    has_bean_ann && !is_dto_like_name
 }
 
 fn is_likely_iface_name(name: &str) -> bool {
@@ -397,12 +432,18 @@ pub(crate) fn resolve_type_role(
         .any(|a| matches!(a.as_str(), "RestController" | "Controller"))
     {
         NodeRole::Controller
-    } else if ann_names.iter().any(|a| a == "Service")
+    } else if ann_names.iter().any(|a| a == "Aspect") {
+        NodeRole::AspectGuard
+    } else if ann_names
+        .iter()
+        .any(|a| matches!(a.as_str(), "Service" | "Component"))
         || supertypes
             .iter()
             .any(|s| matches!(s.as_str(), "ServiceImpl" | "MPJBaseServiceImpl"))
     {
         NodeRole::Service
+    } else if ann_names.iter().any(|a| a == "Configuration") {
+        NodeRole::SharedUtil
     } else if is_mapper || ann_names.iter().any(|a| a == "Repository") {
         NodeRole::Repository
     } else {

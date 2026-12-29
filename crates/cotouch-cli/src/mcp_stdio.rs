@@ -9,8 +9,8 @@ use cotouch_core::timeline::{
     list_requirements, query_git_region_history_on_demand, ReqAddInput,
 };
 use cotouch_core::{
-    format_mcp_ledger_footer, index_workspace, refresh_diff_ledger, run_brief, run_check,
-    CheckOptions, CotouchError, Result, Store,
+    format_mcp_ledger_footer, index_workspace, normalize_git_range, refresh_diff_ledger, run_brief,
+    run_check, CheckOptions, CotouchError, Result, Store,
 };
 use serde_json::{json, Value};
 
@@ -207,6 +207,7 @@ fn mcp_tool_catalog() -> Value {
                 "type": "object",
                 "properties": {
                     "all": { "type": "boolean", "description": "Audit entire workspace instead of uncommitted diff", "default": false },
+                    "base": { "type": "string", "description": "Optional git commit ref or range (e.g. HEAD~1 or a..b) to diff instead of uncommitted worktree" },
                     "peers": { "type": "array", "items": { "type": "string" }, "description": "Optional subset of pre-authorized startup --peer repositories" },
                     "root": { "type": "string", "description": "Optional workspace root directory (must stay within MCP server root)" }
                 }
@@ -506,20 +507,34 @@ fn execute_mcp_tool(
         }
         "cotouch_check" => {
             let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+            let git_range = if all {
+                None
+            } else {
+                match args
+                    .get("base")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    Some(raw) => Some(normalize_git_range(raw)?),
+                    None => None,
+                }
+            };
             let report = run_check(
                 tool_root,
                 store,
                 &CheckOptions {
                     all,
-                    git_range: None,
+                    git_range: git_range.clone(),
                 },
             )?;
             let label = if all {
-                "workspace --all"
+                "workspace --all".to_string()
+            } else if let Some(r) = git_range {
+                format!("base ({r})")
             } else {
-                "uncommitted diff"
+                "uncommitted diff".to_string()
             };
-            Ok(format_check_report(&report, label))
+            Ok(format_check_report(&report, &label))
         }
         "cotouch_timeline" => {
             let action = args.get("action").and_then(Value::as_str).unwrap_or("list");

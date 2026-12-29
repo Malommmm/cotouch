@@ -13,8 +13,8 @@ pub mod store;
 pub mod timeline;
 
 pub use brief_check::{
-    run_brief, run_check, BriefHit, BriefReport, CheckFinding, CheckOptions, CheckReport,
-    TableWriterInfo,
+    is_safe_git_range, is_safe_git_ref, normalize_git_range, run_brief, run_check, BriefHit,
+    BriefReport, CheckFinding, CheckOptions, CheckReport, TableWriterInfo,
 };
 pub use fingerprint_ast::{ast_merkle_hash, ddmin_shrink, AstHashNode};
 pub use indexer::{index_into_store, index_workspace, index_workspace_readonly};

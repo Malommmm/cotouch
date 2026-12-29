@@ -14,8 +14,8 @@ use cotouch_core::timeline::{
 };
 use cotouch_core::{
     fingerprint_v1, format_mcp_ledger_footer, index_workspace, index_workspace_readonly,
-    refresh_diff_ledger, run_brief, run_check, BriefReport, CheckOptions, CheckReport,
-    CotouchError, LedgerSnapshot, Result, Store,
+    is_safe_git_ref, normalize_git_range, refresh_diff_ledger, run_brief, run_check, BriefReport,
+    CheckOptions, CheckReport, CotouchError, LedgerSnapshot, Result, Store,
 };
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -115,6 +115,8 @@ struct StatusArgs {
 struct CheckArgs {
     #[arg(long)]
     all: bool,
+    #[arg(long)]
+    base: Option<String>,
     #[arg(long)]
     strict: bool,
     #[arg(long)]
@@ -404,6 +406,10 @@ fn run_check_cmd(root: &Path, raw_peers: &[String], args: CheckArgs) -> Result<i
 
     let (all_mode, git_range, scope_label) = if args.all {
         (true, None, "workspace --all".to_string())
+    } else if let Some(raw_base) = args.base.as_deref() {
+        let range = normalize_git_range(raw_base)?;
+        let lbl = format!("base ({range})");
+        (false, Some(range), lbl)
     } else if args.since_watermark {
         let range = resolve_watermark_git_range(root, &store, pre_mined_sha.as_deref());
         let lbl = format!(
@@ -542,14 +548,6 @@ fn resolve_watermark_git_range(
     }
 }
 
-fn is_safe_git_ref(s: &str) -> bool {
-    !s.is_empty()
-        && !s.starts_with('-')
-        && !s.contains("..")
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '~' | '^' | '_' | '-' | '/'))
-}
-
 fn run_offline_deep_typecheck(root: &Path) -> Vec<String> {
     let norm_root = normalize_disk_path(root);
     let mut notes = Vec::new();
@@ -643,7 +641,7 @@ fn run_offline_deep_typecheck(root: &Path) -> Vec<String> {
 
 fn run_hook_cmd(root: &Path, peers: &[(String, PathBuf)], stage: &str) -> Result<i32> {
     match stage.trim().to_ascii_lowercase().as_str() {
-        "session-start" | "compact" => {
+        "session-start" | "compact" | "pre-edit" | "post-edit" => {
             let mut store = index_workspace(root, peers)?;
             let snap = refresh_diff_ledger(root, &mut store, "hook:session")?;
             println!("{}", format_mcp_ledger_footer(&snap));
@@ -1417,9 +1415,14 @@ pub(crate) fn format_brief_report(r: &BriefReport) -> String {
 
 pub(crate) fn format_check_report(r: &CheckReport, label: &str) -> String {
     let mut out = String::new();
+    let ack_suffix = if r.suppressed_count > 0 {
+        format!(" | acked={}", r.suppressed_count)
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "[cotouch check] scope={label} | touched={} | HIGH={} | MEDIUM={}",
+        "[cotouch check] scope={label} | touched={} | HIGH={} | MEDIUM={}{ack_suffix}",
         r.touched_files.len(),
         r.high_count,
         r.medium_count

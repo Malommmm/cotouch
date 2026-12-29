@@ -36,7 +36,7 @@ pub(crate) fn evaluate_m2_rules(
     touched_files: &[String],
     raw_diff_by_file: &HashMap<String, FileDiffHunks>,
     findings: &mut Vec<CheckFinding>,
-) -> Result<()> {
+) -> Result<usize> {
     let touched_set: HashSet<&str> = touched_files.iter().map(String::as_str).collect();
     let repos = load_active_repos(root, store);
 
@@ -55,8 +55,12 @@ pub(crate) fn evaluate_m2_rules(
         findings,
     );
     advisory_static::evaluate_m2_static_advisories(g, opts, &touched_set, findings);
-    rbac_ack::apply_cotouch_ack_filter(&repos, raw_diff_by_file, findings);
-    Ok(())
+    Ok(rbac_ack::apply_cotouch_ack_filter(
+        g,
+        &repos,
+        raw_diff_by_file,
+        findings,
+    ))
 }
 
 fn rule_unbound_mapper_xml(

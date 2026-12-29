@@ -207,30 +207,71 @@ fn text_has_perm_code(haystack: &str, code: &str) -> bool {
 }
 
 pub(super) fn apply_cotouch_ack_filter(
+    g: &GraphSnap,
     repos: &[(String, PathBuf)],
     diffs: &HashMap<String, FileDiffHunks>,
     findings: &mut Vec<CheckFinding>,
-) {
+) -> usize {
     let repo_map: HashMap<&str, &Path> = repos
         .iter()
         .map(|(a, p)| (a.as_str(), p.as_path()))
         .collect();
+    let mut suppressed_keys: HashSet<String> = HashSet::new();
     findings.retain(|f| {
         if f.severity == ChecklistSeverity::High {
             return true;
         }
-        if target_file_has_ack(&repo_map, f) {
+        let tokens = target_ack_tokens(g, f);
+        let acked = target_file_has_ack(&repo_map, f, &tokens)
+            || f.related_files.iter().any(|rf| {
+                diffs
+                    .get(rf.as_str())
+                    .is_some_and(|d| text_has_cotouch_ack(&d.added_text, &tokens))
+            });
+        if acked {
+            suppressed_keys.insert(f.item_key.clone());
             return false;
         }
-        !f.related_files.iter().any(|rf| {
-            diffs
-                .get(rf.as_str())
-                .is_some_and(|d| text_has_cotouch_ack(&d.added_text, &f.code))
-        })
+        true
     });
+    suppressed_keys.len()
 }
 
-fn target_file_has_ack(repo_map: &HashMap<&str, &Path>, f: &CheckFinding) -> bool {
+fn target_ack_tokens(g: &GraphSnap, f: &CheckFinding) -> Vec<String> {
+    let mut tokens = vec![f.code.clone()];
+    let (_, rel) = split_qfile_alias(&f.target_file);
+    let fname = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+    if !fname.is_empty() {
+        tokens.push(fname.to_string());
+        let stem = fname.rsplit_once('.').map_or(fname, |(s, _)| s);
+        if !stem.is_empty() {
+            tokens.push(stem.to_string());
+        }
+    }
+    if f.start_line > 0 {
+        let end = f.end_line.max(f.start_line);
+        for nid in g.file_nodes.get(&f.target_file).into_iter().flatten() {
+            let Some(n) = g.nodes.get(nid) else { continue };
+            if n.kind != NodeKind::File && n.start_line == f.start_line && n.end_line == end {
+                if !n.name.is_empty() {
+                    tokens.push(n.name.clone());
+                    if let Some((cls, _)) = n.name.split_once('.') {
+                        if !cls.is_empty() {
+                            tokens.push(cls.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tokens
+}
+
+fn target_file_has_ack(
+    repo_map: &HashMap<&str, &Path>,
+    f: &CheckFinding,
+    tokens: &[String],
+) -> bool {
     let (alias, rel) = split_qfile_alias(&f.target_file);
     let Some(dir) = repo_map.get(alias) else {
         return false;
@@ -243,7 +284,7 @@ fn target_file_has_ack(repo_map: &HashMap<&str, &Path>, f: &CheckFinding) -> boo
     let check_line = |idx: usize| {
         lines
             .get(idx)
-            .is_some_and(|l| text_has_cotouch_ack(l, &f.code))
+            .is_some_and(|l| text_has_cotouch_ack(l, tokens))
     };
     if (0..5.min(lines.len())).any(check_line) {
         return true;
@@ -260,28 +301,37 @@ fn target_file_has_ack(repo_map: &HashMap<&str, &Path>, f: &CheckFinding) -> boo
     false
 }
 
-fn text_has_cotouch_ack(text: &str, code: &str) -> bool {
-    let low = text.to_ascii_lowercase();
-    let want = code.to_ascii_lowercase();
-    let mut rest = low.as_str();
-    while let Some(pos) = rest.find("cotouch-ack:") {
-        let after = rest[pos + "cotouch-ack:".len()..].trim_start();
-        for tok in after.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')')) {
-            let clean = tok
-                .trim_end_matches("*/")
-                .trim_end_matches("-->")
-                .trim_matches(|c: char| matches!(c, '"' | '\'' | '`'));
-            if clean.is_empty() {
-                continue;
+fn text_has_cotouch_ack(text: &str, targets: &[String]) -> bool {
+    let low_targets: Vec<String> = targets
+        .iter()
+        .map(|t| t.to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for line in text.lines() {
+        let low = line.to_ascii_lowercase();
+        let mut rest = low.as_str();
+        while let Some(pos) = rest.find("cotouch-ack:") {
+            let after = rest[pos + "cotouch-ack:".len()..].trim_start();
+            let before_paren = after.split('(').next().unwrap_or(after);
+            for tok in
+                before_paren.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')'))
+            {
+                if tok.starts_with("/*") || tok.starts_with("//") {
+                    break;
+                }
+                let clean = tok
+                    .trim_end_matches("*/")
+                    .trim_end_matches("-->")
+                    .trim_matches(|c: char| matches!(c, '"' | '\'' | '`'));
+                if clean.is_empty() {
+                    continue;
+                }
+                if clean == "*" || low_targets.iter().any(|t| t == clean) {
+                    return true;
+                }
             }
-            if clean == "*" || clean == want {
-                return true;
-            }
-            if clean.starts_with("/*") || clean.starts_with("//") {
-                break;
-            }
+            rest = after;
         }
-        rest = after;
     }
     false
 }
