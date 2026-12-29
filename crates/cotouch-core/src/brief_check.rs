@@ -1,6 +1,11 @@
-use crate::extractors::{canonicalize_http_path, is_external_url, normalize_disk_path};
+use crate::extractors::{
+    canonicalize_http_path, is_external_url, normalize_disk_path, GatewayRewriteChain,
+};
 use crate::indexer::{has_own_git, is_pruned_rel_path, run_git_isolated, strip_alias};
-use crate::ledger::{parse_semantic_diff, removed_mentions_http_path, semantic_code_fp};
+use crate::indexer_m2::{load_active_repos, split_qfile_alias};
+use crate::ledger::{
+    parse_semantic_diff, removed_mentions_http_path, semantic_code_fp, FileDiffHunks,
+};
 use crate::schema::{
     ChecklistSeverity, Confidence, EdgeRelation, EdgeRow, NodeKind, NodeRole, NodeRow, Provenance,
 };
@@ -73,14 +78,14 @@ pub struct CheckReport {
     pub high_count: usize,
     pub medium_count: usize,
 }
-struct GraphSnap {
-    nodes: BTreeMap<String, NodeRow>,
-    edges: Vec<EdgeRow>,
-    file_nodes: HashMap<String, Vec<String>>,
+pub(crate) struct GraphSnap {
+    pub(crate) nodes: BTreeMap<String, NodeRow>,
+    pub(crate) edges: Vec<EdgeRow>,
+    pub(crate) file_nodes: HashMap<String, Vec<String>>,
     adj: HashMap<String, Vec<(String, Option<EdgeRelation>, f64)>>,
 }
 
-fn mk_finding(
+pub(crate) fn mk_finding(
     sev: ChecklistSeverity,
     code: &str,
     loc: (&str, usize, usize),
@@ -259,7 +264,7 @@ pub fn run_brief(
 }
 
 pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<CheckReport> {
-    let (touched_files, removed_by_file) = if opts.all {
+    let (touched_files, diff_by_file) = if opts.all {
         (Vec::new(), HashMap::new())
     } else {
         collect_semantic_touched_files(root, store, opts.git_range.as_deref())?
@@ -299,10 +304,20 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                     && n.node_id.starts_with("api:")
                     && !n.node_id.starts_with("api:GRPC:"))
                     || n.provenance == Provenance::Openapi
+                    || (n.provenance == Provenance::Treesitter && n.role == NodeRole::Controller)
                     || (n.provenance == Provenance::Oxc
                         && matches!(n.role, NodeRole::Controller | NodeRole::Service))
                     || (n.provenance == Provenance::Syn && !has_tauri_cmd))
         });
+    let gw_chain = if g.edges.iter().any(|e| {
+        e.relation == EdgeRelation::CallsHttp && g.nodes.get(&e.dst_id).is_none_or(is_unresolved)
+    }) {
+        GatewayRewriteChain::discover(&load_active_repos(root, store))
+            .map(|(c, _)| c)
+            .unwrap_or_default()
+    } else {
+        GatewayRewriteChain::default()
+    };
 
     let mut out_edges: HashMap<&str, Vec<&EdgeRow>> = HashMap::new();
     for e in &g.edges {
@@ -331,8 +346,8 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                     None if has_rust_be => {
                         let mut rfs = rel_files;
                         if !opts.all && !touches_any(&rfs) {
-                            for (tf, rem) in &removed_by_file {
-                                if rem.contains(&caller.name) {
+                            for (tf, diff) in &diff_by_file {
+                                if diff.removed_text.contains(&caller.name) {
                                     rfs.push(tf.clone());
                                 }
                             }
@@ -400,7 +415,8 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                 else {
                     continue;
                 };
-                let ep_opt = g
+                let mut cands = vec![path.to_string()];
+                let mut ep_opt = g
                     .nodes
                     .get(&e.dst_id)
                     .filter(|n| !is_unresolved(n))
@@ -409,13 +425,49 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                             .get(&format!("api:ANY:{path}"))
                             .filter(|n| !is_unresolved(n))
                     });
+                if ep_opt.is_none() {
+                    let (fe_alias, _) = split_qfile_alias(&caller.file);
+                    let mut seen_c: HashSet<String> = cands.iter().cloned().collect();
+                    for c in gw_chain.expand_fe_url_candidates(fe_alias, path) {
+                        if seen_c.insert(c.clone()) {
+                            cands.push(c);
+                        }
+                    }
+                    if let Some(raw_p) = parse_json(&caller.meta_json)
+                        .and_then(|v| v.get("raw_path")?.as_str().map(String::from))
+                        .filter(|s| !s.is_empty() && !is_external_url(s))
+                    {
+                        for c in gw_chain.expand_fe_url_candidates(fe_alias, &raw_p) {
+                            if seen_c.insert(c.clone()) {
+                                cands.push(c);
+                            }
+                        }
+                    }
+                    for cand in &cands {
+                        ep_opt = g
+                            .nodes
+                            .get(&format!("api:{m}:{cand}"))
+                            .filter(|n| !is_unresolved(n))
+                            .or_else(|| {
+                                g.nodes
+                                    .get(&format!("api:ANY:{cand}"))
+                                    .filter(|n| !is_unresolved(n))
+                            });
+                        if ep_opt.is_some() {
+                            break;
+                        }
+                    }
+                }
                 match ep_opt {
                     None => {
                         let mut rel_files = non_empty_files(&[&caller.file]);
                         let mut deleted_in_diff = false;
                         if !opts.all {
-                            for (tf, rem) in &removed_by_file {
-                                if removed_mentions_http_path(tf, rem, path) {
+                            for (tf, diff) in &diff_by_file {
+                                if cands
+                                    .iter()
+                                    .any(|c| removed_mentions_http_path(tf, &diff.removed_text, c))
+                                {
                                     deleted_in_diff = true;
                                     if !rel_files.contains(tf) {
                                         rel_files.push(tf.clone());
@@ -528,12 +580,31 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
                         }
                     }
                 }
-                if touches_any(&rfiles) {
+                let risk_in_diff = opts.all
+                    || diff_by_file.get(&n.file).is_some_and(|d| {
+                        d.is_new_file
+                            || risks.iter().any(|rf| {
+                                let sn = crate::check_rules_m2::camel_to_snake_lower(rf);
+                                crate::check_rules_m2::text_has_ident(&d.added_text, rf)
+                                    || crate::check_rules_m2::text_has_ident(&d.added_text, &sn)
+                            })
+                    });
+                if touches_any(&rfiles) && risk_in_diff {
                     findings.push(mk_finding(ChecklistSeverity::Medium, "JS_PRECISION_LOSS_RISK", (&n.file, n.start_line, n.end_line), format!("remind:JS_PRECISION_LOSS_RISK:{}", n.node_id), format!("64/128-bit integer fields {:?} on {} risk >2^53-1 JS Number precision loss", risks, n.name), rfiles));
                 }
             }
         }
     }
+
+    crate::check_rules_m2::evaluate_m2_rules(
+        root,
+        store,
+        &g,
+        opts,
+        &touched_files,
+        &diff_by_file,
+        &mut findings,
+    )?;
 
     findings.sort_by(|a, b| {
         (&a.severity, &a.code, &a.item_key).cmp(&(&b.severity, &b.code, &b.item_key))
@@ -1019,12 +1090,12 @@ fn collect_semantic_touched_files(
     root: &Path,
     store: &Store,
     git_range: Option<&str>,
-) -> Result<(Vec<String>, HashMap<String, String>)> {
+) -> Result<(Vec<String>, HashMap<String, FileDiffHunks>)> {
     if git_range.is_some_and(|r| r.trim().starts_with('-')) {
         return Err("invalid git_range starting with '-'".into());
     }
-    let (mut touched, mut removed_map) = (BTreeSet::new(), HashMap::new());
-    collect_repo_diff("", root, git_range, &mut touched, &mut removed_map)?;
+    let (mut touched, mut diff_map) = (BTreeSet::new(), HashMap::new());
+    collect_repo_diff("", root, git_range, &mut touched, &mut diff_map)?;
     if git_range.is_none() {
         let peers: Vec<(String, String)> = store
             .conn()
@@ -1042,11 +1113,11 @@ fn collect_semantic_touched_files(
                 &PathBuf::from(peer_dir),
                 None,
                 &mut touched,
-                &mut removed_map,
+                &mut diff_map,
             )?;
         }
     }
-    Ok((touched.into_iter().collect(), removed_map))
+    Ok((touched.into_iter().collect(), diff_map))
 }
 
 fn collect_repo_diff(
@@ -1054,7 +1125,7 @@ fn collect_repo_diff(
     repo_root: &Path,
     git_range: Option<&str>,
     touched: &mut BTreeSet<String>,
-    removed_map: &mut HashMap<String, String>,
+    diff_map: &mut HashMap<String, FileDiffHunks>,
 ) -> Result<()> {
     let norm_root = normalize_disk_path(repo_root);
     if !has_own_git(repo_root, &norm_root) {
@@ -1092,7 +1163,7 @@ fn collect_repo_diff(
             run_diff("diff", &[]).unwrap_or_default()
         ),
     };
-    parse_semantic_diff(&diff_text, alias, touched, removed_map);
+    parse_semantic_diff(&diff_text, alias, touched, diff_map);
     if git_range.is_none() {
         if let Ok(untracked) = run_git_isolated(
             &norm_root,
@@ -1111,14 +1182,27 @@ fn collect_repo_diff(
                 .map(|l| l.replace('\\', "/"))
                 .filter(|r| !is_pruned_rel_path(r))
             {
-                if fs::read(norm_root.join(&rel)).ok().is_some_and(|b| {
-                    !semantic_code_fp(&rel, &String::from_utf8_lossy(&b)).is_empty()
-                }) {
-                    touched.insert(if alias.is_empty() {
-                        rel
-                    } else {
-                        format!("{alias}:{rel}")
-                    });
+                if let Ok(b) = fs::read(norm_root.join(&rel)) {
+                    let content = String::from_utf8_lossy(&b).into_owned();
+                    if !semantic_code_fp(&rel, &content).is_empty() {
+                        let qf = if alias.is_empty() {
+                            rel
+                        } else {
+                            format!("{alias}:{rel}")
+                        };
+                        let lcnt = content.lines().count().max(1);
+                        touched.insert(qf.clone());
+                        diff_map.insert(
+                            qf,
+                            FileDiffHunks {
+                                semantic_hunks: vec![(1, lcnt)],
+                                body_hunks: vec![(1, lcnt)],
+                                removed_text: String::new(),
+                                added_text: content,
+                                is_new_file: true,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -1126,13 +1210,13 @@ fn collect_repo_diff(
     Ok(())
 }
 
-fn is_unresolved(n: &NodeRow) -> bool {
+pub(crate) fn is_unresolved(n: &NodeRow) -> bool {
     n.file.is_empty() || n.meta_json.contains("\"unresolved\":true")
 }
-fn parse_json(s: &str) -> Option<Value> {
+pub(crate) fn parse_json(s: &str) -> Option<Value> {
     serde_json::from_str(s).ok()
 }
-fn json_str_set(meta: &str, key: &str) -> BTreeSet<String> {
+pub(crate) fn json_str_set(meta: &str, key: &str) -> BTreeSet<String> {
     parse_json(meta)
         .and_then(|v| v.get(key)?.as_array().cloned())
         .into_iter()
@@ -1140,7 +1224,7 @@ fn json_str_set(meta: &str, key: &str) -> BTreeSet<String> {
         .filter_map(|x| x.as_str().map(String::from))
         .collect()
 }
-fn non_empty_files(fs: &[&str]) -> Vec<String> {
+pub(crate) fn non_empty_files(fs: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for f in fs {
         if !f.is_empty() && !out.iter().any(|x| x == *f) {

@@ -1,7 +1,12 @@
 use crate::extractors::{
     ingest_rust_sqlx_and_passive_contracts, is_minified, normalize_disk_path, rel_under_root,
-    LanguageExtractor, RepoContext, RustTauriExtractor, TsContractsExtractor, TsModuleResolver,
-    VueTsxRegionExtractor,
+    GatewayRewriteChain, GoWebExtractor, LanguageExtractor, PyFastApiExtractor, RepoContext,
+    RustTauriExtractor, TsContractsExtractor, TsModuleResolver, VueTsxRegionExtractor,
+};
+use crate::indexer_m2::{
+    compute_gw_config_fingerprint, is_go_file, is_gw_config_file, is_jvm_file,
+    is_mapper_xml_candidate, is_py_file, is_sql_file, merge_changed_units_by_qfile,
+    merge_gateway_units, run_m2_repo_pipeline, RepoM2Inputs,
 };
 use crate::schema::{Confidence, EdgeRelation, ExtractedUnit, Provenance};
 use crate::timeline::{rebind_anchors_by_fingerprint, sync_external_timeline_to_store};
@@ -41,6 +46,12 @@ enum FileRoute {
     TsJs,
     Rust,
     Passive,
+    Jvm,
+    Xml,
+    Sql,
+    Go,
+    Python,
+    GatewayCfg,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RosePair {
@@ -107,10 +118,19 @@ pub fn index_into_store(store: &mut Store, root: &Path, peers: &[(String, PathBu
         load_existing_digests(store)?,
         load_backend_owned_contract_ids(store)?,
     );
+    let cur_gw_fp = compute_gw_config_fingerprint(&repos);
+    let prev_gw_fp: Option<String> = store
+        .conn()
+        .query_row("SELECT value FROM meta WHERE key = 'gw_cfg_fp'", [], |r| {
+            r.get(0)
+        })
+        .ok();
+    let force_gw = prev_gw_fp.as_deref() != Some(cur_gw_fp.as_str());
     let (mut seen_qfiles, mut mtime_updates, mut changed_units) =
         (HashSet::new(), Vec::new(), Vec::new());
+    let mut repo_m2: Vec<(String, PathBuf, RepoM2Inputs)> = Vec::new();
     for (alias, repo_dir) in &repos {
-        scan_single_repo(
+        let m2_in = scan_single_repo(
             store,
             alias,
             repo_dir,
@@ -119,12 +139,72 @@ pub fn index_into_store(store: &mut Store, root: &Path, peers: &[(String, PathBu
             &mut mtime_updates,
             &mut changed_units,
         )?;
+        repo_m2.push((alias.clone(), repo_dir.clone(), m2_in));
     }
     let deleted_files: Vec<String> = existing_digests
         .keys()
         .filter(|qf| !seen_qfiles.contains(*qf))
         .cloned()
         .collect();
+    for (alias, _, m2_in) in &mut repo_m2 {
+        if !m2_in.m2_dirty {
+            let pref = (!alias.is_empty()).then(|| format!("{alias}:"));
+            m2_in.m2_dirty = deleted_files.iter().any(|qf| {
+                pref.as_deref()
+                    .map_or_else(|| !qf.contains(':'), |p| qf.starts_with(p))
+                    && crate::indexer_m2::is_m2_workspace_file(strip_alias(qf))
+            });
+        }
+    }
+    let need_gw = force_gw || repo_m2.iter().any(|(_, _, m)| m.m2_dirty && m.has_jvm);
+    let mut sql_table_overrides = HashSet::new();
+    if need_gw {
+        let (gw_chain, gw_units) = GatewayRewriteChain::discover(&repos)?;
+        for (alias, repo_dir, m2_in) in &repo_m2 {
+            if m2_in.m2_dirty || (force_gw && m2_in.has_jvm) {
+                let ctx = RepoContext::new(alias, repo_dir);
+                run_m2_repo_pipeline(
+                    &ctx,
+                    m2_in,
+                    &gw_chain,
+                    &mut changed_units,
+                    &mut sql_table_overrides,
+                )?;
+            }
+        }
+        merge_gateway_units(
+            &repos,
+            &gw_chain,
+            gw_units,
+            force_gw,
+            &mut changed_units,
+            &mut |_, repo_dir| {
+                Ok(TsContractsExtractor::new(Arc::new(
+                    TsModuleResolver::discover(repo_dir)?,
+                )))
+            },
+        )?;
+        if force_gw {
+            store.conn().execute(
+                "INSERT INTO meta (key, value) VALUES ('gw_cfg_fp', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![cur_gw_fp],
+            )?;
+        }
+    } else {
+        let empty_gw = GatewayRewriteChain::default();
+        for (alias, repo_dir, m2_in) in &repo_m2 {
+            if m2_in.m2_dirty {
+                let ctx = RepoContext::new(alias, repo_dir);
+                run_m2_repo_pipeline(
+                    &ctx,
+                    m2_in,
+                    &empty_gw,
+                    &mut changed_units,
+                    &mut sql_table_overrides,
+                )?;
+            }
+        }
+    }
 
     if !mtime_updates.is_empty() {
         let tx = Transaction::new_unchecked(store.conn(), TransactionBehavior::Immediate)?;
@@ -139,13 +219,12 @@ pub fn index_into_store(store: &mut Store, root: &Path, peers: &[(String, PathBu
         tx.commit()?;
     }
 
-    changed_units.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let active_files: HashSet<String> = changed_units
         .iter()
         .map(|(_, qf, _, _)| qf.clone())
         .chain(deleted_files.iter().cloned())
         .collect();
-    let sync_batch: Vec<(String, FileDigest, ExtractedUnit)> = changed_units
+    let prepared: Vec<(u8, String, FileDigest, ExtractedUnit)> = changed_units
         .into_iter()
         .map(|(tier, qf, digest, mut unit)| {
             if tier == 0 {
@@ -156,9 +235,10 @@ pub fn index_into_store(store: &mut Store, root: &Path, peers: &[(String, PathBu
                         .is_none_or(|owner| active_files.contains(owner))
                 });
             }
-            (qf, digest, unit)
+            (tier, qf, digest, unit)
         })
         .collect();
+    let sync_batch = merge_changed_units_by_qfile(prepared, &sql_table_overrides);
 
     let mutated = !sync_batch.is_empty() || !deleted_files.is_empty();
     store.sync_incremental(&sync_batch, &deleted_files)?;
@@ -250,7 +330,7 @@ fn scan_single_repo(
     seen_qfiles: &mut HashSet<String>,
     mtime_updates: &mut Vec<(String, i64, u64)>,
     changed_units: &mut Vec<(u8, String, FileDigest, ExtractedUnit)>,
-) -> Result<()> {
+) -> Result<RepoM2Inputs> {
     let ctx = RepoContext::new(alias, repo_dir);
     let mut disk_files = Vec::new();
     walk_repo_root_only(repo_dir, repo_dir, &mut disk_files)?;
@@ -272,7 +352,10 @@ fn scan_single_repo(
 
     let mut ts_pipe: Option<(VueTsxRegionExtractor, Arc<TsContractsExtractor>)> = None;
     let rust_ext = RustTauriExtractor::new();
+    let go_ext = GoWebExtractor;
+    let py_ext = PyFastApiExtractor;
     let (mut passive_files, mut passive_changed) = (Vec::new(), false);
+    let mut m2 = RepoM2Inputs::new();
 
     for (rel, full_path, route) in disk_files {
         let qfile = ctx.qualify_file(&rel);
@@ -286,14 +369,29 @@ fn scan_single_repo(
             .unwrap_or(0);
         let size_bytes = meta.len();
         let needs_ts = force_ts && matches!(route, FileRoute::VueTsx | FileRoute::TsJs);
+        let is_mig_sql = route == FileRoute::Sql
+            && rel
+                .replace('\\', "/")
+                .to_ascii_lowercase()
+                .split('/')
+                .any(|s| s == "migrations");
 
         if !needs_ts {
             if let Some(prev) = existing
                 .get(&qfile)
                 .filter(|p| p.mtime_ns == mtime_ns && p.size_bytes == size_bytes)
             {
-                if route == FileRoute::Passive {
-                    passive_files.push((qfile, prev.clone()));
+                if route == FileRoute::Passive || is_mig_sql {
+                    passive_files.push((qfile.clone(), prev.clone()));
+                }
+                match route {
+                    FileRoute::Jvm => {
+                        m2.has_jvm = true;
+                        m2.jvm_files.push((rel, full_path, prev.clone()));
+                    }
+                    FileRoute::Xml => m2.xml_files.push((rel, full_path, prev.clone())),
+                    FileRoute::Sql => m2.sql_files.push((rel, full_path, prev.clone())),
+                    _ => {}
                 }
                 continue;
             }
@@ -310,8 +408,17 @@ fn scan_single_repo(
                 .is_some_and(|p| p.content_sha256 == digest.content_sha256)
         {
             mtime_updates.push((qfile.clone(), mtime_ns, size_bytes));
-            if route == FileRoute::Passive {
-                passive_files.push((qfile, digest));
+            if route == FileRoute::Passive || is_mig_sql {
+                passive_files.push((qfile.clone(), digest.clone()));
+            }
+            match route {
+                FileRoute::Jvm => {
+                    m2.has_jvm = true;
+                    m2.jvm_files.push((rel, full_path, digest));
+                }
+                FileRoute::Xml => m2.xml_files.push((rel, full_path, digest)),
+                FileRoute::Sql => m2.sql_files.push((rel, full_path, digest)),
+                _ => {}
             }
             continue;
         }
@@ -319,6 +426,33 @@ fn scan_single_repo(
             passive_changed = true;
             passive_files.push((qfile, digest));
             continue;
+        }
+        if is_mig_sql {
+            passive_changed = true;
+            passive_files.push((qfile.clone(), digest.clone()));
+        }
+        match route {
+            FileRoute::Jvm => {
+                m2.has_jvm = true;
+                m2.m2_dirty = true;
+                m2.jvm_files.push((rel, full_path, digest));
+                continue;
+            }
+            FileRoute::Xml => {
+                m2.m2_dirty = true;
+                m2.xml_files.push((rel, full_path, digest));
+                continue;
+            }
+            FileRoute::Sql => {
+                m2.m2_dirty = true;
+                m2.sql_files.push((rel, full_path, digest));
+                continue;
+            }
+            FileRoute::GatewayCfg => {
+                changed_units.push((2u8, qfile, digest, ExtractedUnit::default()));
+                continue;
+            }
+            _ => {}
         }
         let src = String::from_utf8_lossy(&raw_bytes);
         let (tier, unit) = match route {
@@ -335,7 +469,9 @@ fn scan_single_repo(
                     .extract(&ctx, &rel, &src)?,
             ),
             FileRoute::Rust => (1u8, rust_ext.extract(&ctx, &rel, &src)?),
-            FileRoute::Passive => unreachable!(),
+            FileRoute::Go => (1u8, go_ext.extract(&ctx, &rel, &src)?),
+            FileRoute::Python => (1u8, py_ext.extract(&ctx, &rel, &src)?),
+            _ => unreachable!(),
         };
         changed_units.push((tier, qfile, digest, unit));
     }
@@ -346,7 +482,10 @@ fn scan_single_repo(
             pref.as_deref()
                 .map_or_else(|| !qf.contains(':'), |p| qf.starts_with(p))
                 && !seen_qfiles.contains(qf)
-                && classify_file_route(strip_alias(qf)) == Some(FileRoute::Passive)
+                && matches!(
+                    classify_file_route(strip_alias(qf)),
+                    Some(FileRoute::Passive)
+                )
         });
     }
     if passive_changed && !passive_files.is_empty() {
@@ -379,7 +518,7 @@ fn scan_single_repo(
             params![cfg_key, cur_cfg_fp],
         )?;
     }
-    Ok(())
+    Ok(m2)
 }
 
 fn ensure_ts_pipeline<'a>(
@@ -457,12 +596,21 @@ fn classify_file_route(rel: &str) -> Option<FileRoute> {
         Some(FileRoute::TsJs)
     } else if l.ends_with(".rs") {
         Some(FileRoute::Rust)
-    } else if (l.ends_with(".sql")
-        && l.split('/').any(|s| s == "migrations")
-        && !l.ends_with(".down.sql"))
-        || ((l.starts_with(".sqlx/") || l.contains("/.sqlx/"))
-            && f.starts_with("query-")
-            && f.ends_with(".json"))
+    } else if is_jvm_file(rel) {
+        Some(FileRoute::Jvm)
+    } else if is_go_file(rel) {
+        Some(FileRoute::Go)
+    } else if is_py_file(rel) {
+        Some(FileRoute::Python)
+    } else if is_sql_file(rel) {
+        Some(FileRoute::Sql)
+    } else if is_mapper_xml_candidate(rel) {
+        Some(FileRoute::Xml)
+    } else if is_gw_config_file(rel) {
+        Some(FileRoute::GatewayCfg)
+    } else if ((l.starts_with(".sqlx/") || l.contains("/.sqlx/"))
+        && f.starts_with("query-")
+        && f.ends_with(".json"))
         || matches!(
             f,
             "openapi.json"
@@ -533,7 +681,7 @@ fn load_existing_digests(store: &Store) -> Result<HashMap<String, FileDigest>> {
 }
 
 fn load_backend_owned_contract_ids(store: &Store) -> Result<HashMap<String, String>> {
-    store.conn().prepare("SELECT node_id, file FROM nodes WHERE file != '' AND provenance IN ('syn', 'openapi', 'proto') AND kind IN ('type_contract', 'enum_type', 'endpoint', 'tauri_cmd')")?
+    store.conn().prepare("SELECT node_id, file FROM nodes WHERE file != '' AND provenance IN ('syn', 'openapi', 'proto', 'treesitter', 'xml_ast', 'sql_ast', 'gateway_cfg') AND kind IN ('type_contract', 'enum_type', 'endpoint', 'tauri_cmd')")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<HashMap<_, _>, _>>().map_err(Into::into)
 }
 

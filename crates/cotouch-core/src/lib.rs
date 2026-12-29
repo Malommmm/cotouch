@@ -1,9 +1,11 @@
 use std::fmt;
 
 pub mod brief_check;
+pub mod check_rules_m2;
 pub mod extractors;
 pub mod fingerprint_ast;
 pub mod indexer;
+pub(crate) mod indexer_m2;
 pub mod ledger;
 pub mod schema;
 pub mod slicer;
@@ -16,7 +18,9 @@ pub use brief_check::{
 };
 pub use fingerprint_ast::{ast_merkle_hash, ddmin_shrink, AstHashNode};
 pub use indexer::{index_into_store, index_workspace, index_workspace_readonly};
-pub use ledger::{format_mcp_ledger_footer, refresh_diff_ledger, ChecklistItemRow, LedgerSnapshot};
+pub use ledger::{
+    format_mcp_ledger_footer, refresh_diff_ledger, ChecklistItemRow, FileDiffHunks, LedgerSnapshot,
+};
 pub use store::{fingerprint_v1, FileDigest, Store};
 
 #[derive(Debug)]

@@ -427,11 +427,20 @@ fn truncate_budget(s: &str, max_chars: usize, max_toks: usize) -> String {
     out
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FileDiffHunks {
+    pub semantic_hunks: Vec<(usize, usize)>,
+    pub body_hunks: Vec<(usize, usize)>,
+    pub removed_text: String,
+    pub added_text: String,
+    pub is_new_file: bool,
+}
+
 pub(crate) fn parse_semantic_diff(
     diff: &str,
     alias: &str,
     touched: &mut BTreeSet<String>,
-    removed_all: &mut HashMap<String, String>,
+    diff_by_file: &mut HashMap<String, FileDiffHunks>,
 ) {
     let (mut cur, mut old, mut rem, mut add, mut in_hunk) = (
         String::new(),
@@ -440,20 +449,30 @@ pub(crate) fn parse_semantic_diff(
         String::new(),
         false,
     );
+    let (mut cur_span, mut cur_is_new) = ((1usize, 1usize), false);
     let flush = |f: &str,
+                 span: (usize, usize),
+                 is_new: bool,
                  r: &mut String,
                  a: &mut String,
                  out: &mut BTreeSet<String>,
-                 rmap: &mut HashMap<String, String>| {
+                 dmap: &mut HashMap<String, FileDiffHunks>| {
         if !f.is_empty() && !is_pruned_rel_path(f) && (!r.is_empty() || !a.is_empty()) {
             let qf = if alias.is_empty() {
                 f.to_string()
             } else {
                 format!("{alias}:{f}")
             };
-            rmap.entry(qf.clone()).or_default().push_str(r);
+            let entry = dmap.entry(qf.clone()).or_default();
+            entry.is_new_file |= is_new;
+            entry.removed_text.push_str(r);
+            entry.added_text.push_str(a);
             if semantic_code_fp(f, r) != semantic_code_fp(f, a) {
                 out.insert(qf);
+                entry.semantic_hunks.push(span);
+                if !is_annotation_only_change(f, r, a) {
+                    entry.body_hunks.push(span);
+                }
             }
         }
         r.clear();
@@ -461,12 +480,26 @@ pub(crate) fn parse_semantic_diff(
     };
     for line in diff.lines() {
         if let Some(rest) = line.strip_prefix("diff --git a/") {
-            flush(&cur, &mut rem, &mut add, touched, removed_all);
+            flush(
+                &cur,
+                cur_span,
+                cur_is_new,
+                &mut rem,
+                &mut add,
+                touched,
+                diff_by_file,
+            );
             in_hunk = false;
+            cur_is_new = false;
             if let Some((a, b)) = rest.split_once(" b/") {
                 old = a.trim().into();
                 cur = b.trim().into();
             }
+        } else if !in_hunk && line.starts_with("new file mode ") {
+            cur_is_new = true;
+        } else if !in_hunk && line == "--- /dev/null" {
+            cur_is_new = true;
+            old.clear();
         } else if !in_hunk && line.starts_with("--- a/") {
             old = line[6..].trim().into();
         } else if !in_hunk && line.starts_with("+++ b/") {
@@ -474,7 +507,16 @@ pub(crate) fn parse_semantic_diff(
         } else if !in_hunk && line == "+++ /dev/null" && !old.is_empty() {
             cur = old.clone();
         } else if line.starts_with("@@ ") {
-            flush(&cur, &mut rem, &mut add, touched, removed_all);
+            flush(
+                &cur,
+                cur_span,
+                cur_is_new,
+                &mut rem,
+                &mut add,
+                touched,
+                diff_by_file,
+            );
+            cur_span = parse_hunk_new_span(line);
             in_hunk = true;
         } else if !in_hunk
             && line.starts_with("Binary files ")
@@ -496,7 +538,47 @@ pub(crate) fn parse_semantic_diff(
             }
         }
     }
-    flush(&cur, &mut rem, &mut add, touched, removed_all);
+    flush(
+        &cur,
+        cur_span,
+        cur_is_new,
+        &mut rem,
+        &mut add,
+        touched,
+        diff_by_file,
+    );
+}
+
+fn parse_hunk_new_span(header: &str) -> (usize, usize) {
+    let Some(after_plus) = header.split_once(" +").map(|(_, r)| r) else {
+        return (1, 1);
+    };
+    let token = after_plus.split_whitespace().next().unwrap_or("1");
+    let (start_s, count_s) = token.split_once(',').unwrap_or((token, "1"));
+    let start = start_s.parse::<usize>().unwrap_or(1).max(1);
+    let count = count_s.parse::<usize>().unwrap_or(1);
+    if count == 0 {
+        (start, start)
+    } else {
+        (start, start + count - 1)
+    }
+}
+
+fn is_annotation_only_change(file: &str, rem: &str, add: &str) -> bool {
+    let mut saw_any = false;
+    for chunk in [rem, add] {
+        for raw in chunk.lines() {
+            let t = raw.trim();
+            if t.is_empty() || semantic_code_fp(file, t).is_empty() {
+                continue;
+            }
+            saw_any = true;
+            if !t.starts_with('@') {
+                return false;
+            }
+        }
+    }
+    saw_any
 }
 
 pub(crate) fn removed_mentions_http_path(file: &str, rem: &str, canon_path: &str) -> bool {
