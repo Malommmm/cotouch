@@ -2491,6 +2491,52 @@ fn test_export_html_zero_cdn_xss_safe_and_headless_1440x900_zero_overlap() {
         "--focus export must keep target nodes and drop unrelated SQL table nodes"
     );
 
+    // 3b. Regression guard: --focus strings matching internal template markers must NOT re-expand
+    for marker in ["__LANES_SSR__", "__DATA_JSON__"] {
+        let m_path = ws
+            .path()
+            .join(format!("focus_{}.html", marker.trim_matches('_')));
+        let m_out = run_cotouch(
+            &repo,
+            &ledger_dir,
+            &[
+                "--root",
+                repo.to_str().unwrap(),
+                "export",
+                "--focus",
+                marker,
+                "--out",
+                m_path.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            m_out.status.success(),
+            "cotouch export --focus {marker} failed: stderr={}",
+            String::from_utf8_lossy(&m_out.stderr)
+        );
+        let m_html = fs::read_to_string(&m_path).unwrap();
+        assert!(
+            m_html.contains(&format!(
+                "<span class=\"k\">Focus</span><strong class=\"\">{marker}</strong>"
+            )),
+            "Focus stat must render literal '{marker}' verbatim"
+        );
+        assert_eq!(
+            m_html.matches("id=\"lc-0\"").count(),
+            1,
+            "marker '{marker}' must not duplicate swimlane DOM IDs"
+        );
+        assert_eq!(
+            m_html.matches("id=\"lcards-0\"").count(),
+            1,
+            "marker '{marker}' must not duplicate lane-card DOM IDs"
+        );
+        assert!(
+            !m_html.contains("<strong class=\"\">{"),
+            "marker '{marker}' must not leak serialized graph JSON into Focus stat"
+        );
+    }
+
     // 4. Real headless Edge/Chrome 1440x900 layout, SVG wire, console error & XSS verification
     let browser_opt = find_headless_browser();
     if browser_opt.is_none() {
@@ -2525,7 +2571,15 @@ fn test_export_html_zero_cdn_xss_safe_and_headless_1440x900_zero_overlap() {
         "var lanes=Array.prototype.filter.call(document.querySelectorAll('.swimlane'),isVisible);",
         "var pills=Array.prototype.filter.call(document.querySelectorAll('.pill-badge'),isVisible);",
         "var cards=Array.prototype.filter.call(document.querySelectorAll('.node-card'),isVisible);",
-        "var svgPaths=document.querySelectorAll('#edge-layer path').length;",
+        "var pathEls=document.querySelectorAll('#edge-layer path');",
+        "var svgPaths=pathEls.length;",
+        "var br=document.getElementById('graph-board').getBoundingClientRect();",
+        "var svgEl=document.getElementById('edge-layer');",
+        "var lanesEl=document.querySelector('.lanes-grid');",
+        "var edgeZ=Number(getComputedStyle(svgEl).zIndex||0);",
+        "var lanesZ=Number(getComputedStyle(lanesEl).zIndex||0);",
+        "var wirePE=pathEls.length?getComputedStyle(pathEls[0]).pointerEvents:'';",
+        "var oob=[];Array.prototype.forEach.call(pathEls,function(p){var bb=p.getBBox();if(bb.x<-0.5||bb.y<-0.5||bb.x+bb.width>br.width+0.5||bb.y+bb.height>br.height+0.5){oob.push([p.dataset.src,p.dataset.dst,Number(bb.x.toFixed(1)),Number(bb.y.toFixed(1)),Number((bb.x+bb.width).toFixed(1)),Number((bb.y+bb.height).toFixed(1)),Number(br.width.toFixed(1)),Number(br.height.toFixed(1))]);}});",
         "var pillHits=countOverlaps(pills);var cardHits=countOverlaps(cards);",
         "var pre=document.createElement('pre');pre.id='__cotouch_audit_json';",
         "pre.textContent=JSON.stringify({",
@@ -2534,7 +2588,8 @@ fn test_export_html_zero_cdn_xss_safe_and_headless_1440x900_zero_overlap() {
         "errorMsgs:window.__auditErrors.concat(window.__auditConsoleErrors),",
         "xssTriggered:typeof window.__xss!=='undefined',",
         "lanesRendered:lanes.length,cardsRendered:cards.length,pillsRendered:pills.length,",
-        "svgPaths:svgPaths,pillOverlaps:pillHits.length,cardOverlaps:cardHits.length,",
+        "svgPaths:svgPaths,edgeZ:edgeZ,lanesZ:lanesZ,wirePE:wirePE,svgOutOfBounds:oob.length,svgOobDetails:oob.slice(0,5),",
+        "pillOverlaps:pillHits.length,cardOverlaps:cardHits.length,",
         "pillOverlapDetails:pillHits.slice(0,5),cardOverlapDetails:cardHits.slice(0,5),",
         "timelineTextPresent:document.body.textContent.indexOf('\\u003c/script\\u003e\\u003cimg src=x onerror=\"window.__xss=1\"\\u003e')!==-1",
         "});document.body.appendChild(pre);",
@@ -2615,6 +2670,20 @@ fn test_export_html_zero_cdn_xss_safe_and_headless_1440x900_zero_overlap() {
     assert!(
         audit["svgPaths"].as_u64().unwrap_or(0) > 0,
         "expected >0 SVG edge paths: {audit}"
+    );
+    assert!(
+        audit["edgeZ"].as_i64().unwrap_or(0) > audit["lanesZ"].as_i64().unwrap_or(0),
+        "#edge-layer must render above .lanes-grid so skip-lane wires stay visible: {audit}"
+    );
+    assert_eq!(
+        audit["wirePE"],
+        json!("stroke"),
+        ".edge-wire must enable pointer-events: stroke for SVG <title> tooltips: {audit}"
+    );
+    assert_eq!(
+        audit["svgOutOfBounds"],
+        json!(0),
+        "all SVG wire paths must stay inside #graph-board bounds: {audit}"
     );
     assert_eq!(
         audit["pillOverlaps"],

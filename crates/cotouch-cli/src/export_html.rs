@@ -154,13 +154,31 @@ pub(crate) fn render_offline_dashboard_html(
         .map(|(i, t)| format!("<section class=\"swimlane\" data-lane=\"{i}\"><div class=\"lane-head\"><h3 class=\"lane-title\">{}</h3><span class=\"pill-badge pill-muted\" id=\"lc-{i}\">0</span></div><div class=\"lane-cards\" id=\"lcards-{i}\"></div></section>", esc_html(t)))
         .collect();
 
-    Ok(HTML_TEMPLATE
-        .replace("__STATS_HTML__", &stats_html)
-        .replace("__LANES_SSR__", &lanes_ssr)
-        .replace(
-            "__DATA_JSON__",
-            &esc_json_for_script(&serde_json::to_string(&payload)?),
-        ))
+    let data_json = esc_json_for_script(&serde_json::to_string(&payload)?);
+    Ok(render_template_once(
+        HTML_TEMPLATE,
+        &[
+            ("__STATS_HTML__", &stats_html),
+            ("__LANES_SSR__", &lanes_ssr),
+            ("__DATA_JSON__", &data_json),
+        ],
+    ))
+}
+
+fn render_template_once(tpl: &str, pairs: &[(&str, &str)]) -> String {
+    let cap = tpl.len() + pairs.iter().map(|(_, v)| v.len()).sum::<usize>();
+    let (mut out, mut rest) = (String::with_capacity(cap), tpl);
+    while let Some((pos, key, val)) = pairs
+        .iter()
+        .filter_map(|(k, v)| rest.find(k).map(|p| (p, *k, *v)))
+        .min_by_key(|(p, _, _)| *p)
+    {
+        out.push_str(&rest[..pos]);
+        out.push_str(val);
+        rest = &rest[pos + key.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn classify_lane(kind: &str, role: &str) -> usize {
@@ -303,9 +321,9 @@ input[type=search]{flex:1 1 320px;max-width:520px;padding:8px 12px;border-radius
 .pill-accent{background:rgba(56,189,248,.16);color:#7dd3fc;border-color:rgba(56,189,248,.45);}
 .pill-muted{background:rgba(148,163,184,.14);color:#cbd5e1;border-color:rgba(148,163,184,.32);}
 #graph-board{position:relative;margin-bottom:16px;}
-#edge-layer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;overflow:visible;}
-.edge-wire{fill:none;stroke-width:1.6;opacity:.48;transition:opacity .12s,stroke-width .12s;}
-.edge-wire.is-active{stroke-width:2.8;opacity:1;} .edge-wire.is-dim{opacity:.12;}
+#edge-layer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;overflow:hidden;}
+.edge-wire{fill:none;stroke-width:1.5;opacity:.42;pointer-events:stroke;transition:opacity .12s,stroke-width .12s;}
+.edge-wire.is-active{stroke-width:2.8;opacity:.95;} .edge-wire.is-dim{opacity:.08;}
 .lanes-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:40px;row-gap:16px;position:relative;z-index:2;align-items:stretch;}
 .swimlane{display:flex;flex-direction:column;gap:8px;}
 .lane-head{padding-bottom:6px;border-bottom:1px solid var(--line);margin-bottom:2px;}
@@ -345,7 +363,7 @@ input[type=search]{flex:1 1 320px;max-width:520px;padding:8px 12px;border-radius
   const board=document.getElementById("graph-board"),svg=document.getElementById("edge-layer"),ns=svg.namespaceURI;
   const searchEl=document.getElementById("search"),matchEl=document.getElementById("match-status");
   const insNode=document.getElementById("ins-node"),insBody=document.getElementById("ins-body");
-  const nodeMap=new Map(D.nodes.map(n=>[n.id,n])),cardMap=new Map();
+  const cardMap=new Map();
   let selId=null,hovId=null,visIds=new Set(),wires=[];
   const edgeCol=r=>["CALLS_HTTP","TAURI_INVOKE","CALLS_SERVER_ACTION","CALLS_GRPC","REWRITES_ROUTE"].includes(r)?"#38bdf8":
     /TABLE|CACHE|EVENT|STORE|LOCKS_KEY/.test(r)?"#34d399":/TYPE|XML|AUTH|AOP/.test(r)?"#fbbf24":"#94a3b8";
@@ -407,18 +425,23 @@ input[type=search]{flex:1 1 320px;max-width:520px;padding:8px 12px;border-radius
 
   function drawEdges(){
     while(svg.firstChild)svg.removeChild(svg.firstChild);
-    wires=[];const br=board.getBoundingClientRect(),w=Math.max(1,Math.ceil(board.scrollWidth)),h=Math.max(1,Math.ceil(board.scrollHeight));
-    svg.setAttribute("width",w);svg.setAttribute("height",h);svg.setAttribute("viewBox",`0 0 ${w} ${h}`);
+    wires=[];const br=board.getBoundingClientRect(),bw=Math.max(1,Math.ceil(br.width)),bh=Math.max(1,Math.ceil(br.height));
+    const clX=v=>Math.max(2,Math.min(bw-2,v)).toFixed(1),clY=v=>Math.max(2,Math.min(bh-2,v)).toFixed(1);
+    svg.setAttribute("width",bw);svg.setAttribute("height",bh);svg.setAttribute("viewBox",`0 0 ${bw} ${bh}`);
     D.edges.forEach(e=>{
       if(!visIds.has(e.src)||!visIds.has(e.dst))return;
       const sc=cardMap.get(e.src),dc=cardMap.get(e.dst);if(!sc||!dc)return;
-      const sr=sc.getBoundingClientRect(),dr=dc.getBoundingClientRect(),sn=nodeMap.get(e.src),dn=nodeMap.get(e.dst);
-      const y1=sr.top-br.top+sr.height/2,y2=dr.top-br.top+dr.height/2;
-      const x1=sn.lane>dn.lane?sr.left-br.left:sr.right-br.left;
-      const x2=sn.lane<dn.lane?dr.left-br.left:dr.right-br.left;
-      const cx=sn.lane===dn.lane?Math.max(x1,x2)+22:(x1+x2)/2;
+      const sr=sc.getBoundingClientRect(),dr=dc.getBoundingClientRect();
+      const y1=clY(sr.top-br.top+sr.height/2),y2=clY(dr.top-br.top+dr.height/2);
+      let x1,x2,cx;
+      if(Math.abs(sr.left-dr.left)<8){
+        const rEdge=Math.max(sr.right,dr.right)-br.left;
+        if(bw-rEdge>=16){x1=sr.right-br.left;x2=dr.right-br.left;cx=Math.max(x1,x2)+12;}
+        else{x1=sr.left-br.left;x2=dr.left-br.left;cx=Math.min(x1,x2)-12;}
+      } else if(sr.left<dr.left){x1=sr.right-br.left;x2=dr.left-br.left;cx=(x1+x2)/2;}
+      else{x1=sr.left-br.left;x2=dr.right-br.left;cx=(x1+x2)/2;}
       const p=document.createElementNS(ns,"path");
-      p.setAttribute("d",`M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`);
+      p.setAttribute("d",`M ${clX(x1)} ${y1} C ${clX(cx)} ${y1}, ${clX(cx)} ${y2}, ${clX(x2)} ${y2}`);
       p.setAttribute("class","edge-wire");p.setAttribute("stroke",edgeCol(e.rel));p.dataset.src=e.src;p.dataset.dst=e.dst;
       const tip=document.createElementNS(ns,"title");tip.textContent=`${e.src} --${e.rel}--> ${e.dst}`;p.appendChild(tip);
       svg.appendChild(p);wires.push(p);
