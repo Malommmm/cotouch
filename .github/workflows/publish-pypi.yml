@@ -27,8 +27,19 @@ jobs:
         run: python tests/test_repo_hygiene.py -v
       - name: Verify release tag matches workspace version
         if: github.event_name == 'release'
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
         run: |
-          python -c "import json, re; from pathlib import Path; tag = '${{ github.event.release.tag_name }}'.lstrip('v'); cargo = re.search(r'^version\s*=\s*\"([^\"]+)\"', Path('Cargo.toml').read_text(encoding='utf-8'), re.M).group(1); py = re.search(r'^version\s*=\s*\"([^\"]+)\"', Path('pyproject.toml').read_text(encoding='utf-8'), re.M).group(1); npm = json.loads(Path('npm/cotouch/package.json').read_text(encoding='utf-8'))['version']; assert tag == cargo == py == npm, f'Version mismatch: tag={tag} cargo={cargo} py={py} npm={npm}'"
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          tag = os.environ["TAG_NAME"].lstrip("v")
+          cargo = re.search(r'^version\s*=\s*"([^"]+)"', Path("Cargo.toml").read_text(encoding="utf-8"), re.M).group(1)
+          py = re.search(r'^version\s*=\s*"([^"]+)"', Path("pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
+          npm = json.loads(Path("npm/cotouch/package.json").read_text(encoding="utf-8"))["version"]
+          assert tag == cargo == py == npm, f"Version mismatch: tag={tag} cargo={cargo} py={py} npm={npm}"
+          print("Release tag matches all package manifests:", tag)
+          PY
 
   build-wheels:
     name: Build maturin wheel & binary (${{ matrix.npm_target }})
@@ -42,26 +53,44 @@ jobs:
             rust_target: x86_64-unknown-linux-gnu
             npm_target: linux-x64
             bin_name: cotouch
+            manylinux: auto
+            expected_wheel_tag: manylinux
+            shell: bash
           - os: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu
             npm_target: linux-arm64
             bin_name: cotouch
+            manylinux: auto
+            expected_wheel_tag: manylinux
+            shell: bash
           - os: macos-latest
             rust_target: aarch64-apple-darwin
             npm_target: darwin-arm64
             bin_name: cotouch
+            manylinux: ""
+            expected_wheel_tag: macosx
+            shell: bash
           - os: macos-latest
             rust_target: x86_64-apple-darwin
             npm_target: darwin-x64
             bin_name: cotouch
+            manylinux: ""
+            expected_wheel_tag: macosx
+            shell: bash
           - os: windows-latest
             rust_target: x86_64-pc-windows-msvc
             npm_target: win32-x64
             bin_name: cotouch.exe
+            manylinux: ""
+            expected_wheel_tag: win_amd64
+            shell: pwsh
           - os: windows-latest
             rust_target: aarch64-pc-windows-msvc
             npm_target: win32-arm64
             bin_name: cotouch.exe
+            manylinux: ""
+            expected_wheel_tag: win_arm64
+            shell: pwsh
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -73,19 +102,23 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Build maturin binary wheel
-        shell: bash
+      - name: Build maturin binary wheel (manylinux container on Linux)
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: ${{ matrix.rust_target }}
+          args: --release --locked --out dist
+          manylinux: ${{ matrix.manylinux }}
+      - name: Verify wheel tag & extract exact binary for npm platform package
+        shell: ${{ matrix.shell }}
+        env:
+          EXPECTED_TAG: ${{ matrix.expected_wheel_tag }}
+          NPM_TARGET: ${{ matrix.npm_target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
-          set -euo pipefail
-          python -m pip install --upgrade pip "maturin>=1.7,<2.0" twine
-          maturin build --release --locked --target "${{ matrix.rust_target }}" --out dist
+          python -m pip install --upgrade pip twine
           twine check dist/*.whl
-      - name: Stage raw native binary for npm platform package
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "binaries/${{ matrix.npm_target }}"
-          cp "target/${{ matrix.rust_target }}/release/${{ matrix.bin_name }}" "binaries/${{ matrix.npm_target }}/${{ matrix.bin_name }}"
+          python -c "import os, stat, zipfile; from pathlib import Path; whls = list(Path('dist').glob('*.whl')); assert len(whls) == 1, f'Expected 1 wheel, got {whls}'; tag = os.environ['EXPECTED_TAG']; assert tag in whls[0].name, f'Wheel {whls[0].name} missing required tag {tag}'; bin_name = os.environ['BIN_NAME']; out = Path('binaries') / os.environ['NPM_TARGET'] / bin_name; out.parent.mkdir(parents=True, exist_ok=True); zf = zipfile.ZipFile(whls[0]); matches = [n for n in zf.namelist() if n.endswith('.data/scripts/' + bin_name)]; assert len(matches) == 1, f'Expected 1 bin entry for {bin_name}, got {matches}'; out.write_bytes(zf.read(matches[0])); (not bin_name.endswith('.exe')) and out.chmod(out.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH); zf.close(); print('Verified', whls[0].name, '-> extracted', out)"
       - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.npm_target }}
@@ -96,19 +129,28 @@ jobs:
           path: binaries/${{ matrix.npm_target }}/${{ matrix.bin_name }}
 
   build-sdist:
-    name: Build Python source distribution
+    name: Build & smoke-install Python source distribution
     needs: [verify]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Build and verify sdist
+      - name: Build, inspect & smoke-install sdist in clean venv
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip "maturin>=1.7,<2.0" twine
           maturin sdist --out dist
           twine check dist/*.tar.gz
+          python -c "import tarfile; from pathlib import Path; sdists = list(Path('dist').glob('*.tar.gz')); assert len(sdists) == 1, f'Expected 1 sdist, got {sdists}'; names = tarfile.open(sdists[0]).getnames(); required = ('Cargo.toml', 'Cargo.lock', 'crates/cotouch-core/Cargo.toml', 'crates/cotouch-cli/Cargo.toml'); missing = [r for r in required if not any(n.endswith('/' + r) or n == r for n in names)]; assert not missing, f'sdist missing required workspace files: {missing}'; print('sdist archive OK:', sdists[0].name)"
+          python -m venv .venv-sdist
+          .venv-sdist/bin/pip install --no-binary :all: dist/*.tar.gz
+          SDIST_OUT="$(.venv-sdist/bin/cotouch --version)"
+          echo "sdist CLI: $SDIST_OUT"
+          test "$SDIST_OUT" = "cotouch 5.0.0"
       - uses: actions/upload-artifact@v7
         with:
           name: python-sdist

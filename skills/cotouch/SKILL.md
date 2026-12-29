@@ -53,7 +53,7 @@ Default scope is strictly `root-only`. Never traverse parent or sibling repos un
 
 5. **`cotouch_timeline` — Human-confirmed requirement evolution**
    ```bash
-   cotouch timeline [list | add | bind | history | export <path>]
+   cotouch timeline [list | add | bind | history | --export <path>]
    ```
    Tracks versioned business rules anchored to code files/regions (`ACTIVE` / `SUPERSEDED`). Only record requirements explicitly confirmed by the user — never fabricate or infer rules without confirmation.
 

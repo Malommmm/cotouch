@@ -28,12 +28,18 @@ jobs:
           - os: ubuntu-latest
             npm_target: linux-x64
             bin_name: cotouch
+            manylinux: auto
+            expected_wheel_tag: manylinux
           - os: windows-latest
             npm_target: win32-x64
             bin_name: cotouch.exe
+            manylinux: ""
+            expected_wheel_tag: win_amd64
           - os: macos-latest
             npm_target: darwin-arm64
             bin_name: cotouch
+            manylinux: ""
+            expected_wheel_tag: macosx
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -82,12 +88,19 @@ jobs:
           STAGED_OUT="$(NODE_PATH="$STAGE_DIR/node_modules" node npm/cotouch/bin/cotouch.js --version)"
           echo "Staged @cotouch/cli-${{ matrix.npm_target }} launcher: $STAGED_OUT"
           test "$STAGED_OUT" = "cotouch 5.0.0"
-      - name: Smoke-test maturin wheel build & CLI entry point
+      - name: Build maturin wheel (manylinux on Linux)
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          args: --release --locked --out dist
+          manylinux: ${{ matrix.manylinux }}
+      - name: Smoke-test maturin wheel tag & CLI entry point
         shell: bash
+        env:
+          EXPECTED_TAG: ${{ matrix.expected_wheel_tag }}
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip "maturin>=1.7,<2.0"
-          maturin build --release --locked --out dist
+          python -c "import os; from pathlib import Path; whls = list(Path('dist').glob('*.whl')); assert len(whls) == 1, f'Expected 1 wheel, got {whls}'; tag = os.environ['EXPECTED_TAG']; assert tag in whls[0].name, f'Wheel {whls[0].name} missing required tag {tag}'; print('Verified wheel:', whls[0].name)"
           python -m venv .venv-wheel
           if [ -x ".venv-wheel/Scripts/python.exe" ]; then
             VPY=".venv-wheel/Scripts/python.exe"
