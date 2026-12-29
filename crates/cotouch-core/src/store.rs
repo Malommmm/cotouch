@@ -205,20 +205,16 @@ impl Store {
         }
         let mut wal_os = OsString::from(db_path.as_os_str());
         wal_os.push("-wal");
-        let wal_exists = Path::new(&wal_os).exists();
-        let conn = if wal_exists {
-            Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        } else {
-            let uri = sqlite_ro_immutable_uri(&db_path);
-            Connection::open_with_flags(
-                &uri,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-            )
-        };
-        let Ok(conn) = conn else {
+        if fs::metadata(Path::new(&wal_os)).is_ok_and(|m| m.len() > 0) {
+            return Ok(None);
+        }
+        let uri = sqlite_ro_immutable_uri(&db_path);
+        let Ok(conn) = Connection::open_with_flags(
+            &uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        ) else {
             return Ok(None);
         };
-        let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
         let ver: std::result::Result<String, _> = conn.query_row(
             "SELECT value FROM meta WHERE key = 'schema_version'",
             [],
@@ -1908,5 +1904,82 @@ mod tests {
         fs::create_dir_all(&non_git).unwrap();
         assert!(Store::open_readonly_if_exists(&non_git).unwrap().is_none());
         assert_eq!(fs::read_dir(&non_git).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn test_open_readonly_if_exists_skips_nonempty_wal_without_touching_sidecars() {
+        let ws = tempfile::tempdir().unwrap();
+        let repo = ws.path().join("wal-repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/index.ts"), "export const v = 1;\n").unwrap();
+
+        let wal_path = repo.join(".git/cotouch.sqlite-wal");
+        let shm_path = repo.join(".git/cotouch.sqlite-shm");
+
+        // 1. Live uncheckpointed WAL writer keeps non-empty `-wal` and `-shm` on disk.
+        let writer = Store::open(&repo).unwrap();
+        writer
+            .conn()
+            .execute(
+                "INSERT INTO meta (key, value) VALUES ('wal_probe', 'active')",
+                [],
+            )
+            .unwrap();
+        let wal_bytes_live = fs::read(&wal_path).expect("live WAL file must exist");
+        assert!(!wal_bytes_live.is_empty(), "live WAL must be non-empty");
+        let shm_bytes_live = fs::read(&shm_path).expect("live SHM file must exist");
+
+        assert!(
+            Store::open_readonly_if_exists(&repo).unwrap().is_none(),
+            "non-empty active WAL must return Ok(None) instead of locking or mutating -shm"
+        );
+        assert_eq!(fs::read(&wal_path).unwrap(), wal_bytes_live);
+        assert_eq!(fs::read(&shm_path).unwrap(), shm_bytes_live);
+
+        // `index_workspace_readonly` must fall back cleanly to cold in-memory indexing.
+        let ro_live = crate::index_workspace_readonly(&repo, &[]).unwrap();
+        let indexed_live: i64 = ro_live
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM nodes WHERE file = 'src/index.ts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(indexed_live >= 1);
+        assert_eq!(fs::read(&wal_path).unwrap(), wal_bytes_live);
+        assert_eq!(fs::read(&shm_path).unwrap(), shm_bytes_live);
+        drop(ro_live);
+        drop(writer);
+
+        // 2. Post-crash non-empty `-wal` with missing `-shm`: must NOT create `-shm` or alter `-wal`.
+        let fake_wal = b"uncheckpointed-wal-bytes";
+        fs::write(&wal_path, fake_wal).unwrap();
+        if shm_path.exists() {
+            fs::remove_file(&shm_path).unwrap();
+        }
+        assert!(Store::open_readonly_if_exists(&repo).unwrap().is_none());
+        assert!(
+            !shm_path.exists(),
+            "open_readonly_if_exists must not create -shm when -wal is non-empty"
+        );
+        assert_eq!(fs::read(&wal_path).unwrap(), fake_wal);
+
+        let ro_crashed = crate::index_workspace_readonly(&repo, &[]).unwrap();
+        let indexed_crashed: i64 = ro_crashed
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM nodes WHERE file = 'src/index.ts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(indexed_crashed >= 1);
+        assert!(
+            !shm_path.exists(),
+            "index_workspace_readonly must not create -shm when -wal is non-empty"
+        );
+        assert_eq!(fs::read(&wal_path).unwrap(), fake_wal);
     }
 }

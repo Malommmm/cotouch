@@ -2125,4 +2125,71 @@ fn test_setup_autodetects_cursor_windsurf_codex_without_spurious_dirs_and_demo_a
     );
     assert!(!bad_b.status.success());
     assert!(!repo_b.join(".mcp.json").exists());
+
+    // 5. Unmarked `[mcp_servers.cotouch] # comment` + sub-table `[mcp_servers.cotouch.env]`
+    //    followed by `[mcp_servers.other] # keep` and `[mcp_servers.cotouch_extra]`.
+    let repo_c = ws.path().join("codex-unmarked-comments-repo");
+    init_git_repo(&repo_c);
+    write_file(&repo_c, "src/index.ts", "export const ok = 3;\n");
+    fs::create_dir_all(repo_c.join(".codex")).unwrap();
+    write_file(
+        &repo_c,
+        ".codex/config.toml",
+        concat!(
+            "[mcp_servers.cotouch] # legacy unmarked\n",
+            "command = \"cotouch\"\n",
+            "args = [\"mcp\"]\n",
+            "[mcp_servers.cotouch.env]\n",
+            "OLD_KEY = \"1\"\n",
+            "[mcp_servers.other] # keep this server\n",
+            "command = \"node\"\n",
+            "args = [\"other.js\"]\n",
+            "[mcp_servers.cotouch_extra]\n",
+            "command = \"echo\"\n",
+        ),
+    );
+    run_git(&repo_c, &["add", "."]);
+    run_git(&repo_c, &["commit", "-m", "feat: unmarked codex toml"]);
+
+    let setup_c = run_cotouch(
+        &repo_c,
+        &ledger_dir,
+        &["--root", repo_c.to_str().unwrap(), "setup"],
+    );
+    assert!(
+        setup_c.status.success(),
+        "setup on unmarked codex toml failed: stderr={}",
+        String::from_utf8_lossy(&setup_c.stderr)
+    );
+    let codex_c = fs::read_to_string(repo_c.join(".codex/config.toml")).unwrap();
+    assert_eq!(
+        codex_c.matches("[mcp_servers.cotouch]").count(),
+        1,
+        "must not duplicate [mcp_servers.cotouch]:\n{codex_c}"
+    );
+    assert!(
+        !codex_c.contains("[mcp_servers.cotouch.env]") && !codex_c.contains("OLD_KEY"),
+        "must strip [mcp_servers.cotouch.env] sub-table:\n{codex_c}"
+    );
+    assert!(
+        codex_c.contains("[mcp_servers.other] # keep this server")
+            && codex_c.contains("args = [\"other.js\"]")
+            && codex_c.contains("[mcp_servers.cotouch_extra]"),
+        "must preserve commented user tables and prefix-similar tables:\n{codex_c}"
+    );
+
+    let uninst_c = run_cotouch(
+        &repo_c,
+        &ledger_dir,
+        &["--root", repo_c.to_str().unwrap(), "setup", "--uninstall"],
+    );
+    assert!(uninst_c.status.success());
+    let codex_c_after = fs::read_to_string(repo_c.join(".codex/config.toml")).unwrap();
+    assert!(
+        !codex_c_after.contains("[mcp_servers.cotouch]")
+            && !codex_c_after.contains("[mcp_servers.cotouch.env]")
+            && codex_c_after.contains("[mcp_servers.other] # keep this server")
+            && codex_c_after.contains("[mcp_servers.cotouch_extra]"),
+        "uninstall must cleanly remove only cotouch table while keeping user tables:\n{codex_c_after}"
+    );
 }

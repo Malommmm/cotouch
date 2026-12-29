@@ -522,21 +522,23 @@ fn prune_codex_config(root: &Path) -> Result<bool> {
 }
 
 fn strip_codex_cotouch_section(raw: &str) -> Option<String> {
-    if let Some(stripped) = strip_marked_block(raw, CODEX_TOML_BEGIN, CODEX_TOML_END) {
-        return Some(stripped);
-    }
-    let lines: Vec<&str> = raw.lines().collect();
+    let mut removed = false;
+    let working = match strip_marked_block(raw, CODEX_TOML_BEGIN, CODEX_TOML_END) {
+        Some(stripped) => {
+            removed = true;
+            stripped
+        }
+        None => raw.to_string(),
+    };
     let mut out = Vec::new();
     let mut skipping = false;
-    let mut removed = false;
-    for line in lines {
-        let t = line.trim();
-        if t == "[mcp_servers.cotouch]" {
-            skipping = true;
-            removed = true;
-            continue;
-        }
-        if skipping && t.starts_with('[') && t.ends_with(']') {
+    for line in working.lines() {
+        if let Some(header) = parse_toml_table_header(line) {
+            if is_codex_cotouch_header(&header) {
+                skipping = true;
+                removed = true;
+                continue;
+            }
             skipping = false;
         }
         if !skipping {
@@ -544,6 +546,50 @@ fn strip_codex_cotouch_section(raw: &str) -> Option<String> {
         }
     }
     removed.then(|| out.join("\n"))
+}
+
+fn strip_toml_inline_comment(line: &str) -> &str {
+    let mut in_dq = false;
+    let mut in_sq = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_dq && ch == '\\' {
+            escaped = true;
+        } else if ch == '"' && !in_sq {
+            in_dq = !in_dq;
+        } else if ch == '\'' && !in_dq {
+            in_sq = !in_sq;
+        } else if ch == '#' && !in_dq && !in_sq {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+fn parse_toml_table_header(line: &str) -> Option<String> {
+    let no_comment = strip_toml_inline_comment(line).trim();
+    if let Some(inner) = no_comment
+        .strip_prefix("[[")
+        .and_then(|s| s.strip_suffix("]]"))
+    {
+        return Some(inner.trim().to_string());
+    }
+    if let Some(inner) = no_comment
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        return Some(inner.trim().to_string());
+    }
+    None
+}
+
+fn is_codex_cotouch_header(header: &str) -> bool {
+    let compact: String = header.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "mcp_servers.cotouch" || compact.starts_with("mcp_servers.cotouch.")
 }
 
 fn write_agents_md_block(root: &Path) -> Result<PathBuf> {
