@@ -50,7 +50,7 @@ The sections below retain the prior Python-engine `Recall@k`, `codebase-memory-m
 ## Methodological & Anti-Overfitting Guarantees (`Schema v3`)
 
 1. **Transparent Freeze & Split Provenance (`v2.8` vs `v2.9`)**:
-   - **Fresh Post-Freeze `v2.9.0` Blind Holdout**: Before cloning or evaluating **[`elunez/eladmin`](https://github.com/elunez/eladmin)** (`6d7cddc64178`, 21k+★ Spring Boot + JPA `@Entity` + `@Query` + Redis + `@PreAuthorize` RBAC), all 23 `engine/cotouch/*.py` files were frozen at `v2.9.0` (**`SHA-256: 7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47`**, verified via `benchmarks/run_real_repo_audit.py`) and never modified afterward.
+   - **Fresh Post-Freeze `v2.9.0` Blind Holdout**: Before cloning or evaluating **[`elunez/eladmin`](https://github.com/elunez/eladmin)** (`6d7cddc64178`, 21k+★ Spring Boot + JPA `@Entity` + `@Query` + Redis + `@PreAuthorize` RBAC), all 23 legacy Python engine files (retired in `v5.0.0`) were frozen at `v2.9.0` (**`SHA-256: 7b8bf5cb63602b1e8cd16877b3c03514db87daf8c4e8e4faad822f740de2bd47`**) and never modified afterward.
    - **Prior `v2.8` Holdouts (Re-evaluated at `v2.9`)**: **[`jeecgboot/JeecgBoot`](https://github.com/jeecgboot/JeecgBoot)**, **[`Netflix/dispatch`](https://github.com/Netflix/dispatch)**, and **[`pure-admin/vue-pure-admin`](https://github.com/pure-admin/vue-pure-admin)** were originally selected as blind holdouts at `v2.8.0` and re-evaluated after `v2.9.0`'s channel and incremental-cache upgrades; we label them `blind-at-v28-reevaluated-v29` rather than claiming untouched `v2.9` blindness.
    - **Development Benchmarks**: **[`macrozheng/mall`](https://github.com/macrozheng/mall)**, **[`YunaiV/ruoyi-vue-pro`](https://github.com/YunaiV/ruoyi-vue-pro)**, and **[`dromara/RuoYi-Vue-Plus`](https://github.com/dromara/RuoYi-Vue-Plus)**.
 2. **Symmetric Top-`k` Truncation (`k = 10, 20, 38, 71`)**: Every ranked method produces an ordered candidate list `ordered` and is strictly truncated to `ordered[:k]` (`maxPredictedFiles <= k` on both sides).
@@ -67,33 +67,17 @@ The sections below retain the prior Python-engine `Recall@k`, `codebase-memory-m
 ## Reproduce Any Repository in One Command
 
 ```bash
-# Post-freeze v2.9.0 untouched blind holdout (Spring Boot + JPA + Redis + @PreAuthorize RBAC)
-python benchmarks/run_oss_benchmark.py --preset eladmin          --with-codebase-memory --out benchmarks/results/eladmin.json
-
-# Prior v2.8 multi-stack holdouts re-evaluated at v2.9 (Java+Vue3, Python FastAPI, Pure Vue3+Pinia)
-python benchmarks/run_oss_benchmark.py --preset jeecg-boot       --with-codebase-memory --out benchmarks/results/jeecg-boot.json
-python benchmarks/run_oss_benchmark.py --preset netflix-dispatch --with-codebase-memory --out benchmarks/results/netflix-dispatch.json
-python benchmarks/run_oss_benchmark.py --preset vue-pure-admin   --with-codebase-memory --out benchmarks/results/vue-pure-admin.json
-
-# Development & prior Java benchmarks
-python benchmarks/run_oss_benchmark.py --preset mall             --with-codebase-memory --out benchmarks/results/mall.json
-python benchmarks/run_oss_benchmark.py --preset ruoyi-vue-pro    --with-codebase-memory --out benchmarks/results/ruoyi-vue-pro.json
-python benchmarks/run_oss_benchmark.py --preset ruoyi-vue-plus   --with-codebase-memory --out benchmarks/results/ruoyi-vue-plus.json
-
 # Real-repository 80-commit historical false-block replay + 13 adversarial fault/benign injections (mall + RuoYi-Vue-Plus)
 python benchmarks/run_real_repo_audit.py --out benchmarks/results/real-repo-audit.json
 
 # Controlled 10-fault + 6-clean-control cross-layer omission benchmark (native Rust CLI, offline)
 python benchmarks/run_omission_benchmark.py --out benchmarks/results/omission-benchmark.json
 
-# Separated Dual-Repo (Frontend Git Repo + Backend Git Repo) full-stack benchmark (mall + mall-admin-web & ruoyi-vue-pro + yudao-ui-admin-vue3)
-python benchmarks/run_dual_repo_benchmark.py --workspace <dir-with-repo-pairs> --out benchmarks/results/dual-repo-benchmark.json
-
-# Pre-edit exploration token & turn savings benchmark (steelmanned grep+read vs cotouch brief/query/api-impact across eladmin + mall dual-repo)
-python benchmarks/run_token_savings_benchmark.py --workspace /tmp/cotouch-bench-repos --out benchmarks/results/token-savings-benchmark.json
+# Multi-stack v5 real-repo gate across mall, RuoYi-Vue-Plus, and realworld-axum-sqlx (native Rust CLI, offline)
+python benchmarks/run_v5_real_repo_gate.py --out benchmarks/results/v5-multistack-gate.json
 ```
 
-*(Omit `--with-codebase-memory` to run 100% offline with zero external binary download.)*
+*(Historical `v2.9`/`v3.0` Python-engine runners — `run_oss_benchmark.py`, `run_dual_repo_benchmark.py`, and `run_token_savings_benchmark.py` — were retired in `v5.0.0` alongside the legacy Python engine; their frozen raw JSON outputs remain under `benchmarks/results/` for reference.)*
 
 Committed raw JSON artifacts:
 - [`results/token-savings-benchmark.json`](results/token-savings-benchmark.json) · [`results/dual-repo-benchmark.json`](results/dual-repo-benchmark.json) · [`results/eladmin.json`](results/eladmin.json) · [`results/real-repo-audit.json`](results/real-repo-audit.json) · [`results/omission-benchmark.json`](results/omission-benchmark.json)

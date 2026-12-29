@@ -646,7 +646,7 @@ fn test_cli_fingerprint_vectors_setup_uninstall_timeline_and_offline_html_export
         .parent()
         .and_then(Path::parent)
         .expect("workspace root");
-    let vectors_path = repo_root.join("engine/cotouch/fingerprint_vectors.json");
+    let vectors_path = repo_root.join("gates/fingerprint_vectors.json");
     let vectors_doc: Value =
         serde_json::from_str(&fs::read_to_string(&vectors_path).expect("read vectors"))
             .expect("parse fingerprint_vectors.json");
@@ -989,10 +989,14 @@ fn test_cli_fingerprint_vectors_setup_uninstall_timeline_and_offline_html_export
         );
     }
 
-    // 4. Verify packaging manifests (`pyproject.v5.toml` & `npm/cotouch/bin/cotouch.js`)
-    let pyproj_v5 = fs::read_to_string(manifest_dir.join("pyproject.v5.toml"))
-        .expect("pyproject.v5.toml must exist");
-    assert!(pyproj_v5.contains("bindings = \"bin\"") && pyproj_v5.contains("version = \"5.0.0\""));
+    // 4. Verify packaging manifests (root `pyproject.toml` & `npm/cotouch/bin/cotouch.js`)
+    let pyproj = fs::read_to_string(repo_root.join("pyproject.toml"))
+        .expect("root pyproject.toml must exist");
+    assert!(
+        pyproj.contains("bindings = \"bin\"")
+            && pyproj.contains("manifest-path = \"crates/cotouch-cli/Cargo.toml\"")
+            && pyproj.contains("version = \"5.0.0\"")
+    );
 
     let npm_launcher = repo_root.join("npm/cotouch/bin/cotouch.js");
     assert!(

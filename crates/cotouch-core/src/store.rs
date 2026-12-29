@@ -864,7 +864,7 @@ fn expand_fts_tokens(parts: &[&str]) -> String {
     out
 }
 
-/// Frozen `Fingerprint Spec v1` implementation matching `engine/cotouch/fingerprint_vectors.json` byte-for-byte.
+/// Frozen `Fingerprint Spec v1` implementation matching `gates/fingerprint_vectors.json` byte-for-byte.
 pub fn fingerprint_v1(
     root: &Path,
     walk_base: &str,
@@ -1262,10 +1262,10 @@ mod tests {
 
     #[test]
     fn test_fingerprint_v1_matches_all_three_frozen_vectors() {
-        let vectors_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../engine/cotouch/fingerprint_vectors.json");
+        let vectors_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gates/fingerprint_vectors.json");
         let raw = fs::read_to_string(&vectors_path)
-            .expect("engine/cotouch/fingerprint_vectors.json must be readable");
+            .expect("gates/fingerprint_vectors.json must be readable");
         let spec: VectorSpecFile = serde_json::from_str(&raw).unwrap();
         assert_eq!(spec.algo, "v1");
         assert_eq!(spec.cases.len(), 3);
