@@ -2,11 +2,11 @@
   "benchmarkSchemaVersion": 2,
   "engine": "native-rust",
   "cotouchVersion": "5.0.0",
-  "binarySha256": "6920506e3b0052c2b12b805e0d8c7e7bb70fc6cf379cb7e85ad87d9f7b1f3d90",
+  "binarySha256": "513c0b3e25c462ec4c2b3f3f06830c96cb66c6fef102a77a872afeafcb5207f8",
   "binarySource": "target/release/cotouch.exe",
-  "elapsedSec": 6.082,
-  "avgCheckCliMs": 236.12,
-  "maxCheckCliMs": 281.77,
+  "elapsedSec": 6.171,
+  "avgCheckCliMs": 227.88,
+  "maxCheckCliMs": 263.57,
   "totalFaultScenarios": 10,
   "totalCleanNegativeControls": 6,
   "summary": {
@@ -97,7 +97,7 @@
           "flaggedFiles": [
             "src/main/resources/mapper/OrderMapper.xml"
           ],
-          "latencyMs": 214.6,
+          "latencyMs": 240.8,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -139,7 +139,7 @@
           "flaggedFiles": [
             "src/main/java/acme/trade/TradeOrderDO.java"
           ],
-          "latencyMs": 215.08,
+          "latencyMs": 229.53,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -187,7 +187,7 @@
           "flaggedFiles": [
             "src/main/resources/mapper/OrderMapper.xml"
           ],
-          "latencyMs": 215.8,
+          "latencyMs": 235.7,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -233,7 +233,7 @@
             "src/main/java/acme/job/OrderExpireJob.java",
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
-          "latencyMs": 249.89,
+          "latencyMs": 224.69,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -283,7 +283,7 @@
           "flaggedFiles": [
             "src/main/java/acme/job/OrderExpireJob.java"
           ],
-          "latencyMs": 215.31,
+          "latencyMs": 229.77,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -333,7 +333,7 @@
             "web/src/router/permissionGuard.ts",
             "web/src/views/OrderRefund.vue"
           ],
-          "latencyMs": 224.54,
+          "latencyMs": 263.57,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -381,7 +381,7 @@
             "web/src/api/orderApi.ts",
             "web/src/views/OrderRefund.vue"
           ],
-          "latencyMs": 231.39,
+          "latencyMs": 250.14,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -423,7 +423,7 @@
           "flaggedFiles": [
             "src/main/java/acme/mq/PointsGrantConsumer.java"
           ],
-          "latencyMs": 247.32,
+          "latencyMs": 206.02,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -470,7 +470,7 @@
           "flaggedFiles": [
             "src/main/java/acme/trade/TradeOrderService.java"
           ],
-          "latencyMs": 240.11,
+          "latencyMs": 229.35,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -517,7 +517,7 @@
           "flaggedFiles": [
             "web/src/views/OrderRefund.vue"
           ],
-          "latencyMs": 234.36,
+          "latencyMs": 217.79,
           "matchedExpectedMissingFile": true,
           "matchedExpectedCode": true
         }
@@ -563,7 +563,7 @@
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "latencyMs": 250.48,
+          "latencyMs": 204.18,
           "matchedExpectedMissingFile": null,
           "matchedExpectedCode": null
         }
@@ -609,7 +609,7 @@
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "latencyMs": 241.45,
+          "latencyMs": 209.93,
           "matchedExpectedMissingFile": null,
           "matchedExpectedCode": null
         }
@@ -656,7 +656,7 @@
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "latencyMs": 232.65,
+          "latencyMs": 222.13,
           "matchedExpectedMissingFile": null,
           "matchedExpectedCode": null
         }
@@ -700,7 +700,7 @@
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "latencyMs": 236.6,
+          "latencyMs": 209.36,
           "matchedExpectedMissingFile": null,
           "matchedExpectedCode": null
         }
@@ -743,7 +743,7 @@
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "latencyMs": 246.65,
+          "latencyMs": 242.27,
           "matchedExpectedMissingFile": null,
           "matchedExpectedCode": null
         }
@@ -797,7 +797,7 @@
           "mediumCount": 0,
           "codes": [],
           "flaggedFiles": [],
-          "latencyMs": 281.77,
+          "latencyMs": 230.8,
           "matchedExpectedMissingFile": null,
           "matchedExpectedCode": null
         }

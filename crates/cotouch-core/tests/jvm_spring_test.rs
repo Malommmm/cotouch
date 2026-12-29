@@ -1181,3 +1181,43 @@ public class BudgetLeaf {
         "perm:ADMIN"
     ));
 }
+
+#[test]
+fn test_fix_r1_kotlin_str_consts_and_enum_mq_dlx_parity() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ctx = RepoContext::new("kt-svc", tmp.path());
+    let files = vec![
+        (
+            "src/main/kotlin/acme/CacheNames.kt".to_string(),
+            "package acme\nobject CacheNames {\n  const val SYS_OSS_CONFIG = \"sys_oss_config\"\n}\n".to_string(),
+        ),
+        (
+            "src/main/kotlin/acme/QueueEnum.kt".to_string(),
+            "package acme\nenum class QueueEnum(val exchange: String, val queue: String) {\n  QUEUE_TTL_ORDER_CANCEL(\"mall.order.direct.ttl\", \"mall.order.cancel.ttl\")\n}\n".to_string(),
+        ),
+        (
+            "src/main/kotlin/acme/OrderKtService.kt".to_string(),
+            "package acme\nimport org.springframework.stereotype.Service\nimport org.springframework.amqp.core.AmqpTemplate\n@Service\nclass OrderKtService(private val amqpTemplate: AmqpTemplate) {\n  fun run(k: String, v: String, id: Long) {\n    CacheUtils.put(CacheNames.SYS_OSS_CONFIG, k, v)\n    amqpTemplate.convertAndSend(QueueEnum.QUEUE_TTL_ORDER_CANCEL.exchange, id)\n  }\n}\n".to_string(),
+        ),
+    ];
+    let models = extract_models(&ctx, &files);
+    let units = extract_jvm_spring_workspace(
+        &ctx,
+        &files,
+        &models,
+        &GatewayRewriteChain::default(),
+        &HashMap::new(),
+    )
+    .expect("extract kotlin spring");
+    let (_, edges) = collect_all(&units);
+    assert!(
+        edges
+            .iter()
+            .any(|e| e.relation == EdgeRelation::EvictsCache && e.dst_id == "cache:sys_oss_config"),
+        "expected Kotlin CacheNames.SYS_OSS_CONFIG -> cache:sys_oss_config, got: {edges:?}"
+    );
+    assert!(
+        edges.iter().any(|e| e.relation == EdgeRelation::PublishesEvent && e.dst_id == "topic:mall.order.cancel"),
+        "expected Kotlin QueueEnum.QUEUE_TTL_ORDER_CANCEL -> topic:mall.order.cancel, got: {edges:?}"
+    );
+}

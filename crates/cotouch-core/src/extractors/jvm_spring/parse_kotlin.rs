@@ -166,9 +166,10 @@ fn visit_type(
         &mut class_supers,
         &mut generic_super_args,
     );
-    let (mut fields, mut ctor_params, mut str_consts, mut methods, mut nested) = (
+    let (mut fields, mut ctor_params, mut str_consts, mut enum_arg_strs, mut methods, mut nested) = (
         Vec::new(),
         Vec::new(),
+        HashMap::new(),
         HashMap::new(),
         Vec::new(),
         Vec::new(),
@@ -178,10 +179,11 @@ fn visit_type(
     for child in node.named_children(&mut cursor) {
         match child.kind() {
             "primary_constructor" => extract_ctor_params(child, src, &mut ctor_params),
-            "class_body" => {
+            "class_body" | "enum_class_body" => {
                 let mut bc = child.walk();
                 for m in child.named_children(&mut bc) {
                     match m.kind() {
+                        "enum_entry" => collect_kotlin_enum_entry(m, src, &mut enum_arg_strs),
                         "property_declaration" => {
                             collect_prop(m, src, &mut fields, &mut str_consts)
                         }
@@ -215,8 +217,8 @@ fn visit_type(
         ctor_params,
         methods,
         imports: imports.to_vec(),
-        str_consts: HashMap::new(),
-        enum_arg_strs: HashMap::new(),
+        str_consts,
+        enum_arg_strs,
     });
     let mut next_enc = enclosing.to_vec();
     next_enc.push(simple_name);
@@ -301,6 +303,27 @@ fn extract_ctor_params(ctor: Node<'_>, src: &str, out: &mut Vec<FieldInfo>) {
                 });
             }
         }
+    }
+}
+
+fn collect_kotlin_enum_entry(node: Node<'_>, src: &str, out: &mut HashMap<String, Vec<String>>) {
+    let (mut name, mut vals, mut c) = (String::new(), Vec::new(), node.walk());
+    for ch in node.named_children(&mut c) {
+        if matches!(ch.kind(), "simple_identifier" | "identifier") && name.is_empty() {
+            name = node_text(ch, src).trim().to_string();
+        } else if ch.kind() == "value_arguments" {
+            let mut ac = ch.walk();
+            for arg in ch.named_children(&mut ac) {
+                let raw = node_text(arg, src).trim();
+                let rhs = raw.split_once('=').map_or(raw, |(_, v)| v.trim());
+                if let Some(s) = crate::extractors::jvm_spring::annot::unquote_jvm_literal(rhs) {
+                    vals.push(s);
+                }
+            }
+        }
+    }
+    if !name.is_empty() && !vals.is_empty() {
+        out.insert(name, vals);
     }
 }
 

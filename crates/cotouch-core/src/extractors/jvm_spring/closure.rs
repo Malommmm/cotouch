@@ -91,7 +91,7 @@ pub(super) fn emit_method_closures(
             .unwrap_or(false)
             || t.ann_names.iter().any(|a| a == "Repository");
         for (mi, m) in t.methods.iter().enumerate() {
-            let (reads, writes) = compute_table_closure(&direct, ti, mi);
+            let (reads, writes, direct_writes) = compute_table_closure(&direct, ti, mi);
             let Some(d) = direct.get(&(ti, mi)) else {
                 continue;
             };
@@ -156,7 +156,7 @@ pub(super) fn emit_method_closures(
                 continue;
             };
 
-            emit_owner_edges(collector, m, &owners, &reads, &writes, d);
+            emit_owner_edges(collector, m, &owners, &reads, &writes, &direct_writes, d);
         }
     }
 }
@@ -167,6 +167,7 @@ fn emit_owner_edges(
     owners: &[(String, String)],
     reads: &BTreeSet<String>,
     writes: &BTreeSet<String>,
+    direct_writes: &BTreeSet<String>,
     d: &MethodDirect,
 ) {
     for (qfile, owner) in owners {
@@ -184,6 +185,11 @@ fn emit_owner_edges(
             );
         }
         for tbl in writes {
+            let meta = if direct_writes.contains(tbl) {
+                json!({})
+            } else {
+                json!({"delegated": true})
+            };
             collector.push_edge(
                 qfile,
                 make_edge(
@@ -192,7 +198,7 @@ fn emit_owner_edges(
                     EdgeRelation::WritesTable,
                     qfile,
                     m.start_line,
-                    json!({}),
+                    meta,
                 ),
             );
         }
@@ -217,8 +223,9 @@ fn compute_table_closure(
     direct: &HashMap<(usize, usize), MethodDirect>,
     start_t: usize,
     start_m: usize,
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let (mut reads, mut writes) = (BTreeSet::new(), BTreeSet::new());
+) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
+    let (mut reads, mut writes, mut direct_writes) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut best_intra: HashMap<(usize, usize, u8), u8> = HashMap::new();
     let mut q = VecDeque::new();
     best_intra.insert((start_t, start_m, 0), 0);
@@ -233,6 +240,9 @@ fn compute_table_closure(
         };
         reads.extend(d.reads.iter().cloned());
         writes.extend(d.writes.iter().cloned());
+        if cross == 0 {
+            direct_writes.extend(d.writes.iter().cloned());
+        }
         if intra < 4 {
             for &(nt, nm) in &d.calls_intra {
                 let ni = intra + 1;
@@ -252,7 +262,7 @@ fn compute_table_closure(
             }
         }
     }
-    (reads, writes)
+    (reads, writes, direct_writes)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -41,6 +41,7 @@ pub(super) struct HandlerSig {
     pub(super) path_accepts: Vec<String>,
     pub(super) returns: Vec<String>,
     pub(super) untyped_body: bool,
+    pub(super) lines: (usize, usize),
 }
 #[derive(Clone)]
 pub(super) struct RawRoute {

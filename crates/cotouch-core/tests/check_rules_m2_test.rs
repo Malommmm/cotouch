@@ -1256,3 +1256,49 @@ fn test_fix_r2_permission_code_all_mode_medium_only() {
         rep.findings
     );
 }
+
+#[test]
+fn test_fix_r1_direct_writing_axum_endpoint_flagged_as_bypass_writer() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let repo = ws.path();
+    write_file(
+        repo,
+        "migrations/001_orders.sql",
+        "CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL);\n",
+    );
+    write_file(
+        repo,
+        "src/api/orders.rs",
+        "use axum::{routing::post, Router};\npub fn app() -> Router { Router::new().route(\"/api/orders\", post(create_order)) }\npub async fn create_order() { let _ = sqlx::query!(\"INSERT INTO orders (id, status) VALUES ($1, $2)\", 1_i64, \"OPEN\"); }\n",
+    );
+    write_file(
+        repo,
+        "src/admin/orders.rs",
+        "use axum::{routing::post, Router};\npub fn admin_app() -> Router { Router::new().route(\"/admin/orders/close\", post(close_order)) }\npub async fn close_order() { let _ = sqlx::query!(\"UPDATE orders SET status = $1 WHERE id = $2\", \"CLOSED\", 1_i64); }\n",
+    );
+    init_git_repo(repo);
+    write_file(
+        repo,
+        "src/api/orders.rs",
+        "use axum::{routing::post, Router};\npub fn app() -> Router { Router::new().route(\"/api/orders\", post(create_order)) }\npub async fn create_order() { let _ = sqlx::query!(\"INSERT INTO orders (id, status) VALUES ($1, $2)\", 1_i64, \"PENDING\"); }\n",
+    );
+    let store = index_workspace(repo, &[]).expect("index");
+    let rep = run_check(
+        repo,
+        &store,
+        &CheckOptions {
+            all: false,
+            git_range: None,
+        },
+    )
+    .expect("check");
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.severity == ChecklistSeverity::Medium
+                && f.code == "BYPASS_WRITER_UNTOUCHED"
+                && f.target_file == "src/admin/orders.rs"
+        }),
+        "direct-writing Axum endpoint src/admin/orders.rs MUST be flagged as BYPASS_WRITER_UNTOUCHED: {:?}",
+        rep.findings
+    );
+}

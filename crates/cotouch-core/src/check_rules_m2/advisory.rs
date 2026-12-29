@@ -47,11 +47,12 @@ fn rule_bypass_writer_untouched(
         };
         if matches!(
             w.kind,
-            NodeKind::MapperXml | NodeKind::MacroCall | NodeKind::TestCase | NodeKind::Endpoint
-        ) || matches!(
-            w.role,
-            NodeRole::MapperXml | NodeRole::TestSuite | NodeRole::Controller
-        ) {
+            NodeKind::MapperXml | NodeKind::MacroCall | NodeKind::TestCase
+        ) || w.role == NodeRole::TestSuite
+            || w.role == NodeRole::MapperXml
+            || (matches!(w.kind, NodeKind::Endpoint) || w.role == NodeRole::Controller)
+                && e.meta_json.contains("\"delegated\":true")
+        {
             continue;
         }
         writers_by_table

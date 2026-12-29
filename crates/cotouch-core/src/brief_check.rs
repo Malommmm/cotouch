@@ -543,6 +543,23 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
         }
     }
 
+    let mut js_boundary_dsts: HashSet<&str> = HashSet::new();
+    let mut incoming_files_by_dst: HashMap<&str, Vec<&str>> = HashMap::new();
+    for e in &g.edges {
+        if matches!(
+            e.relation,
+            EdgeRelation::AcceptsType | EdgeRelation::ReturnsType | EdgeRelation::EmbedsStruct
+        ) {
+            js_boundary_dsts.insert(e.dst_id.as_str());
+        }
+        if let Some(sn) = g.nodes.get(&e.src_id).filter(|x| !x.file.is_empty()) {
+            incoming_files_by_dst
+                .entry(e.dst_id.as_str())
+                .or_default()
+                .push(sn.file.as_str());
+        }
+    }
+
     for n in g.nodes.values() {
         if n.kind == NodeKind::MacroCall {
             if let Some(drifts) = parse_json(&n.meta_json)
@@ -596,44 +613,38 @@ pub fn run_check(root: &Path, store: &Store, opts: &CheckOptions) -> Result<Chec
             && !is_unresolved(n)
             && !is_any_lang_test_file(&n.file)
         {
+            let risks = json_str_set(&n.meta_json, "js_precision_risks");
+            if risks.is_empty() {
+                continue;
+            }
+            let risk_in_diff = opts.all
+                || diff_by_file.get(&n.file).is_some_and(|d| {
+                    d.is_new_file
+                        || risks.iter().any(|rf| {
+                            let sn = crate::check_rules_m2::camel_to_snake_lower(rf);
+                            crate::check_rules_m2::text_has_ident(&d.added_text, rf)
+                                || crate::check_rules_m2::text_has_ident(&d.added_text, &sn)
+                        })
+                });
+            if !risk_in_diff {
+                continue;
+            }
             let crosses_js = opts.all
                 || n.kind == NodeKind::TauriCmd
-                || (has_js_frontend
-                    && g.edges.iter().any(|e| {
-                        e.dst_id == n.node_id
-                            && matches!(
-                                e.relation,
-                                EdgeRelation::AcceptsType
-                                    | EdgeRelation::ReturnsType
-                                    | EdgeRelation::EmbedsStruct
-                            )
-                    }));
-            let risks = if crosses_js {
-                json_str_set(&n.meta_json, "js_precision_risks")
-            } else {
-                BTreeSet::new()
-            };
-            if !risks.is_empty() {
-                let mut rfiles = non_empty_files(&[&n.file]);
-                for e in g.edges.iter().filter(|e| e.dst_id == n.node_id) {
-                    if let Some(sn) = g.nodes.get(&e.src_id).filter(|x| !x.file.is_empty()) {
-                        if !rfiles.contains(&sn.file) {
-                            rfiles.push(sn.file.clone());
-                        }
+                || (has_js_frontend && js_boundary_dsts.contains(n.node_id.as_str()));
+            if !crosses_js {
+                continue;
+            }
+            let mut rfiles = non_empty_files(&[&n.file]);
+            if let Some(srcs) = incoming_files_by_dst.get(n.node_id.as_str()) {
+                for &sf in srcs {
+                    if !rfiles.iter().any(|x| x == sf) {
+                        rfiles.push(sf.to_string());
                     }
                 }
-                let risk_in_diff = opts.all
-                    || diff_by_file.get(&n.file).is_some_and(|d| {
-                        d.is_new_file
-                            || risks.iter().any(|rf| {
-                                let sn = crate::check_rules_m2::camel_to_snake_lower(rf);
-                                crate::check_rules_m2::text_has_ident(&d.added_text, rf)
-                                    || crate::check_rules_m2::text_has_ident(&d.added_text, &sn)
-                            })
-                    });
-                if touches_any(&rfiles) && risk_in_diff {
-                    findings.push(mk_finding(ChecklistSeverity::Medium, "JS_PRECISION_LOSS_RISK", (&n.file, n.start_line, n.end_line), format!("remind:JS_PRECISION_LOSS_RISK:{}", n.node_id), format!("64/128-bit integer fields {:?} on {} risk >2^53-1 JS Number precision loss", risks, n.name), rfiles));
-                }
+            }
+            if touches_any(&rfiles) {
+                findings.push(mk_finding(ChecklistSeverity::Medium, "JS_PRECISION_LOSS_RISK", (&n.file, n.start_line, n.end_line), format!("remind:JS_PRECISION_LOSS_RISK:{}", n.node_id), format!("64/128-bit integer fields {:?} on {} risk >2^53-1 JS Number precision loss", risks, n.name), rfiles));
             }
         }
     }
@@ -1348,20 +1359,54 @@ pub(crate) fn is_unresolved(n: &NodeRow) -> bool {
     n.file.is_empty() || n.meta_json.contains("\"unresolved\":true")
 }
 fn is_any_lang_test_file(qfile: &str) -> bool {
-    let l = format!(
-        "/{}",
-        strip_alias(qfile).replace('\\', "/").to_ascii_lowercase()
-    );
-    crate::extractors::is_test_file(&l)
+    let norm = format!("/{}", strip_alias(qfile).replace('\\', "/"));
+    let orig_base = norm.rsplit('/').next().unwrap_or(&norm);
+    let low = norm.to_ascii_lowercase();
+    let low_base = low.rsplit('/').next().unwrap_or(&low);
+    crate::extractors::is_test_file(&low)
         || ["/src/test/", "/tests/", "/test/"]
             .iter()
-            .any(|p| l.contains(p))
-        || l.ends_with("test.java")
-        || l.ends_with("tests.java")
-        || l.ends_with("test.kt")
-        || l.ends_with("_test.go")
-        || l.ends_with("_test.rs")
-        || l.rsplit('/').next().is_some_and(|f| f.starts_with("test_"))
+            .any(|p| low.contains(p))
+        || orig_base.ends_with("Test.java")
+        || orig_base.ends_with("Tests.java")
+        || orig_base.ends_with("IT.java")
+        || orig_base.ends_with("Test.kt")
+        || orig_base.ends_with("Tests.kt")
+        || low.ends_with("_test.go")
+        || low.ends_with("_test.rs")
+        || low_base.starts_with("test_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_any_lang_test_file;
+
+    #[test]
+    fn test_is_any_lang_test_file_no_domain_false_positives() {
+        for prod in [
+            "src/main/java/acme/Contest.java",
+            "src/main/java/acme/Latest.java",
+            "src/main/java/acme/Attest.java",
+            "src/main/java/acme/Protest.java",
+            "src/main/java/acme/Backtest.java",
+            "src/main/kotlin/acme/Contest.kt",
+        ] {
+            assert!(!is_any_lang_test_file(prod), "prod misclassified: {prod}");
+        }
+        for tst in [
+            "src/test/java/acme/OrderService.java",
+            "src/main/java/acme/MybatisPlusH2IntegrationTest.java",
+            "src/main/java/acme/OrderTests.java",
+            "src/main/java/acme/OrderIT.java",
+            "src/main/kotlin/acme/OrderTest.kt",
+            "src/main/kotlin/acme/OrderTests.kt",
+            "pkg/order_test.go",
+            "src/order_test.rs",
+            "tests/test_orders.py",
+        ] {
+            assert!(is_any_lang_test_file(tst), "test missed: {tst}");
+        }
+    }
 }
 pub(crate) fn parse_json(s: &str) -> Option<Value> {
     serde_json::from_str(s).ok()

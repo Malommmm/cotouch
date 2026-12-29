@@ -2,18 +2,18 @@
   "gateSchemaVersion": 1,
   "engine": "native-rust",
   "cotouchVersion": "5.0.0",
-  "binarySha256": "6920506e3b0052c2b12b805e0d8c7e7bb70fc6cf379cb7e85ad87d9f7b1f3d90",
+  "binarySha256": "513c0b3e25c462ec4c2b3f3f06830c96cb66c6fef102a77a872afeafcb5207f8",
   "binarySource": "target/release/cotouch.exe",
-  "elapsedSec": 334.62,
+  "elapsedSec": 314.29,
   "repositories": [
     {
       "id": "eladmin",
       "repo": "elunez/eladmin",
       "commit": "6d7cddc64178",
       "ecosystem": "Spring Boot + JPA + Redis + RBAC",
-      "coldCliMs": 1414.81,
-      "warmCliMedianMs": 309.6,
-      "checkAllCliMs": 176.65,
+      "coldCliMs": 1306.94,
+      "warmCliMedianMs": 302.41,
+      "checkAllCliMs": 176.63,
       "checkAllHighCount": 3,
       "checkAllMediumCount": 67,
       "graph": {
@@ -60,9 +60,9 @@
       "repo": "jeecgboot/JeecgBoot",
       "commit": "909c80430912",
       "ecosystem": "Java + Vue 3 Monorepo",
-      "coldCliMs": 52003.25,
-      "warmCliMedianMs": 1010.06,
-      "checkAllCliMs": 921.42,
+      "coldCliMs": 49557.79,
+      "warmCliMedianMs": 1064.68,
+      "checkAllCliMs": 848.35,
       "checkAllHighCount": 14,
       "checkAllMediumCount": 307,
       "graph": {
@@ -117,9 +117,9 @@
       "repo": "Netflix/dispatch",
       "commit": "dd2837e82a0b",
       "ecosystem": "Python FastAPI + SQLAlchemy + Vue",
-      "coldCliMs": 5669.88,
-      "warmCliMedianMs": 471.34,
-      "checkAllCliMs": 375.93,
+      "coldCliMs": 5226.21,
+      "warmCliMedianMs": 416.15,
+      "checkAllCliMs": 365.19,
       "checkAllHighCount": 111,
       "checkAllMediumCount": 2,
       "graph": {
@@ -160,9 +160,9 @@
       "repo": "pure-admin/vue-pure-admin",
       "commit": "02d4399d7c0f",
       "ecosystem": "Pure Vue 3 + Pinia + TS",
-      "coldCliMs": 1346.5,
-      "warmCliMedianMs": 293.42,
-      "checkAllCliMs": 197.15,
+      "coldCliMs": 1186.91,
+      "warmCliMedianMs": 293.79,
+      "checkAllCliMs": 193.1,
       "checkAllHighCount": 0,
       "checkAllMediumCount": 0,
       "graph": {
@@ -198,9 +198,9 @@
       "repo": "macrozheng/mall",
       "commit": "dcaa93b31503",
       "ecosystem": "Java Spring + MyBatis XML",
-      "coldCliMs": 1466.62,
-      "warmCliMedianMs": 311.24,
-      "checkAllCliMs": 278.94,
+      "coldCliMs": 1512.26,
+      "warmCliMedianMs": 324.3,
+      "checkAllCliMs": 230.89,
       "checkAllHighCount": 15,
       "checkAllMediumCount": 102,
       "graph": {
@@ -247,9 +247,9 @@
       "repo": "YunaiV/ruoyi-vue-pro",
       "commit": "8a508568ae57",
       "ecosystem": "Java Spring + MyBatis-Plus (7k+ files)",
-      "coldCliMs": 37570.84,
-      "warmCliMedianMs": 2770.52,
-      "checkAllCliMs": 6728.71,
+      "coldCliMs": 35380.13,
+      "warmCliMedianMs": 2653.82,
+      "checkAllCliMs": 4433.33,
       "checkAllHighCount": 339,
       "checkAllMediumCount": 4506,
       "graph": {
@@ -305,9 +305,9 @@
       "repo": "dromara/RuoYi-Vue-Plus",
       "commit": "835246ebeb7b",
       "ecosystem": "Java + BaseMapperPlus<T,V>",
-      "coldCliMs": 1778.3,
-      "warmCliMedianMs": 520.91,
-      "checkAllCliMs": 343.87,
+      "coldCliMs": 1699.06,
+      "warmCliMedianMs": 520.77,
+      "checkAllCliMs": 387.62,
       "checkAllHighCount": 7,
       "checkAllMediumCount": 133,
       "graph": {
@@ -361,9 +361,9 @@
       "repo": "launchbadge/realworld-axum-sqlx",
       "commit": "f1b256547732",
       "ecosystem": "Rust Axum + SQLx + Postgres Migrations",
-      "coldCliMs": 318.08,
-      "warmCliMedianMs": 199.87,
-      "checkAllCliMs": 68.92,
+      "coldCliMs": 291.68,
+      "warmCliMedianMs": 181.74,
+      "checkAllCliMs": 63.83,
       "checkAllHighCount": 0,
       "checkAllMediumCount": 6,
       "graph": {
@@ -410,8 +410,8 @@
         "mediumReminderCommitRate": 0.025,
         "totalHighFindings": 0,
         "totalMediumFindings": 3,
-        "avgCheckCliMs": 2001.09,
-        "p95CheckCliMs": 2245.21,
+        "avgCheckCliMs": 1848.65,
+        "p95CheckCliMs": 1972.82,
         "ruleBreakdown": {
           "MEDIUM:BYPASS_WRITER_UNTOUCHED": 3
         },
@@ -458,8 +458,8 @@
         "mediumReminderCommitRate": 0.05,
         "totalHighFindings": 0,
         "totalMediumFindings": 6,
-        "avgCheckCliMs": 2218.28,
-        "p95CheckCliMs": 2462.78,
+        "avgCheckCliMs": 2103.39,
+        "p95CheckCliMs": 2406.57,
         "ruleBreakdown": {
           "MEDIUM:CACHE_CHANNEL_UNTOUCHED": 4,
           "MEDIUM:EVENT_CONSUMER_UNTOUCHED": 2
@@ -538,8 +538,8 @@
         "mediumReminderCommitRate": 0.0,
         "totalHighFindings": 0,
         "totalMediumFindings": 0,
-        "avgCheckCliMs": 186.14,
-        "p95CheckCliMs": 210.47,
+        "avgCheckCliMs": 177.06,
+        "p95CheckCliMs": 195.86,
         "ruleBreakdown": {},
         "commitsWithAnyFinding": []
       }
@@ -554,8 +554,8 @@
       "slicedLines": 15,
       "compressionPct": 99.53,
       "regionCount": 4,
-      "warmCliMedianMs": 57.98,
-      "warmCliP95Ms": 63.04
+      "warmCliMedianMs": 56.09,
+      "warmCliP95Ms": 67.93
     },
     {
       "label": "real-oss-largest-sfc (jeecg-boot)",
@@ -565,8 +565,8 @@
       "slicedLines": 0,
       "compressionPct": 100.0,
       "regionCount": 0,
-      "warmCliMedianMs": 829.39,
-      "warmCliP95Ms": 907.48,
+      "warmCliMedianMs": 791.22,
+      "warmCliP95Ms": 931.29,
       "repoId": "jeecg-boot",
       "file": "jeecgboot-vue3/src/views/super/airag/aiapp/components/AiAppSettingModal.vue"
     }

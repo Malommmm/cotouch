@@ -2,9 +2,9 @@
   "auditSchemaVersion": 2,
   "engine": "native-rust",
   "cotouchVersion": "5.0.0",
-  "binarySha256": "6920506e3b0052c2b12b805e0d8c7e7bb70fc6cf379cb7e85ad87d9f7b1f3d90",
+  "binarySha256": "513c0b3e25c462ec4c2b3f3f06830c96cb66c6fef102a77a872afeafcb5207f8",
   "binarySource": "target/release/cotouch.exe",
-  "elapsedSec": 222.07,
+  "elapsedSec": 266.11,
   "historicalReplaySummary": {
     "totalCommitsEvaluated": 80,
     "strictBlockedCommits": 0,
@@ -21,8 +21,8 @@
         "mediumReminderCommitRate": 0.025,
         "totalHighFindings": 0,
         "totalMediumFindings": 3,
-        "avgCheckCliMs": 2162.81,
-        "p95CheckCliMs": 2375.66,
+        "avgCheckCliMs": 2007.98,
+        "p95CheckCliMs": 2131.38,
         "ruleBreakdown": {
           "MEDIUM:BYPASS_WRITER_UNTOUCHED": 3
         },
@@ -69,8 +69,8 @@
         "mediumReminderCommitRate": 0.05,
         "totalHighFindings": 0,
         "totalMediumFindings": 6,
-        "avgCheckCliMs": 2310.95,
-        "p95CheckCliMs": 3037.78,
+        "avgCheckCliMs": 3640.75,
+        "p95CheckCliMs": 14411.62,
         "ruleBreakdown": {
           "MEDIUM:CACHE_CHANNEL_UNTOUCHED": 4,
           "MEDIUM:EVENT_CONSUMER_UNTOUCHED": 2
@@ -157,7 +157,7 @@
         "strictExitCode": 1,
         "highCount": 1,
         "mediumCount": 0,
-        "latencyMs": 1694.74,
+        "latencyMs": 1615.57,
         "codes": [
           "UNBOUND_MAPPER_XML_METHOD"
         ],
@@ -174,7 +174,7 @@
         "strictExitCode": 1,
         "highCount": 1,
         "mediumCount": 0,
-        "latencyMs": 2026.24,
+        "latencyMs": 2033.41,
         "codes": [
           "ENTITY_FIELD_UNSYNCED"
         ],
@@ -191,7 +191,7 @@
         "strictExitCode": 1,
         "highCount": 1,
         "mediumCount": 0,
-        "latencyMs": 2202.99,
+        "latencyMs": 1931.6,
         "codes": [
           "DDL_COLUMN_UNSYNCED"
         ],
@@ -208,7 +208,7 @@
         "strictExitCode": 0,
         "highCount": 0,
         "mediumCount": 3,
-        "latencyMs": 2160.53,
+        "latencyMs": 1987.76,
         "codes": [
           "BYPASS_WRITER_UNTOUCHED"
         ],
@@ -227,7 +227,7 @@
         "strictExitCode": 0,
         "highCount": 0,
         "mediumCount": 1,
-        "latencyMs": 2233.75,
+        "latencyMs": 1970.51,
         "codes": [
           "EVENT_CONSUMER_UNTOUCHED"
         ],
@@ -244,7 +244,7 @@
         "strictExitCode": 0,
         "highCount": 0,
         "mediumCount": 4,
-        "latencyMs": 1705.88,
+        "latencyMs": 1589.88,
         "codes": [
           "CACHE_CHANNEL_UNTOUCHED"
         ],
@@ -262,7 +262,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
-        "latencyMs": 2293.37,
+        "latencyMs": 1939.76,
         "findings": []
       },
       {
@@ -274,7 +274,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
-        "latencyMs": 2069.36,
+        "latencyMs": 1891.99,
         "findings": []
       },
       {
@@ -286,7 +286,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
-        "latencyMs": 2111.61,
+        "latencyMs": 1957.33,
         "findings": []
       },
       {
@@ -298,7 +298,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
-        "latencyMs": 2084.5,
+        "latencyMs": 1999.72,
         "findings": []
       },
       {
@@ -310,7 +310,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 3,
-        "latencyMs": 2065.33,
+        "latencyMs": 2076.71,
         "findings": []
       },
       {
@@ -322,7 +322,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
-        "latencyMs": 2076.65,
+        "latencyMs": 2111.87,
         "findings": []
       },
       {
@@ -334,7 +334,7 @@
         "highCount": 0,
         "mediumCount": 0,
         "suppressedCount": 0,
-        "latencyMs": 2350.77,
+        "latencyMs": 2225.2,
         "findings": []
       }
     ]

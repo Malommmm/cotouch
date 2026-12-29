@@ -13,7 +13,8 @@ use super::{
 };
 use crate::extractors::canonicalize_http_path;
 use crate::extractors::rust_tauri::{
-    collect_custom_type_names, collect_return_dto_names, dto_node_id, push_edge, span_range,
+    collect_custom_type_names, collect_return_dto_names, dto_node_id, fn_span_range, push_edge,
+    span_range,
 };
 use crate::schema::{EdgeRelation, EdgeRow, NodeKind, NodeRole, NodeRow, Provenance};
 
@@ -23,6 +24,7 @@ pub(super) fn parse_handler_sig(f: &ItemFn) -> HandlerSig {
             ReturnType::Type(_, ty) => collect_return_dto_names(ty),
             ReturnType::Default => Vec::new(),
         },
+        lines: fn_span_range(f),
         ..Default::default()
     };
     for arg in &f.sig.inputs {
@@ -110,6 +112,7 @@ pub(super) fn emit_route(
     if sig_opt.is_some_and(|s| s.untyped_body) {
         meta["accepts_untyped_body"] = json!(true);
     }
+    let node_lines = sig_opt.filter(|s| s.lines.0 > 0).map_or(lines, |s| s.lines);
     nodes.insert(
         nid.clone(),
         make_node(
@@ -118,7 +121,7 @@ pub(super) fn emit_route(
             NodeKind::Endpoint,
             NodeRole::Controller,
             format!("{m} {canon}"),
-            lines,
+            node_lines,
             Provenance::Syn,
             meta,
         ),
@@ -145,7 +148,7 @@ pub(super) fn emit_route(
                     &dto_node_id(dto, known_enums),
                     rel,
                     qfile,
-                    lines.0,
+                    node_lines.0,
                     m.clone(),
                 );
             }
