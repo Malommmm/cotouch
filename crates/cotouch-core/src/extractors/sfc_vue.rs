@@ -271,10 +271,13 @@ impl PageBuilder {
             fingerprint: ast_merkle_hash(&tpl_to_hash(el)),
             ..Default::default()
         };
-        let atomic = matches!(
-            kind,
-            RegionKind::UiModal | RegionKind::UiForm | RegionKind::UiTable
-        );
+        let is_giant_root_modal =
+            depth == 1 && kind == RegionKind::UiModal && sp.1.saturating_sub(sp.0) > 120;
+        let atomic = !is_giant_root_modal
+            && matches!(
+                kind,
+                RegionKind::UiModal | RegionKind::UiForm | RegionKind::UiTable
+            );
         self.collect_tpl_usage(el, locals, atomic, &mut d);
         self.drafts.push(d);
         if !atomic {

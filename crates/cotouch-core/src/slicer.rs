@@ -445,6 +445,16 @@ fn default_overview_indices(cands: &[ParsedRegion]) -> Vec<usize> {
             used += len;
         }
     }
+    if out.is_empty() {
+        if let Some((i, _)) = cands
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.row.region_kind != RegionKind::StyleBlock)
+            .min_by_key(|(_, c)| c.row.end_line - c.row.start_line + 1)
+        {
+            out.push(i);
+        }
+    }
     out
 }
 

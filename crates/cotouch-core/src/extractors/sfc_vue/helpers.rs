@@ -187,6 +187,9 @@ pub(crate) fn find_attr(attrs: &[TplAttr], keys: &[&str]) -> Option<String> {
     })
 }
 pub(crate) fn classify_ui_tag(tag: &str, attrs: &[TplAttr], depth: usize) -> Option<RegionKind> {
+    if is_form_item_tag(tag) || is_table_col_tag(tag) {
+        return None;
+    }
     let local = tag.rsplit('.').next().unwrap_or(tag);
     if matches!(
         tag,
@@ -204,18 +207,22 @@ pub(crate) fn classify_ui_tag(tag: &str, attrs: &[TplAttr], depth: usize) -> Opt
             | "uni-modal"
             | "uni-drawer"
     ) || matches!(local, "modal" | "dialog" | "drawer")
+        || (local.len() > 5
+            && (local.ends_with("modal") || local.ends_with("dialog") || local.ends_with("drawer")))
     {
         Some(RegionKind::UiModal)
     } else if matches!(tag, "el-form" | "a-form" | "van-form" | "n-form" | "u-form")
         || local == "form"
+        || (local.len() > 4 && local.ends_with("form"))
     {
         Some(RegionKind::UiForm)
     } else if matches!(tag, "el-table" | "a-table" | "n-data-table" | "vxe-table")
         || local == "table"
+        || (local.len() > 5 && local.ends_with("table"))
     {
         Some(RegionKind::UiTable)
     } else if matches!(tag, "section" | "main" | "el-tab-pane" | "a-tab-pane")
-        || (depth <= 2
+        || (depth <= 3
             && attrs
                 .iter()
                 .any(|a| matches!(a.k.as_str(), "v-if" | "v-else-if" | "v-else" | "v-show")))
@@ -270,6 +277,8 @@ pub(crate) fn describe_ui_tag(
             "ref",
             "v-if",
             "v-else-if",
+            "@register",
+            "v-on:register",
             "name",
         ],
     );

@@ -67,7 +67,7 @@ impl PageBuilder {
             self.process_comp_stmt(stmt, src, &lines, is_jsx_file);
         }
     }
-    fn prescan_state(&mut self, stmts: &[Statement<'_>]) {
+    pub(super) fn prescan_state(&mut self, stmts: &[Statement<'_>]) {
         for decl in stmts
             .iter()
             .filter_map(|s| match stmt_decl(s)?.0 {
@@ -147,7 +147,7 @@ impl PageBuilder {
             _ => {}
         }
     }
-    fn process_comp_stmt(
+    pub(super) fn process_comp_stmt(
         &mut self,
         stmt: &Statement<'_>,
         src: &str,
@@ -390,6 +390,30 @@ impl PageBuilder {
                             vis.d.writes.insert(vn.clone());
                             vis.visit_call(c);
                         },
+                    );
+                }
+            }
+        } else if matches!(
+            cn,
+            "useModalInner" | "useDrawerInner" | "useModal" | "useDrawer" | "useForm" | "useTable"
+        ) {
+            if let BindingPattern::ArrayPattern(ap) = &decl.id {
+                if let Some(vn) = ap
+                    .elements
+                    .first()
+                    .and_then(ArrayPatternElement::as_binding_pattern)
+                    .and_then(BindingPattern::get_identifier_name)
+                    .map(|s| s.to_string())
+                {
+                    self.skel.handlers.push(sk(&vn, sp, None));
+                    self.emit_ast_region(
+                        "handler",
+                        &vn,
+                        RegionKind::HandlerFn,
+                        &vn,
+                        sp,
+                        js_span_hash("Fn", src, decl.span),
+                        |vis| vis.visit_call(c),
                     );
                 }
             }

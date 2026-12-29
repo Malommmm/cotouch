@@ -29,6 +29,34 @@ impl PageBuilder {
                 "props" | "emits" | "provide" | "inject" => {
                     self.skel.contracts_di.push(sk(k, sp, None))
                 }
+                "setup" => {
+                    let stmts_opt = match prop {
+                        ObjectPropertyKind::MethodProperty(m) => {
+                            m.value.body.as_ref().map(|b| b.statements.as_slice())
+                        }
+                        ObjectPropertyKind::ObjectProperty(o) => {
+                            match o.value.get_inner_expression() {
+                                Expression::FunctionExpression(f) => {
+                                    f.body.as_ref().map(|b| b.statements.as_slice())
+                                }
+                                Expression::ArrowFunctionExpression(af) => match &af.body {
+                                    ArrowFunctionBody::FunctionBody(fb) => {
+                                        Some(fb.statements.as_slice())
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(stmts) = stmts_opt {
+                        self.prescan_state(stmts);
+                        for s in stmts {
+                            self.process_comp_stmt(s, src, lines, false);
+                        }
+                    }
+                }
                 "data" => {
                     if let ObjectPropertyKind::MethodProperty(m) = prop {
                         for s in m.value.body.iter().flat_map(|fb| fb.statements.iter()) {

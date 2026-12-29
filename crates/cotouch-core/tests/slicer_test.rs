@@ -1342,3 +1342,179 @@ fn test_fix6_nested_template_literal_with_inner_quotes_and_script_close_tag() {
         "find_raw_close prematurely truncated <script> on nested template quote:\n{code}"
     );
 }
+
+#[test]
+fn test_vue3_define_component_setup_and_vben_basic_modal_giant_sfc_slice() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_fixture(
+        tmp.path(),
+        "package.json",
+        r#"{ "name": "jeecg-vben-web", "dependencies": { "vue": "^3.5.0", "axios": "^1.7.0" } }"#,
+    );
+
+    let mut lines: Vec<String> = Vec::with_capacity(2200);
+    lines.push("<template>".into());
+    lines.push("  <BasicModal @register=\"registerModal\" title=\"AI应用编排配置\" width=\"960px\" @ok=\"handleSaveAll\">".into());
+    lines.push("    <div class=\"ai-setting-body\">".into());
+    lines.push("      <div v-if=\"activeTab === 'base'\" class=\"base-tab\">".into());
+    lines.push("        <BasicForm @register=\"registerForm\" />".into());
+    for i in 1..=160 {
+        lines.push(format!(
+            "        <div class=\"base-row-{i}\">{{{{ formState.unrelatedNote }}}}</div>"
+        ));
+    }
+    lines.push("      </div>".into());
+    lines.push("      <div v-if=\"activeTab === 'knowledge'\" class=\"kb-tab\">".into());
+    lines.push("        <BasicTable @register=\"registerTable\" />".into());
+    for i in 1..=160 {
+        lines.push(format!(
+            "        <div class=\"kb-row-{i}\">{{{{ formState.kbSummary }}}}</div>"
+        ));
+    }
+    lines.push("      </div>".into());
+    lines.push("      <a-modal v-model:open=\"promptModalOpen\" title=\"提示词模板调优\" @ok=\"handleSavePrompt\">".into());
+    lines.push("        <a-input v-model:value=\"formState.promptTemplate\" />".into());
+    lines.push("        <span class=\"prompt-preview\">{{ promptTokenHint }}</span>".into());
+    lines.push("      </a-modal>".into());
+    lines.push("    </div>".into());
+    lines.push("  </BasicModal>".into());
+    lines.push("</template>".into());
+    lines.push("<script lang=\"ts\">".into());
+    lines.push("import axios from 'axios';".into());
+    lines.push(
+        "import { computed, defineComponent, onMounted, reactive, ref, watch } from 'vue';".into(),
+    );
+    lines.push("export default defineComponent({".into());
+    lines.push("  name: 'AiAppSettingModal',".into());
+    lines.push("  props: { appId: { type: String, required: true } },".into());
+    lines.push("  emits: ['success', 'register'],".into());
+    lines.push("  setup(props, { emit }) {".into());
+    lines.push("    const activeTab = ref('base');".into());
+    lines.push("    const promptModalOpen = ref(false);".into());
+    lines.push("    const formState = reactive({".into());
+    lines.push("      promptTemplate: '',".into());
+    lines.push("      temperature: 0.7,".into());
+    lines.push("      unrelatedNote: '默认说明',".into());
+    lines.push("      kbSummary: '知识库摘要',".into());
+    lines.push("    });".into());
+    lines.push("    const [registerModal, { setModalProps, closeModal }] = useModalInner(async (data: any) => {".into());
+    lines.push("      formState.promptTemplate = data?.prompt || '';".into());
+    lines.push("    });".into());
+    lines.push("    const [registerForm] = useForm({ labelWidth: 120 });".into());
+    lines.push("    const [registerTable] = useTable({ rowKey: 'id' });".into());
+    lines.push(
+        "    const promptTokenHint = computed(() => `长度:${formState.promptTemplate.length}`);"
+            .into(),
+    );
+    lines.push("    watch(() => formState.promptTemplate, (val) => {".into());
+    lines.push("      if (val.length > 4000) { formState.temperature = 0.3; }".into());
+    lines.push("    });".into());
+    lines.push("    onMounted(() => { activeTab.value = 'base'; });".into());
+    lines.push("    async function handleSavePrompt() {".into());
+    lines.push("      await axios.post('/api/airag/app/prompt', {".into());
+    lines.push("        appId: props.appId,".into());
+    lines.push("        promptTemplate: formState.promptTemplate,".into());
+    lines.push("        temperature: formState.temperature,".into());
+    lines.push("      });".into());
+    lines.push("      promptModalOpen.value = false;".into());
+    lines.push("      emit('success');".into());
+    lines.push("    }".into());
+    lines.push("    async function handleSaveAll() {".into());
+    for i in 1..=80 {
+        lines.push(format!(
+            "      const stepCheck{i} = `${{formState.unrelatedNote}}-{i}`;"
+        ));
+    }
+    lines.push("      closeModal();".into());
+    lines.push("    }".into());
+    lines.push("    return { activeTab, promptModalOpen, formState, registerModal, registerForm, registerTable, promptTokenHint, handleSavePrompt, handleSaveAll };".into());
+    lines.push("  },".into());
+    lines.push("});".into());
+    lines.push("</script>".into());
+    lines.push("<style scoped>".into());
+    let mut sidx = 1usize;
+    while lines.len() < 2110 {
+        lines.push(format!(".ai-card-{sidx} {{ padding: 6px; }}"));
+        sidx += 1;
+    }
+    lines.push("</style>".into());
+
+    let vue_rel = "src/views/super/airag/aiapp/components/AiAppSettingModal.vue";
+    let vue_src = lines.join("\n") + "\n";
+    write_fixture(tmp.path(), vue_rel, &vue_src);
+
+    let resolver = Arc::new(TsModuleResolver::discover(tmp.path()).expect("discover"));
+    let vue_ext = VueTsxRegionExtractor::new(Arc::new(TsContractsExtractor::new(resolver)));
+    let unit = vue_ext
+        .extract(&RepoContext::new("", tmp.path()), vue_rel, &vue_src)
+        .expect("extract");
+
+    let mut store = Store::open_in_memory().expect("store");
+    let digest = FileDigest::compute(&tmp.path().join(vue_rel)).expect("digest");
+    store
+        .sync_incremental(&[(vue_rel.to_string(), digest, unit)], &[])
+        .expect("sync");
+
+    // 1. Default overview slice (no selector) on a 2,100+ line BasicModal + defineComponent(setup) SFC MUST return >0 regions & >0 sliced_lines
+    let overview = slice_region(tmp.path(), &store, vue_rel, None, 2).expect("overview slice");
+    assert!(
+        !overview.regions.is_empty() && overview.sliced_lines > 0,
+        "overview slice on BasicModal + defineComponent(setup) must return non-empty regions, got regions={} sliced_lines={}",
+        overview.regions.len(),
+        overview.sliced_lines
+    );
+
+    // 2. Targeted slice on inner `prompt` modal extracts coupled `handleSavePrompt`, `promptTokenHint`, and `POST /api/airag/app/prompt` contract without dragging `handleSaveAll`
+    let prompt_slice =
+        slice_region(tmp.path(), &store, vue_rel, Some("prompt"), 2).expect("slice prompt");
+    let compression =
+        1.0 - (prompt_slice.sliced_lines as f64 / prompt_slice.total_file_lines as f64);
+    assert!(
+        compression >= 0.85,
+        "expected >= 85% compression on 2,100+ line Vben modal, got {:.2}% ({}/{})",
+        compression * 100.0,
+        prompt_slice.sliced_lines,
+        prompt_slice.total_file_lines
+    );
+    let code = prompt_slice
+        .regions
+        .iter()
+        .map(|r| r.code.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        code.contains("async function handleSavePrompt()"),
+        "defineComponent setup() handler missing from slice:\n{code}"
+    );
+    assert!(
+        code.contains("promptTokenHint = computed"),
+        "defineComponent setup() computed missing from slice:\n{code}"
+    );
+    assert!(
+        !code.contains("async function handleSaveAll()"),
+        "unrelated 80-line handler leaked into field-sensitive prompt slice:\n{code}"
+    );
+    assert!(
+        prompt_slice
+            .coupled_contracts
+            .iter()
+            .any(|n| n.node_id == "api:POST:/api/airag/app/prompt"
+                || n.name.contains("/api/airag/app/prompt")),
+        "expected coupled HTTP contract in prompt slice, got {:?}",
+        prompt_slice.coupled_contracts
+    );
+
+    // 3. Slicing `registerModal` connects `<BasicModal @register="registerModal">` and `useModalInner(...)`
+    let reg_slice = slice_region(tmp.path(), &store, vue_rel, Some("registerModal"), 1)
+        .expect("slice registerModal");
+    let reg_code = reg_slice
+        .regions
+        .iter()
+        .map(|r| r.code.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        reg_code.contains("useModalInner"),
+        "expected Vben useModalInner tuple hook in registerModal slice:\n{reg_code}"
+    );
+}
